@@ -4,6 +4,7 @@ use super::{Checker, expect_type, resolve};
 use crate::ast::{BinOp, Builtin, Expr, ExprKind, Stmt, StmtKind, TypeExpr, VarTarget};
 use crate::diag::{Diagnostic, Result, Span};
 use crate::types::Type;
+use std::collections::HashMap;
 
 impl Checker<'_> {
     pub(super) fn check_block(&mut self, stmts: &mut [Stmt]) -> Result<()> {
@@ -117,18 +118,19 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Each branch starts from the same moves; a move in a branch that falls through
-    /// counts afterwards. `x is not None` narrows `x` in its branch, `x is None` in the
+    /// Each branch starts from the moves made before it, its own condition's included; a
+    /// move in a branch that falls through counts afterwards, and so do the conditions' when
+    /// no branch is taken. `x is not None` narrows `x` in its branch, `x is None` in the
     /// following ones, and after the `if` when every branch leaves.
     fn check_if(&mut self, branches: &mut [(Expr, Vec<Stmt>)], otherwise: Option<&mut [Stmt]>) -> Result<()> {
-        let (start, outer) = (self.moved.clone(), self.narrowed.clone());
-        let mut merged = start.clone();
+        let outer = self.narrowed.clone();
+        let mut merged = self.moved.clone();
         let mut carried = Vec::new();
         let mut leaves = true;
         let has_else = otherwise.is_some();
         let mut check_body =
-            |this: &mut Self, body: &mut [Stmt], extra: Vec<(usize, String)>| -> Result<()> {
-                this.moved.clone_from(&start);
+            |this: &mut Self, body: &mut [Stmt], from: &HashMap<usize, Span>, extra| -> Result<()> {
+                this.moved.clone_from(from);
                 this.narrowed.extend(extra);
                 this.check_block(body)?;
                 if !always_returns(body) {
@@ -140,14 +142,17 @@ impl Checker<'_> {
         for (cond, body) in branches.iter_mut() {
             let (proven, refuted) = (self.narrowing(cond, true), self.narrowing(cond, false));
             self.check_condition(cond)?;
-            let narrowed_here = self.narrowed.clone();
-            check_body(self, body, proven)?;
+            let (before, narrowed_here) = (self.moved.clone(), self.narrowed.clone());
+            check_body(self, body, &before, proven)?;
+            self.moved = before;
             self.narrowed = narrowed_here;
             self.narrowed.extend(refuted.iter().cloned());
             carried.extend(refuted);
         }
-        if let Some(body) = otherwise {
-            check_body(self, body, Vec::new())?;
+        let conditions = self.moved.clone();
+        match otherwise {
+            Some(body) => check_body(self, body, &conditions, Vec::new())?,
+            None => merged.extend(conditions),
         }
         self.moved = merged;
         self.narrowed = outer;

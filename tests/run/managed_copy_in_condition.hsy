@@ -1,0 +1,46 @@
+from io import print
+
+# A value moved by a condition counts as moved in the branches and after the `if`: `managed`
+# copies it there, as anywhere else.
+managed fn count(v: vector[str]) -> size:
+    return len(v)
+managed fn main():
+    name = "abc"
+    if count(["x", name]) != 0:
+        print(f"if [{name}]")
+    a = "a"
+    if False:
+        pass
+    elif count([a]) != 0:
+        print(f"elif [{a}]")
+    print(f"after elif [{a}]")
+    b = "b"
+    i = 0
+    while count([b]) != 0 and i < 2:
+        i += 1
+    print(f"while [{b}]")
+    c = "c"
+    if True and count([c]) != 0:
+        print(f"and [{c}]")
+    d = "d"
+    if False or count([d]) != 0:
+        print(f"or [{d}]")
+    e = "e"
+    if count([e]) == 0:
+        print("no")
+    else:
+        print(f"else [{e}]")
+    f = "f"
+    match count([f]):
+        case 1:
+            print(f"match [{f}]")
+        case _:
+            pass
+# expect: if [abc]
+# expect: elif [a]
+# expect: after elif [a]
+# expect: while [b]
+# expect: and [c]
+# expect: or [d]
+# expect: else [e]
+# expect: match [f]
