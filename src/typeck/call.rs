@@ -423,6 +423,13 @@ impl Checker<'_> {
         if !convertible(&source, &target) {
             return Err(Diagnostic::error(expr.span, format!("cannot convert `{source}` to `{target}`")));
         }
+        // `char(0xD800)`: a literal that is no code point is refused here, as `u8(300)` is.
+        if let (Type::Char, ExprKind::Int(n)) = (&target, &arg.kind)
+            && u32::try_from(*n).ok().and_then(char::from_u32).is_none()
+        {
+            return Err(Diagnostic::error(arg.span, format!("{n} is not a Unicode code point"))
+                .with_hint("a `char` is 0 to 0x10FFFF, without the surrogates 0xD800 to 0xDFFF"));
+        }
         expr.kind = ExprKind::Convert(arg);
         Ok(target)
     }
