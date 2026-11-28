@@ -672,7 +672,7 @@ impl Emitter<'_> {
     }
 
     /// The C entry point calls the Hesychia `main` of the first module. An error escaping
-    /// a `managed` `main` stops the program with its type.
+    /// a `managed` `main` stops the program, written with its fields.
     fn c_main(&mut self, program: &Program) -> String {
         let returns_value = program.modules[0]
             .items
@@ -692,12 +692,21 @@ impl Emitter<'_> {
         }
         let (ret, raises) = (sig.ret.clone(), sig.raises.clone());
         let result = self.types.result_type(&ret, &raises);
-        let names: String = raises.iter().map(|e| format!("\"{e}\", ")).collect();
+        // The error is written with its fields, as an f-string writes it.
+        let cases: String = raises
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let drop = self.types.drop_fn(e).map_or(String::new(), |d| format!("{d}(&r.as.e{i}); "));
+                format!("case {}: {}(&shown, &r.as.e{i}); {drop}break; ", i + 1, self.types.show_fn(e))
+            })
+            .collect();
         let value = if returns_value { "r.value" } else { "0" };
         format!(
-            "int main(int argc, char** argv) {{\n    {ARGS}static const char* errors[] = {{ {names}}};\n    {result} r = {main}();\n    \
-             if (r.err) {{\n        fprintf(stderr, \"error: `%s` was raised and not caught\\n\", errors[r.err - 1]);\n        \
-             hsy_test_where();\n        return 1;\n    }}\n    {exit}return {value};\n}}\n"
+            "int main(int argc, char** argv) {{\n    {ARGS}{result} r = {main}();\n    \
+             if (r.err) {{\n        hsy_str shown = {{0}};\n        switch (r.err) {{ {cases}}}\n        \
+             fprintf(stderr, \"error: %.*s was raised and not caught\\n\", (int)shown.len, shown.data);\n        \
+             hsy_str_drop(&shown);\n        hsy_test_where();\n        return 1;\n    }}\n    {exit}return {value};\n}}\n"
         )
     }
 }

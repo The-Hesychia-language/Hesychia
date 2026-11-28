@@ -127,6 +127,10 @@ fn runtime_faults_stop_the_program() {
         let stdout = String::from_utf8_lossy(&run.stdout);
         let printed: Vec<&str> = stdout.lines().collect();
         assert_eq!(printed, directives(&path, &["expect"]), "{}: output before stopping", path.display());
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        for message in directives(&path, &["stderr"]) {
+            assert!(stderr.contains(&message), "{}: expected `{message}` in:\n{stderr}", path.display());
+        }
     }
 }
 

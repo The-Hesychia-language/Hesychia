@@ -22,7 +22,7 @@ fn reports_each_test() {
         "      at checks.hsy:29",
         "FAIL  broken  (checks.hsy): it does not compile",
         "FAIL  reads_bad_number  (checks.hsy)",
-        "      error: `ParseError` was raised and not caught",
+        "      error: ParseError(text='x', reason='not a whole number') was raised and not caught",
         "      at checks.hsy:37",
         "FAIL  out_of_bounds  (checks.hsy)",
         "      before",
