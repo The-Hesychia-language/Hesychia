@@ -1,5 +1,8 @@
 import fs
+from io import IoError
 
-managed fn main():
-    t = str.from_bytes(fs.read_bytes("x"))
+manual fn read(path: &str) -> Optional[str] raises IoError:
+    return str.from_bytes(check fs.read_bytes(path))
+manual fn main():
+    pass
 # error: `str.from_bytes` borrows its bytes, and these are a temporary value

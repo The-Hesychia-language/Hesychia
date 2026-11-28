@@ -291,6 +291,8 @@ impl Checker<'_> {
             let arg = match found {
                 Type::Ref(inner, _) if *inner == bytes => arg,
                 ty if ty == bytes && self.place_of(&arg).is_some() => borrow(arg, false),
+                // `managed` lends a temporary for the call, then releases it, as for any `&`.
+                ty if ty == bytes && self.managed => borrow(arg, false),
                 ty if ty == bytes => {
                     return Err(Diagnostic::error(
                         arg.span,
