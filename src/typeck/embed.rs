@@ -1,5 +1,6 @@
 //! Files placed in the program when compiling: `embed("help.txt")` gives a file's text,
-//! `embed_bytes("logo.png")` its bytes, and `source()` the text of the file it is written in.
+//! `embed_bytes("logo.png")` its bytes, and `source()` the text of the file it is written in;
+//! `file_name()` and `line()` say where the call is.
 //! `offsec.quine` reads the whole program through `program_source()` and `program_files()`,
 //! which only the standard library calls.
 
@@ -31,6 +32,8 @@ impl Checker<'_> {
                 (ExprKind::Bytes(bytes), Type::Vector(Box::new(Type::Int(IntTy::U8))))
             }
             "source" => (ExprKind::Str(self.tables.file_text(self.module, span)?), Type::Str),
+            "file_name" => (ExprKind::Str(self.tables.file_name(self.module, span)?), Type::Str),
+            "line" => (ExprKind::Int(i128::from(span.line)), Type::Int(IntTy::I64)),
             _ if self.tables.module_files[self.module].is_some() => {
                 let name = callee.strip_prefix("program_").unwrap_or(&callee);
                 return Err(Diagnostic::error(span, format!("`{callee}` is for the standard library"))
@@ -71,6 +74,14 @@ impl Tables {
         std::fs::read(&full).map_err(|e| {
             Diagnostic::error(span, format!("cannot read `{}`: {e}", full.display()))
                 .with_hint("the path starts from the folder of this file")
+        })
+    }
+
+    /// `module`'s file, by its path in the project: `src/main.hsy`, or `tool.hsy` for a lone file.
+    pub(super) fn file_name(&self, module: usize, span: Span) -> Result<String> {
+        self.module_keys[module].clone().ok_or_else(|| {
+            Diagnostic::error(span, "`file_name()` names a file of the program")
+                .with_hint("the standard library and Git dependencies have none")
         })
     }
 

@@ -850,6 +850,7 @@ A file placed in the program when compiling, from the folder of this file.
 help = embed("data/help.txt")        # str
 logo = embed_bytes("data/logo.png")  # vector[u8]
 me = source()                        # this file, as it was compiled
+where = f"{file_name()}:{line()}"   # "src/main.hsy:12"
 ```
 
 ### Layout queries

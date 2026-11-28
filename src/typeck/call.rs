@@ -126,7 +126,7 @@ impl Checker<'_> {
             "doc" if type_args.is_empty() && args.len() == 1 && self.global("doc").is_none() => {
                 return self.check_doc(expr);
             }
-            "embed" | "embed_bytes" | "source" | "program_source" | "program_files"
+            "embed" | "embed_bytes" | "source" | "file_name" | "line" | "program_source" | "program_files"
                 if type_args.is_empty() && self.global(callee).is_none() =>
             {
                 return self.check_embedded(expr, expected.as_ref());
