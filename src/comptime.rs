@@ -10,6 +10,7 @@ pub enum Value {
     Int(i128),
     Float(f64),
     Bool(bool),
+    Char(char),
     Str(String),
     /// A module constant of the standard library, as a parameter's default: `to=stdout`. Only
     /// a default may be one; it is lent to the call.
@@ -82,6 +83,7 @@ pub fn eval(expr: &Expr, target: &Target, env: &dyn Env) -> Result<Value> {
         ExprKind::Int(v) => Ok(Value::Int(*v)),
         ExprKind::Float(v) => Ok(Value::Float(*v)),
         ExprKind::Bool(v) => Ok(Value::Bool(*v)),
+        ExprKind::Char(c) => Ok(Value::Char(*c)),
         ExprKind::Str(v) => Ok(Value::Str(v.clone())),
         ExprKind::None => Ok(Value::None),
         ExprKind::Name(name) => env.name(name, span),
@@ -155,7 +157,9 @@ pub fn layout_query(callee: &str, (size, align): (u64, u64), span: Span) -> Resu
 pub fn check_fits(value: &Value, ty: &Type, span: Span) -> Result<()> {
     let fits = match (value, ty) {
         (Value::Int(v), Type::Int(t)) => t.fits(*v),
-        (Value::Int(_) | Value::Float(_), Type::Float(_)) | (Value::Bool(_), Type::Bool) => true,
+        (Value::Int(_) | Value::Float(_), Type::Float(_))
+        | (Value::Bool(_), Type::Bool)
+        | (Value::Char(_), Type::Char) => true,
         (Value::Variant { ty: of, .. }, _) => of == ty,
         (Value::None, Type::Optional(_)) => true,
         // A text default for a `&str` parameter is lent for the call.
@@ -205,6 +209,7 @@ pub fn binary(op: BinOp, left: Value, right: Value, env: &dyn Env, span: Span) -
             BinOp::Ne => Ok(Value::Bool(i != j)),
             _ => Err(unsupported(op, span)),
         },
+        (Value::Char(a), Value::Char(b)) if op.is_comparison() => Ok(Value::Bool(compare(op, a.cmp(&b)))),
         (Value::Str(a), Value::Str(b)) => match op {
             BinOp::Eq => Ok(Value::Bool(a == b)),
             BinOp::Ne => Ok(Value::Bool(a != b)),

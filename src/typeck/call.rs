@@ -406,7 +406,7 @@ impl Checker<'_> {
         })?;
         let original = arg.clone();
         let mut arg = Box::new(arg);
-        let literal_hint = is_literal(&arg).then_some(&target);
+        let literal_hint = (is_literal(&arg) && target != Type::Char).then_some(&target);
         let source = self.check_expr(&mut arg, literal_hint)?;
         let text = match &source {
             Type::Ref(inner, _) => inner.as_ref() == &Type::Str,
@@ -420,7 +420,7 @@ impl Checker<'_> {
         if text && target.is_numeric() {
             return self.check_parse(expr, original, base, &target);
         }
-        if !source.is_numeric() || !target.is_numeric() {
+        if !convertible(&source, &target) {
             return Err(Diagnostic::error(expr.span, format!("cannot convert `{source}` to `{target}`")));
         }
         expr.kind = ExprKind::Convert(arg);
@@ -1160,10 +1160,19 @@ pub(super) fn literal(value: Value) -> ExprKind {
         Value::Int(v) => ExprKind::Int(v),
         Value::Float(v) => ExprKind::Float(v),
         Value::Bool(v) => ExprKind::Bool(v),
+        Value::Char(c) => ExprKind::Char(c),
         Value::Str(text) => ExprKind::Str(text),
         Value::Global { module, name } => ExprKind::Global { module, name },
         Value::Variant { index, .. } => ExprKind::Variant { index, args: Vec::new() },
         Value::None => ExprKind::None,
         Value::Type(_) => unreachable!("a type never becomes a runtime value"),
     }
+}
+
+/// `T(x)` between numbers, and between integers and `char`, a code point: `char(34)` stops
+/// unless the number is a Unicode scalar value, `u32(c)` gives it back.
+pub(super) fn convertible(source: &Type, target: &Type) -> bool {
+    let code_point =
+        |a: &Type, b: &Type| matches!((a, b), (Type::Int(_), Type::Char) | (Type::Char, Type::Int(_)));
+    (source.is_numeric() && target.is_numeric()) || code_point(source, target)
 }

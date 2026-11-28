@@ -247,6 +247,7 @@ fn shown(value: &Value) -> String {
         Value::Int(v) => v.to_string(),
         Value::Float(v) => v.to_string(),
         Value::Bool(v) => if *v { "True" } else { "False" }.into(),
+        Value::Char(c) => format!("{c:?}"),
         Value::Str(v) => format!("{v:?}"),
         Value::Global { name, .. } => name.clone(),
         Value::Variant { ty, .. } => ty.to_string(),

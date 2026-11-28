@@ -1,0 +1,18 @@
+from io import print
+
+# `char` in `comptime` constants, and conversions between integers and `char`.
+comptime QUOTE: char = '"'
+comptime A: char = 'a'
+comptime assert(A < 'b')
+
+managed fn main():
+    same = QUOTE == char(34)
+    print(f"{QUOTE}{A}{QUOTE} {same}")
+    c = 'A'
+    print(f"{char(u32(0x1F600))} {u32(c)} {u8(c)} {i64(c)}")
+    print(f"{char.checked(65)} {char.checked(0xD800)} {char.checked(-1)} {char.checked(0x110000)}")
+    print(f"{u8.checked('é')} {u8.checked('ā')}")
+# expect: "a" True
+# expect: 😀 65 65 65
+# expect: 'A' None None None
+# expect: 233 None
