@@ -77,10 +77,7 @@ impl Checker<'_> {
             StmtKind::Assign { target, op, value } => self.check_assign(target, *op, value),
             StmtKind::Expr(expr) => self.check_expr(expr, None).map(drop),
             StmtKind::If { branches, otherwise } => self.check_if(branches, otherwise.as_deref_mut()),
-            StmtKind::While { cond, body } => {
-                self.check_condition(cond)?;
-                self.check_loop_body(body)
-            }
+            StmtKind::While { cond, body } => self.check_loop_body(Some(cond), body),
             StmtKind::For { var, iter, body } => self.check_for(var, iter, body, span),
             StmtKind::Return(value) => self.check_return(value.as_mut(), span),
             StmtKind::Break | StmtKind::Continue => self.check_in_loop(span),
@@ -411,7 +408,7 @@ impl Checker<'_> {
         }
         self.declare(var, var_decl)?;
         self.iterating.extend(iterated.map(|id| (id, false)));
-        let result = self.check_loop_body(body);
+        let result = self.check_loop_body(None, body);
         let changed = iterated.is_some() && self.iterating.pop().is_some_and(|(_, changed)| changed);
         self.pop_scope();
         result?;
@@ -425,11 +422,15 @@ impl Checker<'_> {
         Ok(())
     }
 
-    fn check_loop_body(&mut self, body: &mut [Stmt]) -> Result<()> {
+    /// A `while` condition runs on every turn, as the body does.
+    fn check_loop_body(&mut self, cond: Option<&mut Expr>, body: &mut [Stmt]) -> Result<()> {
         self.loop_depth += 1;
         // What follows the loop says nothing of its next turn.
         let leaves = self.leaves_to.take();
-        let result = self.check_block(body);
+        let result = match cond {
+            Some(cond) => self.check_condition(cond).and_then(|()| self.check_block(body)),
+            None => self.check_block(body),
+        };
         self.leaves_to = leaves;
         self.loop_depth -= 1;
         result
