@@ -117,7 +117,7 @@ pub(super) struct Tables {
     /// The machine the program is built for, which `comptime` code can ask about.
     pub target: Option<Target>,
     /// `Program::files`, and each module's file on disk and entry among them.
-    pub files: Vec<(String, String)>,
+    pub files: Vec<(String, Vec<u8>)>,
     pub module_files: Vec<Option<std::path::PathBuf>>,
     pub module_keys: Vec<Option<String>>,
 }

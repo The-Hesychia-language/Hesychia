@@ -1,7 +1,7 @@
 //! Files placed in the program when compiling: `embed("help.txt")` gives a file's text,
 //! `embed_bytes("logo.png")` its bytes, and `source()` the text of the file it is written in.
-//! `offsec.quine` reads the whole program through `program_source()` and `program_files()`,
-//! which only the standard library calls.
+//! `offsec.quine` reads the whole program through `program_source()` and `program_files()`
+//! (every file as bytes), which only the standard library calls.
 
 use super::Checker;
 use super::resolve::Tables;
@@ -38,9 +38,11 @@ impl Checker<'_> {
             }
             "program_source" => (ExprKind::Str(self.tables.file_text(0, span)?), Type::Str),
             _ => {
-                let text = |s: &String| Expr::new(ExprKind::Str(s.clone()), span);
-                let (keys, values) =
-                    self.tables.files.iter().map(|(path, body)| (text(path), text(body))).unzip();
+                let entry = |(path, bytes): &(String, Vec<u8>)| {
+                    let key = Expr::new(ExprKind::Str(path.clone()), span);
+                    (key, Expr::new(ExprKind::Bytes(bytes.clone()), span))
+                };
+                let (keys, values) = self.tables.files.iter().map(entry).unzip();
                 expr.kind = ExprKind::Collection { keys, values: Some(values), built: None };
                 return self.check_collection(expr, expected);
             }
@@ -80,7 +82,7 @@ impl Tables {
             Diagnostic::error(span, "`source()` gives the text of a file of the program")
                 .with_hint("the standard library and Git dependencies are not copied")
         })?;
-        let (_, text) = self.files.iter().find(|(path, _)| path == key).expect("every key has its file");
-        Ok(text.clone())
+        let (_, bytes) = self.files.iter().find(|(path, _)| path == key).expect("every key has its file");
+        Ok(String::from_utf8(bytes.clone()).expect("a module is UTF-8 text"))
     }
 }

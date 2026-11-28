@@ -1,45 +1,98 @@
 //! The files a program is built from, as `source()` and `offsec.quine` give them back: each
-//! module of the project and of its `path` dependencies, their manifests and the lock, under
-//! the paths they take in a copy of the project. A Git dependency is pinned by the lock and
-//! the standard library comes with the compiler: neither is copied.
+//! module of the project and of its `path` dependencies, the files they read with `embed` and
+//! `embed_bytes`, their manifests and the lock, under the paths they take in a copy of the
+//! project. A Git dependency is pinned by the lock and the standard library comes with the
+//! compiler: neither is copied.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use crate::project::{LOCKFILE, MANIFEST, Project};
 
 /// The files of a program, by their path in a copy, and the path of each module given.
 pub struct Files {
-    pub list: Vec<(String, String)>,
+    pub list: Vec<(String, Vec<u8>)>,
     pub keys: Vec<Option<String>>,
 }
 
-/// `modules` are the program's own modules: their package, file and text.
-pub fn collect(project: &Project, modules: &[(usize, &str, &str)]) -> Result<Files, String> {
-    let mut list = Vec::new();
+/// One of the program's own modules: its package, file and text, and the paths its
+/// `embed("...")` and `embed_bytes("...")` calls name.
+pub struct Own<'a> {
+    pub package: usize,
+    pub path: &'a str,
+    pub text: &'a str,
+    pub embeds: Vec<String>,
+}
+
+pub fn collect(project: &Project, modules: &[Own]) -> Result<Files, String> {
+    let mut list: Vec<(String, Vec<u8>)> = Vec::new();
     let mut keys = Vec::new();
-    for &(package, path, text) in modules {
-        let key = place(project, package).map(|place| {
-            let base = project.packages[package].folder.as_ref().unwrap_or(&project.packages[package].root);
-            let relative = Path::new(path).strip_prefix(base).unwrap_or(Path::new(path));
-            format!("{place}{}", slashed(relative))
-        });
-        if let Some(key) = &key {
-            list.push((key.clone(), text.to_string()));
+    for module in modules {
+        let Some(place) = place(project, module.package) else {
+            keys.push(None);
+            continue;
+        };
+        let base = base(project, module.package);
+        let key = format!(
+            "{place}{}",
+            inside(&base, Path::new(module.path)).ok_or_else(|| {
+                format!("cannot place `{}` in a copy of the program: it is outside its package", module.path)
+            })?
+        );
+        list.push((key.clone(), module.text.as_bytes().to_vec()));
+        keys.push(Some(key));
+        // A file outside the package, or that cannot be read, is left out: the type checker
+        // reports a file it cannot read.
+        let folder = Path::new(module.path).parent().unwrap_or(Path::new(""));
+        for name in &module.embeds {
+            let file = folder.join(name);
+            let (Some(relative), Ok(bytes)) = (inside(&base, &file), fs::read(&file)) else { continue };
+            let key = format!("{place}{relative}");
+            if !list.iter().any(|(k, _)| *k == key) {
+                list.push((key, bytes));
+            }
         }
-        keys.push(key);
     }
     for package in 0..project.packages.len() {
         let (Some(place), Some(folder)) = (place(project, package), &project.packages[package].folder) else {
             continue;
         };
         let manifest = read(&folder.join(MANIFEST))?;
-        list.push((format!("{place}{MANIFEST}"), repoint_all(project, package, &manifest)?));
+        list.push((format!("{place}{MANIFEST}"), repoint_all(project, package, &manifest)?.into_bytes()));
         if package == 0 && folder.join(LOCKFILE).is_file() {
-            list.push((LOCKFILE.to_string(), read(&folder.join(LOCKFILE))?));
+            list.push((LOCKFILE.to_string(), read(&folder.join(LOCKFILE))?.into_bytes()));
         }
     }
     Ok(Files { list, keys })
+}
+
+/// The folder a package's paths in the copy start from: its manifest's, or a lone file's.
+fn base(project: &Project, package: usize) -> PathBuf {
+    let package = &project.packages[package];
+    package.folder.clone().unwrap_or_else(|| package.root.clone())
+}
+
+/// `path` relative to `base`, with `/` between folders, once `.` and `..` are resolved;
+/// `None` when it is not inside `base`.
+fn inside(base: &Path, path: &Path) -> Option<String> {
+    let relative = plain(path).strip_prefix(plain(base)).ok()?.to_path_buf();
+    let within = relative.components().all(|c| matches!(c, Component::Normal(_)));
+    (within && !relative.as_os_str().is_empty()).then(|| slashed(&relative))
+}
+
+/// `path` with `.` dropped and `..` taken back, without asking the file system.
+fn plain(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_))) => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// Where a package's files go in the copy: at its root for the project, in `deps/<name>/`
@@ -113,7 +166,20 @@ fn slashed(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::repoint;
+    use super::{inside, repoint};
+    use std::path::Path;
+
+    #[test]
+    fn places_only_what_is_inside_the_package() {
+        let at = |base: &str, path: &str| inside(Path::new(base), Path::new(path));
+        assert_eq!(at("app", "app/src/main.hsy").as_deref(), Some("src/main.hsy"));
+        assert_eq!(at("app", "app/src/../data/./x.bin").as_deref(), Some("data/x.bin"));
+        assert_eq!(at("", "tool.hsy").as_deref(), Some("tool.hsy"));
+        assert_eq!(at("app", "app/../secret.txt"), None);
+        assert_eq!(at("", "../secret.txt"), None);
+        assert_eq!(at("app", "/etc/passwd"), None);
+        assert_eq!(at("app", "app"), None);
+    }
 
     #[test]
     fn repoints_inline_and_table_forms() {

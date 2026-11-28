@@ -62,8 +62,15 @@ pub fn load(
         let path = package.map(|_| PathBuf::from(sources.path(file)));
         modules.push(Module { name, stdlib, file: path, key: None, imports: parsed.imports, items });
     }
-    let given: Vec<(usize, &str, &str)> =
-        own.iter().map(|&(_, package, file)| (package, sources.path(file), sources.source(file))).collect();
+    let given: Vec<crate::sources::Own> = own
+        .iter()
+        .map(|&(index, package, file)| crate::sources::Own {
+            package,
+            path: sources.path(file),
+            text: sources.source(file),
+            embeds: embedded_paths(&mut modules[index].items),
+        })
+        .collect();
     let files = crate::sources::collect(project, &given)
         .map_err(|message| Diagnostic::error(Span::new(main_file, 1, 1), message))?;
     for (&(index, _, _), key) in own.iter().zip(files.keys) {
@@ -209,4 +216,38 @@ fn read(found: &Found, span: Span, sources: &mut SourceMap) -> Result<usize> {
             .with_hint(format!("expected the file `{}`", path.display()))
     })?;
     Ok(sources.add(path.display().to_string(), source))
+}
+
+/// The paths named by `embed("...")` and `embed_bytes("...")` in `items`, for `offsec.quine`
+/// to copy the files with the program.
+fn embedded_paths(items: &mut [crate::ast::Item]) -> Vec<String> {
+    use crate::ast::{ExprKind, Item};
+    let mut paths = Vec::new();
+    let mut note = |expr: &mut crate::ast::Expr| {
+        if let ExprKind::Call { callee, args, .. } = &expr.kind
+            && (callee == "embed" || callee == "embed_bytes")
+            && let [arg] = args.as_slice()
+            && let ExprKind::Str(path) = &arg.kind
+        {
+            paths.push(path.clone());
+        }
+    };
+    let mut bodies: Vec<&mut Vec<crate::ast::Stmt>> = Vec::new();
+    let mut stack: Vec<&mut Item> = items.iter_mut().collect();
+    while let Some(item) = stack.pop() {
+        match item {
+            Item::Fn(f) => bodies.push(&mut f.body),
+            Item::Struct(s) => bodies.extend(s.methods.iter_mut().map(|m| &mut m.body)),
+            Item::Enum(e) => bodies.extend(e.methods.iter_mut().map(|m| &mut m.body)),
+            Item::ComptimeIf(c) => {
+                stack.extend(c.branches.iter_mut().flat_map(|(_, items)| items.iter_mut()));
+                stack.extend(c.otherwise.iter_mut().flatten());
+            }
+            _ => {}
+        }
+    }
+    for body in bodies {
+        crate::walk::each_expr(body, &mut note);
+    }
+    paths
 }

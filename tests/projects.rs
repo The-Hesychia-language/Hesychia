@@ -226,7 +226,11 @@ fn a_quine_copies_the_project() {
         "numbers",
         "import ops\n\nmanaged fn double(x: i64) -> i64:\n    return ops.twice(x)\n",
     );
-    write(&dir.join("numbers/src/ops.hsy"), "managed fn twice(x: i64) -> i64:\n    return x * 2\n");
+    write(
+        &dir.join("numbers/src/ops.hsy"),
+        "managed fn twice(x: i64) -> i64:\n    return x * i64(embed(\"../factor.txt\").strip())\n",
+    );
+    write(&dir.join("numbers/factor.txt"), "2\n");
     let text = dir.join("text");
     library(&text, "text", "managed fn shout(s: str) -> str:\n    return f\"{s}!\"\n");
     git(&text, &["init", "-q"]);
@@ -254,6 +258,7 @@ fn a_quine_copies_the_project() {
         "deps/numbers/hesychia.toml",
         "deps/numbers/src/lib.hsy",
         "deps/numbers/src/ops.hsy",
+        "deps/numbers/factor.txt",
     ] {
         assert!(copy.join(entry).is_file(), "{entry} is copied");
         files.push(entry.into());

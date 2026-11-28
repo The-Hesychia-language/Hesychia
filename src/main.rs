@@ -15,6 +15,7 @@ mod sources;
 mod stdlib;
 mod typeck;
 mod types;
+mod walk;
 
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
