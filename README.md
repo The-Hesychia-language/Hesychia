@@ -344,7 +344,8 @@ cargo build --release
 | `hsy run <file.hsy> [--release]` | Builds to a temporary binary and runs it |
 | `hsy test [<file.hsy>] [<name>]` | Runs the `@test` functions of the file, or of a project's `src/` and `tests/`, those whose name holds `<name>` |
 | `hsy new <name>` | Creates a project: `hesychia.toml`, `src/main.hsy`, `.gitignore` |
-| `hsy build` / `hsy run` without a file | Builds the project whose `hesychia.toml` is in this folder or above, into `target/debug/<name>` or `target/release/<name>` |
+| `hsy build` / `hsy run` without a file | Builds the project whose `hesychia.toml` is in this folder or above, into `target/debug/<name>` or `target/release/<name>`; with `[[bin]]`, each of its binaries |
+| `... --bin <name>` | Builds or runs only that `[[bin]]`; `hsy run` needs it when the project has several |
 | `hsy build ... --target <triple>` | Builds for another machine: `x86_64-windows-gnu`, `aarch64-linux-gnu`, `x86_64-linux-musl`, `aarch64-macos`... A project puts the binary in `target/<triple>/debug/`; Windows binaries end in `.exe` and are linked statically |
 | `... --warn-copies` | Shows each copy that `managed` code inserts, and why |
 
@@ -365,9 +366,13 @@ text = { git = "https://example.com/text.git", tag = "v1.0" }   # or branch = ".
 heap_threshold = 65536   # managed variables larger than this, in bytes, live on the heap
 targets = ["x86_64-linux-gnu", "x86_64-windows-gnu"]   # what `hsy build` builds for (default: the host)
 links = ["curl", "z"]   # C libraries the binary is linked with: `-lcurl -lz`
+
+[[bin]]                 # several binaries; without any, one from `src/main.hsy`
+name = "Grace"
+path = "Grace.hsy"      # from the project folder
 ```
 
-A dependency is a project too: `import math` reads its `src/lib.hsy`, `import math.ops` its `src/ops.hsy`, and its own imports resolve inside it. A name is looked up in the project, then its dependencies, then the standard library; a name found in two of these places is an error. Git dependencies are cloned into `.hesychia/deps/`, and the commit each one was built from is written to `hesychia.lock`, which later builds follow even when the tag moves. Everything is compiled from source into one binary. With `targets`, `hsy build` makes one binary for each; `hsy run` always builds for this machine. `links` makes the C functions of a library reachable through `extern fn`: each name is given to the C compiler as `-l<name>`, so `"gtk-3"` is `libgtk-3`, found where the C compiler looks (`LIBRARY_PATH` adds folders); `":libcurl.so.4"` names the file itself, as GNU ld takes it (Linux, and Windows with MinGW; not Apple's linker), for a library installed without its development files. A dependency's `links` go to every binary that uses it. When a value cannot be used again because a `managed` function now keeps it (say, after a dependency changed), the error names the function and the line where it keeps the value.
+A dependency is a project too: `import math` reads its `src/lib.hsy`, `import math.ops` its `src/ops.hsy`, and its own imports resolve inside it. A name is looked up in the project, then its dependencies, then the standard library; a name found in two of these places is an error. Git dependencies are cloned into `.hesychia/deps/`, and the commit each one was built from is written to `hesychia.lock`, which later builds follow even when the tag moves. Everything is compiled from source into one binary. With `targets`, `hsy build` makes one binary for each; `hsy run` always builds for this machine. `links` makes the C functions of a library reachable through `extern fn`: each name is given to the C compiler as `-l<name>`, so `"gtk-3"` is `libgtk-3`, found where the C compiler looks (`LIBRARY_PATH` adds folders); `":libcurl.so.4"` names the file itself, as GNU ld takes it (Linux, and Windows with MinGW; not Apple's linker), for a library installed without its development files. A dependency's `links` go to every binary that uses it. Each `[[bin]]` is a binary of its own, named `name`, built from `path` (a `.hsy` file inside the project); its imports start from `src/`, as `main.hsy`'s do, so the binaries share the project's modules. With any `[[bin]]`, `src/main.hsy` is not built unless one names it; `offsec.quine` copies the manifest with only the `[[bin]]` being built. When a value cannot be used again because a `managed` function now keeps it (say, after a dependency changed), the error names the function and the line where it keeps the value.
 
 ## Example
 

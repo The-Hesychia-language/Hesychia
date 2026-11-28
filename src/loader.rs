@@ -21,6 +21,7 @@ pub fn load(
     project: &Project,
     sources: &mut SourceMap,
     test: Option<&str>,
+    bin: &str,
 ) -> Result<Program> {
     let prelude = stdlib_file(stdlib::PRELUDE, sources);
     let mut seen = HashSet::from(["main".to_string(), stdlib::PRELUDE.to_string()]);
@@ -71,7 +72,7 @@ pub fn load(
             embeds: embedded_paths(&mut modules[index].items),
         })
         .collect();
-    let files = crate::sources::collect(project, &given)
+    let files = crate::sources::collect(project, &given, bin)
         .map_err(|message| Diagnostic::error(Span::new(main_file, 1, 1), message))?;
     for (&(index, _, _), key) in own.iter().zip(files.keys) {
         modules[index].key = key;

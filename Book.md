@@ -794,6 +794,21 @@ links = ["curl"]
 targets = ["x86_64-linux-gnu", "x86_64-windows-gnu"]
 ```
 
+### Several binaries
+One `[[bin]]` per program; `hsy build` builds them all.
+```toml
+[[bin]]
+name = "Colleen"
+path = "Colleen.hsy"
+
+[[bin]]
+name = "Grace"
+path = "Grace.hsy"
+```
+```sh
+hsy run --bin Grace
+```
+
 ### Cross-compiling
 Build for another machine.
 ```sh
