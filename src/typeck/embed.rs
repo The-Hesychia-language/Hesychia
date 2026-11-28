@@ -1,7 +1,7 @@
 //! Files placed in the program when compiling: `embed("help.txt")` gives a file's text,
 //! `embed_bytes("logo.png")` its bytes, and `source()` the text of the file it is written in.
-//! `offsec.quine` reads the whole program through `program_source()` and `program_files()`
-//! (every file as bytes), which only the standard library calls.
+//! `offsec.quine` reads the whole program through `program_source()` and `program_files()`,
+//! which only the standard library calls.
 
 use super::Checker;
 use super::resolve::Tables;
@@ -37,6 +37,7 @@ impl Checker<'_> {
                     .with_hint(format!("use `offsec.quine.{name}()`")));
             }
             "program_source" => (ExprKind::Str(self.tables.file_text(0, span)?), Type::Str),
+            // `program_files()`: every file of the program, as bytes.
             _ => {
                 let entry = |(path, bytes): &(String, Vec<u8>)| {
                     let key = Expr::new(ExprKind::Str(path.clone()), span);
