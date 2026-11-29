@@ -1,0 +1,13 @@
+from io import print
+
+# `quoted()` writes a text as a literal that reads back as the same text.
+managed fn main():
+    s = "say \"hi\"\n\ttab \\ back\r\x01\x7f é"
+    print(s.quoted())
+    print("".quoted())
+    print("a\0b".quoted())
+    print(f"name = {"Ann".quoted()}")
+# expect: "say \"hi\"\n\ttab \\ back\r\x01\x7f é"
+# expect: ""
+# expect: "a\0b"
+# expect: name = "Ann"

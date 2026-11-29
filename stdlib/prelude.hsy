@@ -280,6 +280,40 @@ extend str:
                 out.push(b)
         return text_of(&out)
 
+    # The text written as a Hesychia literal, between double quotes: `say "hi"` and a line break
+    # give `"say \"hi\"\n"`. `\` and `"` are escaped, line breaks, tabs and NUL by their letter,
+    # other control characters as `\x..`; the rest is kept as it is.
+    method quoted(&self) -> str:
+        const digits: str = "0123456789abcdef"
+        mut out: vector[u8] = [34]
+        for i in range(byte_len(self)):
+            const b: u8 = self.byte(i)
+            match b:
+                case 34 | 92:
+                    out.push(92)
+                    out.push(b)
+                case 10:
+                    out.push(92)
+                    out.push(110)
+                case 9:
+                    out.push(92)
+                    out.push(116)
+                case 13:
+                    out.push(92)
+                    out.push(114)
+                case 0:
+                    out.push(92)
+                    out.push(48)
+                case _ if b < 32 or b == 127:
+                    out.push(92)
+                    out.push(120)
+                    out.push(digits.byte(size(b >> 4)))
+                    out.push(digits.byte(size(b & 15)))
+                case _:
+                    out.push(b)
+        out.push(34)
+        return text_of(&out)
+
     # `s[start:end]`, by characters.
     method slice(&self, start: size, end: size) -> str:
         const first: size = byte_of(self, start)
