@@ -1,0 +1,60 @@
+# mem: memory taken from the system in pages, for `manual` code.
+#
+#     import mem
+#
+#     mut a: mem.Arena = mem.arena()               # pages of 64 KiB, taken as needed
+#     const n: ptr[Node] = a.put(Node(1, None))    # the value moved in, its address back
+#     const buf: ptr[u8] = a.bytes(4096)           # raw room
+#     a.reset()                                    # all of it gone at once
+#
+# An arena hands out memory by moving a cursor through its current page, and takes a new
+# page from the system (`mmap`, `VirtualAlloc`) when that one is full; a request larger than a
+# page gets a page of its own. Nothing is freed one value at a time: `reset()` releases what
+# the values put in it own (a `str`, a `vector`...), newest first, then gives every page but
+# the first back to the system; the arena going out of scope does the same, and gives back the
+# last page. Pointers into the arena are unchecked: after a `reset`, they point at nothing.
+
+@symbol("hsy_arena_new")
+priv extern fn arena_new(page: size) -> ptr[u8]
+@symbol("hsy_arena_bytes")
+priv extern fn arena_bytes(arena: ptr[u8], count: size, align: size) -> ptr[u8]
+@symbol("hsy_arena_reset")
+priv extern fn arena_reset(arena: ptr[u8])
+@symbol("hsy_arena_free")
+priv extern fn arena_free(arena: ptr[u8])
+@symbol("hsy_arena_used")
+priv extern fn arena_used(arena: ptr[u8]) -> size
+@symbol("hsy_arena_reserved")
+priv extern fn arena_reserved(arena: ptr[u8]) -> size
+
+# Memory handed out from pages, released all at once. `a.put(value)` moves a value in and
+# gives its address, a `ptr[T]`; the compiler writes it, as it knows the value's size and how
+# to release it.
+manual struct Arena(Drop):
+    priv handle: ptr[u8]
+
+    # `count` bytes, uninitialized, at an address that is a multiple of `align` (a power of
+    # two): room for a buffer, or for C.
+    method bytes(&mut self, count: size, align: size = 16) -> ptr[u8]:
+        return arena_bytes(self.handle, count, align)
+
+    # Releases what the values put in the arena own, and frees all its memory at once; the
+    # first page is kept for what comes next.
+    method reset(&mut self):
+        arena_reset(self.handle)
+
+    # The bytes handed out since the last `reset`, alignment gaps included.
+    method used(&self) -> size:
+        return arena_used(self.handle)
+
+    # The bytes taken from the system, page headers included.
+    method reserved(&self) -> size:
+        return arena_reserved(self.handle)
+
+    method drop(&mut self):
+        arena_free(self.handle)
+
+# A new arena whose pages hold `page` bytes, rounded up to whole system pages; the first page
+# is taken now.
+manual fn arena(page: size = 65536) -> Arena:
+    return Arena(handle=arena_new(page))

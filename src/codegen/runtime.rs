@@ -1499,3 +1499,141 @@ done:
 }
 
 "#;
+
+/// `mem.Arena`: memory taken from the system in pages (`mmap`, `VirtualAlloc`), handed out
+/// by moving a cursor, and released all at once. The values put in it that own memory are
+/// recorded, and released, newest first, before the pages go.
+pub const ARENA: &str = r#"#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+typedef struct hsy_page { struct hsy_page* next; size_t size; size_t used; } hsy_page;
+typedef struct { void* value; void (*release)(void*); } hsy_arena_entry;
+typedef struct {
+    hsy_page* pages;
+    size_t page;
+    hsy_arena_entry* entries;
+    size_t count, cap;
+} hsy_arena;
+static size_t hsy_system_page(void) {
+#ifdef _WIN32
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    return info.dwPageSize;
+#else
+    return (size_t)sysconf(_SC_PAGESIZE);
+#endif
+}
+static hsy_page* hsy_page_new(size_t size) {
+#ifdef _WIN32
+    void* memory = VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#else
+    void* memory = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (memory == MAP_FAILED) memory = NULL;
+#endif
+    if (!memory) {
+        fputs("panic: out of memory\n", stderr);
+        hsy_panic();
+    }
+    hsy_page* page = (hsy_page*)memory;
+    page->next = NULL;
+    page->size = size;
+    page->used = sizeof(hsy_page);
+    return page;
+}
+static void hsy_page_free(hsy_page* page) {
+#ifdef _WIN32
+    VirtualFree(page, 0, MEM_RELEASE);
+#else
+    munmap(page, page->size);
+#endif
+}
+/* `size` rounded up to whole system pages. */
+static size_t hsy_whole_pages(size_t size) {
+    size_t unit = hsy_system_page();
+    return (size + unit - 1) / unit * unit;
+}
+uint8_t* hsy_arena_new(size_t page);
+uint8_t* hsy_arena_new(size_t page) {
+    hsy_arena* a = (hsy_arena*)calloc(1, sizeof(hsy_arena));
+    if (!a) hsy_panic();
+    a->page = hsy_whole_pages(page < sizeof(hsy_page) * 2 ? sizeof(hsy_page) * 2 : page);
+    a->pages = hsy_page_new(a->page);
+    return (uint8_t*)a;
+}
+uint8_t* hsy_arena_bytes(uint8_t* arena, size_t count, size_t align);
+uint8_t* hsy_arena_bytes(uint8_t* arena, size_t count, size_t align) {
+    hsy_arena* a = (hsy_arena*)arena;
+    if (align == 0 || (align & (align - 1)) != 0) {
+        fputs("panic: mem: an alignment is a power of two\n", stderr);
+        hsy_panic();
+    }
+    hsy_page* page = a->pages;
+    size_t at = (page->used + align - 1) & ~(align - 1);
+    if (at + count > page->size || at < page->used) {
+        /* A new page, large enough for this request when it is larger than a page. */
+        size_t need = sizeof(hsy_page) + align + count;
+        if (need < count) hsy_panic();
+        hsy_page* fresh = hsy_page_new(need > a->page ? hsy_whole_pages(need) : a->page);
+        fresh->next = a->pages;
+        a->pages = fresh;
+        page = fresh;
+        at = (page->used + align - 1) & ~(align - 1);
+    }
+    page->used = at + count;
+    return (uint8_t*)page + at;
+}
+/* Records a value put in the arena that owns memory, released by `reset`. */
+void hsy_arena_keep(uint8_t* arena, void* value, void (*release)(void*));
+void hsy_arena_keep(uint8_t* arena, void* value, void (*release)(void*)) {
+    hsy_arena* a = (hsy_arena*)arena;
+    if (a->count == a->cap) {
+        size_t cap = a->cap ? a->cap * 2 : 16;
+        hsy_arena_entry* grown = (hsy_arena_entry*)realloc(a->entries, cap * sizeof(hsy_arena_entry));
+        if (!grown) hsy_panic();
+        a->entries = grown;
+        a->cap = cap;
+    }
+    a->entries[a->count].value = value;
+    a->entries[a->count].release = release;
+    a->count += 1;
+}
+/* Releases what the arena holds, newest first, and gives back every page but the first. */
+void hsy_arena_reset(uint8_t* arena);
+void hsy_arena_reset(uint8_t* arena) {
+    hsy_arena* a = (hsy_arena*)arena;
+    while (a->count > 0) {
+        a->count -= 1;
+        a->entries[a->count].release(a->entries[a->count].value);
+    }
+    while (a->pages->next) {
+        hsy_page* next = a->pages->next;
+        hsy_page_free(a->pages);
+        a->pages = next;
+    }
+    a->pages->used = sizeof(hsy_page);
+}
+void hsy_arena_free(uint8_t* arena);
+void hsy_arena_free(uint8_t* arena) {
+    hsy_arena* a = (hsy_arena*)arena;
+    hsy_arena_reset(arena);
+    hsy_page_free(a->pages);
+    free(a->entries);
+    free(a);
+}
+/* The bytes handed out, and the bytes taken from the system. */
+size_t hsy_arena_used(uint8_t* arena);
+size_t hsy_arena_used(uint8_t* arena) {
+    size_t total = 0;
+    for (hsy_page* p = ((hsy_arena*)arena)->pages; p; p = p->next) total += p->used - sizeof(hsy_page);
+    return total;
+}
+size_t hsy_arena_reserved(uint8_t* arena);
+size_t hsy_arena_reserved(uint8_t* arena) {
+    size_t total = 0;
+    for (hsy_page* p = ((hsy_arena*)arena)->pages; p; p = p->next) total += p->size;
+    return total;
+}
+"#;

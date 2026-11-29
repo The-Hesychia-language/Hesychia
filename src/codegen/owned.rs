@@ -356,6 +356,21 @@ impl Emitter<'_> {
                 let target = self.types.c_type(args[1].ty());
                 format!("((void)(*(volatile {target}*)({}) = {}))", values[0], values[1])
             }
+            Builtin::ArenaPut => {
+                self.types.uses_arena = true;
+                let item = args[1].ty();
+                let c = self.types.c_type(item);
+                let (value, at) = (self.temp("put"), self.temp("at"));
+                let arena = format!("({}).handle", values[0]);
+                let keep = self.types.release_fn(item).map_or(String::new(), |release| {
+                    format!(" hsy_arena_keep({arena}, {at}, {release});")
+                });
+                format!(
+                    "({{ {c} {value} = {}; {c}* {at} = ({c}*)hsy_arena_bytes({arena}, sizeof({c}), _Alignof({c})); \
+                     *{at} = {value};{keep} {at}; }})",
+                    values[1]
+                )
+            }
             // One value for all lanes: the scalar spreads over a zero vector.
             Builtin::SimdNew if values.len() == 1 => {
                 let Type::Simd(item, _) = ty else { unreachable!("SIMD type") };

@@ -522,6 +522,9 @@ impl Emitter<'_> {
                 if e.symbol.starts_with("hsy_case_") {
                     self.types.uses_case = true;
                 }
+                if e.symbol.starts_with("hsy_arena_") {
+                    self.types.uses_arena = true;
+                }
                 if e.symbol.starts_with("hsy_net_") || e.symbol.starts_with("hsy_tls_") {
                     self.types.uses_net = true;
                     self.types.uses_alloc = true;

@@ -1,0 +1,32 @@
+import mem
+from io import print
+
+manual struct Node:
+    value: i64
+    name: str
+
+manual struct Point:
+    x: i64
+    y: i64
+
+manual fn main():
+    mut a: mem.Arena = mem.arena(page=4096)
+    const p: ptr[Point] = a.put(Point(1, 2))
+    p[0].x = 10
+    const n: ptr[Node] = a.put(Node(5, "five"))
+    const words: ptr[vector[str]] = a.put(["a", "b"])
+    print(f"{p[0].x} {p[0].y} {n[0].value} {n[0].name} {len(words[0])}")
+    for i in range(1000):
+        const q: ptr[Point] = a.put(Point(i64(i), 0))
+        q[0].y = 1
+    const big: ptr[u8] = a.bytes(100000)
+    big[99999] = 7
+    print(f"{big[99999]} {a.used() > 100000} {a.reserved() >= a.used()}")
+    a.reset()
+    print(f"{a.used()}")
+    const again: ptr[Node] = a.put(Node(6, "six"))
+    print(again[0].name)
+# expect: 10 2 5 five 2
+# expect: 7 True True
+# expect: 0
+# expect: six
