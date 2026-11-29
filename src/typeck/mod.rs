@@ -566,6 +566,9 @@ impl<'a> Checker<'a> {
         }
         match self.global(name) {
             Some(Symbol::Const(i)) => Ok(self.tables.consts[i].value.clone()),
+            Some(Symbol::Global(i)) if self.tables.globals[i].known.is_some() => {
+                Ok(self.tables.globals[i].known.clone().expect("checked"))
+            }
             _ => Err(Diagnostic::error(span, format!("`{name}` is not a compile-time constant"))),
         }
     }

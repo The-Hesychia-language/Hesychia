@@ -211,8 +211,10 @@ pub fn binary(op: BinOp, left: Value, right: Value, env: &dyn Env, span: Span) -
         },
         (Value::Char(a), Value::Char(b)) if op.is_comparison() => Ok(Value::Bool(compare(op, a.cmp(&b)))),
         (Value::Str(a), Value::Str(b)) => match op {
+            BinOp::Add => Ok(Value::Str(a + &b)),
             BinOp::Eq => Ok(Value::Bool(a == b)),
             BinOp::Ne => Ok(Value::Bool(a != b)),
+            _ if op.is_comparison() => Ok(Value::Bool(compare(op, a.cmp(&b)))),
             _ => Err(unsupported(op, span)),
         },
         _ => Err(Diagnostic::error(span, format!("`{}` needs two values of the same kind", op.symbol()))),

@@ -22,11 +22,18 @@ impl Checker<'_> {
         }
         let Some(place) = self.place_of(expr) else { return Ok(()) };
         if place.var == super::place::GLOBAL {
+            // `managed` owns a copy of a constant, as `manual` writes `NAME.copy()`.
+            if self.managed && !self.tables.types.has_drop_impl(expr.ty()) {
+                let note = format!("`{}` is copied here: it is a constant", place.text);
+                self.warnings.push(Diagnostic::note(expr.span, note));
+                copy(expr);
+                return Ok(());
+            }
             return Err(Diagnostic::error(
                 expr.span,
                 format!("`{}` is a module constant: it cannot be moved", place.text),
             )
-            .with_hint("lend it with `&`"));
+            .with_hint(format!("own a copy with `{}.copy()`, or lend it with `&`", place.text)));
         }
         if self.lent(place.var).is_some() {
             return Err(Diagnostic::error(

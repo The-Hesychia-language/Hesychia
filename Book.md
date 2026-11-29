@@ -829,7 +829,10 @@ Values computed while compiling.
 ```python
 comptime BLOCK: size = 256 * 4
 comptime PRIMES: array[i32, 4] = [2, 3, 5, 7]
+comptime NAME: str = "Grace"
+comptime KID: str = NAME + "_kid.hsy"
 ```
+A text constant is stored once and never moved: `manual` lends it (`shout(&NAME)`) or owns a copy (`NAME.copy()`); `managed` copies it by itself.
 
 ### `comptime if`
 Keep only the code for the target machine.
