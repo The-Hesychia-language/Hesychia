@@ -226,7 +226,11 @@ fn a_quine_copies_the_project() {
         "numbers",
         "import ops\n\nmanaged fn double(x: i64) -> i64:\n    return ops.twice(x)\n",
     );
-    write(&dir.join("numbers/src/ops.hsy"), "managed fn twice(x: i64) -> i64:\n    return x * 2\n");
+    write(
+        &dir.join("numbers/src/ops.hsy"),
+        "managed fn twice(x: i64) -> i64:\n    return x * i64(embed(\"../factor.txt\").strip())\n",
+    );
+    write(&dir.join("numbers/factor.txt"), "2\n");
     let text = dir.join("text");
     library(&text, "text", "managed fn shout(s: str) -> str:\n    return f\"{s}!\"\n");
     git(&text, &["init", "-q"]);
@@ -254,6 +258,7 @@ fn a_quine_copies_the_project() {
         "deps/numbers/hesychia.toml",
         "deps/numbers/src/lib.hsy",
         "deps/numbers/src/ops.hsy",
+        "deps/numbers/factor.txt",
     ] {
         assert!(copy.join(entry).is_file(), "{entry} is copied");
         files.push(entry.into());
@@ -266,4 +271,42 @@ fn a_quine_copies_the_project() {
         fs::read_to_string(app.join("src/main.hsy")).expect("main")
     );
     assert_eq!(stdout(&hsy(&copy, &["run"])), "42!\n");
+}
+
+/// `[[bin]]`: `hsy build` builds each binary, `--bin` picks one, `hsy run` needs it when
+/// there are several, and a wrong table is refused.
+#[test]
+fn several_binaries() {
+    let dir = workspace("bins");
+    write(
+        &dir.join("hesychia.toml"),
+        "[project]\nname = \"tools\"\n\n[[bin]]\nname = \"hello\"\npath = \"hello.hsy\"\n\n[[bin]]\nname = \"bye\"\npath = \"src/bye.hsy\"\n",
+    );
+    write(
+        &dir.join("hello.hsy"),
+        "import words\nfrom io import print\n\nmanaged fn main():\n    print(words.greet())\n",
+    );
+    write(&dir.join("src/words.hsy"), "managed fn greet() -> str:\n    return \"hello\"\n");
+    write(&dir.join("src/bye.hsy"), "from io import print\n\nmanaged fn main():\n    print(\"bye\")\n");
+    let built = hsy(&dir, &["build"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for name in ["hello", "bye"] {
+        assert!(dir.join("target/debug").join(format!("{name}{}", std::env::consts::EXE_SUFFIX)).is_file());
+    }
+    assert_eq!(stdout(&hsy(&dir, &["run", "--bin", "hello"])), "hello\n");
+    assert_eq!(stdout(&hsy(&dir, &["run", "--bin", "bye"])), "bye\n");
+    let refused = |args: &[&str], message: &str| {
+        let output = hsy(&dir, args);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(message), "{args:?}: {stderr}");
+    };
+    refused(&["run"], "several binaries: `hsy run --bin <name>`, one of `hello`, `bye`");
+    refused(&["build", "--bin", "nope"], "no binary `nope`");
+    refused(&["build", "-o", "x"], "use `--bin`");
+    write(
+        &dir.join("hesychia.toml"),
+        "[project]\nname = \"tools\"\n\n[[bin]]\nname = \"x\"\npath = \"../x.hsy\"\n",
+    );
+    refused(&["build"], "a `.hsy` file inside the project");
 }

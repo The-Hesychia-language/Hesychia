@@ -19,6 +19,8 @@ pub enum Helper {
     Shr(IntTy),
     IntToInt(IntTy, IntTy),
     FloatToInt(FloatTy, IntTy),
+    /// An integer to a `char`: stops unless it is a Unicode scalar value.
+    IntToChar(IntTy),
     Index,
 }
 
@@ -61,6 +63,7 @@ fn name(helper: Helper) -> String {
         Helper::Shr(t) => format!("hsy_shr_{}", t.name()),
         Helper::IntToInt(from, to) => format!("hsy_conv_{}_{}", from.name(), to.name()),
         Helper::FloatToInt(from, to) => format!("hsy_conv_{}_{}", from.name(), to.name()),
+        Helper::IntToChar(from) => format!("hsy_conv_{}_char", from.name()),
         Helper::Index => "hsy_index".into(),
     }
 }
@@ -81,6 +84,10 @@ fn definition(helper: Helper) -> String {
         Helper::Shr(t) => shift(&fname, t, &format!("({})(a >> n)", t.c_name())),
         Helper::IntToInt(from, to) => int_to_int(&fname, from, to),
         Helper::FloatToInt(from, to) => float_to_int(&fname, from, to),
+        Helper::IntToChar(from) => {
+            let body = format!("if (!{}) hsy_panic();\n    return (uint32_t)x;", scalar_value("x"));
+            function(&fname, "uint32_t", &format!("{} x", from.c_name()), &body)
+        }
         Helper::Index => function(
             &fname,
             "size_t",
@@ -124,6 +131,12 @@ fn range_next(name: &str, t: IntTy) -> String {
     let c = t.c_name();
     let body = format!("{c} r;\n    if (__builtin_add_overflow(i, step, &r)) return end;\n    return r;");
     function(name, c, &format!("{c} i, {c} step, {c} end"), &body)
+}
+
+/// Whether the integer `x` is a Unicode scalar value: at most 0x10FFFF, and not a surrogate.
+/// Through `uint64_t`, a negative value is out of range too.
+pub fn scalar_value(x: &str) -> String {
+    format!("((uint64_t)({x}) <= 0x10FFFF && ((uint64_t)({x}) < 0xD800 || (uint64_t)({x}) > 0xDFFF))")
 }
 
 /// The builtin computes `x + 0` exactly and reports whether it fits in the target type.

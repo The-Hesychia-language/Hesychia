@@ -15,6 +15,7 @@ mod sources;
 mod stdlib;
 mod typeck;
 mod types;
+mod walk;
 
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
@@ -25,13 +26,16 @@ use platform::Platform;
 const USAGE: &str = "\
 usage:
   hsy new <name>
-  hsy build [<file.hsy>] [--release] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]
-  hsy run [<file.hsy>] [--release] [--warn-copies]
+  hsy build [<file.hsy>] [--bin <name>] [--release] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]
+  hsy run [<file.hsy>] [--bin <name>] [--release] [--warn-copies]
   hsy test [<file.hsy>] [<part of a test name>]
   hsy --version
 
   Without a file, hsy builds the project whose hesychia.toml is in this folder or above,
-  for each target of its [settings] targets (the host by default).
+  for each target of its [settings] targets (the host by default), and each of its
+  [[bin]] binaries (src/main.hsy without any).
+
+  --bin          build or run only this [[bin]] of the project
 
   --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu
   --warn-copies  show each copy that `managed` code inserts";
@@ -62,15 +66,28 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     if command == "test" {
         return test(rest);
     }
-    let (source, target, options) = parse_options(rest)?;
-    let input = match source {
+    let (source, target, bin, options) = parse_options(rest)?;
+    let mut input = match source {
         Some(path) => driver::Input::file(&path),
         None => driver::Input::project(&std::env::current_dir().map_err(|e| e.to_string())?)?,
     };
     match command.as_str() {
-        "build" => build(&input, target, &options),
+        "build" => {
+            let bins = input.binaries(bin.as_deref())?;
+            if bins.len() > 1 && options.output.is_some() {
+                return Err("`-o` names one binary, but the project has several: use `--bin`".into());
+            }
+            for chosen in bins {
+                input.select(chosen);
+                build(&input, target.clone(), &options)?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         "run" if target.is_some() => Err("`hsy run` runs on this machine: use `hsy build --target`".into()),
-        "run" => build_and_run(&input, options),
+        "run" => {
+            input.select(input.runnable(bin.as_deref())?);
+            build_and_run(&input, options)
+        }
         _ => Err(USAGE.into()),
     }
 }
@@ -95,11 +112,12 @@ fn build(
     Ok(ExitCode::SUCCESS)
 }
 
-type Options = (Option<PathBuf>, Option<Platform>, BuildOptions);
+type Options = (Option<PathBuf>, Option<Platform>, Option<String>, BuildOptions);
 
 fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut source = None;
     let mut target = None;
+    let mut bin = None;
     let mut options = BuildOptions {
         release: false,
         output: None,
@@ -116,11 +134,12 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--warn-copies" => options.warn_copies = true,
             "--target" => target = Some(Platform::parse(args.next().ok_or("`--target` needs a triple")?)?),
             "-o" => options.output = Some(args.next().ok_or("`-o` needs a path")?.into()),
+            "--bin" => bin = Some(args.next().ok_or("`--bin` needs the name of a binary")?.clone()),
             _ if source.is_none() && !arg.starts_with('-') => source = Some(PathBuf::from(arg)),
             _ => return Err(format!("unexpected argument `{arg}`\n{USAGE}")),
         }
     }
-    Ok((source, target, options))
+    Ok((source, target, bin, options))
 }
 
 /// `hsy test [file.hsy] [part of a name]`: builds and runs each `@test` function on its own,

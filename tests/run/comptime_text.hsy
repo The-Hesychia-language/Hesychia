@@ -1,0 +1,29 @@
+import lib.names
+from io import print
+
+# `comptime NAME: str` is a text known when compiling, stored once in the binary. `manual`
+# lends it, or owns a copy with `.copy()`; `managed` copies it where a value is kept.
+comptime NAME: str = "Grace"
+comptime KID: str = NAME + "_kid.hsy"
+
+manual fn shout(s: &str) -> str:
+    return s.upper()
+
+managed fn kept() -> vector[str]:
+    mine = NAME
+    mine += "!"
+    return [mine, names.GREETING, KID]
+
+manual fn lend_and_copy() -> str:
+    print(f"{NAME} {len(NAME)} {NAME == "Grace"} {shout(&NAME)} {names.GREETING}")
+    mut own: str = NAME.copy()
+    own += "?"
+    return own
+
+managed fn main():
+    print(f"{lend_and_copy()} {kept()}")
+    comptime if KID == "Grace_kid.hsy":
+        print("known when compiling")
+# expect: Grace 5 True GRACE hello
+# expect: Grace? ['Grace!', 'hello', 'Grace_kid.hsy']
+# expect: known when compiling

@@ -126,7 +126,7 @@ impl Checker<'_> {
             "doc" if type_args.is_empty() && args.len() == 1 && self.global("doc").is_none() => {
                 return self.check_doc(expr);
             }
-            "embed" | "embed_bytes" | "source" | "program_source" | "program_files"
+            "embed" | "embed_bytes" | "source" | "file_name" | "line" | "program_source" | "program_files"
                 if type_args.is_empty() && self.global(callee).is_none() =>
             {
                 return self.check_embedded(expr, expected.as_ref());
@@ -406,7 +406,7 @@ impl Checker<'_> {
         })?;
         let original = arg.clone();
         let mut arg = Box::new(arg);
-        let literal_hint = is_literal(&arg).then_some(&target);
+        let literal_hint = (is_literal(&arg) && target != Type::Char).then_some(&target);
         let source = self.check_expr(&mut arg, literal_hint)?;
         let text = match &source {
             Type::Ref(inner, _) => inner.as_ref() == &Type::Str,
@@ -420,8 +420,15 @@ impl Checker<'_> {
         if text && target.is_numeric() {
             return self.check_parse(expr, original, base, &target);
         }
-        if !source.is_numeric() || !target.is_numeric() {
+        if !convertible(&source, &target) {
             return Err(Diagnostic::error(expr.span, format!("cannot convert `{source}` to `{target}`")));
+        }
+        // `char(0xD800)`: a literal that is no code point is refused here, as `u8(300)` is.
+        if let (Type::Char, ExprKind::Int(n)) = (&target, &arg.kind)
+            && u32::try_from(*n).ok().and_then(char::from_u32).is_none()
+        {
+            return Err(Diagnostic::error(arg.span, format!("{n} is not a Unicode code point"))
+                .with_hint("a `char` is 0 to 0x10FFFF, without the surrogates 0xD800 to 0xDFFF"));
         }
         expr.kind = ExprKind::Convert(arg);
         Ok(target)
@@ -474,6 +481,9 @@ impl Checker<'_> {
         }
         if let Type::Struct(named) = &ty {
             let id = named.id;
+            if name == "put" && self.is_arena(id) {
+                return self.check_arena_put(expr, span);
+            }
             return self.check_bound_call(expr, id, false);
         }
         if let Type::Enum { named, .. } = &ty {
@@ -863,6 +873,11 @@ impl Checker<'_> {
         let ExprKind::Index { base, index } = &mut expr.kind else { unreachable!("called on an index") };
         let original = base.as_ref().clone();
         let ty = self.check_expr(base, None)?;
+        if let Type::Struct(named) = &ty
+            && self.is_arena(named.id)
+        {
+            return self.check_arena_index(expr);
+        }
         if self.has_operator(&ty, "index") {
             let index = index.as_ref().clone();
             return self.check_struct_index(expr, original, index);
@@ -1160,10 +1175,19 @@ pub(super) fn literal(value: Value) -> ExprKind {
         Value::Int(v) => ExprKind::Int(v),
         Value::Float(v) => ExprKind::Float(v),
         Value::Bool(v) => ExprKind::Bool(v),
+        Value::Char(c) => ExprKind::Char(c),
         Value::Str(text) => ExprKind::Str(text),
         Value::Global { module, name } => ExprKind::Global { module, name },
         Value::Variant { index, .. } => ExprKind::Variant { index, args: Vec::new() },
         Value::None => ExprKind::None,
         Value::Type(_) => unreachable!("a type never becomes a runtime value"),
     }
+}
+
+/// `T(x)` between numbers, and between integers and `char`, a code point: `char(34)` stops
+/// unless the number is a Unicode scalar value, `u32(c)` gives it back.
+pub(super) fn convertible(source: &Type, target: &Type) -> bool {
+    let code_point =
+        |a: &Type, b: &Type| matches!((a, b), (Type::Int(_), Type::Char) | (Type::Char, Type::Int(_)));
+    (source.is_numeric() && target.is_numeric()) || code_point(source, target)
 }

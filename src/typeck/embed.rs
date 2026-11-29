@@ -1,5 +1,6 @@
 //! Files placed in the program when compiling: `embed("help.txt")` gives a file's text,
-//! `embed_bytes("logo.png")` its bytes, and `source()` the text of the file it is written in.
+//! `embed_bytes("logo.png")` its bytes, and `source()` the text of the file it is written in;
+//! `file_name()` and `line()` say where the call is.
 //! `offsec.quine` reads the whole program through `program_source()` and `program_files()`,
 //! which only the standard library calls.
 
@@ -31,16 +32,21 @@ impl Checker<'_> {
                 (ExprKind::Bytes(bytes), Type::Vector(Box::new(Type::Int(IntTy::U8))))
             }
             "source" => (ExprKind::Str(self.tables.file_text(self.module, span)?), Type::Str),
+            "file_name" => (ExprKind::Str(self.tables.file_name(self.module, span)?), Type::Str),
+            "line" => (ExprKind::Int(i128::from(span.line)), Type::Int(IntTy::I64)),
             _ if self.tables.module_files[self.module].is_some() => {
                 let name = callee.strip_prefix("program_").unwrap_or(&callee);
                 return Err(Diagnostic::error(span, format!("`{callee}` is for the standard library"))
                     .with_hint(format!("use `offsec.quine.{name}()`")));
             }
             "program_source" => (ExprKind::Str(self.tables.file_text(0, span)?), Type::Str),
+            // `program_files()`: every file of the program, as bytes.
             _ => {
-                let text = |s: &String| Expr::new(ExprKind::Str(s.clone()), span);
-                let (keys, values) =
-                    self.tables.files.iter().map(|(path, body)| (text(path), text(body))).unzip();
+                let entry = |(path, bytes): &(String, Vec<u8>)| {
+                    let key = Expr::new(ExprKind::Str(path.clone()), span);
+                    (key, Expr::new(ExprKind::Bytes(bytes.clone()), span))
+                };
+                let (keys, values) = self.tables.files.iter().map(entry).unzip();
                 expr.kind = ExprKind::Collection { keys, values: Some(values), built: None };
                 return self.check_collection(expr, expected);
             }
@@ -74,13 +80,21 @@ impl Tables {
         })
     }
 
+    /// `module`'s file, by its path in the project: `src/main.hsy`, or `tool.hsy` for a lone file.
+    pub(super) fn file_name(&self, module: usize, span: Span) -> Result<String> {
+        self.module_keys[module].clone().ok_or_else(|| {
+            Diagnostic::error(span, "`file_name()` names a file of the program")
+                .with_hint("the standard library and Git dependencies have none")
+        })
+    }
+
     /// The text of `module`'s file, as the program was compiled.
     pub(super) fn file_text(&self, module: usize, span: Span) -> Result<String> {
         let key = self.module_keys[module].as_ref().ok_or_else(|| {
             Diagnostic::error(span, "`source()` gives the text of a file of the program")
                 .with_hint("the standard library and Git dependencies are not copied")
         })?;
-        let (_, text) = self.files.iter().find(|(path, _)| path == key).expect("every key has its file");
-        Ok(text.clone())
+        let (_, bytes) = self.files.iter().find(|(path, _)| path == key).expect("every key has its file");
+        Ok(String::from_utf8(bytes.clone()).expect("a module is UTF-8 text"))
     }
 }

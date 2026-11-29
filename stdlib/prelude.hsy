@@ -9,6 +9,12 @@ manual struct ParseError:
     text: str
     reason: str
 
+# A template that `format` cannot fill: `{nmae}` with no such value, or a `{` never closed.
+# `reason` says why and where.
+manual struct FormatError:
+    template: str
+    reason: str
+
 # --- text --------------------------------------------------------------------
 
 priv manual fn is_space(b: u8) -> bool:
@@ -278,6 +284,76 @@ extend str:
                 out.push(b + 32)
             else:
                 out.push(b)
+        return text_of(&out)
+
+    # The text written as a Hesychia literal, between double quotes: `say "hi"` and a line break
+    # give `"say \"hi\"\n"`. `\` and `"` are escaped, line breaks, tabs and NUL by their letter,
+    # other control characters as `\x..`; the rest is kept as it is.
+    method quoted(&self) -> str:
+        const digits: str = "0123456789abcdef"
+        mut out: vector[u8] = [34]
+        for i in range(byte_len(self)):
+            const b: u8 = self.byte(i)
+            match b:
+                case 34 | 92:
+                    out.push(92)
+                    out.push(b)
+                case 10:
+                    out.push(92)
+                    out.push(110)
+                case 9:
+                    out.push(92)
+                    out.push(116)
+                case 13:
+                    out.push(92)
+                    out.push(114)
+                case 0:
+                    out.push(92)
+                    out.push(48)
+                case _ if b < 32 or b == 127:
+                    out.push(92)
+                    out.push(120)
+                    out.push(digits.byte(size(b >> 4)))
+                    out.push(digits.byte(size(b & 15)))
+                case _:
+                    out.push(b)
+        out.push(34)
+        return text_of(&out)
+
+    # The template filled in, each `{name}` replaced by `values[name]`: for a template known
+    # only when the program runs, such as a translated message or a format given on the
+    # command line (an f-string is for one written in the code). `{{` and `}}` write `{` and
+    # `}`. A name with no value, or a brace without its pair, raises `FormatError`; values the
+    # template does not use are left aside.
+    method format(&self, values: &dict[str, str]) -> str raises FormatError:
+        mut out: vector[u8] = []
+        mut i: size = 0
+        const n: size = byte_len(self)
+        while i < n:
+            const b: u8 = self.byte(i)
+            const doubled: bool = i + 1 < n and self.byte(i + 1) == b
+            if (b == 123 or b == 125) and doubled:
+                out.push(b)
+                i += 2
+            elif b == 123:
+                mut end: size = i + 1
+                while end < n and self.byte(end) != 125:
+                    end += 1
+                if end == n:
+                    raise FormatError(template=self.copy(), reason=f"the `{{` at byte {i} is never closed")
+                const name: str = self.byte_slice(i + 1, end)
+                const value: Optional[str] = values.get(&name)
+                if value is None:
+                    raise FormatError(template=self.copy(), reason=f"no value for `{{{name}}}`")
+                const count: size = byte_len(value)
+                for k in range(count):
+                    out.push(value.byte(k))
+                i = end + 1
+            elif b == 125:
+                raise FormatError(template=self.copy(), reason=f"the `}}` at byte {i} closes nothing")
+            else:
+                out.push(b)
+                i += 1
         return text_of(&out)
 
     # `s[start:end]`, by characters.

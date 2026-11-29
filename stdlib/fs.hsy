@@ -256,6 +256,8 @@ manual fn make_dir(path: &str, parents: bool = False, mode: u32 = 0o755) raises 
         # Created meanwhile by another program: what was asked is there.
         if kind(path, Kind.Dir):
             return
+        if kind(path, Kind.Link):
+            raise IoError(path=f"{path}", reason="a link is there, not a folder")
         if exists(path):
             raise IoError(path=f"{path}", reason="a file is there, not a folder")
         raise refusal
@@ -337,7 +339,19 @@ priv manual fn write_target(path: &str) -> str:
 # the disk, given the permissions of the old one, then moved over it. Whoever reads `path`
 # sees the old content or the new, never half of it, even if the program stops halfway.
 # `atomic=False` writes into the file itself.
-manual fn write_bytes(path: &str, bytes: &vector[u8], atomic: bool = True) raises IoError:
+#
+# `overwrite=False` writes only a new file: a file or a link already at `path`, even one
+# made while the bytes are written, raises `IoError` and is left as it is. That write is
+# atomic too.
+manual fn write_bytes(path: &str, bytes: &vector[u8], atomic: bool = True, overwrite: bool = True) raises IoError:
+    if not overwrite:
+        const fresh: str = check write_temporary(path, path, bytes)
+        # The permissions of a new file, as `path` does not exist or is not ours to copy.
+        copy_mode(fresh.to_c(), "".to_c())
+        if not check place_new(&fresh, path, path):
+            remove_quietly(&fresh)
+            raise IoError(path=f"{path}", reason="already exists")
+        return
     if not atomic:
         const handle: Optional[ptr[u8]] = c_fopen(path.to_c(), "wb".to_c())
         if handle is None:
@@ -403,32 +417,40 @@ manual fn write_unique(path: &str, bytes: &vector[u8]) -> str raises IoError:
     mut attempt: i64 = 0
     while attempt < 10000:
         const candidate: str = numbered(path, attempt)
-        const moved: i32 = move_new(temporary.to_c(), candidate.to_c())
-        if moved == 0:
+        if check place_new(&temporary, &candidate, path):
             return candidate
-        if moved == 2:
-            # The name is taken by an empty file of ours, which the move then replaces.
-            const placeholder: Optional[ptr[u8]] = create_new(candidate.to_c(), 1)
-            const taken: bool = error_is_taken() != 0
-            if placeholder is not None:
-                c_fclose(placeholder)
-                if replace(temporary.to_c(), candidate.to_c()) == 0:
-                    return candidate
-                const reason: IoError = failure(path)
-                remove_quietly(&candidate)
-                remove_quietly(&temporary)
-                raise reason
-            if not taken:
-                const reason: IoError = failure(path)
-                remove_quietly(&temporary)
-                raise reason
-        elif moved != 1:
-            const reason: IoError = failure(path)
-            remove_quietly(&temporary)
-            raise reason
         attempt += 1
     remove_quietly(&temporary)
     raise IoError(path=f"{path}", reason="10,000 names already taken")
+
+# Moves the written file `temporary` to `candidate` unless a file or a link is there, in one
+# step: `True` once moved, `False` when the name is taken (`temporary` is kept). Another
+# failure removes `temporary` and raises an error naming `path`.
+priv manual fn place_new(temporary: &str, candidate: &str, path: &str) -> bool raises IoError:
+    const moved: i32 = move_new(temporary.to_c(), candidate.to_c())
+    if moved == 0:
+        return True
+    if moved == 2:
+        # The name is taken by an empty file of ours, which the move then replaces.
+        const placeholder: Optional[ptr[u8]] = create_new(candidate.to_c(), 1)
+        const taken: bool = error_is_taken() != 0
+        if placeholder is not None:
+            c_fclose(placeholder)
+            if replace(temporary.to_c(), candidate.to_c()) == 0:
+                return True
+            const reason: IoError = failure(path)
+            remove_quietly(candidate)
+            remove_quietly(temporary)
+            raise reason
+        if not taken:
+            const reason: IoError = failure(path)
+            remove_quietly(temporary)
+            raise reason
+    elif moved != 1:
+        const reason: IoError = failure(path)
+        remove_quietly(temporary)
+        raise reason
+    return False
 
 # What the file system knows of a file. Dates are in seconds since 1970, as
 # `time.timestamp()` gives them, so `time.date(info.modified)` writes one.

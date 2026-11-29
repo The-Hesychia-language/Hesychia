@@ -2,19 +2,30 @@ import fs
 import offsec.quine
 from io import print, IoError
 
-# `offsec.quine` gives back the program as it was compiled, and writes a copy of it.
+# `offsec.quine` gives back the program as it was compiled, with the files it embeds, and
+# writes a copy of it.
 managed fn main():
-    print(f"{quine.source() == source()} {quine.files().keys()}")
+    blob = embed_bytes("lib/blob.bin")
+    print(f"{quine.source() == source()} {quine.files().keys()} {blob}")
     quine.write(to="hsy-quine")
     data = fs.read_bytes(fs.join("hsy-quine", "std_quine.hsy"))
     copied = str.from_any_bytes(data)
-    print(f"{copied == quine.source()}")
+    print(f"{copied == quine.source()} {fs.read_bytes(fs.join("hsy-quine", "lib/blob.bin")) == blob}")
     try:
         quine.write(to="hsy-quine")
     except IoError as e:
         print(f"{fs.name(e.path)}: {e.reason}")
     quine.write(to="hsy-quine", overwrite=True)
     fs.remove("hsy-quine", recursive=True)
-# expect: True ['std_quine.hsy']
-# expect: True
+    # A write that fails halfway takes back the files it made.
+    fs.make_dir("hsy-quine-half")
+    fs.write_bytes("hsy-quine-half/lib", [u8(0)])
+    try:
+        quine.write(to="hsy-quine-half")
+    except IoError as e:
+        print(f"{fs.name(e.path)}: {e.reason} {fs.list_dir("hsy-quine-half")}")
+    fs.remove("hsy-quine-half", recursive=True)
+# expect: True ['std_quine.hsy', 'lib/blob.bin'] [0, 255, 1]
+# expect: True True
 # expect: std_quine.hsy: already exists; `overwrite=True` replaces it
+# expect: lib: a file is there, not a folder ['hsy-quine-half/lib']

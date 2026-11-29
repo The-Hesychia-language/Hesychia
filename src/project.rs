@@ -22,6 +22,15 @@ pub struct Manifest {
     pub targets: Vec<Platform>,
     /// `[settings] links`: C libraries the binary is linked with, `-l<name>` each.
     pub links: Vec<String>,
+    /// `[[bin]]`: the binaries the project builds, each from its own file; empty for one
+    /// binary named after the project, from `src/main.hsy`.
+    pub bins: Vec<Bin>,
+}
+
+/// `[[bin]] name = "Grace"  path = "Grace.hsy"`: a binary, and its file in the project.
+pub struct Bin {
+    pub name: String,
+    pub path: PathBuf,
 }
 
 pub struct Dependency {
@@ -167,7 +176,39 @@ pub fn read_manifest(dir: &Path) -> Result<Manifest, String> {
                 .collect::<Result<_, _>>()?
         }
     };
-    Ok(Manifest { name, version, dependencies, heap_threshold, targets, links })
+    let bins = read_bins(&table, dir, &shown)?;
+    Ok(Manifest { name, version, dependencies, heap_threshold, targets, links, bins })
+}
+
+/// The `[[bin]]` tables: each with a `name` (a file name, used once) and the `path` of its
+/// `.hsy` file inside the project.
+fn read_bins(table: &toml::Table, dir: &Path, shown: &str) -> Result<Vec<Bin>, String> {
+    let Some(value) = table.get("bin") else { return Ok(Vec::new()) };
+    let wrong = || format!("{shown}: each `[[bin]]` has a `name` and the `path` of a `.hsy` file");
+    let mut bins: Vec<Bin> = Vec::new();
+    for entry in value.as_array().ok_or_else(wrong)? {
+        let text = |key| entry.get(key).and_then(toml::Value::as_str).ok_or_else(wrong);
+        let (name, path) = (text("name")?, text("path")?);
+        let plain = |c: char| c.is_alphanumeric() || "-_.".contains(c);
+        if name.is_empty() || name.starts_with('.') || !name.chars().all(plain) {
+            return Err(format!(
+                "{shown}: `[[bin]] name = \"{name}\"`: a binary's name is a plain file name"
+            ));
+        }
+        if bins.iter().any(|b| b.name == name) {
+            return Err(format!("{shown}: two `[[bin]]` are named `{name}`"));
+        }
+        let relative = Path::new(path);
+        let inside = relative.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !inside || relative.extension().is_none_or(|e| e != "hsy") {
+            return Err(format!("{shown}: `[[bin]] path = \"{path}\"`: a `.hsy` file inside the project"));
+        }
+        if !dir.join(relative).is_file() {
+            return Err(format!("{shown}: `[[bin]] {name}`: no file `{path}`"));
+        }
+        bins.push(Bin { name: name.to_string(), path: dir.join(relative) });
+    }
+    Ok(bins)
 }
 
 /// A name the C compiler takes after `-l`: `curl`, `gtk-3`, `stdc++`, or `:libcurl.so.4` for

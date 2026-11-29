@@ -120,13 +120,20 @@ fn invalid_programs_are_rejected() {
 #[test]
 fn runtime_faults_stop_the_program() {
     for path in programs("panic") {
-        let (output, binary) = build(&path, true);
+        // Release builds by default, as faults stop those too; `# build: debug` for one that
+        // checks what a debug build adds.
+        let release = directives(&path, &["build"]) != ["debug"];
+        let (output, binary) = build(&path, release);
         assert!(output.status.success(), "{} failed to compile", path.display());
         let run = Command::new(&binary).output().expect("program runs");
         assert!(!run.status.success(), "{} should have stopped", path.display());
         let stdout = String::from_utf8_lossy(&run.stdout);
         let printed: Vec<&str> = stdout.lines().collect();
         assert_eq!(printed, directives(&path, &["expect"]), "{}: output before stopping", path.display());
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        for message in directives(&path, &["stderr"]) {
+            assert!(stderr.contains(&message), "{}: expected `{message}` in:\n{stderr}", path.display());
+        }
     }
 }
 

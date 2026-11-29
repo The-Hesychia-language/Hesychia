@@ -4,7 +4,7 @@
 use super::Emitter;
 use super::expr::{c_ident, c_string};
 use crate::ast::{Builtin, Expr, ExprKind};
-use crate::types::Type;
+use crate::types::{IntTy, Type};
 
 pub struct Scope {
     vars: Vec<(String, Type)>,
@@ -258,10 +258,20 @@ impl Emitter<'_> {
             }
             Builtin::StrFromBytes => {
                 let optional = self.types.c_type(&Type::Optional(Box::new(Type::Str)));
-                let ok = self.temp("utf8");
-                let text =
-                    format!("hsy_str_from_bytes((const char*)({0})->data, ({0})->len, &{ok})", values[0]);
-                format!("({{ bool {ok}; hsy_str t = {text}; ({optional}){{{ok}, t}}; }})")
+                let (ok, bytes) = (self.temp("utf8"), self.temp("bytes"));
+                let c_type = self.types.c_type(&Type::Vector(Box::new(Type::Int(IntTy::U8))));
+                let text = format!("hsy_str_from_bytes((const char*){bytes}->data, {bytes}->len, &{ok})");
+                // A temporary that `managed` lends is released after the call.
+                let release = match &args[0].kind {
+                    ExprKind::AddrOf { inner, .. } if !super::stmt::is_place(inner) => {
+                        format!("{}({bytes}); ", self.types.drop_fn(inner.ty()).expect("a vector"))
+                    }
+                    _ => String::new(),
+                };
+                format!(
+                    "({{ {c_type}* {bytes} = {}; bool {ok}; hsy_str t = {text}; {release}({optional}){{{ok}, t}}; }})",
+                    values[0]
+                )
             }
             Builtin::VecNew => format!("(({}){{0}})", self.types.c_type(ty)),
             Builtin::VecLen => format!("({}->len)", values[0]),
@@ -345,6 +355,33 @@ impl Emitter<'_> {
             Builtin::VolatileWrite => {
                 let target = self.types.c_type(args[1].ty());
                 format!("((void)(*(volatile {target}*)({}) = {}))", values[0], values[1])
+            }
+            Builtin::ArenaPut => {
+                self.types.uses_arena = true;
+                let item = args[1].ty();
+                let c = self.types.c_type(item);
+                let (value, at) = (self.temp("put"), self.temp("at"));
+                let arena = format!("({}).handle", values[0]);
+                let keep = self.types.release_fn(item).map_or(String::new(), |release| {
+                    format!(" hsy_arena_keep({arena}, {at}, {release});")
+                });
+                let reference = self.types.c_type(ty);
+                format!(
+                    "({{ {c} {value} = {}; {c}* {at} = ({c}*)hsy_arena_bytes({arena}, sizeof({c}), _Alignof({c})); \
+                     *{at} = {value};{keep} ({reference}){{ .generation = hsy_arena_generation({arena}), .at = {at}, .count = 1 }}; }})",
+                    values[1]
+                )
+            }
+            Builtin::ArenaAt => {
+                self.types.uses_arena = true;
+                let Type::Ptr(item) = ty else { unreachable!("`a[r]` points to its item") };
+                let c = self.types.c_type(item);
+                let reference = self.types.c_type(args[1].ty());
+                let r = self.temp("ref");
+                format!(
+                    "({{ {reference} {r} = {}; ({c}*)hsy_arena_at(({}).handle, {r}.generation, {r}.at, {r}.count, (size_t)({}), sizeof({c})); }})",
+                    values[1], values[0], values[2]
+                )
             }
             // One value for all lanes: the scalar spreads over a zero vector.
             Builtin::SimdNew if values.len() == 1 => {

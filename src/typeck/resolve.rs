@@ -117,7 +117,7 @@ pub(super) struct Tables {
     /// The machine the program is built for, which `comptime` code can ask about.
     pub target: Option<Target>,
     /// `Program::files`, and each module's file on disk and entry among them.
-    pub files: Vec<(String, String)>,
+    pub files: Vec<(String, Vec<u8>)>,
     pub module_files: Vec<Option<std::path::PathBuf>>,
     pub module_keys: Vec<Option<String>>,
 }
@@ -441,6 +441,8 @@ pub(super) struct Global {
     pub module: usize,
     pub name: String,
     pub ty: Type,
+    /// Its value when known when compiling, as for a `comptime` text: `comptime` code reads it.
+    pub known: Option<Value>,
 }
 
 struct Collector<'a> {
@@ -458,6 +460,16 @@ impl Collector<'_> {
                 Item::Comptime(c) if matches!(c.value.kind, ExprKind::ArrayLit(_)) => {
                     let item = Item::Global(self.table(c)?);
                     self.register(&item)?;
+                    kept.push(item);
+                }
+                // A text lives in the binary once: a module constant, read and lent, never moved.
+                Item::Comptime(c) if is_text(c.ty.as_ref()) => {
+                    let (item, text) = self.text_constant(c)?;
+                    self.register(&item)?;
+                    let Some(Symbol::Global(index)) = self.tables.lookup(self.module, &text.0) else {
+                        unreachable!("registered above")
+                    };
+                    self.tables.globals[index].known = Some(Value::Str(text.1));
                     kept.push(item);
                 }
                 Item::Comptime(c) => self.add_const(&c)?,
@@ -571,6 +583,7 @@ impl Collector<'_> {
                     module: self.module,
                     name: g.name.clone(),
                     ty: Type::Void,
+                    known: None,
                 });
                 let symbol = Symbol::Global(self.tables.globals.len() - 1);
                 self.export(&g.name, symbol, g.private, g.span)
@@ -640,6 +653,18 @@ impl Collector<'_> {
         };
         self.table_items(&c.value)?;
         Ok(crate::ast::GlobalDecl { private: c.private, name: c.name, ty, value: c.value, span: c.span })
+    }
+
+    /// `comptime NAME: str = ...`: the global holding the text, and the name and text.
+    fn text_constant(&self, c: ComptimeConst) -> Result<(Item, (String, String))> {
+        let Value::Str(text) = self.eval(&c.value)? else {
+            return Err(Diagnostic::error(c.value.span, format!("`{}` is a `str`: give it a text", c.name)));
+        };
+        let value = Expr::new(ExprKind::Str(text.clone()), c.value.span);
+        let ty = c.ty.expect("a text has its type");
+        let decl =
+            crate::ast::GlobalDecl { private: c.private, name: c.name.clone(), ty, value, span: c.span };
+        Ok((Item::Global(decl), (c.name, text)))
     }
 
     fn table_items(&self, value: &Expr) -> Result<()> {
@@ -1165,6 +1190,11 @@ fn struct_span(program: &Program, name: &str, module: usize) -> Span {
             _ => None,
         })
         .unwrap_or(Span::new(0, 1, 1))
+}
+
+/// `str`, the declared type of a `comptime` text.
+fn is_text(ty: Option<&TypeExpr>) -> bool {
+    matches!(ty, Some(TypeExpr::Named { name, args, .. }) if name == "str" && args.is_empty())
 }
 
 /// Evaluates a `comptime` constant and checks it against its declared type.

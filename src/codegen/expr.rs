@@ -338,6 +338,12 @@ impl Emitter<'_> {
             }
             (Type::Int(from), Type::Int(to)) => Helper::IntToInt(*from, *to),
             (Type::Float(from), Type::Int(to)) => Helper::FloatToInt(*from, *to),
+            (Type::Int(from), Type::Char) => Helper::IntToChar(*from),
+            // A `char` is a `u32` code point.
+            (Type::Char, Type::Int(to)) if to.contains(IntTy::U32) => {
+                return format!("(({}){code})", to.c_name());
+            }
+            (Type::Char, Type::Int(to)) => Helper::IntToInt(IntTy::U32, *to),
             _ => return format!("(({}){code})", self.types.c_type(target)),
         };
         format!("{}({code})", self.helpers.call(helper))
@@ -406,7 +412,12 @@ impl Emitter<'_> {
             (CastKind::Checked, _, _) => {
                 let optional = self.types.c_type(ty);
                 let fits = match (value.ty(), &target) {
-                    (Type::Int(_), Type::Int(_)) => format!("!__builtin_add_overflow({v}, 0, &r)"),
+                    (Type::Int(_) | Type::Char, Type::Int(_)) => {
+                        format!("!__builtin_add_overflow({v}, 0, &r)")
+                    }
+                    (Type::Int(_), Type::Char) => {
+                        format!("({} && ((r = ({to}){v}), 1))", super::helpers::scalar_value(&v))
+                    }
                     (Type::Float(_), Type::Int(t)) => {
                         let b = IntBounds::of(*t);
                         format!(

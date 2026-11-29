@@ -20,6 +20,9 @@ pub struct Input {
     target_dir: Option<PathBuf>,
     /// `name version` of a project, said once it is built.
     pub label: Option<String>,
+    /// Each binary the project builds, by name, with its file: `[[bin]]`, or the project's
+    /// name and `src/main.hsy`. `entry` and `name` are those of the one being built.
+    bins: Vec<(String, PathBuf)>,
 }
 
 impl Input {
@@ -31,10 +34,12 @@ impl Input {
             name: stem.into(),
             target_dir: None,
             label: None,
+            bins: vec![(stem.into(), path.to_path_buf())],
         }
     }
 
-    /// The project whose `hesychia.toml` is in `dir` or above, built from `src/main.hsy`.
+    /// The project whose `hesychia.toml` is in `dir` or above, built from `src/main.hsy` or
+    /// from the files of its `[[bin]]`.
     pub fn project(dir: &Path) -> Result<Self, String> {
         let root = project::find_root(dir)
             .ok_or("no `hesychia.toml` in this folder or above: give a `.hsy` file, or create a project with `hsy new <name>`")?;
@@ -44,13 +49,49 @@ impl Input {
             .as_ref()
             .map_or(("out".into(), String::new()), |m| (m.name.clone(), m.version.clone()));
         let label = Some(format!("{name} {version}"));
-        Ok(Self {
-            entry: root.join("src/main.hsy"),
-            project,
-            name,
-            target_dir: Some(root.join("target")),
-            label,
-        })
+        let mut bins: Vec<(String, PathBuf)> = (project.manifest.iter())
+            .flat_map(|m| &m.bins)
+            .map(|bin| (bin.name.clone(), bin.path.clone()))
+            .collect();
+        if bins.is_empty() {
+            bins.push((name.clone(), root.join("src/main.hsy")));
+        }
+        let (name, entry) = bins[0].clone();
+        Ok(Self { entry, project, name, target_dir: Some(root.join("target")), label, bins })
+    }
+
+    /// The binaries to build: the one `--bin` names, or all of them.
+    pub fn binaries(&self, only: Option<&str>) -> Result<Vec<(String, PathBuf)>, String> {
+        let Some(wanted) = only else { return Ok(self.bins.clone()) };
+        if self.target_dir.is_none() {
+            return Err("`--bin` picks a binary of a project, not of a lone file".into());
+        }
+        match self.bins.iter().find(|(name, _)| name == wanted) {
+            Some(bin) => Ok(vec![bin.clone()]),
+            None => Err(format!("the project has no binary `{wanted}`: it has {}", self.names())),
+        }
+    }
+
+    /// The one binary `hsy run` runs: the one `--bin` names, or the project's only one.
+    pub fn runnable(&self, only: Option<&str>) -> Result<(String, PathBuf), String> {
+        let mut bins = self.binaries(only)?;
+        if bins.len() > 1 {
+            return Err(format!(
+                "the project has several binaries: `hsy run --bin <name>`, one of {}",
+                self.names()
+            ));
+        }
+        Ok(bins.remove(0))
+    }
+
+    /// Builds `bin` from now on.
+    pub fn select(&mut self, (name, entry): (String, PathBuf)) {
+        self.name = name;
+        self.entry = entry;
+    }
+
+    fn names(&self) -> String {
+        self.bins.iter().map(|(name, _)| format!("`{name}`")).collect::<Vec<_>>().join(", ")
     }
 
     /// The targets of `[settings] targets`, or the host.
@@ -105,7 +146,10 @@ impl Input {
         for dir in ["src", "tests"] {
             collect_hsy(&root.join(dir), &mut files);
         }
+        // A `[[bin]]` file outside them is tested too.
+        files.extend(self.bins.iter().map(|(_, path)| path.clone()));
         files.sort();
+        files.dedup();
         files
     }
 }
@@ -167,7 +211,7 @@ fn compile_to_c(input: &Input, options: &BuildOptions, platform: &Platform) -> R
     let mut sources = SourceMap::default();
     let main_file = sources.add(name, source);
 
-    let program = loader::load(main_file, &input.project, &mut sources, options.test.as_deref());
+    let program = loader::load(main_file, &input.project, &mut sources, options.test.as_deref(), &input.name);
     let render = |diag: Diagnostic| diag.render(&sources);
     let mut program = program.map_err(render)?;
     let heap_threshold = input
@@ -188,7 +232,12 @@ fn compile_to_c(input: &Input, options: &BuildOptions, platform: &Platform) -> R
             eprint!("{}", render(copy));
         }
     }
-    let file_names = (0..sources.len()).map(|file| sources.path(file).to_string()).collect();
+    // Files by their path from here, as a panic names them.
+    let here = std::env::current_dir().unwrap_or_default();
+    let shown = |path: &str| {
+        Path::new(path).strip_prefix(&here).map_or(path.to_string(), |p| p.display().to_string())
+    };
+    let file_names = (0..sources.len()).map(|file| shown(sources.path(file))).collect();
     Ok(codegen::generate(&program, &checked, &codegen::Options { debug, file_names, test: options.test.clone() }))
 }
 

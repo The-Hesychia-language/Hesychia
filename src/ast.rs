@@ -8,7 +8,7 @@ pub struct Program {
     pub modules: Vec<Module>,
     /// The files the program is built from, by their path in a copy of it: what `source()`
     /// and `offsec.quine` give back.
-    pub files: Vec<(String, String)>,
+    pub files: Vec<(String, Vec<u8>)>,
 }
 
 pub struct Module {
@@ -695,6 +695,10 @@ pub enum Builtin {
     PtrCast,
     VolatileRead,
     VolatileWrite,
+    /// `a.put(x)` on a `mem.Arena`: the arena, then the value moved in.
+    ArenaPut,
+    /// `a[r]`, `a[r, i]`: `arena, ref, index`, a pointer to the item once checked.
+    ArenaAt,
     StrLen,
     StrBytes,
     StrToC,

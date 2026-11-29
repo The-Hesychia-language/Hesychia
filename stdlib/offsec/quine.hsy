@@ -7,9 +7,14 @@
 #
 # What comes back is what was compiled, not what is on disk now: the program never reads its
 # own files. `files()` holds the modules of the project and of its `path` dependencies (put in
-# `deps/<name>/`, their manifests pointing there), `hesychia.toml` and `hesychia.lock`; Git
-# dependencies are pinned by the lock, and the standard library comes with the compiler.
-# For a lone file, it is that file and the modules beside it that it imports.
+# `deps/<name>/`, their manifests pointing there), the files they read with `embed` and
+# `embed_bytes`, `hesychia.toml` and `hesychia.lock`; Git dependencies are pinned by the lock,
+# and the standard library comes with the compiler. For a lone file, it is that file, the
+# modules beside it that it imports and the files they embed. A file embedded from outside its
+# package's folder is left out.
+#
+# A binary that calls these functions carries all of that in plain text, which `strings`
+# reads. One that imports the module without calling it carries nothing.
 
 import fs
 from io import IoError
@@ -19,22 +24,33 @@ manual fn source() -> str:
     return program_source()
 
 # Every file of the program, by its path in a copy of it, with `/` between folders.
-manual fn files() -> dict[str, str]:
+manual fn files() -> dict[str, vector[u8]]:
     return program_files()
 
-# Writes the program's files under the folder `to`, as they were laid out. A file already
-# there raises `IoError` before anything is written, unless `overwrite` is set; other files in
-# `to` are left alone.
+# Writes the program's files under the folder `to`, as they were laid out. Without
+# `overwrite`, a file already there raises `IoError` before anything is written, and so does
+# one that appears while writing: it is never replaced. If a write fails, the files this call
+# created are removed again; the folders it made, and files it replaced, stay as they are.
 manual fn write(to: &str, overwrite: bool = False) raises IoError:
-    const all: dict[str, str] = files()
-    if not overwrite:
-        for path in all.keys():
-            const target: str = fs.join(to, &path)
-            if fs.exists(&target):
-                raise IoError(path=target, reason="already exists; `overwrite=True` replaces it")
-    for path, text in all.items():
-        const target: str = fs.join(to, &path)
-        const folder: str = fs.parent(&target)
-        check fs.make_dir(&folder, parents=True)
-        const bytes: vector[u8] = text.bytes()
-        check fs.write_bytes(&target, &bytes)
+    const all: dict[str, vector[u8]] = files()
+    for path in all.keys():
+        const target: str = check fs.join_within(to, &path)
+        if not overwrite and fs.exists(&target):
+            raise IoError(path=target, reason="already exists; `overwrite=True` replaces it")
+    mut created: vector[str] = []
+    try:
+        for path, bytes in all.items():
+            const target: str = check fs.join_within(to, &path)
+            const folder: str = fs.parent(&target)
+            check fs.make_dir(&folder, parents=True)
+            const new: bool = not fs.exists(&target)
+            check fs.write_bytes(&target, &bytes, overwrite=overwrite)
+            if new:
+                created.push(target)
+    except IoError as e:
+        for path in &created:
+            try:
+                check fs.remove(path)
+            except IoError as _:
+                pass
+        raise e

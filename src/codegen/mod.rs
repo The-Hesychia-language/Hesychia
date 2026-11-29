@@ -45,7 +45,7 @@ pub fn generate(program: &Program, checked: &Checked, options: &Options) -> Stri
         fn_raises: Vec::new(),
         tries: Vec::new(),
         borrowed_match: Vec::new(),
-        in_test: false,
+        tracks_where: false,
         lambdas: String::new(),
         signatures: &checked.signatures,
         options,
@@ -60,8 +60,9 @@ struct Emitter<'a> {
     temps: usize,
     helpers: Helpers,
     types: TypeRegistry<'a>,
-    /// The function being emitted is the test the program runs.
-    in_test: bool,
+    /// Each statement of the function being emitted records where the program is: in a
+    /// debug build, or in the test the program runs.
+    tracks_where: bool,
     /// Variables to release at the end of each open block, innermost last.
     scopes: Vec<owned::Scope>,
     /// For each `match` being emitted, innermost last: whether it only borrows its subject.
@@ -100,12 +101,14 @@ const PRELUDE: &str = "\
 #define HSY_UNUSED __attribute__((unused))
 
 __attribute__((noreturn)) HSY_UNUSED static void hsy_panic(void);
+__attribute__((noreturn)) HSY_UNUSED static void hsy_panic_says(const char* text);
 
-/* Where a test is, for `hsy test`: the line of its statement that is running. */
-HSY_UNUSED static int hsy_test_line;
-HSY_UNUSED static const char* hsy_test_file = \"\";
-HSY_UNUSED static void hsy_test_where(void) {
-    if (hsy_test_line) fprintf(stderr, \"at %s:%d\\n\", hsy_test_file, hsy_test_line);
+/* Where the program is, in a debug build or under `hsy test`: the file and line of the
+   statement of the program's own code that runs, which a panic or an uncaught error names. */
+HSY_UNUSED static int hsy_where_line;
+HSY_UNUSED static const char* hsy_where_file = \"\";
+HSY_UNUSED static void hsy_where(void) {
+    if (hsy_where_line) fprintf(stderr, \"at %s:%d\\n\", hsy_where_file, hsy_where_line);
 }
 
 /* The program's arguments, for `os.args()`. */
@@ -520,6 +523,9 @@ impl Emitter<'_> {
                 if e.symbol.starts_with("hsy_case_") {
                     self.types.uses_case = true;
                 }
+                if e.symbol.starts_with("hsy_arena_") {
+                    self.types.uses_arena = true;
+                }
                 if e.symbol.starts_with("hsy_net_") || e.symbol.starts_with("hsy_tls_") {
                     self.types.uses_net = true;
                     self.types.uses_alloc = true;
@@ -539,11 +545,10 @@ impl Emitter<'_> {
     fn emit_fn(&mut self, c_name: &str, f: &FnDecl) {
         let header = self.fn_header(c_name, f);
         self.line(&format!("{header} {{"));
-        self.in_test = self.options.test.as_deref().is_some_and(|test| c_name == fn_c_name(0, test));
-        if self.in_test {
-            let file = expr::c_string(&self.options.file_names[f.span.file]);
-            self.line(&format!("    hsy_test_file = {file};"));
-        }
+        let in_test = self.options.test.as_deref().is_some_and(|test| c_name == fn_c_name(0, test));
+        // The standard library is not where a program goes wrong: its lines are not followed.
+        let own = !self.options.file_names[f.span.file].starts_with("<stdlib>");
+        self.tracks_where = in_test || (self.options.debug && own);
         let sig = &self.signatures[c_name];
         let params = &sig.params;
         self.fn_ret = sig.ret.clone();
@@ -665,14 +670,24 @@ impl Emitter<'_> {
                 )
             }
             // What was written before the fault is kept; a message says why the program stops.
-            None => "fflush(stdout);\n    fputs(\"panic: the program stopped on a fault, such as an index out of range\\n\", stderr);\n    hsy_test_where();\n    "
+            None => "fflush(stdout);\n    fputs(\"panic: the program stopped on a fault, such as an index out of range\\n\", stderr);\n    hsy_where();\n    "
                 .to_string(),
         };
-        format!("\nstatic void hsy_panic(void) {{\n    {call}__builtin_trap();\n}}\n")
+        // `hsy_panic_says`: a fault of the runtime that says what went wrong.
+        let says = match &self.types.panic_handler {
+            Some(handler) => format!(
+                "hsy_str message = {{(char*)text, strlen(text), 0}};\n    {handler}(&message);\n    fflush(stdout);\n    "
+            ),
+            None => "fflush(stdout);\n    fprintf(stderr, \"panic: %s\\n\", text);\n    hsy_where();\n    ".to_string(),
+        };
+        format!(
+            "\nstatic void hsy_panic(void) {{\n    {call}__builtin_trap();\n}}\n\
+             \nstatic void hsy_panic_says(const char* text) {{\n    {says}__builtin_trap();\n}}\n"
+        )
     }
 
     /// The C entry point calls the Hesychia `main` of the first module. An error escaping
-    /// a `managed` `main` stops the program with its type.
+    /// a `managed` `main` stops the program, written with its fields.
     fn c_main(&mut self, program: &Program) -> String {
         let returns_value = program.modules[0]
             .items
@@ -692,12 +707,21 @@ impl Emitter<'_> {
         }
         let (ret, raises) = (sig.ret.clone(), sig.raises.clone());
         let result = self.types.result_type(&ret, &raises);
-        let names: String = raises.iter().map(|e| format!("\"{e}\", ")).collect();
+        // The error is written with its fields, as an f-string writes it.
+        let cases: String = raises
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let drop = self.types.drop_fn(e).map_or(String::new(), |d| format!("{d}(&r.as.e{i}); "));
+                format!("case {}: {}(&shown, &r.as.e{i}); {drop}break; ", i + 1, self.types.show_fn(e))
+            })
+            .collect();
         let value = if returns_value { "r.value" } else { "0" };
         format!(
-            "int main(int argc, char** argv) {{\n    {ARGS}static const char* errors[] = {{ {names}}};\n    {result} r = {main}();\n    \
-             if (r.err) {{\n        fprintf(stderr, \"error: `%s` was raised and not caught\\n\", errors[r.err - 1]);\n        \
-             hsy_test_where();\n        return 1;\n    }}\n    {exit}return {value};\n}}\n"
+            "int main(int argc, char** argv) {{\n    {ARGS}{result} r = {main}();\n    \
+             if (r.err) {{\n        hsy_str shown = {{0}};\n        switch (r.err) {{ {cases}}}\n        \
+             fprintf(stderr, \"error: %.*s was raised and not caught\\n\", (int)shown.len, shown.data);\n        \
+             hsy_str_drop(&shown);\n        hsy_where();\n        return 1;\n    }}\n    {exit}return {value};\n}}\n"
         )
     }
 }

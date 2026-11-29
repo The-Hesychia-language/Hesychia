@@ -157,7 +157,10 @@ impl Tables {
             Some(Symbol::Const(i)) => Ok(self.consts[i].value.clone()),
             Some(Symbol::Global(i)) => {
                 let global = &self.globals[i];
-                Ok(Value::Global { module: global.module, name: global.name.clone() })
+                Ok(global
+                    .known
+                    .clone()
+                    .unwrap_or(Value::Global { module: global.module, name: global.name.clone() }))
             }
             Some(Symbol::GenericStruct(_) | Symbol::GenericEnum(_)) => {
                 Ok(Value::Type(Type::Family(name.into())))
@@ -247,6 +250,7 @@ fn shown(value: &Value) -> String {
         Value::Int(v) => v.to_string(),
         Value::Float(v) => v.to_string(),
         Value::Bool(v) => if *v { "True" } else { "False" }.into(),
+        Value::Char(c) => format!("{c:?}"),
         Value::Str(v) => format!("{v:?}"),
         Value::Global { name, .. } => name.clone(),
         Value::Variant { ty, .. } => ty.to_string(),

@@ -28,8 +28,9 @@ impl Emitter<'_> {
             let file = c_string(&self.options.file_names[stmt.span.file]);
             self.out += &format!("#line {} {file}\n", stmt.span.line);
         }
-        if self.in_test {
-            self.line(&format!("hsy_test_line = {};", stmt.span.line));
+        if self.tracks_where {
+            let file = c_string(&self.options.file_names[stmt.span.file]);
+            self.line(&format!("hsy_where_file = {file}; hsy_where_line = {};", stmt.span.line));
         }
         if let Some(hoisted) = self.hoist(stmt) {
             return self.emit_stmt_kind(&hoisted);

@@ -1,0 +1,8 @@
+import mem
+
+manual fn main():
+    mut a: mem.Arena = mem.arena()
+    const r: mem.Ref[i64] = a.put(i64(1))
+    const b: mem.Arena = a
+    b[r] = 2
+# error: cannot assign to `b[...]`

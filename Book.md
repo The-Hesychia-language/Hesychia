@@ -107,6 +107,9 @@ const y: i32 = i32(3.99)          # 3
 const s: Optional[u8] = u8.checked(300)   # None
 const t: u8 = u8.truncate(300)    # 44, low bits
 const bits: u32 = u32.reinterpret(1.0)
+const q: char = char(34)          # '"'; stops on an invalid code point
+const c: Optional[char] = char.checked(0xD800)   # None: a surrogate
+const code: u32 = u32('A')        # 65
 ```
 
 ### Text to number
@@ -139,7 +142,7 @@ len(s)          # 3
 byte_len(s)     # 5
 s = s + "!"
 data = s.bytes()           # vector[u8], the UTF-8 bytes
-back = str.from_bytes(data)  # Optional[str]; borrows a variable, not str.from_bytes(s.bytes())
+back = str.from_bytes(data)  # Optional[str]; `manual` lends it a variable: str.from_bytes(&data)
 text = str.from_any_bytes(data)  # str: bad bytes become �
 path = r"C:\temp\new"     # raw: backslashes kept as written
 ```
@@ -171,6 +174,16 @@ Everyday text tools from the prelude.
 "abc".starts_with("a")
 "ell" in "hello"
 s[1:3]
+"say \"hi\"".quoted()   # the text as a literal, printed "say \"hi\""
+```
+
+### Templates
+An f-string is written in the code. A template comes from outside it, like a translated
+message or a format typed on the command line, and is filled when the program runs.
+```python
+template = load_message(language)          # "{name} is {age} years old"
+line = template.format({"name": name, "age": f"{age}"})
+# a `{name}` with no value raises FormatError
 ```
 
 ---
@@ -597,6 +610,9 @@ No `check` needed; `raises` is inferred.
 managed fn double(n: i32) -> i32:
     return validate(n) * 2
 ```
+In a debug build, a panic also says where it happened: `at src/main.hsy:12`. A release build
+carries no file names. An error that escapes `main` stops the program and says what it holds:
+`error: IoError(path='data.txt', reason='No such file or directory') was raised and not caught`.
 
 ### `panic`
 Stop the program at once with a message.
@@ -794,6 +810,21 @@ links = ["curl"]
 targets = ["x86_64-linux-gnu", "x86_64-windows-gnu"]
 ```
 
+### Several binaries
+One `[[bin]]` per program; `hsy build` builds them all.
+```toml
+[[bin]]
+name = "Colleen"
+path = "Colleen.hsy"
+
+[[bin]]
+name = "Grace"
+path = "Grace.hsy"
+```
+```sh
+hsy run --bin Grace
+```
+
 ### Cross-compiling
 Build for another machine.
 ```sh
@@ -809,7 +840,10 @@ Values computed while compiling.
 ```python
 comptime BLOCK: size = 256 * 4
 comptime PRIMES: array[i32, 4] = [2, 3, 5, 7]
+comptime NAME: str = "Grace"
+comptime KID: str = NAME + "_kid.hsy"
 ```
+A text constant is stored once and stays in place: `manual` lends it (`shout(&NAME)`) or owns a copy (`NAME.copy()`); `managed` copies it by itself.
 
 ### `comptime if`
 Keep only the code for the target machine.
@@ -850,6 +884,7 @@ A file placed in the program when compiling, from the folder of this file.
 help = embed("data/help.txt")        # str
 logo = embed_bytes("data/logo.png")  # vector[u8]
 me = source()                        # this file, as it was compiled
+where = f"{file_name()}:{line()}"   # "src/main.hsy:12"
 ```
 
 ### Layout queries
@@ -969,6 +1004,20 @@ const q: ptr[i32] = p + 2
 const bytes: ptr[u8] = ptr[u8](p)
 p.volatile_write(p.volatile_read() + 1)
 ```
+
+### Arenas
+Many values released together, from pages of memory taken from the system.
+```python
+import mem
+
+mut a: mem.Arena = mem.arena()
+const p: mem.Ref[Point] = a.put(Point(1, 2))
+a[p].x = 10
+const raw: mem.Ref[u8] = a.bytes(256)
+a[raw, 0] = 255
+a.reset()    # releases everything; `p` and `raw` stop working
+```
+Each `a[r]` checks that `r` still belongs to `a`: using `p` after the `reset` stops the program with a message.
 
 ### `@packed` and `@align`
 Control a struct's memory layout.
@@ -1335,6 +1384,7 @@ import offsec.quine
 print(quine.source(), end="")    # the main file, byte for byte
 quine.write(to="clone")          # every file of the program; `hsy build` works there
 quine.write(to="clone", overwrite=True)
+quine.files()                    # dict[str, vector[u8]], embedded files included
 child = quine.source().replace("COUNT: i64 = 5", "COUNT: i64 = 4")
 ```
 
