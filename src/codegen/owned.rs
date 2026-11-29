@@ -4,7 +4,7 @@
 use super::Emitter;
 use super::expr::{c_ident, c_string};
 use crate::ast::{Builtin, Expr, ExprKind};
-use crate::types::Type;
+use crate::types::{IntTy, Type};
 
 pub struct Scope {
     vars: Vec<(String, Type)>,
@@ -258,10 +258,20 @@ impl Emitter<'_> {
             }
             Builtin::StrFromBytes => {
                 let optional = self.types.c_type(&Type::Optional(Box::new(Type::Str)));
-                let ok = self.temp("utf8");
-                let text =
-                    format!("hsy_str_from_bytes((const char*)({0})->data, ({0})->len, &{ok})", values[0]);
-                format!("({{ bool {ok}; hsy_str t = {text}; ({optional}){{{ok}, t}}; }})")
+                let (ok, bytes) = (self.temp("utf8"), self.temp("bytes"));
+                let c_type = self.types.c_type(&Type::Vector(Box::new(Type::Int(IntTy::U8))));
+                let text = format!("hsy_str_from_bytes((const char*){bytes}->data, {bytes}->len, &{ok})");
+                // A temporary that `managed` lends is released after the call.
+                let release = match &args[0].kind {
+                    ExprKind::AddrOf { inner, .. } if !super::stmt::is_place(inner) => {
+                        format!("{}({bytes}); ", self.types.drop_fn(inner.ty()).expect("a vector"))
+                    }
+                    _ => String::new(),
+                };
+                format!(
+                    "({{ {c_type}* {bytes} = {}; bool {ok}; hsy_str t = {text}; {release}({optional}){{{ok}, t}}; }})",
+                    values[0]
+                )
             }
             Builtin::VecNew => format!("(({}){{0}})", self.types.c_type(ty)),
             Builtin::VecLen => format!("({}->len)", values[0]),

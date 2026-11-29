@@ -1,0 +1,7 @@
+from io import print
+
+# `managed` lends a temporary to `str.from_bytes`, as to any `&` parameter, and releases it.
+managed fn main():
+    s = "abc"
+    print(f"{str.from_bytes([u8(34)])} {str.from_bytes(s.bytes())} {str.from_bytes([u8(255)])}")
+# expect: '"' 'abc' None
