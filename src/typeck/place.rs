@@ -79,6 +79,10 @@ impl Checker<'_> {
 
 /// The container of `c.index(&k)`, the call that `c[k]` becomes for a struct with `Index`.
 fn indexed(base: &Expr) -> Option<&Expr> {
+    // `a[r]` on an arena: written only through a `mut` arena.
+    if let ExprKind::Builtin { op: crate::ast::Builtin::ArenaAt, args } = &base.kind {
+        return args.first();
+    }
     let ExprKind::Call { callee, args, .. } = &base.kind else { return None };
     match (callee.as_str(), args.first().map(|a| &a.kind)) {
         ("index", Some(ExprKind::AddrOf { inner, .. })) if matches!(inner.ty, Some(Type::Struct(_))) => {

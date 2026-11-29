@@ -873,6 +873,11 @@ impl Checker<'_> {
         let ExprKind::Index { base, index } = &mut expr.kind else { unreachable!("called on an index") };
         let original = base.as_ref().clone();
         let ty = self.check_expr(base, None)?;
+        if let Type::Struct(named) = &ty
+            && self.is_arena(named.id)
+        {
+            return self.check_arena_index(expr);
+        }
         if self.has_operator(&ty, "index") {
             let index = index.as_ref().clone();
             return self.check_struct_index(expr, original, index);

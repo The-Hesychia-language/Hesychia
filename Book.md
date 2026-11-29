@@ -1006,16 +1006,18 @@ p.volatile_write(p.volatile_read() + 1)
 ```
 
 ### Arenas
-Many values freed together, from pages of memory taken from the system.
+Many values released together, from pages of memory taken from the system.
 ```python
 import mem
 
 mut a: mem.Arena = mem.arena()
-const p: ptr[Point] = a.put(Point(1, 2))
-const name: ptr[str] = a.put("node".copy())
-const raw: ptr[u8] = a.bytes(256)
-a.reset()   # releases `name` and keeps the first page
+const p: mem.Ref[Point] = a.put(Point(1, 2))
+a[p].x = 10
+const raw: mem.Ref[u8] = a.bytes(256)
+a[raw, 0] = 255
+a.reset()    # releases everything; `p` and `raw` stop working
 ```
+Each `a[r]` checks that `r` still belongs to `a`: using `p` after the `reset` stops the program with a message.
 
 ### `@packed` and `@align`
 Control a struct's memory layout.

@@ -11,22 +11,29 @@ manual struct Point:
 
 manual fn main():
     mut a: mem.Arena = mem.arena(page=4096)
-    const p: ptr[Point] = a.put(Point(1, 2))
-    p[0].x = 10
-    const n: ptr[Node] = a.put(Node(5, "five"))
-    const words: ptr[vector[str]] = a.put(["a", "b"])
-    print(f"{p[0].x} {p[0].y} {n[0].value} {n[0].name} {len(words[0])}")
+    const p: mem.Ref[Point] = a.put(Point(1, 2))
+    a[p].x = 10
+    const n: mem.Ref[Node] = a.put(Node(5, "five"))
+    const words: mem.Ref[vector[str]] = a.put(["a", "b"])
+    a[words].push("c")
+    print(f"{a[p].x} {a[p].y} {a[n].value} {a[n].name} {len(a[words])}")
+    const same: mem.Ref[Point] = p.copy()
+    a[same].y = 20
+    print(f"{a[p].y}")
     for i in range(1000):
-        const q: ptr[Point] = a.put(Point(i64(i), 0))
-        q[0].y = 1
-    const big: ptr[u8] = a.bytes(100000)
-    big[99999] = 7
-    print(f"{big[99999]} {a.used() > 100000} {a.reserved() >= a.used()}")
+        const q: mem.Ref[Point] = a.put(Point(i64(i), 0))
+        a[q].y = 1
+    const big: mem.Ref[u8] = a.bytes(100000)
+    a[big, 99999] = 7
+    const address: ptr[u8] = ptr(&mut a[big, 0])
+    print(f"{a[big, 99999]} {address[99999]} {big.len()} {a.used() > 100000} {a.reserved() >= a.used()}")
     a.reset()
     print(f"{a.used()}")
-    const again: ptr[Node] = a.put(Node(6, "six"))
-    print(again[0].name)
-# expect: 10 2 5 five 2
-# expect: 7 True True
+    const again: mem.Ref[Node] = a.put(Node(6, "six"))
+    print(a[again].name)
+
+# expect: 10 2 5 five 3
+# expect: 20
+# expect: 7 7 100000 True True
 # expect: 0
 # expect: six

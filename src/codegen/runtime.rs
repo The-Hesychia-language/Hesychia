@@ -1503,7 +1503,8 @@ done:
 /// `mem.Arena`: memory taken from the system in pages (`mmap`, `VirtualAlloc`), handed out
 /// by moving a cursor, and released all at once. The values put in it that own memory are
 /// recorded, and released, newest first, before the pages go.
-pub const ARENA: &str = r#"#ifdef _WIN32
+pub const ARENA: &str = r#"#include <stdatomic.h>
+#ifdef _WIN32
 #include <windows.h>
 #else
 #include <sys/mman.h>
@@ -1516,7 +1517,13 @@ typedef struct {
     size_t page;
     hsy_arena_entry* entries;
     size_t count, cap;
+    uint64_t generation;
 } hsy_arena;
+/* Each arena, and each `reset`, takes a new number: a `Ref` made before it no longer matches. */
+static uint64_t hsy_arena_next_generation(void) {
+    static _Atomic uint64_t last = 0;
+    return atomic_fetch_add(&last, 1) + 1;
+}
 static size_t hsy_system_page(void) {
 #ifdef _WIN32
     SYSTEM_INFO info;
@@ -1534,8 +1541,7 @@ static hsy_page* hsy_page_new(size_t size) {
     if (memory == MAP_FAILED) memory = NULL;
 #endif
     if (!memory) {
-        fputs("panic: out of memory\n", stderr);
-        hsy_panic();
+        hsy_panic_says("out of memory");
     }
     hsy_page* page = (hsy_page*)memory;
     page->next = NULL;
@@ -1561,14 +1567,14 @@ uint8_t* hsy_arena_new(size_t page) {
     if (!a) hsy_panic();
     a->page = hsy_whole_pages(page < sizeof(hsy_page) * 2 ? sizeof(hsy_page) * 2 : page);
     a->pages = hsy_page_new(a->page);
+    a->generation = hsy_arena_next_generation();
     return (uint8_t*)a;
 }
 uint8_t* hsy_arena_bytes(uint8_t* arena, size_t count, size_t align);
 uint8_t* hsy_arena_bytes(uint8_t* arena, size_t count, size_t align) {
     hsy_arena* a = (hsy_arena*)arena;
     if (align == 0 || (align & (align - 1)) != 0) {
-        fputs("panic: mem: an alignment is a power of two\n", stderr);
-        hsy_panic();
+        hsy_panic_says("mem: an alignment is a power of two");
     }
     hsy_page* page = a->pages;
     size_t at = (page->used + align - 1) & ~(align - 1);
@@ -1614,6 +1620,23 @@ void hsy_arena_reset(uint8_t* arena) {
         a->pages = next;
     }
     a->pages->used = sizeof(hsy_page);
+    a->generation = hsy_arena_next_generation();
+}
+uint64_t hsy_arena_generation(uint8_t* arena);
+uint64_t hsy_arena_generation(uint8_t* arena) { return ((hsy_arena*)arena)->generation; }
+/* Item `index` of a block `at` of `count` items handed out at `generation`: the place, once
+   the arena is known to still hold it. */
+void* hsy_arena_at(uint8_t* arena, uint64_t generation, void* at, size_t count, size_t index, size_t size);
+void* hsy_arena_at(uint8_t* arena, uint64_t generation, void* at, size_t count, size_t index, size_t size) {
+    if (((hsy_arena*)arena)->generation != generation) {
+        hsy_panic_says("mem: this `Ref` belongs to another arena, or to one reset since");
+    }
+    if (index >= count) {
+        char text[96];
+        snprintf(text, sizeof text, "mem: index %zu is out of bounds for a `Ref` of %zu", index, count);
+        hsy_panic_says(text);
+    }
+    return (uint8_t*)at + index * size;
 }
 void hsy_arena_free(uint8_t* arena);
 void hsy_arena_free(uint8_t* arena) {

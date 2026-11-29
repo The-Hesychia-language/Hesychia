@@ -365,10 +365,22 @@ impl Emitter<'_> {
                 let keep = self.types.release_fn(item).map_or(String::new(), |release| {
                     format!(" hsy_arena_keep({arena}, {at}, {release});")
                 });
+                let reference = self.types.c_type(ty);
                 format!(
                     "({{ {c} {value} = {}; {c}* {at} = ({c}*)hsy_arena_bytes({arena}, sizeof({c}), _Alignof({c})); \
-                     *{at} = {value};{keep} {at}; }})",
+                     *{at} = {value};{keep} ({reference}){{ .generation = hsy_arena_generation({arena}), .at = {at}, .count = 1 }}; }})",
                     values[1]
+                )
+            }
+            Builtin::ArenaAt => {
+                self.types.uses_arena = true;
+                let Type::Ptr(item) = ty else { unreachable!("`a[r]` points to its item") };
+                let c = self.types.c_type(item);
+                let reference = self.types.c_type(args[1].ty());
+                let r = self.temp("ref");
+                format!(
+                    "({{ {reference} {r} = {}; ({c}*)hsy_arena_at(({}).handle, {r}.generation, {r}.at, {r}.count, (size_t)({}), sizeof({c})); }})",
+                    values[1], values[0], values[2]
                 )
             }
             // One value for all lanes: the scalar spreads over a zero vector.

@@ -1,0 +1,8 @@
+import mem
+
+# A `Ref` made before a `reset` stops the program when used.
+manual fn main():
+    mut a: mem.Arena = mem.arena()
+    const r: mem.Ref[i64] = a.put(i64(1))
+    a.reset()
+    a[r] = 2
