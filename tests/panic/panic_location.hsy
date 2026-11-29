@@ -1,0 +1,12 @@
+from io import print
+
+# A debug build says where the program stopped, in the program's own code.
+managed fn at(v: vector[i32], i: size) -> i32:
+    return v[i]
+
+managed fn main():
+    print("start")
+    print(f"{at([1, 2], 5)}")
+# expect: start
+# stderr: panic_location.hsy:5
+# build: debug

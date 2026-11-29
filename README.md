@@ -337,8 +337,8 @@ cargo build --release
 
 | Command | Effect |
 | --- | --- |
-| `hsy build <file.hsy>` | Debug build: no optimization, debug info, `#line` mapping to the `.hsy` source |
-| `hsy build <file.hsy> --release` | Optimized for size (`-Os`), unused code removed, symbols stripped |
+| `hsy build <file.hsy>` | Debug build: no optimization, debug info, `#line` mapping to the `.hsy` source; a panic or an uncaught error says where in the program's own code it happened (`at src/main.hsy:12`) |
+| `hsy build <file.hsy> --release` | Optimized for size (`-Os`), unused code removed, symbols stripped, no file names or lines in the binary |
 | `hsy build ... -o <path>` | Output path (default: the file name without extension) |
 | `hsy build ... --emit-c` | Keeps the generated C file next to the binary |
 | `hsy run <file.hsy> [--release]` | Builds to a temporary binary and runs it |
@@ -443,6 +443,6 @@ Each test is built and run on its own, so one that stops does not take the other
 cargo test
 ```
 
-Every program in `tests/run` is built in debug and release, its output is compared with its `# expect:` lines (`# expect-debug:` / `# expect-release:` for one mode), its generated C must compile with `-Wall -Wextra -Werror`, and, when `valgrind` is installed, the debug build must not leak or touch invalid memory. Programs in `tests/fail` must be rejected with their `# error:` text; programs in `tests/panic` must stop at runtime. Helper modules live in `lib/` subfolders. `tests/projects.rs` builds projects with path and Git dependencies, and for several targets, in `target/tmp/projects`. The `app_*` programs in `tests/run` are small whole programs: a word count through files and CSV, a search tree, accounts with errors and JSON, a pipeline of threads. With MinGW and Wine installed, `cargo test --test programs -- --ignored` also builds every program in `tests/run` for Windows and runs it under Wine.
+Every program in `tests/run` is built in debug and release, its output is compared with its `# expect:` lines (`# expect-debug:` / `# expect-release:` for one mode), its generated C must compile with `-Wall -Wextra -Werror`, and, when `valgrind` is installed, the debug build must not leak or touch invalid memory. Programs in `tests/fail` must be rejected with their `# error:` text; programs in `tests/panic` must stop at runtime (built in release, or in debug with `# build: debug`), with their `# stderr:` text. Helper modules live in `lib/` subfolders. `tests/projects.rs` builds projects with path and Git dependencies, and for several targets, in `target/tmp/projects`. The `app_*` programs in `tests/run` are small whole programs: a word count through files and CSV, a search tree, accounts with errors and JSON, a pipeline of threads. With MinGW and Wine installed, `cargo test --test programs -- --ignored` also builds every program in `tests/run` for Windows and runs it under Wine.
 
 `cargo test --test fuzz -- --ignored` damages every test program in small ways (lines removed, swapped or cut, pieces of the language put in at random) and compiles each result: the compiler must accept it or reject it with a message, never crash, hang, or write C that does not compile. `HSY_FUZZ` sets the damaged copies per program (8 by default), `HSY_FUZZ_SEED` the seed, `HSY_FUZZ_ONLY` a part of the names to keep; what fails stays in `target/tmp/fuzz-<seed>`.

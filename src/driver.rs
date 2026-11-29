@@ -232,7 +232,12 @@ fn compile_to_c(input: &Input, options: &BuildOptions, platform: &Platform) -> R
             eprint!("{}", render(copy));
         }
     }
-    let file_names = (0..sources.len()).map(|file| sources.path(file).to_string()).collect();
+    // Files by their path from here, as a panic names them.
+    let here = std::env::current_dir().unwrap_or_default();
+    let shown = |path: &str| {
+        Path::new(path).strip_prefix(&here).map_or(path.to_string(), |p| p.display().to_string())
+    };
+    let file_names = (0..sources.len()).map(|file| shown(sources.path(file))).collect();
     Ok(codegen::generate(&program, &checked, &codegen::Options { debug, file_names, test: options.test.clone() }))
 }
 
