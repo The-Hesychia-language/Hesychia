@@ -601,7 +601,8 @@ No `check` needed; `raises` is inferred.
 managed fn double(n: i32) -> i32:
     return validate(n) * 2
 ```
-An error that escapes `main` stops the program and says what it holds:
+In a debug build, a panic also says where it happened: `at src/main.hsy:12`. A release build
+carries no file names. An error that escapes `main` stops the program and says what it holds:
 `error: IoError(path='data.txt', reason='No such file or directory') was raised and not caught`.
 
 ### `panic`
