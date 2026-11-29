@@ -29,7 +29,10 @@ impl Checker<'_> {
             unreachable!("called on a call")
         };
         match self.global(callee) {
-            Some(Symbol::Builtin(op)) => return self.check_library_call(expr, op, expected).map(Some),
+            Some(Symbol::Builtin(op)) => {
+                super::refs::note(span, callee, || super::refs::Target::Builtin(callee.clone()));
+                return self.check_library_call(expr, op, expected).map(Some);
+            }
             Some(_) => return Ok(None),
             None => {}
         }

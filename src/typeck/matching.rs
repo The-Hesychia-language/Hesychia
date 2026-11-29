@@ -31,6 +31,7 @@ impl Checker<'_> {
             .iter()
             .position(|v| v.name == name)
             .ok_or_else(|| Diagnostic::error(span, format!("`{}` has no variant `{name}`", def.name)))?;
+        super::refs::note(span, name, || super::resolve::item(def.module, Some(&def.name), name));
         let shown = format!("{}.{name}", def.name);
         let fields: Vec<_> =
             def.variants[index].fields.iter().map(|f| (f.name.clone(), f.ty.clone(), f.default.clone())).collect();
@@ -298,10 +299,15 @@ impl Checker<'_> {
                 format!("expected a variant of `{}`, found `{type_name}`", def.name),
             ));
         }
-        def.variants
+        let index = def
+            .variants
             .iter()
             .position(|v| &v.name == variant)
-            .ok_or_else(|| Diagnostic::error(span, format!("`{}` has no variant `{variant}`", def.name)))
+            .ok_or_else(|| Diagnostic::error(span, format!("`{}` has no variant `{variant}`", def.name)))?;
+        let module = def.module;
+        super::refs::note(span, type_name, || super::resolve::item(module, None, type_name));
+        super::refs::note(span, variant, || super::resolve::item(module, Some(type_name), variant));
+        Ok(index)
     }
 
     /// Every value of the subject must be matched; cases after a catch-all are reported.

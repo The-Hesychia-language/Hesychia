@@ -1,7 +1,8 @@
 //! Names, calls, methods, fields and ranges: everything resolved through a namespace.
 
 use super::expr::is_literal;
-use super::resolve::Symbol;
+use super::refs;
+use super::resolve::{Symbol, item};
 use super::{Checker, expect_type};
 use crate::ast::{Expr, ExprKind, Receiver};
 use crate::comptime::{self, Value};
@@ -12,6 +13,7 @@ impl Checker<'_> {
     pub(super) fn check_name(&mut self, expr: &mut Expr) -> Result<Type> {
         let ExprKind::Name(name) = &expr.kind else { unreachable!("called on a name") };
         self.check_capture(name, expr.span)?;
+        self.note_name(name, expr.span);
         if let Some(var) = self.local(name) {
             let (id, ty, constant, boxed) = (var.id, var.ty.clone(), var.constant.clone(), var.boxed);
             if let Some(value) = constant {
@@ -93,7 +95,14 @@ impl Checker<'_> {
         if let ExprKind::Call { callee, .. } = &expr.kind
             && let Some(Some(_)) = self.find_local(callee).map(|v| v.ty.deref_fn())
         {
+            self.note_name(&callee.clone(), expr.span);
             return self.check_value_call(expr);
+        }
+        if let ExprKind::Call { callee, .. } = &expr.kind
+            && self.find_local(callee).is_none()
+            && self.global(callee).is_none()
+        {
+            refs::note(expr.span, callee, || refs::Target::Builtin(callee.clone()));
         }
         if let Some(ty) = self.check_builtin_call(expr, expected.as_ref())? {
             return Ok(ty);
@@ -166,6 +175,9 @@ impl Checker<'_> {
     /// Checks the arguments of a call to the function `index` and records its C name.
     /// `args` may already hold a checked receiver, as the first argument of a method.
     pub(super) fn check_fn_call(&mut self, expr: &mut Expr, index: usize) -> Result<Type> {
+        if let ExprKind::Call { callee, .. } = &expr.kind {
+            self.note_fn(expr.span, &callee.clone(), index);
+        }
         // `sys_read` and the other system calls of the standard library are `manual` code.
         if self.managed
             && let ExprKind::Call { callee, .. } = &expr.kind
@@ -239,6 +251,7 @@ impl Checker<'_> {
         let span = expr.span;
         let ExprKind::Call { callee, args, .. } = &mut expr.kind else { unreachable!("called on a call") };
         let def = &self.tables.types.structs[id];
+        refs::note(span, &def.name, || item(def.module, None, &def.name));
         // `S()` on a struct whose fields are all private: each field starts empty.
         if args.is_empty() && !def.fields.is_empty() && def.fields.iter().all(|f| f.private) {
             let empty: Option<Vec<Expr>> = def.fields.iter().map(|f| self.empty_value(&f.ty, span)).collect();
@@ -439,6 +452,7 @@ impl Checker<'_> {
         let span = expr.span;
         let ExprKind::Method { receiver, .. } = &mut expr.kind else { unreachable!("called on a method") };
         if let Some(module) = self.module_alias(receiver) {
+            self.note_module(receiver, module);
             return self.check_module_call(expr, module);
         }
         if let ExprKind::Method { type_args, .. } = &expr.kind
@@ -451,6 +465,7 @@ impl Checker<'_> {
             unreachable!("checked above")
         };
         if let Some(symbol) = self.type_path(receiver)? {
+            self.note_type(receiver, symbol);
             return self.check_type_call(expr, symbol);
         }
         // `i32.checked(x)`, or `T.checked(x)` where `T` is bound to a number type.
@@ -498,6 +513,9 @@ impl Checker<'_> {
         let ExprKind::Method { receiver, name, args, .. } = &mut expr.kind else {
             unreachable!("called on a method")
         };
+        let shown = receiver.ty().to_string();
+        let base = shown.trim_start_matches('&').trim_start_matches("mut ").split('[').next().unwrap_or("");
+        refs::note(span, name, || refs::Target::Builtin(format!("{base}.{name}")));
         let receiver = std::mem::replace(receiver.as_mut(), Expr::new(ExprKind::None, span));
         let (kind, ty) = self.check_builtin_method(receiver, &name.clone(), args, span)?;
         expr.kind = kind;
@@ -794,7 +812,11 @@ impl Checker<'_> {
         let span = expr.span;
         let ExprKind::Field { base, name } = &expr.kind else { unreachable!("called on a field") };
         if let Some(module) = self.module_alias(base) {
+            self.note_module(base, module);
             let symbol = self.tables.export(module, name, span)?;
+            if let Some(target) = self.symbol_target(symbol, name) {
+                refs::note(span, name, || target);
+            }
             if let Symbol::Global(index) = symbol {
                 return Ok(self.global_value(expr, index));
             }
@@ -806,7 +828,11 @@ impl Checker<'_> {
             expr.kind = literal(constant.value.clone());
             return Ok(ty);
         }
-        match self.type_path(base)? {
+        let path = self.type_path(base)?;
+        if let Some(symbol) = path {
+            self.note_type(base, symbol);
+        }
+        match path {
             Some(Symbol::Enum(id)) => {
                 let variant = name.clone();
                 return self.check_variant(expr, id, &variant, Vec::new());
@@ -850,6 +876,7 @@ impl Checker<'_> {
             .iter()
             .find(|f| &f.name == name)
             .ok_or_else(|| Diagnostic::error(span, format!("`{}` has no field `{name}`", def.name)))?;
+        refs::note(span, name, || item(def.module, Some(&def.name), name));
         if field.private && def.module != self.module {
             return Err(Diagnostic::error(span, format!("field `{name}` of `{}` is private", def.name)));
         }
@@ -1190,4 +1217,56 @@ pub(super) fn convertible(source: &Type, target: &Type) -> bool {
     let code_point =
         |a: &Type, b: &Type| matches!((a, b), (Type::Int(_), Type::Char) | (Type::Char, Type::Int(_)));
     (source.is_numeric() && target.is_numeric()) || code_point(source, target)
+}
+
+/// What names lead to, for the editor.
+impl Checker<'_> {
+    fn note_name(&self, name: &str, span: Span) {
+        if !refs::active() {
+            return;
+        }
+        if let Some(var) = self.find_local(name) {
+            let (decl, ty) = (var.span, var.ty.to_string());
+            refs::note(span, name, || refs::Target::Local { decl, ty });
+        } else if let Some(target) = self.global(name).and_then(|s| self.symbol_target(s, name)) {
+            refs::note(span, name, || target);
+        }
+    }
+
+    pub(super) fn note_fn(&self, span: Span, name: &str, index: usize) {
+        if let Some(&decl) = self.tables.fn_spans.get(&index) {
+            refs::note(span, name, || refs::Target::Decl(decl));
+        }
+    }
+
+    fn note_module(&self, expr: &Expr, module: usize) {
+        if let ExprKind::Name(name) = &expr.kind {
+            refs::note(expr.span, name, || refs::Target::Module(module));
+        }
+    }
+
+    fn note_type(&self, expr: &Expr, symbol: Symbol) {
+        let name = match &expr.kind {
+            ExprKind::Name(name) | ExprKind::Field { name, .. } => name.clone(),
+            _ => return,
+        };
+        if let Some(target) = self.symbol_target(symbol, &name) {
+            refs::note(expr.span, &name, || target);
+        }
+    }
+
+    /// What a module-level name leads to.
+    fn symbol_target(&self, symbol: Symbol, name: &str) -> Option<refs::Target> {
+        Some(match symbol {
+            Symbol::Fn(index) => refs::Target::Decl(*self.tables.fn_spans.get(&index)?),
+            Symbol::Struct(id) => item(self.tables.types.structs[id].module, None, name),
+            Symbol::Enum(id) => item(self.tables.types.enums[id].module, None, name),
+            Symbol::Global(i) => item(self.tables.globals[i].module, None, name),
+            Symbol::Module(module) => refs::Target::Module(module),
+            Symbol::GenericStruct(t) => item(self.tables.templates.list[t].module, None, name),
+            Symbol::GenericEnum(t) => item(self.tables.templates.enums[t].module, None, name),
+            Symbol::Builtin(_) => refs::Target::Builtin(name.to_string()),
+            _ => return None,
+        })
+    }
 }

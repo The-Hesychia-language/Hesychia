@@ -1,7 +1,7 @@
 //! Loads the main file and every module it imports, directly or not, from the project,
 //! its dependencies and the standard library.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 
@@ -23,6 +23,29 @@ pub fn load(
     test: Option<&str>,
     bin: &str,
 ) -> Result<Program> {
+    load_with(main_file, project, sources, &Mode::Build { test }, bin)
+}
+
+/// How the program is loaded.
+pub enum Mode<'a> {
+    /// For a binary, or for the `@test` function `test`.
+    Build { test: Option<&'a str> },
+    /// For the editor: `@test` functions are kept, and the text of a file open in the editor,
+    /// by path, replaces the one on disk.
+    Editor { open: &'a HashMap<PathBuf, String> },
+}
+
+pub fn load_with(
+    main_file: usize,
+    project: &Project,
+    sources: &mut SourceMap,
+    mode: &Mode,
+    bin: &str,
+) -> Result<Program> {
+    let (test, open) = match mode {
+        Mode::Build { test } => (*test, None),
+        Mode::Editor { open } => (None, Some(*open)),
+    };
     let prelude = stdlib_file(stdlib::PRELUDE, sources);
     let mut seen = HashSet::from(["main".to_string(), stdlib::PRELUDE.to_string()]);
     let mut queue = VecDeque::from([
@@ -41,13 +64,13 @@ pub fn load(
             import.module.clone_from(&found.name);
             let full = found.name.join(".");
             if seen.insert(full.clone()) {
-                let file = read(&found, import.span, sources)?;
+                let file = read(&found, import.span, sources, open)?;
                 queue.push_back((full, file, found.package));
             }
         }
         let stdlib = package.is_none();
         let mut items = parsed.items;
-        if !stdlib {
+        if !stdlib && open.is_none() {
             let root = modules.is_empty();
             items = keep_tests(items, if root { test } else { None })?;
             if let (true, Some(name)) = (root, test) {
@@ -210,8 +233,16 @@ fn prefixed(prefix: &str, parts: &[String]) -> Vec<String> {
     prefix.split('.').filter(|p| !p.is_empty()).map(str::to_string).chain(parts.iter().cloned()).collect()
 }
 
-fn read(found: &Found, span: Span, sources: &mut SourceMap) -> Result<usize> {
+fn read(
+    found: &Found,
+    span: Span,
+    sources: &mut SourceMap,
+    open: Option<&HashMap<PathBuf, String>>,
+) -> Result<usize> {
     let Some(path) = &found.path else { return Ok(stdlib_file(&found.name.join("."), sources)) };
+    if let Some(text) = open.and_then(|open| open.get(path)) {
+        return Ok(sources.add(path.display().to_string(), text.clone()));
+    }
     let source = fs::read_to_string(path).map_err(|_| {
         Diagnostic::error(span, format!("module `{}` not found", found.name.join(".")))
             .with_hint(format!("expected the file `{}`", path.display()))

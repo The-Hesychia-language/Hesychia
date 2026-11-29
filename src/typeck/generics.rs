@@ -124,6 +124,8 @@ impl Checker<'_> {
             unreachable!("called on a call")
         };
         let callee = callee.clone();
+        let module = self.tables.templates.list[template].module;
+        super::refs::note(span, &callee, || super::resolve::item(module, None, &callee));
         let mut bound: Vec<Option<Type>> = vec![None; names.len()];
         let hint = match expected {
             Some(Type::Struct(named)) => self

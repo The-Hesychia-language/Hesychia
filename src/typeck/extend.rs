@@ -32,6 +32,9 @@ impl Checker<'_> {
     ) -> Result<Type> {
         let (index, callee) = function;
         let span = expr.span;
+        if let ExprKind::Method { name, .. } = &expr.kind {
+            self.note_fn(span, &name.clone(), index);
+        }
         let ExprKind::Method { receiver, name, args, .. } = &mut expr.kind else {
             unreachable!("called on a method")
         };
