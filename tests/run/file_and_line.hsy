@@ -1,0 +1,10 @@
+from io import print
+
+# `file_name()` and `line()` say where the call is written, fixed when compiling.
+manual fn where() -> str:
+    return f"{file_name()}:{line()}"
+
+manual fn main():
+    const n: i64 = line()
+    print(f"{file_name()} {n} {where()}")
+# expect: file_and_line.hsy 8 file_and_line.hsy:5
