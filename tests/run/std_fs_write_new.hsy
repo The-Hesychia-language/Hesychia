@@ -1,0 +1,15 @@
+import fs
+from io import print, IoError
+
+# `write_bytes(..., overwrite=False)` writes only a new file, and leaves one already there.
+managed fn main():
+    path = "hsy-write-new.txt"
+    fs.write_bytes(path, "first".bytes(), overwrite=False)
+    try:
+        fs.write_bytes(path, "second".bytes(), overwrite=False)
+    except IoError as e:
+        print(e.reason)
+    print(str.from_any_bytes(fs.read_bytes(path)))
+    fs.remove(path)
+# expect: already exists
+# expect: first

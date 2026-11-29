@@ -1341,6 +1341,7 @@ import offsec.quine
 print(quine.source(), end="")    # the main file, byte for byte
 quine.write(to="clone")          # every file of the program; `hsy build` works there
 quine.write(to="clone", overwrite=True)
+quine.files()                    # dict[str, vector[u8]], embedded files included
 child = quine.source().replace("COUNT: i64 = 5", "COUNT: i64 = 4")
 ```
 

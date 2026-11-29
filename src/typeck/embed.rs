@@ -40,10 +40,13 @@ impl Checker<'_> {
                     .with_hint(format!("use `offsec.quine.{name}()`")));
             }
             "program_source" => (ExprKind::Str(self.tables.file_text(0, span)?), Type::Str),
+            // `program_files()`: every file of the program, as bytes.
             _ => {
-                let text = |s: &String| Expr::new(ExprKind::Str(s.clone()), span);
-                let (keys, values) =
-                    self.tables.files.iter().map(|(path, body)| (text(path), text(body))).unzip();
+                let entry = |(path, bytes): &(String, Vec<u8>)| {
+                    let key = Expr::new(ExprKind::Str(path.clone()), span);
+                    (key, Expr::new(ExprKind::Bytes(bytes.clone()), span))
+                };
+                let (keys, values) = self.tables.files.iter().map(entry).unzip();
                 expr.kind = ExprKind::Collection { keys, values: Some(values), built: None };
                 return self.check_collection(expr, expected);
             }
@@ -91,7 +94,7 @@ impl Tables {
             Diagnostic::error(span, "`source()` gives the text of a file of the program")
                 .with_hint("the standard library and Git dependencies are not copied")
         })?;
-        let (_, text) = self.files.iter().find(|(path, _)| path == key).expect("every key has its file");
-        Ok(text.clone())
+        let (_, bytes) = self.files.iter().find(|(path, _)| path == key).expect("every key has its file");
+        Ok(String::from_utf8(bytes.clone()).expect("a module is UTF-8 text"))
     }
 }
