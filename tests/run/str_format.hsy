@@ -1,0 +1,19 @@
+from io import print
+
+# `template.format(values)` fills a template known only when the program runs.
+managed fn main():
+    messages = {"en": "{name} is {age} years old", "fr": "{age} ans, c'est l'âge de {name}"}
+    for language in ["en", "fr"]:
+        print(messages[language].format({"name": "Ann", "age": "30"}))
+    print("{{braces}} {x}".format({"x": "é", "unused": "y"}))
+    for bad in ["{nmae}", "open {", "close }"]:
+        try:
+            print(bad.format({"name": "Ann"}))
+        except FormatError as e:
+            print(f"{e.template}: {e.reason}")
+# expect: Ann is 30 years old
+# expect: 30 ans, c'est l'âge de Ann
+# expect: {braces} é
+# expect: {nmae}: no value for `{nmae}`
+# expect: open {: the `{` at byte 5 is never closed
+# expect: close }: the `}` at byte 6 closes nothing

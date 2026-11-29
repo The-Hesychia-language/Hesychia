@@ -177,6 +177,15 @@ s[1:3]
 "say \"hi\"".quoted()   # the text as a literal, printed "say \"hi\""
 ```
 
+### Templates
+An f-string is written in the code. A template comes from outside it, like a translated
+message or a format typed on the command line, and is filled when the program runs.
+```python
+template = load_message(language)          # "{name} is {age} years old"
+line = template.format({"name": name, "age": f"{age}"})
+# a `{name}` with no value raises FormatError
+```
+
 ---
 
 ## 4. Control flow
