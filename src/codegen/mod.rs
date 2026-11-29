@@ -101,6 +101,7 @@ const PRELUDE: &str = "\
 #define HSY_UNUSED __attribute__((unused))
 
 __attribute__((noreturn)) HSY_UNUSED static void hsy_panic(void);
+__attribute__((noreturn)) HSY_UNUSED static void hsy_panic_says(const char* text);
 
 /* Where the program is, in a debug build or under `hsy test`: the file and line of the
    statement of the program's own code that runs, which a panic or an uncaught error names. */
@@ -672,7 +673,17 @@ impl Emitter<'_> {
             None => "fflush(stdout);\n    fputs(\"panic: the program stopped on a fault, such as an index out of range\\n\", stderr);\n    hsy_where();\n    "
                 .to_string(),
         };
-        format!("\nstatic void hsy_panic(void) {{\n    {call}__builtin_trap();\n}}\n")
+        // `hsy_panic_says`: a fault of the runtime that says what went wrong.
+        let says = match &self.types.panic_handler {
+            Some(handler) => format!(
+                "hsy_str message = {{(char*)text, strlen(text), 0}};\n    {handler}(&message);\n    fflush(stdout);\n    "
+            ),
+            None => "fflush(stdout);\n    fprintf(stderr, \"panic: %s\\n\", text);\n    hsy_where();\n    ".to_string(),
+        };
+        format!(
+            "\nstatic void hsy_panic(void) {{\n    {call}__builtin_trap();\n}}\n\
+             \nstatic void hsy_panic_says(const char* text) {{\n    {says}__builtin_trap();\n}}\n"
+        )
     }
 
     /// The C entry point calls the Hesychia `main` of the first module. An error escaping

@@ -697,6 +697,8 @@ pub enum Builtin {
     VolatileWrite,
     /// `a.put(x)` on a `mem.Arena`: the arena, then the value moved in.
     ArenaPut,
+    /// `a[r]`, `a[r, i]`: `arena, ref, index`, a pointer to the item once checked.
+    ArenaAt,
     StrLen,
     StrBytes,
     StrToC,

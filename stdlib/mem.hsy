@@ -2,17 +2,21 @@
 #
 #     import mem
 #
-#     mut a: mem.Arena = mem.arena()               # pages of 64 KiB, taken as needed
-#     const n: ptr[Node] = a.put(Node(1, None))    # the value moved in, its address back
-#     const buf: ptr[u8] = a.bytes(4096)           # raw room
-#     a.reset()                                    # all of it gone at once
+#     mut a: mem.Arena = mem.arena()                    # pages of 64 KiB, taken as needed
+#     const n: mem.Ref[Node] = a.put(Node(1, "one"))     # the value moved in
+#     a[n].value = 2                                    # read and written through the arena
+#     const buf: mem.Ref[u8] = a.bytes(4096)             # 4096 bytes
+#     a[buf, 10] = 255
+#     a.reset()                                         # all of it released at once
 #
 # An arena hands out memory by moving a cursor through its current page, and takes a new
 # page from the system (`mmap`, `VirtualAlloc`) when that one is full; a request larger than a
-# page gets a page of its own. Nothing is freed one value at a time: `reset()` releases what
-# the values put in it own (a `str`, a `vector`...), newest first, then gives every page but
-# the first back to the system; the arena going out of scope does the same, and gives back the
-# last page. Pointers into the arena are unchecked: after a `reset`, they point at nothing.
+# page gets a page of its own. `reset()` releases what the values put in it own (a `str`, a
+# `vector`...), newest first, then gives every page but the first back to the system; the
+# arena going out of scope does the same, and gives back the last page.
+#
+# A `Ref` is checked at each use: `a[r]` stops the program when `r` comes from another arena,
+# or from before the last `reset`, and `a[r, i]` also when `i` is past its items.
 
 @symbol("hsy_arena_new")
 priv extern fn arena_new(page: size) -> ptr[u8]
@@ -26,20 +30,35 @@ priv extern fn arena_free(arena: ptr[u8])
 priv extern fn arena_used(arena: ptr[u8]) -> size
 @symbol("hsy_arena_reserved")
 priv extern fn arena_reserved(arena: ptr[u8]) -> size
+@symbol("hsy_arena_generation")
+priv extern fn arena_generation(arena: ptr[u8]) -> u64
+
+# A place in an arena: `count` items of type `T`, valid until the arena's next `reset`.
+# `a[r]` is the first item, `a[r, i]` item `i`. `r.copy()` gives a second `Ref` to the same
+# place.
+manual struct Ref[T]:
+    priv generation: u64
+    priv at: ptr[T]
+    priv count: size
+
+    # The number of items.
+    method len(&self) -> size:
+        return self.count
 
 # Memory handed out from pages, released all at once. `a.put(value)` moves a value in and
-# gives its address, a `ptr[T]`; the compiler writes it, as it knows the value's size and how
-# to release it.
+# gives a `Ref[T]` to it; the compiler writes it, as it knows the value's size and how to
+# release it.
 manual struct Arena(Drop):
     priv handle: ptr[u8]
 
     # `count` bytes, uninitialized, at an address that is a multiple of `align` (a power of
-    # two): room for a buffer, or for C.
-    method bytes(&mut self, count: size, align: size = 16) -> ptr[u8]:
-        return arena_bytes(self.handle, count, align)
+    # two): room for a buffer. `ptr(&mut a[r])` gives their address, for C.
+    method bytes(&mut self, count: size, align: size = 16) -> Ref[u8]:
+        const at: ptr[u8] = arena_bytes(self.handle, count, align)
+        return Ref[u8](generation=arena_generation(self.handle), at=at, count=count)
 
     # Releases what the values put in the arena own, and frees all its memory at once; the
-    # first page is kept for what comes next.
+    # first page is kept for what comes next. Every `Ref` made until now stops working.
     method reset(&mut self):
         arena_reset(self.handle)
 
