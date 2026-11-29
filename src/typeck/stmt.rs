@@ -4,6 +4,7 @@ use super::{Checker, expect_type, resolve};
 use crate::ast::{BinOp, Builtin, Expr, ExprKind, Stmt, StmtKind, TypeExpr, VarTarget};
 use crate::diag::{Diagnostic, Result, Span};
 use crate::types::Type;
+use std::collections::HashMap;
 
 impl Checker<'_> {
     pub(super) fn check_block(&mut self, stmts: &mut [Stmt]) -> Result<()> {
@@ -76,10 +77,7 @@ impl Checker<'_> {
             StmtKind::Assign { target, op, value } => self.check_assign(target, *op, value),
             StmtKind::Expr(expr) => self.check_expr(expr, None).map(drop),
             StmtKind::If { branches, otherwise } => self.check_if(branches, otherwise.as_deref_mut()),
-            StmtKind::While { cond, body } => {
-                self.check_condition(cond)?;
-                self.check_loop_body(body)
-            }
+            StmtKind::While { cond, body } => self.check_loop_body(Some(cond), body),
             StmtKind::For { var, iter, body } => self.check_for(var, iter, body, span),
             StmtKind::Return(value) => self.check_return(value.as_mut(), span),
             StmtKind::Break | StmtKind::Continue => self.check_in_loop(span),
@@ -117,18 +115,19 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Each branch starts from the same moves; a move in a branch that falls through
-    /// counts afterwards. `x is not None` narrows `x` in its branch, `x is None` in the
+    /// Each branch starts from the moves made before it, its own condition's included; a
+    /// move in a branch that falls through counts afterwards, and so do the conditions' when
+    /// no branch is taken. `x is not None` narrows `x` in its branch, `x is None` in the
     /// following ones, and after the `if` when every branch leaves.
     fn check_if(&mut self, branches: &mut [(Expr, Vec<Stmt>)], otherwise: Option<&mut [Stmt]>) -> Result<()> {
-        let (start, outer) = (self.moved.clone(), self.narrowed.clone());
-        let mut merged = start.clone();
+        let outer = self.narrowed.clone();
+        let mut merged = self.moved.clone();
         let mut carried = Vec::new();
         let mut leaves = true;
         let has_else = otherwise.is_some();
         let mut check_body =
-            |this: &mut Self, body: &mut [Stmt], extra: Vec<(usize, String)>| -> Result<()> {
-                this.moved.clone_from(&start);
+            |this: &mut Self, body: &mut [Stmt], from: &HashMap<usize, Span>, extra| -> Result<()> {
+                this.moved.clone_from(from);
                 this.narrowed.extend(extra);
                 this.check_block(body)?;
                 if !always_returns(body) {
@@ -140,14 +139,17 @@ impl Checker<'_> {
         for (cond, body) in branches.iter_mut() {
             let (proven, refuted) = (self.narrowing(cond, true), self.narrowing(cond, false));
             self.check_condition(cond)?;
-            let narrowed_here = self.narrowed.clone();
-            check_body(self, body, proven)?;
+            let (before, narrowed_here) = (self.moved.clone(), self.narrowed.clone());
+            check_body(self, body, &before, proven)?;
+            self.moved = before;
             self.narrowed = narrowed_here;
             self.narrowed.extend(refuted.iter().cloned());
             carried.extend(refuted);
         }
-        if let Some(body) = otherwise {
-            check_body(self, body, Vec::new())?;
+        let conditions = self.moved.clone();
+        match otherwise {
+            Some(body) => check_body(self, body, &conditions, Vec::new())?,
+            None => merged.extend(conditions),
         }
         self.moved = merged;
         self.narrowed = outer;
@@ -406,7 +408,7 @@ impl Checker<'_> {
         }
         self.declare(var, var_decl)?;
         self.iterating.extend(iterated.map(|id| (id, false)));
-        let result = self.check_loop_body(body);
+        let result = self.check_loop_body(None, body);
         let changed = iterated.is_some() && self.iterating.pop().is_some_and(|(_, changed)| changed);
         self.pop_scope();
         result?;
@@ -420,11 +422,15 @@ impl Checker<'_> {
         Ok(())
     }
 
-    fn check_loop_body(&mut self, body: &mut [Stmt]) -> Result<()> {
+    /// A `while` condition runs on every turn, as the body does.
+    fn check_loop_body(&mut self, cond: Option<&mut Expr>, body: &mut [Stmt]) -> Result<()> {
         self.loop_depth += 1;
         // What follows the loop says nothing of its next turn.
         let leaves = self.leaves_to.take();
-        let result = self.check_block(body);
+        let result = match cond {
+            Some(cond) => self.check_condition(cond).and_then(|()| self.check_block(body)),
+            None => self.check_block(body),
+        };
         self.leaves_to = leaves;
         self.loop_depth -= 1;
         result
