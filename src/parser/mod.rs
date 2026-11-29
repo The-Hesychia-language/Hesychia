@@ -11,7 +11,39 @@ use crate::diag::{Diagnostic, Result, Span};
 use crate::lexer::{Kw, Sym, Tok, Token};
 
 pub fn parse(tokens: Vec<Token>) -> Result<ParsedFile> {
-    Parser { tokens, pos: 0, discards: 0 }.parse_file()
+    let mut parser = Parser { tokens, pos: 0, discards: 0 };
+    parser.parse_file().map_err(|error| unclosed(&parser.tokens, error))
+}
+
+/// An error at the start of a new statement, while a bracket opened on an earlier line is
+/// still open, comes from that bracket: it is reported there, as "`(` is never closed". A
+/// line indented deeper than the bracket's is taken as its continuation, and keeps the error.
+fn unclosed(tokens: &[Token], error: Diagnostic) -> Diagnostic {
+    let at = (error.span.line, error.span.col);
+    let before: Vec<&Token> = tokens.iter().take_while(|t| (t.span.line, t.span.col) < at).collect();
+    let starts_line = before.last().is_none_or(|t| t.span.line < at.0);
+    let mut open: Vec<&Token> = Vec::new();
+    for token in &before {
+        match token.tok {
+            Tok::Sym(Sym::LParen | Sym::LBracket | Sym::LBrace) => open.push(token),
+            Tok::Sym(Sym::RParen | Sym::RBracket | Sym::RBrace) => drop(open.pop()),
+            _ => {}
+        }
+    }
+    let Some(opener) = open.last().filter(|o| o.span.line < at.0) else { return error };
+    let layout = |t: &&Token| matches!(t.tok, Tok::Indent | Tok::Dedent | Tok::Newline);
+    let indent =
+        tokens.iter().find(|t| t.span.line == opener.span.line && !layout(t)).map_or(1, |t| t.span.col);
+    if !starts_line || at.1 > indent {
+        return error;
+    }
+    let symbol = match opener.tok {
+        Tok::Sym(Sym::LParen) => "(",
+        Tok::Sym(Sym::LBracket) => "[",
+        _ => "{",
+    };
+    Diagnostic::error(opener.span, format!("`{symbol}` is never closed"))
+        .with_hint(format!("it is still open on line {}, where a new statement starts", at.0))
 }
 
 struct Parser {
