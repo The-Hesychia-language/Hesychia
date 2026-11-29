@@ -108,6 +108,40 @@ impl Checker<'_> {
         }
     }
 
+    /// `mem.Arena`, whose `put` the compiler writes.
+    pub(super) fn is_arena(&self, id: usize) -> bool {
+        let def = &self.tables.types.structs[id];
+        def.name == "Arena" && self.tables.module_paths[def.module] == "mem"
+    }
+
+    /// `a.put(value)`: the value moved into the arena, its address back as a `ptr[T]`.
+    pub(super) fn check_arena_put(&mut self, expr: &mut Expr, span: Span) -> Result<Type> {
+        self.manual_only("`put`", span)?;
+        let ExprKind::Method { receiver, args, .. } = &mut expr.kind else { unreachable!("a method") };
+        let place = self.place_of(receiver);
+        if !place.as_ref().is_some_and(|p| p.mutable) {
+            let shown = place.map_or("the arena".to_string(), |p| format!("`{}`", p.text));
+            return Err(Diagnostic::error(receiver.span, format!("cannot put into {shown}: it is not `mut`")));
+        }
+        let [value] = args.as_mut_slice() else {
+            return Err(Diagnostic::error(span, "`put` takes the value to move into the arena"));
+        };
+        // `const words: ptr[vector[str]] = a.put(["a"])`: the value takes the pointed type.
+        let wanted = match self.expected_struct.take() {
+            Some(Type::Ptr(item)) => Some(*item),
+            _ => None,
+        };
+        let ty = self.check_expr(value, wanted.as_ref())?;
+        if matches!(ty, Type::Void | Type::Ref(..)) {
+            return Err(Diagnostic::error(value.span, format!("a `{ty}` cannot be kept in an arena")));
+        }
+        self.consume(value)?;
+        let receiver = std::mem::replace(receiver.as_mut(), Expr::new(ExprKind::None, span));
+        let value = args.remove(0);
+        expr.kind = ExprKind::Builtin { op: Builtin::ArenaPut, args: vec![receiver, value] };
+        Ok(Type::Ptr(Box::new(ty)))
+    }
+
     /// `asm`, in `manual` only: inputs are numbers or pointers; outputs are places of such types.
     pub(super) fn check_asm(&mut self, operands: &mut [AsmOperand], span: Span) -> Result<()> {
         if self.managed {

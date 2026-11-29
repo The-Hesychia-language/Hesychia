@@ -695,6 +695,8 @@ pub enum Builtin {
     PtrCast,
     VolatileRead,
     VolatileWrite,
+    /// `a.put(x)` on a `mem.Arena`: the arena, then the value moved in.
+    ArenaPut,
     StrLen,
     StrBytes,
     StrToC,

@@ -11,6 +11,7 @@ const MODULES: &[(&str, &str)] = &[
     ("math", include_str!("../stdlib/math.hsy")),
     ("time", include_str!("../stdlib/time.hsy")),
     ("os", include_str!("../stdlib/os.hsy")),
+    ("mem", include_str!("../stdlib/mem.hsy")),
     ("random", include_str!("../stdlib/random.hsy")),
     ("scan", include_str!("../stdlib/scan.hsy")),
     ("csv", include_str!("../stdlib/csv.hsy")),

@@ -481,6 +481,9 @@ impl Checker<'_> {
         }
         if let Type::Struct(named) = &ty {
             let id = named.id;
+            if name == "put" && self.is_arena(id) {
+                return self.check_arena_put(expr, span);
+            }
             return self.check_bound_call(expr, id, false);
         }
         if let Type::Enum { named, .. } = &ty {

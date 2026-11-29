@@ -34,6 +34,8 @@ pub struct TypeRegistry<'a> {
     pub uses_select: bool,
     /// `net` is used: sockets, and the C library that has them on Windows.
     pub uses_net: bool,
+    /// `mem.Arena`.
+    pub uses_arena: bool,
     /// TLS connections: OpenSSL is included and linked.
     pub uses_tls: bool,
     /// `upper` or `lower`: the Unicode case tables.
@@ -66,6 +68,7 @@ impl<'a> TypeRegistry<'a> {
             uses_parallel: false,
             uses_select: false,
             uses_net: false,
+            uses_arena: false,
             uses_tls: false,
             uses_case: false,
             blocks: String::new(),
@@ -383,6 +386,9 @@ impl<'a> TypeRegistry<'a> {
         if self.uses_case {
             out += include_str!("case.c");
         }
+        if self.uses_arena {
+            out += super::runtime::ARENA;
+        }
         if self.uses_net {
             out += super::runtime::NET;
             if self.uses_tls {
@@ -432,6 +438,22 @@ impl<'a> TypeRegistry<'a> {
         self.prototypes += &format!("static void {name}({c}* v);\n");
         let body = self.drop_body(ty);
         self.functions += &format!("static void {name}({c}* v) {{\n{body}}}\n\n");
+        Some(name)
+    }
+
+    /// The release of `ty` behind an untyped pointer, as `mem.Arena` keeps it: `None` when
+    /// there is nothing to release.
+    pub fn release_fn(&mut self, ty: &Type) -> Option<String> {
+        let drop = self.drop_fn(ty)?;
+        let key = format!("release {ty:?}");
+        if let Some(name) = self.made.get(&key) {
+            return Some(name.clone());
+        }
+        let c = self.c_type(ty);
+        let name = format!("hsy_release_{}", self.made.len());
+        self.made.insert(key, name.clone());
+        self.prototypes += &format!("static void {name}(void* v);\n");
+        self.functions += &format!("static void {name}(void* v) {{\n    {drop}(({c}*)v);\n}}\n\n");
         Some(name)
     }
 

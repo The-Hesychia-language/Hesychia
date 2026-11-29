@@ -996,6 +996,18 @@ const bytes: ptr[u8] = ptr[u8](p)
 p.volatile_write(p.volatile_read() + 1)
 ```
 
+### Arenas
+Many values freed together, from pages of memory taken from the system.
+```python
+import mem
+
+mut a: mem.Arena = mem.arena()
+const p: ptr[Point] = a.put(Point(1, 2))
+const name: ptr[str] = a.put("node".copy())
+const raw: ptr[u8] = a.bytes(256)
+a.reset()   # releases `name`, keeps the first page; `p` now dangles
+```
+
 ### `@packed` and `@align`
 Control a struct's memory layout.
 ```python
