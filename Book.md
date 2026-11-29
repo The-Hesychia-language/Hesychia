@@ -174,6 +174,7 @@ Everyday text tools from the prelude.
 "abc".starts_with("a")
 "ell" in "hello"
 s[1:3]
+"say \"hi\"".quoted()   # the text as a literal, printed "say \"hi\""
 ```
 
 ---
