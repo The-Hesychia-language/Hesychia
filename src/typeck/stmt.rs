@@ -281,9 +281,12 @@ impl Checker<'_> {
 
     /// `x = ...` reinitializes `x`; through a `&mut` reference it writes the target.
     fn assign_to_variable(&mut self, target: &mut Expr, name: String, reads: bool) -> Result<Type> {
-        let var = self
-            .find_local(&name)
-            .ok_or_else(|| Diagnostic::error(target.span, format!("unknown variable `{name}`")))?;
+        let constant =
+            matches!(self.global(&name), Some(resolve::Symbol::Const(_) | resolve::Symbol::Global(_)));
+        let var = self.find_local(&name).ok_or_else(|| match constant {
+            true => Diagnostic::error(target.span, format!("`{name}` is a constant: it cannot be changed")),
+            false => Diagnostic::error(target.span, format!("unknown variable `{name}`")),
+        })?;
         let (id, ty, mutable, boxed) = (var.id, var.ty.clone(), var.mutable, var.boxed);
         if reads {
             var.used.set(true);
