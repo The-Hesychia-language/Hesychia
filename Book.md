@@ -107,6 +107,9 @@ const y: i32 = i32(3.99)          # 3
 const s: Optional[u8] = u8.checked(300)   # None
 const t: u8 = u8.truncate(300)    # 44, low bits
 const bits: u32 = u32.reinterpret(1.0)
+const q: char = char(34)          # '"'; stops on an invalid code point
+const c: Optional[char] = char.checked(0xD800)   # None: a surrogate
+const code: u32 = u32('A')        # 65
 ```
 
 ### Text to number

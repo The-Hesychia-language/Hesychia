@@ -28,7 +28,12 @@ impl Checker<'_> {
         })?;
         let mut arg = Box::new(arg);
         let source = self.check_expr(&mut arg, None)?;
-        if !source.is_numeric() || !target.is_numeric() {
+        if (source == Type::Char || target == Type::Char) && kind != CastKind::Checked {
+            return Err(Diagnostic::error(span, format!("`{name}` does not convert a `char`")).with_hint(
+                "a `char` is a code point: `char(n)` stops on an invalid one, `char.checked(n)` gives `None`",
+            ));
+        }
+        if !super::call::convertible(&source, &target) {
             return Err(Diagnostic::error(span, format!("cannot convert `{source}` to `{target}`")));
         }
         if kind == CastKind::Reinterpret
