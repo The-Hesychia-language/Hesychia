@@ -24,7 +24,8 @@ pub struct Own<'a> {
     pub embeds: Vec<String>,
 }
 
-pub fn collect(project: &Project, modules: &[Own]) -> Result<Files, String> {
+/// `bin` is the binary being built: a copy keeps only its `[[bin]]`.
+pub fn collect(project: &Project, modules: &[Own], bin: &str) -> Result<Files, String> {
     let mut list: Vec<(String, Vec<u8>)> = Vec::new();
     let mut keys = Vec::new();
     for module in modules {
@@ -57,8 +58,11 @@ pub fn collect(project: &Project, modules: &[Own]) -> Result<Files, String> {
         let (Some(place), Some(folder)) = (place(project, package), &project.packages[package].folder) else {
             continue;
         };
-        let manifest = read(&folder.join(MANIFEST))?;
-        list.push((format!("{place}{MANIFEST}"), repoint_all(project, package, &manifest)?.into_bytes()));
+        let mut manifest = repoint_all(project, package, &read(&folder.join(MANIFEST))?)?;
+        if package == 0 {
+            manifest = keep_bin(&manifest, bin);
+        }
+        list.push((format!("{place}{MANIFEST}"), manifest.into_bytes()));
         if package == 0 && folder.join(LOCKFILE).is_file() {
             list.push((LOCKFILE.to_string(), read(&folder.join(LOCKFILE))?.into_bytes()));
         }
@@ -123,6 +127,31 @@ fn repoint_all(project: &Project, package: usize, manifest: &str) -> Result<Stri
     Ok(text)
 }
 
+/// The manifest without the `[[bin]]` tables of other binaries than `bin`, whose files the
+/// copy does not hold; the rest is kept as written.
+fn keep_bin(text: &str, bin: &str) -> String {
+    let mut out = String::new();
+    let mut section = String::new();
+    let mut flush = |section: &mut String| {
+        let header = section.lines().next().unwrap_or("").trim();
+        let body: String = section.lines().skip(1).map(|l| format!("{l}\n")).collect();
+        let named =
+            body.parse::<toml::Table>().ok().and_then(|t| t.get("name")?.as_str().map(str::to_string));
+        if header != "[[bin]]" || named.as_deref() == Some(bin) {
+            out.push_str(section);
+        }
+        section.clear();
+    };
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with('[') {
+            flush(&mut section);
+        }
+        section.push_str(line);
+    }
+    flush(&mut section);
+    out
+}
+
 /// Replaces the `path` of dependency `name`, written `name = { path = "old" }` under
 /// `[dependencies]` or `path = "old"` under `[dependencies.name]`; the rest is kept as written.
 fn repoint(text: &str, name: &str, old: &str, new: &str) -> String {
@@ -168,6 +197,16 @@ fn slashed(path: &Path) -> String {
 mod tests {
     use super::{inside, repoint};
     use std::path::Path;
+
+    #[test]
+    fn keeps_only_the_binary_built() {
+        let text = "[project]\nname = \"q\"\n\n[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"  # kept\npath = \"Grace.hsy\"\n";
+        assert_eq!(
+            super::keep_bin(text, "Grace"),
+            "[project]\nname = \"q\"\n\n[[bin]]\nname = \"Grace\"  # kept\npath = \"Grace.hsy\"\n"
+        );
+        assert_eq!(super::keep_bin("[project]\nname = \"q\"\n", "q"), "[project]\nname = \"q\"\n");
+    }
 
     #[test]
     fn places_only_what_is_inside_the_package() {
