@@ -79,7 +79,7 @@ managed fn main():
 
 Where `manual` would refuse a move, `managed` copies instead: a value used again after it was moved, a field or item taken by value, a value moved inside a loop. Types implementing `Drop` are never copied.
 
-Errors need no `check` in `managed`, and each function's `raises` is inferred from what it lets escape. An error escaping `main` stops the program with its type.
+Errors need no `check` in `managed`, and each function's `raises` is inferred from what it lets escape. An error escaping `main` stops the program and is written with its fields: `error: IoError(path='x', reason='...') was raised and not caught`.
 
 `shared(x)` makes a value with several owners; changes through one owner are seen by all, and cycles are collected:
 

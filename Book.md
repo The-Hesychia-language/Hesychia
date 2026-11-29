@@ -600,6 +600,8 @@ No `check` needed; `raises` is inferred.
 managed fn double(n: i32) -> i32:
     return validate(n) * 2
 ```
+An error that escapes `main` stops the program and says what it holds:
+`error: IoError(path='data.txt', reason='No such file or directory') was raised and not caught`.
 
 ### `panic`
 Stop the program at once with a message.
