@@ -19,6 +19,7 @@ mod ownership;
 mod parallel;
 mod place;
 mod reflect;
+pub mod refs;
 mod resolve;
 mod stmt;
 mod templates;
@@ -501,6 +502,7 @@ impl<'a> Checker<'a> {
 
     fn declare(&mut self, name: &str, var: Var) -> Result<()> {
         let span = var.span;
+        refs::note(span, name, || refs::Target::Local { decl: span, ty: var.ty.to_string() });
         let scope = self.scopes.last_mut().expect("a scope is open");
         if scope.insert(name.to_string(), var).is_some() {
             return Err(Diagnostic::error(span, format!("`{name}` is already defined in this block")));

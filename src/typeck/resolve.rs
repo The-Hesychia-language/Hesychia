@@ -120,6 +120,8 @@ pub(super) struct Tables {
     pub files: Vec<(String, Vec<u8>)>,
     pub module_files: Vec<Option<std::path::PathBuf>>,
     pub module_keys: Vec<Option<String>>,
+    /// Where each function and method is declared, by signature index, for the editor.
+    pub fn_spans: HashMap<usize, Span>,
 }
 
 impl Tables {
@@ -192,10 +194,14 @@ impl Tables {
         }
         match self.lookup(module, name) {
             Some(Symbol::GenericStruct(template)) => {
+                let home = self.templates.list[template].module;
+                super::refs::note(span, name, || item(home, None, name));
                 let args = args.iter().map(resolve).collect::<Result<Vec<_>>>()?;
                 return self.templates.find(Kind::Struct, template, args, span);
             }
             Some(Symbol::GenericEnum(template)) => {
+                let home = self.templates.enums[template].module;
+                super::refs::note(span, name, || item(home, None, name));
                 let args = args.iter().map(resolve).collect::<Result<Vec<_>>>()?;
                 return self.templates.find(Kind::Enum, template, args, span);
             }
@@ -326,6 +332,14 @@ impl Tables {
 
     fn user_type(&self, module: usize, name: &str, span: Span) -> Result<Type> {
         let named = |id| Named { id, name: name.to_string() };
+        let found = match self.lookup(module, name) {
+            Some(Symbol::Struct(id)) => Some(self.types.structs[id].module),
+            Some(Symbol::Enum(id)) => Some(self.types.enums[id].module),
+            _ => None,
+        };
+        if let Some(home) = found {
+            super::refs::note(span, name, || item(home, None, name));
+        }
         match self.lookup(module, name) {
             Some(Symbol::Struct(id)) => Ok(Type::Struct(named(id))),
             Some(Symbol::Enum(id)) => Ok(Type::Enum { named: named(id), plain: self.types.enums[id].plain }),
@@ -374,7 +388,9 @@ pub(super) fn build(program: &mut Program, target: &Target) -> Result<Tables> {
     }
     super::traits::check_impls(&mut tables, program)?;
     check_recursion(&tables.types, program)?;
-    check_main(&tables)?;
+    if !super::refs::active() {
+        check_main(&tables)?;
+    }
     Ok(tables)
 }
 
@@ -738,6 +754,7 @@ impl Signer<'_> {
                     let sig = self.signature(f, fn_c_name(self.module, &f.name), None);
                     self.type_params.clear();
                     let mut sig = FnSig { generics, values, ..sig? };
+                    self.tables.fn_spans.insert(index, f.span);
                     self.fn_decorators(f, index, &sig)?;
                     if f.level == Level::Managed {
                         self.borrow_by_default(index, &mut sig, f);
@@ -760,6 +777,7 @@ impl Signer<'_> {
                         receiver: None,
                     };
                     self.check_extern(&e.name, index, &sig, e.span)?;
+                    self.tables.fn_spans.insert(index, e.span);
                     self.tables.fns[index] = sig;
                 }
                 Item::Struct(s) => self.sign_struct(s)?,
@@ -847,6 +865,7 @@ impl Signer<'_> {
                 self.tables.templates.generic_methods.insert(index, entry);
             }
             let mut sig = FnSig { generics, values: Vec::new(), ..sig? };
+            self.tables.fn_spans.insert(index, method.span);
             if method.level == Level::Managed {
                 self.tables.managed.insert(index);
                 self.borrow_by_default(index, &mut sig, method);
@@ -1332,6 +1351,11 @@ fn check_main(tables: &Tables) -> Result<()> {
             .with_hint("catch its errors with `try` / `except`"));
     }
     Ok(())
+}
+
+/// A declaration of `module` found by name, for the editor.
+pub(super) fn item(module: usize, owner: Option<&str>, name: &str) -> super::refs::Target {
+    super::refs::Target::Item { module, owner: owner.map(str::to_string), name: name.to_string() }
 }
 
 /// The built-in types that wrap one other type: `vector[T]`, `heap[T]`, `thread[T]`...
