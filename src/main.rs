@@ -8,6 +8,7 @@ mod diag;
 mod driver;
 mod lexer;
 mod loader;
+mod lsp;
 mod parser;
 mod platform;
 mod project;
@@ -29,6 +30,7 @@ usage:
   hsy build [<file.hsy>] [--bin <name>] [--release] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]
   hsy run [<file.hsy>] [--bin <name>] [--release] [--warn-copies]
   hsy test [<file.hsy>] [<part of a test name>]
+  hsy lsp
   hsy --version
 
   Without a file, hsy builds the project whose hesychia.toml is in this folder or above,
@@ -36,6 +38,9 @@ usage:
   [[bin]] binaries (src/main.hsy without any).
 
   --bin          build or run only this [[bin]] of the project
+
+  `hsy lsp` is the language server editors start: errors as you type, hover, go to
+  definition and completion.
 
   --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu
   --warn-copies  show each copy that `managed` code inserts";
@@ -56,6 +61,9 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     if command == "--version" {
         println!("hsy {}", env!("CARGO_PKG_VERSION"));
         return Ok(ExitCode::SUCCESS);
+    }
+    if command == "lsp" {
+        return lsp::run().map(|()| ExitCode::SUCCESS);
     }
     if command == "new" {
         let [name] = rest else { return Err(USAGE.into()) };

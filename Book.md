@@ -25,10 +25,11 @@ hsy run main.hsy                 # build and run
 hsy build main.hsy --release     # optimized binary
 hsy test                         # run @test functions
 hsy new app                      # new project
+hsy lsp                          # language server, started by the editor
 ```
 
 ### Comments
-Notes for the reader; comments above a struct or field also serve as docs.
+Notes for the reader; comments above a function, a struct or a field also serve as docs, shown by the editor on hover.
 ```python
 # This is a comment
 ```

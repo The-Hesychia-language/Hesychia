@@ -349,6 +349,7 @@ cargo build --release
 | `... --bin <name>` | Builds or runs only that `[[bin]]`; `hsy run` needs it when the project has several |
 | `hsy build ... --target <triple>` | Builds for another machine: `x86_64-windows-gnu`, `aarch64-linux-gnu`, `x86_64-linux-musl`, `aarch64-macos`... A project puts the binary in `target/<triple>/debug/`; Windows binaries end in `.exe` and are linked statically |
 | `... --warn-copies` | Shows each copy that `managed` code inserts, and why |
+| `hsy lsp` | The language server editors start, on standard input and output: errors as you type, hover, go to definition, completion |
 
 The C compiler is `cc` for the host, and the usual cross compiler for another target: `<arch>-w64-mingw32-gcc` for Windows, `<arch>-linux-<env>-gcc` for Linux. `CC_<triple>` (with `_` for `-`, as in `CC_x86_64_windows_gnu`) names another one; so does `CC` when the command builds for a single target. MSVC cannot build the generated C, and macOS needs `CC_<triple>`.
 
@@ -407,12 +408,20 @@ manual fn main():
 | `src/stdlib.rs`, `stdlib/` | The standard library, in Hesychia, built into the compiler; `stdlib/offsec/` holds OffSec, its modules for security work |
 | `src/platform.rs` | Target triples and the C compiler of each target |
 | `src/diag.rs` | Error and warning rendering |
+| `src/lsp/` | `hsy lsp`: each open file loaded and checked as in a build; `typeck/refs.rs` records, while checking, what each name leads to |
 | `tests/run/`, `tests/fail/`, `tests/panic/` | Programs that must run, be rejected, or stop at runtime |
 | `tools/unicode_case.py` | Writes `src/codegen/case.c`, the Unicode case tables, from Python's Unicode data |
 
 ## Editor
 
-The extension for [Zed](https://zed.dev) lives in its own repository, [Zed-LSP](https://github.com/The-Hesychia-language/Zed-LSP): coloring in the manner of Python, matched brackets, indentation after `:`, and an outline of functions and types.
+The extension for [Zed](https://zed.dev) lives in its own repository, [Zed-LSP](https://github.com/The-Hesychia-language/Zed-LSP): coloring in the manner of Python, matched brackets, indentation after `:`, and an outline of functions and types. It starts `hsy lsp`, the compiler's language server, which gives:
+
+- the compiler's errors and warnings as you type;
+- on hover, the declaration of a function, method, type, field or enum case with the comment above it, the type of a variable, and what a built-in such as `print` does;
+- go to definition, into the standard library too;
+- completion of what a module exports, the fields and methods of a value, the cases of an enum, and the names in scope.
+
+A comment written right above a declaration is what hover shows: document a function there.
 
 ## Testing Hesychia programs
 
