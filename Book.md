@@ -435,11 +435,16 @@ manual fn find(v: &vector[i32], x: i32) -> Optional[size]:
 ```
 
 ### Narrowing
-After an `is not None` test, the value is used directly.
+After an `is not None` test, the value is used directly. After `if x is None:` whose block leaves (`return`, `raise`, `break` or `continue`), `x` is used directly below it.
 ```python
 found = find(v, 7)
 if found is not None:
     print(f"at {found}")
+
+for item in items:
+    if item is None:
+        continue
+    print(f"{item}")
 ```
 
 ---

@@ -3,8 +3,6 @@
 
 use std::path::Path;
 
-use crate::diag::SourceMap;
-use crate::loader::{self, Mode};
 use crate::project::{self, Project};
 
 use super::load_dump;
@@ -48,27 +46,24 @@ pub fn dump(dir: &Path) -> String {
             out += "error the file cannot be read\n";
             continue;
         };
-        let mut sources = SourceMap::default();
-        let main = sources.add(path.display().to_string(), text);
-        match loader::graph(main, &project, &mut sources, &Mode::Build { test: None }) {
-            Ok(graph) => out.extend(graph.modules.iter().map(load_dump::module)),
-            Err(diag) => out += &load_dump::error(&diag, &sources),
-        }
+        out += &load_dump::program(&project, path, text, name);
     }
     out
 }
 
-/// A project's error as the test compares it: what comes from the system or the TOML reader is
+/// A project's error as the test compares it: what comes from the system, git or the TOML reader is
 /// left out, as each compiler words it its own way.
 fn shown_message(message: &str) -> String {
     const TOML_ERROR: &str = "TOML parse error";
     if let Some(at) = message.find(TOML_ERROR) {
         return message[..at + TOML_ERROR.len()].to_string();
     }
-    if let Some(unread) = message.find("cannot read ")
-        && let Some(end) = message[unread..].find(": ")
-    {
-        return message[..unread + end].to_string();
+    for failure in ["cannot read ", "cannot create ", "cannot fetch dependency "] {
+        if let Some(at) = message.find(failure)
+            && let Some(end) = message[at..].find(": ")
+        {
+            return message[..at + end].to_string();
+        }
     }
     message.to_string()
 }

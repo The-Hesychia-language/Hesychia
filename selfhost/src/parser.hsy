@@ -15,15 +15,21 @@ comptime DISCARD: str = "_hsy_discard"
 comptime I128_MAX: u128 = 170141183460469231731687303715884105727
 
 manual fn parse(owned tokens: vector[Token]) -> ParsedFile raises Diagnostic:
+    return check parse_with(tokens, Ast(exprs=[], stmts=[], types=[]))
+
+# `tokens` parsed into `ast`, which may already hold the nodes of other code: the new ones
+# follow them, so both can be used together.
+manual fn parse_with(owned tokens: vector[Token], owned ast: Ast) -> ParsedFile raises Diagnostic:
     mut p: Parser = Parser.new(tokens)
+    p.ast = ast
     mut imports: vector[Import] = []
     mut items: vector[Item] = []
     try:
         check p.parse_file(&mut imports, &mut items)
     except Diagnostic as e:
         raise unclosed(&p.tokens, e)
-    const ast: Ast = Ast(exprs=p.ast.exprs.take(), stmts=p.ast.stmts.take(), types=p.ast.types.take())
-    return ParsedFile(imports=imports, items=items, ast=ast)
+    const parsed: Ast = Ast(exprs=p.ast.exprs.take(), stmts=p.ast.stmts.take(), types=p.ast.types.take())
+    return ParsedFile(imports=imports, items=items, ast=parsed)
 
 # An error at the start of a new statement, while a bracket opened on an earlier line is still
 # open, comes from that bracket: it is reported there, as "`(` is never closed". A line indented

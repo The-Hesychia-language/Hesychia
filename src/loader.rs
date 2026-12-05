@@ -284,6 +284,8 @@ fn embedded_paths(items: &mut [crate::ast::Item]) -> Vec<String> {
             Item::Fn(f) => bodies.push(&mut f.body),
             Item::Struct(s) => bodies.extend(s.methods.iter_mut().map(|m| &mut m.body)),
             Item::Enum(e) => bodies.extend(e.methods.iter_mut().map(|m| &mut m.body)),
+            Item::Trait(t) => bodies.extend(t.methods.iter_mut().map(|m| &mut m.decl.body)),
+            Item::Extend(e) => bodies.extend(e.methods.iter_mut().map(|m| &mut m.body)),
             Item::ComptimeIf(c) => {
                 stack.extend(c.branches.iter_mut().flat_map(|(_, items)| items.iter_mut()));
                 stack.extend(c.otherwise.iter_mut().flatten());

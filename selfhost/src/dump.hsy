@@ -620,3 +620,9 @@ manual fn bool_text(value: bool) -> str:
     if value:
         return "true"
     return "false"
+
+# One declaration as text, its lines `depth` levels deep.
+manual fn item_lines(ast: &Ast, item: &Item, depth: size) -> vector[str]:
+    mut out: Out = Out(lines=[], depth=depth)
+    dump_item(&mut out, ast, item)
+    return out.lines.take()

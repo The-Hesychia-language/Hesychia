@@ -1,0 +1,248 @@
+# `@derive(Equal, Order, Hash, Show)` on a `manual struct` or `manual enum`: the trait methods are
+# written as source from the fields (or variants), then parsed, so they go through the same
+# checks as any method written by hand. The port of `src/derive.rs`.
+
+from diag import Span, Diagnostic
+from ast import Ast, ParsedFile, Item, StructDecl, EnumDecl, FieldDecl, VariantDecl, Decorator, Level, ExprKind, FnDecl, GenericParam
+from lexer import lex
+from parser import parse_with
+from token import Token
+
+# An FNV-1a-style fold, with the same constants as `str.hash`.
+comptime SEED: str = "14695981039346656037"
+comptime PRIME: str = "1099511628211"
+
+# An error in the methods written for the type `name`, shown in the file `<derived name>`.
+manual struct Generated:
+    name: str
+    diagnostic: Diagnostic
+
+# Adds the methods each `@derive` asks for to the structs and enums of `file`.
+manual fn expand(file: &mut ParsedFile) raises Diagnostic | Generated:
+    mut items: vector[Item] = file.items.take()
+    for i in range(len(items)):
+        match &mut items[i]:
+            case Item.Struct(s):
+                check expand_struct(s, &mut file.ast)
+            case Item.Enum(e):
+                check expand_enum(e, &mut file.ast)
+            case _:
+                pass
+    file.items = items
+
+# The traits named across a type's `@derive(...)` decorators, checked to be derivable.
+manual fn wanted(decorators: &vector[Decorator], ast: &Ast) -> vector[(str, Span)] raises Diagnostic:
+    mut out: vector[(str, Span)] = []
+    for d in decorators:
+        if d.name != "derive":
+            continue
+        for arg in &d.args:
+            const span: Span = ast.exprs[arg.at].span
+            match &ast.exprs[arg.at].kind:
+                case ExprKind.Name(name):
+                    if name != "Equal" and name != "Order" and name != "Hash" and name != "Show":
+                        raise Diagnostic(span=span, message=f"`{name}` cannot be derived; derivable traits are Equal, Order, Hash and Show")
+                    out.push((name.copy(), span))
+                case _:
+                    raise Diagnostic(span=span, message="write `@derive(Equal, Hash, ...)` with trait names")
+    return out
+
+# Checks the type is one `@derive` supports, and that it does not have the trait by hand already.
+manual fn guard(level: Level, generic: bool, traits: &vector[(str, Span)], name: &str, want: &vector[(str, Span)]) raises Diagnostic:
+    if len(want) == 0:
+        return
+    const first: Span = want[0][1]
+    if level != Level.Manual:
+        raise Diagnostic(span=first, message="only `manual` structs and enums can derive traits")
+    if generic:
+        raise Diagnostic(span=first, message="`@derive` on a generic type is not supported yet")
+    for w in want:
+        for t in traits:
+            if t[0] == w[0]:
+                raise Diagnostic(span=w[1], message=f"`{name}` already implements `{w[0]}`")
+
+manual fn expand_struct(s: &mut StructDecl, ast: &mut Ast) raises Diagnostic | Generated:
+    const want: vector[(str, Span)] = check wanted(&s.decorators, ast)
+    check guard(s.level, len(s.generics) > 0, &s.traits, &s.name, &want)
+    mut body: str = ""
+    for w in &want:
+        if w[0] == "Equal":
+            body = body + struct_equal(&s.name, &s.fields)
+        elif w[0] == "Order":
+            body = body + struct_order(&s.name, &s.fields)
+        elif w[0] == "Hash":
+            body = body + struct_hash(&s.fields)
+        else:
+            body = body + struct_show(&s.name, &s.fields)
+        s.traits.push((w[0].copy(), w[1]))
+    if len(want) > 0:
+        for m in check parse_methods(&s.name, body, ast):
+            s.methods.push(m.copy())
+    s.decorators = kept_decorators(&s.decorators)
+
+manual fn expand_enum(e: &mut EnumDecl, ast: &mut Ast) raises Diagnostic | Generated:
+    const want: vector[(str, Span)] = check wanted(&e.decorators, ast)
+    check guard(e.level, len(e.generics) > 0, &e.traits, &e.name, &want)
+    mut body: str = ""
+    for w in &want:
+        if w[0] == "Equal":
+            body = body + enum_equal(&e.name, &e.variants)
+        elif w[0] == "Order":
+            body = body + enum_order(&e.name, &e.variants)
+        elif w[0] == "Hash":
+            body = body + enum_hash(&e.name, &e.variants)
+        else:
+            body = body + enum_show(&e.name, &e.variants)
+        e.traits.push((w[0].copy(), w[1]))
+    if len(want) > 0:
+        for m in check parse_methods(&e.name, body, ast):
+            e.methods.push(m.copy())
+    e.decorators = kept_decorators(&e.decorators)
+
+# The decorators other than `@derive`, left for their own handlers.
+manual fn kept_decorators(decorators: &vector[Decorator]) -> vector[Decorator]:
+    mut kept: vector[Decorator] = []
+    for d in decorators:
+        if d.name != "derive":
+            kept.push(d.copy())
+    return kept
+
+# --- structs ---
+
+manual fn struct_equal(name: &str, fields: &vector[FieldDecl]) -> str:
+    mut cond: str = "True"
+    if len(fields) > 0:
+        mut parts: vector[str] = []
+        for f in fields:
+            parts.push(f"self.{f.name} == other.{f.name}")
+        cond = " and ".join(&parts)
+    return f"    method equal(&self, other: &{name}) -> bool:\n        return {cond}\n"
+
+manual fn struct_order(name: &str, fields: &vector[FieldDecl]) -> str:
+    mut body: str = ""
+    for f in fields:
+        body = body + f"        if self.{f.name} < other.{f.name}:\n            return -1\n        if self.{f.name} > other.{f.name}:\n            return 1\n"
+    body = body + "        return 0\n"
+    return f"    method compare(&self, other: &{name}) -> i32:\n{body}"
+
+manual fn struct_hash(fields: &vector[FieldDecl]) -> str:
+    mut body: str = f"        mut h: u64 = {SEED}\n"
+    for f in fields:
+        body = body + f"        h = (h ^ self.{f.name}.hash()).wrapping_mul({PRIME})\n"
+    body = body + "        return h\n"
+    return f"    method hash(&self) -> u64:\n{body}"
+
+manual fn struct_show(name: &str, fields: &vector[FieldDecl]) -> str:
+    mut text: str = name.copy()
+    if len(fields) > 0:
+        mut parts: vector[str] = []
+        for f in fields:
+            parts.push(f"{f.name}={{self.{f.name}}}")
+        const inside: str = ", ".join(&parts)
+        text = f"{name}({inside})"
+    return f"    method show(&self) -> str:\n        return f\"{text}\"\n"
+
+# --- enums ---
+
+# `Name.Variant` or `Name.Variant(b0, b1)`, binding each field to `prefix` and its name.
+manual fn bound(name: &str, v: &VariantDecl, prefix: &str) -> str:
+    if len(v.fields) == 0:
+        return f"{name}.{v.name}"
+    mut binds: vector[str] = []
+    for f in &v.fields:
+        binds.push(f"{prefix}{f.name}")
+    const inside: str = ", ".join(&binds)
+    return f"{name}.{v.name}({inside})"
+
+# `Name.Variant` or `Name.Variant(_, _)`: the variant, its fields ignored.
+manual fn ignored(name: &str, v: &VariantDecl) -> str:
+    if len(v.fields) == 0:
+        return f"{name}.{v.name}"
+    mut holes: vector[str] = []
+    for _ in range(len(v.fields)):
+        holes.push("_")
+    const inside: str = ", ".join(&holes)
+    return f"{name}.{v.name}({inside})"
+
+manual fn enum_equal(name: &str, variants: &vector[VariantDecl]) -> str:
+    mut arms: str = ""
+    for v in variants:
+        mut inner: str = "                        return True\n"
+        if len(v.fields) > 0:
+            mut parts: vector[str] = []
+            for f in &v.fields:
+                parts.push(f"{f.name} == o_{f.name}")
+            const cond: str = " and ".join(&parts)
+            inner = f"                        return {cond}\n"
+        const mine: str = bound(name, v, "")
+        const theirs: str = bound(name, v, "o_")
+        arms = arms + f"            case {mine}:\n                match other:\n                    case {theirs}:\n{inner}                    case _:\n                        return False\n"
+    return f"    method equal(&self, other: &{name}) -> bool:\n        match self:\n{arms}"
+
+manual fn enum_hash(name: &str, variants: &vector[VariantDecl]) -> str:
+    mut arms: str = ""
+    for i in range(len(variants)):
+        # Fields are bound with an `f_` prefix so they never clash with `acc`.
+        mut b: str = f"                mut acc: u64 = {SEED}\n                acc = (acc ^ u64({i})).wrapping_mul({PRIME})\n"
+        for f in &variants[i].fields:
+            b = b + f"                acc = (acc ^ f_{f.name}.hash()).wrapping_mul({PRIME})\n"
+        b = b + "                return acc\n"
+        const pattern: str = bound(name, &variants[i], "f_")
+        arms = arms + f"            case {pattern}:\n{b}"
+    return f"    method hash(&self) -> u64:\n        match self:\n{arms}"
+
+manual fn enum_show(name: &str, variants: &vector[VariantDecl]) -> str:
+    mut arms: str = ""
+    for v in variants:
+        mut text: str = f"\"{name}.{v.name}\""
+        if len(v.fields) > 0:
+            mut parts: vector[str] = []
+            for f in &v.fields:
+                parts.push(f"{f.name}={{{f.name}}}")
+            const inside: str = ", ".join(&parts)
+            text = f"f\"{name}.{v.name}({inside})\""
+        const pattern: str = bound(name, v, "")
+        arms = arms + f"            case {pattern}:\n                return {text}\n"
+    return f"    method show(&self) -> str:\n        match self:\n{arms}"
+
+# By variant first, in the order they are declared, then by the fields of the same variant.
+manual fn enum_order(name: &str, variants: &vector[VariantDecl]) -> str:
+    mut arms: str = ""
+    for i in range(len(variants)):
+        mut inner: str = ""
+        for j in range(len(variants)):
+            mut body: str = ""
+            mut other: str = ignored(name, &variants[j])
+            if i < j:
+                body = "                        return -1\n"
+            elif i > j:
+                body = "                        return 1\n"
+            else:
+                for f in &variants[i].fields:
+                    body = body + f"                        if {f.name} < o_{f.name}:\n                            return -1\n                        if {f.name} > o_{f.name}:\n                            return 1\n"
+                body = body + "                        return 0\n"
+                other = bound(name, &variants[j], "o_")
+            inner = inner + f"                    case {other}:\n{body}"
+        const pattern: str = bound(name, &variants[i], "")
+        arms = arms + f"            case {pattern}:\n                match other:\n{inner}"
+    return f"    method compare(&self, other: &{name}) -> i32:\n        match self:\n{arms}"
+
+# Parses the methods written in `body`, inside a struct of their own, into `ast`.
+manual fn parse_methods(name: &str, owned body: str, ast: &mut Ast) -> vector[FnDecl] raises Generated:
+    const source: str = f"manual struct __derived_{name}:\n    __tag: i32\n{body}"
+    try:
+        const tokens: vector[Token] = check lex(&source)
+        const into: Ast = Ast(exprs=ast.exprs.take(), stmts=ast.stmts.take(), types=ast.types.take())
+        mut file: ParsedFile = check parse_with(tokens, into)
+        ast.exprs = file.ast.exprs.take()
+        ast.stmts = file.ast.stmts.take()
+        ast.types = file.ast.types.take()
+        for item in &file.items:
+            match item:
+                case Item.Struct(s):
+                    return s.methods.copy()
+                case _:
+                    pass
+        panic("the source written is a struct")
+    except Diagnostic as e:
+        raise Generated(name=name.copy(), diagnostic=e)

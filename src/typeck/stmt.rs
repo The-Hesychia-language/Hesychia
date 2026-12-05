@@ -123,16 +123,18 @@ impl Checker<'_> {
         let outer = self.narrowed.clone();
         let mut merged = self.moved.clone();
         let mut carried = Vec::new();
-        let mut leaves = true;
+        // Whether every branch leaves the block, by `break` and `continue` too: what the
+        // conditions refute then holds after the `if`.
+        let mut exits = true;
         let has_else = otherwise.is_some();
         let mut check_body =
             |this: &mut Self, body: &mut [Stmt], from: &HashMap<usize, Span>, extra| -> Result<()> {
                 this.moved.clone_from(from);
                 this.narrowed.extend(extra);
                 this.check_block(body)?;
+                exits &= leaves_block(body);
                 if !always_returns(body) {
                     merged.extend(this.moved.drain());
-                    leaves = false;
                 }
                 Ok(())
             };
@@ -153,7 +155,7 @@ impl Checker<'_> {
         }
         self.moved = merged;
         self.narrowed = outer;
-        if leaves && !has_else {
+        if exits && !has_else {
             self.narrowed.extend(carried);
         }
         Ok(())
@@ -490,6 +492,23 @@ pub(super) fn always_returns(stmts: &[Stmt]) -> bool {
             branches.iter().all(|(_, body)| always_returns(body)) && always_returns(otherwise)
         }
         _ => false,
+    }
+}
+
+/// Whether the statements never reach their end: they return, raise, or `break` or `continue`
+/// the loop around them.
+fn leaves_block(stmts: &[Stmt]) -> bool {
+    match stmts.last().map(|stmt| &stmt.kind) {
+        Some(StmtKind::Break | StmtKind::Continue) => true,
+        Some(StmtKind::Block(body) | StmtKind::With { body, .. }) => leaves_block(body),
+        Some(StmtKind::Match { cases, .. }) => cases.iter().all(|case| leaves_block(&case.body)),
+        Some(StmtKind::Try { body, handlers, .. }) => {
+            leaves_block(body) && handlers.iter().all(|h| leaves_block(&h.body))
+        }
+        Some(StmtKind::If { branches, otherwise: Some(otherwise) }) => {
+            branches.iter().all(|(_, body)| leaves_block(body)) && leaves_block(otherwise)
+        }
+        _ => always_returns(stmts),
     }
 }
 

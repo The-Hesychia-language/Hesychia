@@ -8,8 +8,10 @@ The Hesychia compiler, written in Hesychia, one stage at a time. Each stage give
 | `src/token.hsy` | Tokens, keywords and symbols |
 | `src/parser.hsy` | Turns tokens into a syntax tree: the port of `src/parser/` |
 | `src/ast.hsy` | The syntax tree. Expressions, statements and types live in the arenas of `Ast` and point to each other by index (`ExprId`, `StmtId`, `TypeId`) |
-| `src/loader.hsy` | Finds and parses the main file and every module it imports, from the project's packages and the standard library: the module graph of `src/loader.rs` |
+| `src/loader.hsy` | Finds and parses the main file and every module it imports, from the project's packages and the standard library, then gathers the program's files and runs `@derive`: the port of `src/loader.rs` |
 | `src/project.hsy` | Reads `hesychia.toml` with the `toml` module, finds the packages, fetches Git dependencies and keeps `hesychia.lock`: the port of `src/project.rs` |
+| `src/derive.hsy` | Writes the methods `@derive(Equal, Order, Hash, Show)` asks for, then parses them into the file's arenas: the port of `src/derive.rs` |
+| `src/sources.hsy` | The files of a program as a copy of it holds them, for `source()` and `offsec.quine`: the port of `src/sources.rs` |
 | `src/paths.hsy` | Paths joined and cut as Rust's `Path` does, so both compilers show the same ones |
 | `src/stdlib.hsy` | The standard library, built in: the files of `stdlib/`, taken in with `embed` |
 | `src/format_spec.hsy` | The format after `:` in an f-string |

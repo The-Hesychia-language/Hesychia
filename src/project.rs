@@ -242,29 +242,9 @@ fn dependency_source(value: &toml::Value, dir: &Path) -> Result<Source, String> 
 /// the same repository at the same reference.
 fn same_source(a: &Source, b: &Source) -> bool {
     match (a, b) {
-        (Source::Path(a), Source::Path(b)) => lexical(a) == lexical(b),
+        (Source::Path(a), Source::Path(b)) => crate::sources::plain(a) == crate::sources::plain(b),
         _ => a == b,
     }
-}
-
-/// `path` with its `.` parts left out and each `..` taking the part before it away.
-fn lexical(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => match out.components().next_back() {
-                Some(Component::Normal(_)) => {
-                    out.pop();
-                }
-                Some(Component::ParentDir) | None => out.push(".."),
-                _ => {}
-            },
-            part => out.push(part),
-        }
-    }
-    out
 }
 
 struct PackageLoader {

@@ -66,6 +66,13 @@ pub fn dump(file: &ParsedFile) -> String {
     out.text
 }
 
+/// One declaration as text, its lines `depth` levels deep.
+pub(super) fn item_lines(item: &Item, depth: usize) -> String {
+    let mut out = Out { text: String::new(), depth };
+    self::item(&mut out, item);
+    out.text
+}
+
 fn items(out: &mut Out, items: &[Item]) {
     for item in items {
         self::item(out, item);

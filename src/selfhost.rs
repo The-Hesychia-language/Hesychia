@@ -210,6 +210,30 @@ const LOADER_FIXTURES: &[(&str, &str)] = &[
     ),
     ("app/deep/inner.hsy", "import helpers\n"),
     ("app/uses_deep.hsy", "import deep.inner\n"),
+    // `@derive`, and what it refuses.
+    (
+        "app/derived.hsy",
+        "import shapes\n\n@derive(Equal, Order, Hash, Show)\nmanual struct Point:\n    x: i32\n    y: i32\n\n@derive(Show)\n@align(16)\nmanual struct Empty:\n    pass\n\n@derive(Equal, Order, Hash, Show)\nmanual enum Shape:\n    Dot\n    Circle(radius: f64)\n    Rect(w: f64, h: f64)\n\n@derive(Equal)\n@derive(Hash)\nmanual enum Flag:\n    On\n    Off\n",
+    ),
+    (
+        "app/shapes.hsy",
+        "@derive(Equal)\nmanual struct Size:\n    w: i32\n\nmanual struct Plain:\n    w: i32\n",
+    ),
+    ("app/derive_managed.hsy", "@derive(Equal)\nmanaged struct P:\n    x: i32\n"),
+    ("app/derive_generic.hsy", "@derive(Show)\nmanual struct Box[T]:\n    x: T\n"),
+    ("app/derive_twice.hsy", "@derive(Equal, Equal)\nmanual struct P:\n    x: i32\n"),
+    ("app/derive_unknown.hsy", "@derive(Copy)\nmanual struct P:\n    x: i32\n"),
+    ("app/derive_call.hsy", "@derive(Equal())\nmanual struct P:\n    x: i32\n"),
+    ("app/derive_empty_enum.hsy", "@derive(Show)\nmanual enum Never:\n    pass\n"),
+    ("app/derive_in_import.hsy", "import derive_unknown\n"),
+    // Files read with `embed`: inside the folder, outside it, missing.
+    (
+        "app/embeds.hsy",
+        "manual fn main():\n    const a: str = embed(\"data/a.txt\")\n    const b: vector[u8] = embed_bytes(\"./data/../data/b.bin\")\n    const c: str = embed(\"../outside.txt\")\n    const d: str = embed(\"missing.txt\")\n    const e: str = embed(\"data/a.txt\")\n    const f: str = embed(path)\n",
+    ),
+    ("app/data/a.txt", "some text\n"),
+    ("app/data/b.bin", "\u{0}\u{1}\u{2}"),
+    ("outside.txt", "not copied\n"),
 ];
 
 /// Damaged copies of each corpus file, to reach the error paths with real code around them.

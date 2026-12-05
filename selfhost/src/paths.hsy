@@ -70,24 +70,45 @@ manual fn ancestors(path: &str) -> vector[str]:
         out.push(up.copy())
         here = up
 
-# `path` with its `.` parts left out and each `..` taking the part before it away: two paths
-# with the same form lead to the same place, links aside.
-manual fn lexical(path: &str) -> str:
+# A path cut into its root, with `/` for its separators, and its parts once `.` is dropped and
+# each `..` takes back the name before it, without asking the file system.
+manual struct Plain:
+    root: str
+    parts: vector[str]
+
+manual fn plain(path: &str) -> Plain:
     const root: size = root_len(path)
+    mut root_text: vector[u8] = []
+    for i in range(root):
+        if ends_part(path.byte(i)):
+            root_text.push(47)
+        else:
+            root_text.push(path.byte(i))
     mut parts: vector[str] = []
     mut start: size = root
     for i in range(root, byte_len(path) + 1):
         if i == byte_len(path) or ends_part(path.byte(i)):
             const part: str = path.byte_slice(start, i)
-            if part == "..":
-                if len(parts) > 0 and parts[len(parts) - 1] != "..":
-                    _ = parts.pop()
-                elif root == 0:
-                    parts.push(part)
+            if part == ".." and len(parts) > 0 and parts[len(parts) - 1] != "..":
+                _ = parts.pop()
             elif part != "" and part != ".":
                 parts.push(part)
             start = i + 1
-    return path.byte_slice(0, root) + "/".join(&parts)
+    const shown: Optional[str] = str.from_bytes(&root_text)
+    if shown is None:
+        panic("a root is ASCII")
+    return Plain(root=shown, parts=parts)
+
+# Whether two paths lead to the same place once `.` and `..` are resolved, links aside.
+manual fn same_place(a: &str, b: &str) -> bool:
+    const x: Plain = plain(a)
+    const y: Plain = plain(b)
+    if x.root != y.root or len(x.parts) != len(y.parts):
+        return False
+    for i in range(len(x.parts)):
+        if x.parts[i] != y.parts[i]:
+            return False
+    return True
 
 # The file of the module `parts` under `root`: `root/a/b.hsy`.
 manual fn file_in(root: &str, parts: &vector[str]) -> str:

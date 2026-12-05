@@ -1,0 +1,240 @@
+# The files a program is built from, as `source()` and `offsec.quine` give them back: each
+# module of the project and of its `path` dependencies, the files they read with `embed` and
+# `embed_bytes`, their manifests and the lock, under the paths they take in a copy of the
+# project. A Git dependency is pinned by the lock and the standard library comes with the
+# compiler: neither is copied. The port of `src/sources.rs`.
+
+import fs
+import toml
+from toml import Value, TomlError
+from project import Project, ProjectError, failure, MANIFEST, LOCKFILE, field, text_field, sorted_keys
+from paths import join, parent, Plain, plain
+
+# One of the program's own modules: its package, file and text, and the paths its
+# `embed("...")` and `embed_bytes("...")` calls name.
+manual struct Own:
+    package: size
+    path: str
+    text: str
+    embeds: vector[str]
+
+# The files of a program, by their path in a copy, and the path of each module given.
+manual struct Files:
+    list: vector[(str, vector[u8])]
+    keys: vector[Optional[str]]
+
+# `bin` is the binary being built: a copy keeps only its `[[bin]]`.
+manual fn collect(project: &Project, modules: &vector[Own], bin: &str) -> Files raises ProjectError:
+    mut list: vector[(str, vector[u8])] = []
+    mut keys: vector[Optional[str]] = []
+    for module in modules:
+        const place: Optional[str] = place_of(project, module.package)
+        if place is None:
+            keys.push(None)
+            continue
+        const base: str = base_of(project, module.package)
+        const relative: Optional[str] = inside(&base, &module.path)
+        if relative is None:
+            raise failure(f"cannot place `{module.path}` in a copy of the program: it is outside its package")
+        const key: str = place + relative
+        list.push((key.copy(), module.text.bytes()))
+        keys.push(key)
+        # A file outside the package, or that cannot be read, is left out: the type checker
+        # reports a file it cannot read.
+        mut folder: str = ""
+        const above: Optional[str] = parent(&module.path)
+        if above is not None:
+            folder = above
+        for name in &module.embeds:
+            const file: str = join(&folder, name)
+            const within: Optional[str] = inside(&base, &file)
+            if within is None:
+                continue
+            const bytes: Optional[vector[u8]] = read_bytes(&file)
+            if bytes is None:
+                continue
+            const embedded: str = place + within
+            if not has_key(&list, &embedded):
+                list.push((embedded, bytes))
+    for package in range(len(project.packages)):
+        const place: Optional[str] = place_of(project, package)
+        const folder: Optional[str] = project.packages[package].folder.copy()
+        if place is None or folder is None:
+            continue
+        const written: str = check read(&join(&folder, &MANIFEST))
+        mut manifest: str = check repoint_all(project, package, &written)
+        if package == 0:
+            manifest = keep_bin(&manifest, bin)
+        list.push((place + MANIFEST, manifest.bytes()))
+        const lock: str = join(&folder, &LOCKFILE)
+        if package == 0 and fs.kind(&lock, fs.Kind.File):
+            const locked: str = check read(&lock)
+            list.push((LOCKFILE.copy(), locked.bytes()))
+    return Files(list=list, keys=keys)
+
+manual fn has_key(list: &vector[(str, vector[u8])], key: &str) -> bool:
+    for each in list:
+        if each[0] == key:
+            return True
+    return False
+
+manual fn read_bytes(path: &str) -> Optional[vector[u8]]:
+    try:
+        return check fs.read_bytes(path)
+    except fs.IoError as _unread:
+        return None
+
+manual fn read(path: &str) -> str raises ProjectError:
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(path)
+        const text: Optional[str] = str.from_bytes(&bytes)
+        if text is None:
+            raise failure(f"cannot read {path}: stream did not contain valid UTF-8")
+        return text
+    except fs.IoError as e:
+        raise failure(f"cannot read {path}: {e.reason}")
+
+# The folder a package's paths in the copy start from: its manifest's, or a lone file's.
+manual fn base_of(project: &Project, package: size) -> str:
+    const folder: Optional[str] = project.packages[package].folder.copy()
+    if folder is None:
+        return project.packages[package].root.copy()
+    return folder
+
+# Where a package's files go in the copy: at its root for the project, in `deps/<name>/` for a
+# `path` dependency; None for a Git one.
+manual fn place_of(project: &Project, package: size) -> Optional[str]:
+    if package == 0:
+        return ""
+    if project.packages[package].folder is None:
+        return None
+    return f"deps/{project.packages[package].prefix}/"
+
+# `path` relative to `base`, with `/` between folders, once `.` and `..` are resolved; None
+# when it is not inside `base`.
+manual fn inside(base: &str, path: &str) -> Optional[str]:
+    const b: Plain = plain(base)
+    const p: Plain = plain(path)
+    if b.root != p.root or len(p.parts) <= len(b.parts):
+        return None
+    for i in range(len(b.parts)):
+        if b.parts[i] != p.parts[i]:
+            return None
+    mut rest: vector[str] = []
+    for i in range(len(b.parts), len(p.parts)):
+        if p.parts[i] == "..":
+            return None
+        rest.push(p.parts[i].copy())
+    return "/".join(&rest)
+
+# The manifest with each `path` dependency pointing where the copy puts it.
+manual fn repoint_all(project: &Project, package: size, manifest: &str) -> str raises ProjectError:
+    mut table: Value = Value.Bool(False)
+    try:
+        table = check toml.parse(manifest)
+    except TomlError as e:
+        raise failure(f"{MANIFEST}: TOML parse error at line {e.line}, column {e.column}: {e.reason}")
+    mut text: str = manifest.copy()
+    match field(&table, "dependencies"):
+        case Value.Table(deps):
+            for name in sorted_keys(&deps):
+                const old: Optional[str] = text_field(&deps[name], "path")
+                if old is None:
+                    continue
+                const index: size = project.packages[package].dependencies[name]
+                mut new: str = f"../{project.packages[index].prefix}"
+                if package == 0:
+                    new = f"deps/{project.packages[index].prefix}"
+                text = repoint(&text, &name, &old, &new)
+        case _:
+            pass
+    return text
+
+# The lines of `text`, each with its `\n`, as `str::split_inclusive('\n')` gives them.
+manual fn lines_of(text: &str) -> vector[str]:
+    mut out: vector[str] = []
+    mut start: size = 0
+    for i in range(byte_len(text)):
+        if text.byte(i) == 10:
+            out.push(text.byte_slice(start, i + 1))
+            start = i + 1
+    if start < byte_len(text):
+        out.push(text.byte_slice(start, byte_len(text)))
+    return out
+
+# A line without its `\n` and the `\r` before it, as `str::lines` gives it.
+manual fn bare(line: &str) -> str:
+    mut end: size = byte_len(line)
+    if end > 0 and line.byte(end - 1) == 10:
+        end -= 1
+        if end > 0 and line.byte(end - 1) == 13:
+            end -= 1
+    return line.byte_slice(0, end)
+
+# The manifest without the `[[bin]]` tables of other binaries than `bin`, whose files the copy
+# does not hold; the rest is kept as written.
+manual fn keep_bin(text: &str, bin: &str) -> str:
+    mut out: str = ""
+    mut section: vector[str] = []
+    for line in lines_of(text):
+        if line.strip(side=Side.Start).starts_with("["):
+            out = out + kept_section(&section, bin)
+            section = []
+        section.push(line)
+    return out + kept_section(&section, bin)
+
+manual fn kept_section(section: &vector[str], bin: &str) -> str:
+    if len(section) == 0:
+        return ""
+    const header: str = bare(&section[0]).strip()
+    mut body: str = ""
+    for i in range(1, len(section)):
+        body = body + bare(&section[i]) + "\n"
+    mut named: bool = False
+    try:
+        const table: Value = check toml.parse(&body)
+        const given: Optional[str] = text_field(&table, "name")
+        named = given is not None and given == bin
+    except TomlError as _unread:
+        pass
+    if header != "[[bin]]" or named:
+        return "".join(section)
+    return ""
+
+# Replaces the `path` of dependency `name`, written `name = { path = "old" }` under
+# `[dependencies]` or `path = "old"` under `[dependencies.name]`; the rest is kept as written.
+manual fn repoint(text: &str, name: &str, old: &str, new: &str) -> str:
+    mut section: str = ""
+    mut out: str = ""
+    mut done: bool = False
+    for line in lines_of(text):
+        const trimmed: str = line.strip()
+        if trimmed.starts_with("["):
+            section = trim_brackets(&trimmed).strip()
+        mut names_it: bool = False
+        if section == "dependencies" and trimmed.starts_with(name):
+            names_it = trimmed.byte_slice(byte_len(name), byte_len(trimmed)).strip(side=Side.Start).starts_with("=")
+        elif section == f"dependencies.{name}" and trimmed.starts_with("path"):
+            names_it = True
+        if names_it and not done:
+            for quote in ["\"", "'"]:
+                const quoted: str = f"{quote}{old}{quote}"
+                const at: Optional[size] = line.find(&quoted)
+                if at is not None:
+                    out = out + line.byte_slice(0, at) + f"{quote}{new}{quote}" + line.byte_slice(at + byte_len(quoted), byte_len(line))
+                    done = True
+                    break
+            if done:
+                continue
+        out = out + line
+    return out
+
+# `text` without the `[` and `]` at its ends.
+manual fn trim_brackets(text: &str) -> str:
+    mut start: size = 0
+    mut end: size = byte_len(text)
+    while start < end and (text.byte(start) == 91 or text.byte(start) == 93):
+        start += 1
+    while end > start and (text.byte(end - 1) == 91 or text.byte(end - 1) == 93):
+        end -= 1
+    return text.byte_slice(start, end)

@@ -1,14 +1,17 @@
 # Loader: the main file, and every module it imports, directly or not, from the project's
-# packages and the standard library: the module graph of `src/loader.rs`. `@derive` comes next.
+# packages and the standard library; then the files of the program and `@derive`. The port of
+# `src/loader.rs`.
 
 import fs
 from diag import Span, Diagnostic
 from lexer import lex
 from parser import parse
 from token import Token
-from ast import ParsedFile, Import, Item, FnDecl
+from ast import ParsedFile, Import, Item, FnDecl, ExprKind
+from derive import expand, Generated
+from sources import Own, Files, collect
 from stdlib import PRELUDE, stdlib_source
-from project import Project
+from project import Project, ProjectError
 from paths import file_in, join
 
 manual struct Module:
@@ -19,6 +22,18 @@ manual struct Module:
     # Its file on disk; None in the standard library.
     path: Optional[str]
     file: ParsedFile
+    # Its package; None in the standard library.
+    package: Optional[size]
+    # The text it was parsed from.
+    text: str
+    # Its path in a copy of the program, for a module of the program's packages.
+    key: Optional[str] = None
+
+# The modules of a program, and the files `source()` and `offsec.quine` give back, by their
+# path in a copy.
+manual struct Program:
+    modules: vector[Module]
+    files: vector[(str, vector[u8])]
 
 # An error in one of the program's files: its path, as errors show it.
 manual struct LoadError:
@@ -43,10 +58,63 @@ manual struct Found:
     # None for a standard module.
     package: Optional[size]
 
+# The program whose main file, at `main_path` in the first package of `project`, holds `text`,
+# built as the binary `bin`: its modules, its files, and the methods `@derive` adds.
+manual fn load(project: &Project, main_path: &str, owned text: str, bin: &str) -> Program raises LoadError:
+    mut modules: vector[Module] = check graph(project, main_path, text)
+    mut own: vector[Own] = []
+    mut indexes: vector[size] = []
+    for i in range(len(modules)):
+        const package: Optional[size] = modules[i].package
+        const path: Optional[str] = modules[i].path.copy()
+        if package is not None and path is not None:
+            own.push(Own(package=package, path=path, text=modules[i].text.copy(), embeds=embedded_paths(&modules[i].file)))
+            indexes.push(i)
+    mut files: Files = Files(list=[], keys=[])
+    try:
+        files = check collect(project, &own, bin)
+    except ProjectError as e:
+        raise LoadError(path=main_path.copy(), diagnostic=Diagnostic(span=Span(line=1, col=1), message=e.message.copy()))
+    for k in range(len(indexes)):
+        modules[indexes[k]].key = files.keys[k].copy()
+    for m in &mut modules:
+        try:
+            check expand(&mut m.file)
+        except Diagnostic as e:
+            raise LoadError(path=shown(m), diagnostic=e)
+        except Generated as g:
+            raise LoadError(path=f"<derived {g.name}>", diagnostic=g.diagnostic.copy())
+    return Program(modules=modules, files=files.list.take())
+
+# The path errors in a module show: its file's, or `<stdlib>/name.hsy`.
+manual fn shown(m: &Module) -> str:
+    const path: Optional[str] = m.path.copy()
+    if path is None:
+        return stdlib_path(&m.name)
+    return path
+
+# The paths named by `embed("...")` and `embed_bytes("...")` in a file, for `offsec.quine` to
+# copy the files with the program. Every expression of the file is looked at: `embed` is only
+# accepted in a body, where the Rust compiler looks.
+manual fn embedded_paths(file: &ParsedFile) -> vector[str]:
+    mut paths: vector[str] = []
+    for e in &file.ast.exprs:
+        match &e.kind:
+            case ExprKind.Call(callee, _, args):
+                if (callee == "embed" or callee == "embed_bytes") and len(args) == 1:
+                    match &file.ast.exprs[args[0].at].kind:
+                        case ExprKind.Str(path):
+                            paths.push(path.copy())
+                        case _:
+                            pass
+            case _:
+                pass
+    return paths
+
 # The modules of the program whose main file, at `main_path` in the first package of
 # `project`, holds `text`, in the order they are found: the main module, the prelude, then what
 # they import.
-manual fn load(project: &Project, main_path: &str, owned text: str) -> vector[Module] raises LoadError:
+manual fn graph(project: &Project, main_path: &str, owned text: str) -> vector[Module] raises LoadError:
     mut seen: set[str] = set[str]()
     seen.add("main")
     seen.add(PRELUDE.copy())
@@ -73,7 +141,7 @@ manual fn load(project: &Project, main_path: &str, owned text: str) -> vector[Mo
         mut path: Optional[str] = None
         if not stdlib:
             path = pending.shown.copy()
-        modules.push(Module(name=pending.name.copy(), stdlib=stdlib, path=path, file=file))
+        modules.push(Module(name=pending.name.copy(), stdlib=stdlib, path=path, file=file, package=pending.package, text=pending.text.copy()))
     return modules
 
 manual fn parse_file(pending: &Pending) -> ParsedFile raises LoadError:

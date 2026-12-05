@@ -85,7 +85,7 @@ fn inside(base: &Path, path: &Path) -> Option<String> {
 }
 
 /// `path` with `.` dropped and `..` taken back, without asking the file system.
-fn plain(path: &Path) -> PathBuf {
+pub fn plain(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {

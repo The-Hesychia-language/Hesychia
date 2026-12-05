@@ -6,7 +6,8 @@
 from io import print, IoError
 import os
 import fs
-from loader import Module, LoadError, load
+from loader import Module, Program, LoadError, load
+from dump import item_lines
 from project import Project, Package, ProjectError, Manifest, single_file, find_root, open
 from paths import join
 from ast import Item
@@ -26,17 +27,28 @@ manual fn main():
         if text is None:
             print("error the file is not UTF-8 text")
             return
-        print(graph_text(&single_file(&words[1]), &words[1], text), end="")
+        print(graph_text(&single_file(&words[1]), &words[1], text, &fs.stem(&words[1])), end="")
     except IoError as e:
         print(f"cannot read {e.path}: {e.reason}")
         os.exit(1)
 
-manual fn graph_text(project: &Project, path: &str, owned text: str) -> str:
+# The program whose main file is `path`, built as `bin`: its modules, then its files sorted by
+# their path in a copy, each with its size and FNV-1a hash, and a manifest's text below it.
+manual fn graph_text(project: &Project, path: &str, owned text: str, bin: &str) -> str:
     try:
-        const modules: vector[Module] = check load(project, path, text)
+        const program: Program = check load(project, path, text, bin)
         mut lines: vector[str] = []
-        for m in &modules:
+        for m in &program.modules:
             module_lines(&mut lines, m)
+        mut keys: vector[str] = []
+        for f in &program.files:
+            keys.push(f[0].copy())
+        keys.sort()
+        for key in &keys:
+            for f in &program.files:
+                if f[0] == key:
+                    file_lines(&mut lines, &f[0], &f[1])
+                    break
         return "\n".join(&lines) + "\n"
     except LoadError as e:
         const d: Diagnostic = e.diagnostic.copy()
@@ -57,19 +69,20 @@ manual fn project_text(dir: &str) -> str:
     except ProjectError as e:
         return f"error {shown_message(&e.message)}\n"
 
-# A project's error as the test compares it: what comes from the system or the TOML reader is
+# A project's error as the test compares it: what comes from the system, git or the TOML reader is
 # left out, as each compiler words it its own way.
 manual fn shown_message(message: &str) -> str:
     const toml_error: str = "TOML parse error"
     const at: Optional[size] = message.find(&toml_error)
     if at is not None:
         return message.byte_slice(0, at + byte_len(toml_error))
-    const unread: Optional[size] = message.find("cannot read ")
-    if unread is not None:
-        const rest: str = message.byte_slice(unread, byte_len(message))
-        const end: Optional[size] = rest.find(": ")
-        if end is not None:
-            return message.byte_slice(0, unread + end)
+    for failure in ["cannot read ", "cannot create ", "cannot fetch dependency "]:
+        const at: Optional[size] = message.find(&failure)
+        if at is not None:
+            const rest: str = message.byte_slice(at, byte_len(message))
+            const end: Optional[size] = rest.find(": ")
+            if end is not None:
+                return message.byte_slice(0, at + end)
     return message.copy()
 
 manual fn project_lines(root: &str, project: &Project) -> str:
@@ -102,7 +115,7 @@ manual fn project_lines(root: &str, project: &Project) -> str:
         if text is None:
             out = out + "error the file cannot be read\n"
         else:
-            out = out + graph_text(project, &bin[1], text)
+            out = out + graph_text(project, &bin[1], text, &bin[0])
     return out
 
 manual fn package_lines(i: size, p: &Package) -> str:
@@ -117,12 +130,26 @@ manual fn package_lines(i: size, p: &Package) -> str:
         out = out + f"  dep {name} {p.dependencies[name]}\n"
     return out
 
+manual fn file_lines(lines: &mut vector[str], key: &str, bytes: &vector[u8]):
+    mut h: u64 = 14695981039346656037
+    for b in bytes:
+        h = (h ^ u64(b)).wrapping_mul(1099511628211)
+    lines.push(f"file {key} {len(bytes)} {h:x}")
+    if key.ends_with("hesychia.toml"):
+        const text: Optional[str] = str.from_bytes(bytes)
+        if text is not None:
+            for line in text.split("\n"):
+                lines.push("  | " + line)
+
 manual fn module_lines(lines: &mut vector[str], m: &Module):
     mut place: str = " stdlib"
     const path: Optional[str] = m.path.copy()
     if path is not None:
         place = " " + path
     lines.push(f"module {m.name}{place}")
+    const key: Optional[str] = m.key.copy()
+    if key is not None:
+        lines.push(f"  key {key}")
     for each in &m.file.imports:
         const at: str = f"{each.span.line}:{each.span.col}"
         const module: str = ".".join(&each.module)
@@ -135,6 +162,19 @@ manual fn module_lines(lines: &mut vector[str], m: &Module):
                 lines.push(f"    name {name[0]}{alias(&name[1])}")
     for item in &m.file.items:
         lines.push("  " + item_line(item))
+        # A type of the program with traits, `@derive` ones among them, in full.
+        if not m.stdlib and has_traits(item):
+            for line in item_lines(&m.file.ast, item, 2):
+                lines.push(line)
+
+manual fn has_traits(item: &Item) -> bool:
+    match item:
+        case Item.Struct(s):
+            return len(s.traits) > 0
+        case Item.Enum(e):
+            return len(e.traits) > 0
+        case _:
+            return False
 
 manual fn alias(name: &Optional[str]) -> str:
     const kept: Optional[str] = name.copy()

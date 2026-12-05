@@ -475,6 +475,7 @@ Every program in `tests/run` is built in debug and release, its output is compar
 | Parser | `selfhost/src/parser.hsy`, `ast.hsy` | Matches the Rust parser on every input; the syntax tree lives in arenas, its nodes linked by index |
 | Loader: the module graph | `selfhost/src/loader.hsy`, `stdlib.hsy` | Matches the Rust loader: the modules a program imports, from its packages and the standard library, in order, and its `@test` functions left out |
 | Loader: projects | `selfhost/src/project.hsy`, `paths.hsy` | Matches the Rust loader on projects: `hesychia.toml` read with the `toml` module, path and Git dependencies, `hesychia.lock`, `[settings]` and `[[bin]]`. Compared on projects written for the test, damaged copies of their manifests, and a Git repository made on the spot |
+| Loader: `@derive` and the program's files | `selfhost/src/derive.hsy`, `sources.hsy` | Matches the Rust loader: the methods `@derive` writes, compared node by node, and the files `source()` and `offsec.quine` give back (modules, `embed` files, manifests with their dependencies repointed and other `[[bin]]` left out, the lock), compared by path, size and hash |
 | Loader: projects, `@derive` | | Next |
 | Type checker, code generation | | Later |
 

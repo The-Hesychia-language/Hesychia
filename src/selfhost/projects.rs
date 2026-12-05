@@ -17,7 +17,7 @@ const FILES: &[(&str, &str)] = &[
     // Path dependencies, one reached from two places, and C libraries named twice.
     (
         "deps/app/hesychia.toml",
-        "[project]\nname = \"app\"\n\n[dependencies]\nutil = { path = \"../util\" }\nlib = { path = \"../lib\" }\n\n[settings]\nlinks = [\"m\", \"z\"]\n",
+        "[project]\nname = \"app\"\n\n[dependencies]\nutil = { path = \"../util\" }  # shared\nlib = { path = '../lib' }\n\n[settings]\nlinks = [\"m\", \"z\"]\n",
     ),
     (
         "deps/app/src/main.hsy",
@@ -28,7 +28,11 @@ const FILES: &[(&str, &str)] = &[
         "[project]\nname = \"lib\"\n\n[dependencies]\nutil = { path = \"../util\" }\n\n[settings]\nlinks = [\"z\", \"curl\"]\n",
     ),
     ("deps/lib/src/lib.hsy", "import extra\nimport util.thing\n\nmanual fn top() -> i32:\n    return 1\n"),
-    ("deps/lib/src/extra.hsy", "import json\n\nmanual struct Extra:\n    x: i32\n"),
+    (
+        "deps/lib/src/extra.hsy",
+        "import json\n\n@derive(Equal, Show)\nmanual struct Extra:\n    x: i32\n\nmanual fn text() -> str:\n    return embed(\"../notes.txt\")\n",
+    ),
+    ("deps/lib/notes.txt", "notes of lib\n"),
     ("deps/util/hesychia.toml", "[project]\nname = \"util\"\n"),
     ("deps/util/src/thing.hsy", "manual fn one() -> i32:\n    return 1\n"),
     // A dependency named like a local module, one with no `lib.hsy`, one with no manifest.
@@ -55,6 +59,14 @@ const FILES: &[(&str, &str)] = &[
     ),
     ("deps/twice/src/main.hsy", "managed fn main():\n    pass\n"),
     ("deps/basic_util/hesychia.toml", "[project]\nname = \"util\"\n"),
+    // Dependencies written as tables of their own, and a lock beside the manifest.
+    (
+        "deps/tables/hesychia.toml",
+        "[project]\nname = \"tables\"\n\n[dependencies.util]\npath = \"../util\"\n\n[[bin]]\nname = \"one\"\npath = \"src/main.hsy\"\n\n[[bin]]\nname = \"two\"\npath = \"src/two.hsy\"\n",
+    ),
+    ("deps/tables/hesychia.lock", "# a lock\n"),
+    ("deps/tables/src/main.hsy", "import util.thing\n"),
+    ("deps/tables/src/two.hsy", "import util.thing\n"),
     // Settings, and binaries of their own.
     (
         "settings/hesychia.toml",
@@ -128,6 +140,7 @@ const PROJECTS: &[&str] = &[
     "deps/nolib",
     "deps/orphan",
     "deps/twice",
+    "deps/tables",
     "settings",
     "empty",
     "bad/no_project",

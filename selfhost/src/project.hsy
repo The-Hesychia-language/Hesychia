@@ -6,7 +6,7 @@ import os
 import toml
 from toml import Value, TomlError
 from text import decode, is_letter, is_digit, is_space
-from paths import join, parent, ancestors, lexical, ends_part, root_len
+from paths import join, parent, ancestors, same_place, ends_part, root_len
 
 comptime MANIFEST: str = "hesychia.toml"
 comptime LOCKFILE: str = "hesychia.lock"
@@ -398,7 +398,7 @@ manual fn same_source(a: &Source, b: &Source) -> bool:
         case Source.Folder(x):
             match b:
                 case Source.Folder(y):
-                    return lexical(x) == lexical(y)
+                    return same_place(x, y)
                 case _:
                     return False
         case Source.Git(url, reference):
