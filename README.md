@@ -350,7 +350,7 @@ cargo build --release
 | `hsy new <name>` | Creates a project: `hesychia.toml`, `src/main.hsy`, `.gitignore` |
 | `hsy build` / `hsy run` without a file | Builds the project whose `hesychia.toml` is in this folder or above, into `target/debug/<name>` or `target/release/<name>`; with `[[bin]]`, each of its binaries |
 | `... --bin <name>` | Builds or runs only that `[[bin]]`; `hsy run` needs it when the project has several |
-| `hsy build ... --target <triple>` | Builds for another machine: `x86_64-windows-gnu`, `aarch64-linux-gnu`, `x86_64-linux-musl`, `aarch64-macos`... A project puts the binary in `target/<triple>/debug/`; Windows binaries end in `.exe` and are linked statically |
+| `hsy build ... --target <triple>` | Builds for another machine: `x86_64-windows-gnu`, `aarch64-linux-gnu`, `x86_64-linux-musl`, `aarch64-macos`... A project puts the binary in `target/<triple>/debug/`; Windows binaries end in `.exe`, are linked statically, and give their main thread 8 MiB of stack, as Linux and macOS do |
 | `... --warn-copies` | Shows each copy that `managed` code inserts, and why |
 | `hsy lsp` | The language server editors start, on standard input and output: errors as you type, hover, go to definition, completion |
 

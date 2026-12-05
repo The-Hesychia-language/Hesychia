@@ -287,12 +287,14 @@ fn run_c_compiler(
 }
 
 /// Debug keeps symbols for debuggers; release optimizes for size and drops unused code.
-/// Windows binaries are linked statically, so they run without MinGW's DLLs.
+/// Windows binaries are linked statically, so they run without MinGW's DLLs, and their main
+/// thread gets 8 MiB of stack, as on Linux and macOS (Windows gives 1 MiB).
 fn c_flags(platform: &Platform, release: bool) -> Vec<&'static str> {
     let mut flags =
         if release { vec!["-Os", "-ffunction-sections", "-fdata-sections"] } else { vec!["-O0", "-g"] };
     if platform.os == "windows" {
         flags.push("-static");
+        flags.push("-Wl,--stack,8388608");
     }
     if release {
         if platform.os == "macos" {
