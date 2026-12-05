@@ -9,14 +9,16 @@ The compiler, `hsy`, is written in Rust and emits C11, which the system C compil
 
 ## Install
 
-Hesychia needs `git`, [Rust](https://rustup.rs) 1.88 or later to build the compiler, and a C compiler.
+Hesychia needs a C compiler. On Linux (x86-64) and macOS (Apple Silicon), the script downloads `hsy` ready-built from the latest release; elsewhere, or when there is no release yet, it builds `hsy` from the sources, which takes `git` and [Rust](https://rustup.rs) 1.88 or later.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/The-Hesychia-language/Hesychia/main/install.sh
 chmod +x install.sh && ./install.sh
 ```
 
-The script downloads the sources into `~/.hesychia/src`, builds `hsy` and puts it in `~/.hesychia/bin`, which it adds to `PATH` in `~/.bashrc` and `~/.zshrc` (and `~/.bash_profile` on macOS). Run it again to update: it fetches the latest sources and replaces the old `hsy`. `HESYCHIA_HOME` installs elsewhere than `~/.hesychia`. To remove Hesychia, delete `~/.hesychia` and the two lines under `# Hesychia` in those files.
+The script puts `hsy` in `~/.hesychia/bin`, which it adds to `PATH` in `~/.bashrc` and `~/.zshrc` (and `~/.bash_profile` on macOS); a build from the sources keeps them in `~/.hesychia/src`. Run it again to update: it replaces the old `hsy` with the latest one. `HESYCHIA_HOME` installs elsewhere than `~/.hesychia`, and `HESYCHIA_FROM_SOURCE=1` builds from the sources even where a release has a binary. To remove Hesychia, delete `~/.hesychia` and the two lines under `# Hesychia` in those files.
+
+Pushing a tag `v*` publishes a release: `.github/workflows/release.yml` builds `hsy` for Linux (a static binary), macOS and Windows and attaches them, with their SHA-256 sums.
 
 ## Learn
 
