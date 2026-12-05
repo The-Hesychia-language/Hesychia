@@ -464,10 +464,14 @@ impl Emitter<'_> {
         };
         let mut names: Vec<(String, Type)> = first.iter().map(|(n, _, t)| (n.clone(), t.clone())).collect();
         names.sort_by(|a, b| a.0.cmp(&b.0));
+        // Set before the options are tried: a C compiler cannot tell that one of them matches.
         for (name, field_ty) in &names {
             let c_type = self.types.c_type(field_ty);
-            let star = if by_address(self, field_ty) { "*" } else { "" };
-            self.line(&format!("{c_type}{star} {};", c_ident(name)));
+            if by_address(self, field_ty) {
+                self.line(&format!("{c_type}* {} = NULL;", c_ident(name)));
+            } else {
+                self.line(&format!("{c_type} {} = {{0}};", c_ident(name)));
+            }
         }
         for (i, (option, parts)) in options.iter().zip(&per_option).enumerate() {
             let test = self.pattern_test(option, ty, value);

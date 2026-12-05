@@ -10,6 +10,8 @@ managed fn main():
     print(f"{io.read_bytes_until(f, end=": ", keep=True)}")
     print(f"{io.read_bytes_until(f)}")
     print(f"{io.read_bytes_until(f, end="")}")
+    # Windows removes no file that is still open.
+    io.close(f)
     fs.remove(path)
 # expect: [117, 115, 101, 114, 58, 32]
 # expect: [97, 110, 110]
