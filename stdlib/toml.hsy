@@ -1,0 +1,825 @@
+# toml: TOML text to values (TOML 1.0), as configuration files such as `hesychia.toml` hold.
+
+import io
+import scan
+from io import File, IoError
+from scan import Class, Scanner, ScanError
+
+# A TOML value. Tables keep their keys in the order they were read.
+manual enum Value:
+    Text(text: str)
+    Int(number: i64)
+    Float(number: f64)
+    Bool(flag: bool)
+    # A date, a time, or both, in RFC 3339 form: `T` between date and time, `Z` in capitals,
+    # and the fraction of a second without its last zeros: "1979-05-27T07:32:00.5Z".
+    Date(text: str)
+    List(items: vector[Value])
+    Table(fields: dict[str, Value])
+
+# Text that is not well-formed TOML, or a value that does not fit a struct. `line` and
+# `column` say where the text goes wrong, counted from 1 in characters; both are 0 when it is
+# the value that does not fit, and `reason` then starts with where: "bin[1].path: missing".
+manual struct TomlError:
+    line: size
+    column: size
+    reason: str
+
+priv manual fn error(s: &Scanner, at: size, reason: &str) -> TomlError:
+    const e: ScanError = s.error_at(at, reason)
+    return TomlError(line=e.line, column=e.column, reason=e.reason.copy())
+
+# --- the document, kept flat while it is read --------------------------------------------
+# Each table, value and array of tables is known by its full path: its keys, each quoted, after
+# a `.`, and `[i]` for the item `i` of an array of tables. The values are put together at the end.
+
+# How a table came to be: TOML lets a table be defined once.
+priv manual enum Made:
+    # On the way to a deeper table, `a` for `[a.b]`: it may still be defined by `[a]`.
+    Implicit
+    # By its own `[header]`.
+    Header
+    # By a dotted key, `a.b = 1`: only more dotted keys add to it.
+    Dotted
+
+priv manual enum Entry:
+    Table(made: Made)
+    Leaf(value: Value)
+    # An array of tables, `[[name]]`, and how many tables it holds.
+    Tables(count: size)
+
+priv manual struct Tree:
+    entries: dict[str, Entry]
+    # The keys under each table, in order, by the table's path.
+    children: dict[str, vector[str]]
+
+    method add(&mut self, parent: &str, key: &str, owned entry: Entry):
+        self.entries[child(parent, key)] = entry
+        if parent not in self.children:
+            self.children[parent.copy()] = []
+        self.children[parent].push(key.copy())
+
+    # Puts `value` at `keys` under the table `base`: tables made on the way are dotted ones.
+    method assign(&mut self, base: &str, keys: &vector[str], owned value: Value) -> Optional[str]:
+        mut path: str = base.copy()
+        for i in range(len(keys) - 1):
+            const next: str = child(&path, &keys[i])
+            const found: Optional[Entry] = self.entries.get(&next)
+            if found is None:
+                self.add(&path, &keys[i], Entry.Table(Made.Dotted))
+            else:
+                match found:
+                    case Entry.Table(Made.Dotted):
+                        pass
+                    case Entry.Leaf(_):
+                        return f"`{shown(keys, i + 1)}` is not a table"
+                    case _:
+                        return f"`{shown(keys, i + 1)}` is a table of its own: add to it under its header"
+            path = next
+        const last: str = child(&path, &keys[len(keys) - 1])
+        if last in self.entries:
+            return f"`{shown(keys, len(keys))}` is defined twice"
+        self.add(&path, &keys[len(keys) - 1], Entry.Leaf(value))
+        return None
+
+    # The table a `[keys]` header (or `[[keys]]` when `array`) opens, or why it cannot.
+    method open(&mut self, keys: &vector[str], array: bool) -> (str, Optional[str]):
+        mut path: str = ""
+        for i in range(len(keys) - 1):
+            const next: str = child(&path, &keys[i])
+            const found: Optional[Entry] = self.entries.get(&next)
+            if found is None:
+                self.add(&path, &keys[i], Entry.Table(Made.Implicit))
+                path = next
+            else:
+                match found:
+                    case Entry.Table(_):
+                        path = next
+                    case Entry.Tables(count):
+                        path = f"{next}[{count - 1}]"
+                    case Entry.Leaf(_):
+                        return refusal(f"`{shown(keys, i + 1)}` is not a table")
+        const key: str = keys[len(keys) - 1].copy()
+        const last: str = child(&path, &key)
+        const found: Optional[Entry] = self.entries.get(&last)
+        if found is None:
+            if array:
+                self.add(&path, &key, Entry.Tables(1))
+                return (self.element(&last, 0), None)
+            self.add(&path, &key, Entry.Table(Made.Header))
+            return (last, None)
+        match found:
+            case Entry.Tables(count):
+                if array:
+                    self.entries[last.copy()] = Entry.Tables(count + 1)
+                    return (self.element(&last, count), None)
+            case Entry.Table(Made.Implicit):
+                if not array:
+                    self.entries[last.copy()] = Entry.Table(Made.Header)
+                    return (last, None)
+            case _:
+                pass
+        return refusal(f"`{shown(keys, len(keys))}` is defined twice")
+
+    # A new table, item `index` of the array of tables at `path`.
+    method element(&mut self, path: &str, index: size) -> str:
+        const at: str = f"{path}[{index}]"
+        self.entries[at.copy()] = Entry.Table(Made.Header)
+        return at
+
+    # The value at `path`, put together from what is under it.
+    method build(&self, path: &str) -> Value:
+        mut fields: dict[str, Value] = dict()
+        if path in self.children:
+            for key in &self.children[path]:
+                const at: str = child(path, key)
+                match &self.entries[at]:
+                    case Entry.Leaf(value):
+                        fields[key.copy()] = value.copy()
+                    case Entry.Table(_):
+                        fields[key.copy()] = self.build(&at)
+                    case Entry.Tables(count):
+                        mut items: vector[Value] = []
+                        for i in range(count):
+                            const element: str = f"{at}[{i}]"
+                            items.push(self.build(&element))
+                        fields[key.copy()] = Value.List(items)
+        return Value.Table(fields)
+
+# No table, and why.
+priv manual fn refusal(owned reason: str) -> (str, Optional[str]):
+    const why: Optional[str] = reason
+    return ("", why)
+
+priv manual fn child(path: &str, key: &str) -> str:
+    return f"{path}.{key.quoted()}"
+
+# The first `count` keys, as written with dots.
+priv manual fn shown(keys: &vector[str], count: size) -> str:
+    const first: vector[str] = keys[0:count]
+    return ".".join(&first)
+
+priv manual fn new_tree() -> Tree:
+    return Tree(entries=dict(), children=dict())
+
+# --- reading -----------------------------------------------------------------------------
+
+# Spaces and tabs, which TOML calls whitespace; a line break is not one.
+priv manual fn skip_blank(s: &mut Scanner):
+    while s.next_is(" ") or s.next_is("\t"):
+        s.next()
+
+priv manual fn at_line_end(s: &Scanner) -> bool:
+    return s.at_end() or s.next_is("\n") or s.next_is("\r\n") or s.next_is("#")
+
+# Blanks, a comment, and the line break that ends a line, or the end of the text.
+priv manual fn end_line(s: &mut Scanner) raises TomlError:
+    skip_blank(s)
+    if s.next_is("#"):
+        check skip_comment(s)
+    if s.at_end() or s.eat("\n") or s.eat("\r\n"):
+        return
+    raise error(s, s.mark(), "expected the end of the line")
+
+# A comment, up to its line break, which stays; control characters other than tabs are refused.
+priv manual fn skip_comment(s: &mut Scanner) raises TomlError:
+    while not s.at_end() and not s.next_is("\n") and not s.next_is("\r\n"):
+        const at: size = s.mark()
+        const c: str = s.next()
+        if is_control(&c):
+            raise error(s, at, "a control character in a comment")
+
+priv manual fn is_control(c: &str) -> bool:
+    if byte_len(c) != 1:
+        return False
+    const b: u8 = c.byte(0)
+    return (b < 32 and b != 9) or b == 127
+
+# Blanks, line breaks and comments, as between the items of an array.
+priv manual fn skip_gaps(s: &mut Scanner) raises TomlError:
+    while True:
+        skip_blank(s)
+        if s.next_is("#"):
+            check skip_comment(s)
+        elif not s.eat("\n") and not s.eat("\r\n"):
+            return
+
+# A key: names joined by dots, each bare (letters, digits, `_`, `-`) or quoted.
+priv manual fn read_key(s: &mut Scanner) -> vector[str] raises TomlError:
+    mut keys: vector[str] = []
+    while True:
+        skip_blank(s)
+        if s.next_is("\""):
+            keys.push(check read_basic(s))
+        elif s.next_is("'"):
+            keys.push(check read_literal(s))
+        else:
+            const at: size = s.mark()
+            const bare: str = take_bare(s)
+            if byte_len(bare) == 0:
+                raise error(s, at, "expected a key")
+            keys.push(bare)
+        skip_blank(s)
+        if not s.eat("."):
+            return keys
+
+priv manual fn take_bare(s: &mut Scanner) -> str:
+    const start: size = s.mark()
+    while True:
+        const c: str = s.peek()
+        if byte_len(c) != 1:
+            break
+        const b: u8 = c.byte(0)
+        const letter: bool = (b >= 97 and b <= 122) or (b >= 65 and b <= 90)
+        if not (letter or (b >= 48 and b <= 57) or b == 95 or b == 45):
+            break
+        s.next()
+    return s.since(start)
+
+# `"..."`: escapes read, no line break.
+priv manual fn read_basic(s: &mut Scanner) -> str raises TomlError:
+    s.next()
+    mut out: vector[u8] = []
+    while True:
+        const at: size = s.mark()
+        if s.at_end() or s.next_is("\n") or s.next_is("\r\n"):
+            raise error(s, at, "a string is not closed on its line")
+        const c: str = s.next()
+        if c == "\"":
+            return str.from_any_bytes(&out)
+        if c == "\\":
+            check read_escape(s, &mut out)
+        elif is_control(&c):
+            raise error(s, at, "a control character inside a string")
+        else:
+            out.extend(c.bytes())
+
+# `"""..."""`: escapes read, line breaks kept but the one right after the opening quotes, and
+# a `\` at the end of a line takes away the line break and the blanks after it.
+priv manual fn read_multiline_basic(s: &mut Scanner) -> str raises TomlError:
+    s.eat("\"\"\"")
+    if not s.eat("\n"):
+        s.eat("\r\n")
+    mut out: vector[u8] = []
+    while True:
+        const at: size = s.mark()
+        if s.at_end():
+            raise error(s, at, "a string is not closed")
+        if s.next_is("\"\"\""):
+            check close_quotes(s, "\"", &mut out)
+            return str.from_any_bytes(&out)
+        if s.eat("\\"):
+            if trims_line(s):
+                skip_line_end(s)
+            else:
+                check read_escape(s, &mut out)
+        elif s.eat("\r\n") or s.eat("\n"):
+            out.push(10)
+        else:
+            const c: str = s.next()
+            if is_control(&c):
+                raise error(s, at, "a control character inside a string")
+            out.extend(c.bytes())
+
+# After a `\` in a multiline string: blanks then a line break, which it takes away.
+priv manual fn trims_line(s: &Scanner) -> bool:
+    const rest: str = s.rest()
+    for i in range(byte_len(rest)):
+        const b: u8 = rest.byte(i)
+        if b == 10 or (b == 13 and i + 1 < byte_len(rest) and rest.byte(i + 1) == 10):
+            return True
+        if b != 32 and b != 9:
+            return False
+    return False
+
+priv manual fn skip_line_end(s: &mut Scanner):
+    while s.next_is(" ") or s.next_is("\t") or s.next_is("\n") or s.next_is("\r\n"):
+        s.next()
+
+# The closing quotes of a multiline string: up to two more quotes before them belong to it.
+priv manual fn close_quotes(s: &mut Scanner, quote: &str, out: &mut vector[u8]) raises TomlError:
+    mut count: size = 0
+    while s.eat(quote):
+        count += 1
+    if count > 5:
+        raise error(s, s.mark(), "too many quotes at the end of a string")
+    for _ in range(count - 3):
+        out.extend(quote.bytes())
+
+# `'...'`: as written, no line break.
+priv manual fn read_literal(s: &mut Scanner) -> str raises TomlError:
+    s.next()
+    const start: size = s.mark()
+    while True:
+        const at: size = s.mark()
+        if s.at_end() or s.next_is("\n") or s.next_is("\r\n"):
+            raise error(s, at, "a string is not closed on its line")
+        const c: str = s.next()
+        if c == "'":
+            const text: str = s.since(start)
+            return text.byte_slice(0, byte_len(text) - 1)
+        if is_control(&c):
+            raise error(s, at, "a control character inside a string")
+
+# `'''...'''`: as written, line breaks kept but the one right after the opening quotes.
+priv manual fn read_multiline_literal(s: &mut Scanner) -> str raises TomlError:
+    s.eat("'''")
+    if not s.eat("\n"):
+        s.eat("\r\n")
+    mut out: vector[u8] = []
+    while True:
+        const at: size = s.mark()
+        if s.at_end():
+            raise error(s, at, "a string is not closed")
+        if s.next_is("'''"):
+            check close_quotes(s, "'", &mut out)
+            return str.from_any_bytes(&out)
+        if s.eat("\r\n") or s.eat("\n"):
+            out.push(10)
+        else:
+            const c: str = s.next()
+            if is_control(&c):
+                raise error(s, at, "a control character inside a string")
+            out.extend(c.bytes())
+
+# The escape after a `\`: `\b \t \n \f \r \" \\`, `\uXXXX` and `\UXXXXXXXX`.
+priv manual fn read_escape(s: &mut Scanner, out: &mut vector[u8]) raises TomlError:
+    const at: size = s.mark() - 1
+    const c: str = s.next()
+    if c == "b":
+        out.push(8)
+    elif c == "t":
+        out.push(9)
+    elif c == "n":
+        out.push(10)
+    elif c == "f":
+        out.push(12)
+    elif c == "r":
+        out.push(13)
+    elif c == "\"" or c == "\\":
+        out.extend(c.bytes())
+    elif c == "u" or c == "U":
+        mut count: size = 4
+        if c == "U":
+            count = 8
+        mut digits: str = ""
+        for _ in range(count):
+            const d: str = s.peek()
+            if byte_len(d) != 1 or not is_hex(d.byte(0)):
+                raise error(s, at, f"`\\{c}` takes {count} hex digits")
+            digits += s.next()
+        mut code: u32 = 0
+        try:
+            code = check u32(digits, base=16)
+        except ParseError as _e:
+            raise error(s, at, f"`\\{c}` takes {count} hex digits")
+        if code > 1114111 or (code >= 55296 and code < 57344):
+            raise error(s, at, "this escape names no character")
+        push_utf8(out, code)
+    else:
+        raise error(s, at, "an unknown escape")
+
+priv manual fn push_utf8(out: &mut vector[u8], code: u32):
+    if code < 128:
+        out.push(u8(code))
+    elif code < 2048:
+        out.push(u8(192 | (code >> 6)))
+        out.push(u8(128 | (code & 63)))
+    elif code < 65536:
+        out.push(u8(224 | (code >> 12)))
+        out.push(u8(128 | ((code >> 6) & 63)))
+        out.push(u8(128 | (code & 63)))
+    else:
+        out.push(u8(240 | (code >> 18)))
+        out.push(u8(128 | ((code >> 12) & 63)))
+        out.push(u8(128 | ((code >> 6) & 63)))
+        out.push(u8(128 | (code & 63)))
+
+priv manual fn read_value(s: &mut Scanner, depth: size) -> Value raises TomlError:
+    if depth > 256:
+        raise error(s, s.mark(), "values nested too deeply")
+    if s.next_is("\"\"\""):
+        return Value.Text(check read_multiline_basic(s))
+    if s.next_is("\""):
+        return Value.Text(check read_basic(s))
+    if s.next_is("'''"):
+        return Value.Text(check read_multiline_literal(s))
+    if s.next_is("'"):
+        return Value.Text(check read_literal(s))
+    if s.next_is("["):
+        return check read_array(s, depth)
+    if s.next_is("{"):
+        return check read_inline_table(s, depth)
+    if s.eat("true"):
+        return Value.Bool(True)
+    if s.eat("false"):
+        return Value.Bool(False)
+    const rest: str = s.rest()
+    if starts_date(&rest):
+        return Value.Date(check read_date(s))
+    return check read_number(s)
+
+# `[a, b, c]`, over several lines if need be, with comments and a `,` after the last item.
+priv manual fn read_array(s: &mut Scanner, depth: size) -> Value raises TomlError:
+    s.next()
+    mut items: vector[Value] = []
+    while True:
+        check skip_gaps(s)
+        if s.eat("]"):
+            return Value.List(items)
+        items.push(check read_value(s, depth + 1))
+        check skip_gaps(s)
+        if s.eat("]"):
+            return Value.List(items)
+        if not s.eat(","):
+            raise error(s, s.mark(), "expected `,` or `]`")
+
+# `{ a = 1, b.c = 2 }`, on one line, without a `,` after the last pair.
+priv manual fn read_inline_table(s: &mut Scanner, depth: size) -> Value raises TomlError:
+    s.next()
+    mut tree: Tree = new_tree()
+    skip_blank(s)
+    if s.eat("}"):
+        return tree.build("")
+    while True:
+        check read_pair(s, &mut tree, "", depth + 1)
+        skip_blank(s)
+        if s.eat("}"):
+            return tree.build("")
+        if not s.eat(","):
+            raise error(s, s.mark(), "expected `,` or `}`")
+
+# `key = value`, put under the table `base` of `tree`.
+priv manual fn read_pair(s: &mut Scanner, tree: &mut Tree, base: &str, depth: size) raises TomlError:
+    skip_blank(s)
+    const at: size = s.mark()
+    const keys: vector[str] = check read_key(s)
+    skip_blank(s)
+    if not s.eat("="):
+        raise error(s, s.mark(), "expected `=` after the key")
+    skip_blank(s)
+    if at_line_end(s):
+        raise error(s, s.mark(), "expected a value")
+    const value: Value = check read_value(s, depth)
+    const refused: Optional[str] = tree.assign(base, &keys, value)
+    if refused is not None:
+        raise error(s, at, &refused)
+
+# `[a.b]` or `[[a.b]]`: the table the next pairs go into.
+priv manual fn read_header(s: &mut Scanner, tree: &mut Tree) -> str raises TomlError:
+    const at: size = s.mark()
+    const array: bool = s.eat("[[")
+    if not array:
+        s.next()
+    const keys: vector[str] = check read_key(s)
+    if array and not s.eat("]]"):
+        raise error(s, s.mark(), "expected `]]`")
+    if not array and not s.eat("]"):
+        raise error(s, s.mark(), "expected `]`")
+    const (path, refused): (str, Optional[str]) = tree.open(&keys, array)
+    if refused is not None:
+        raise error(s, at, &refused)
+    return path
+
+# The whole text: pairs, then tables under their headers.
+priv manual fn read_document(text: &str) -> Value raises TomlError:
+    mut s: Scanner = scan.over(text)
+    mut tree: Tree = new_tree()
+    mut current: str = ""
+    while True:
+        skip_blank(&mut s)
+        if s.at_end():
+            return tree.build("")
+        if s.next_is("#"):
+            check skip_comment(&mut s)
+        elif s.next_is("["):
+            current = check read_header(&mut s, &mut tree)
+        elif not s.next_is("\n") and not s.next_is("\r\n"):
+            check read_pair(&mut s, &mut tree, &current, 0)
+        check end_line(&mut s)
+
+# --- numbers and dates -------------------------------------------------------------------
+
+priv manual fn is_digit(b: u8) -> bool:
+    return b >= 48 and b <= 57
+
+# Whether the next character is a digit.
+priv manual fn digit_next(s: &Scanner) -> bool:
+    const c: str = s.peek()
+    return byte_len(c) == 1 and is_digit(c.byte(0))
+
+priv manual fn is_hex(b: u8) -> bool:
+    return is_digit(b) or (b >= 97 and b <= 102) or (b >= 65 and b <= 70)
+
+# Whether `text` starts with a date, `1979-05-27`, or a time, `07:32:00`.
+priv manual fn starts_date(text: &str) -> bool:
+    const n: size = byte_len(text)
+    if n >= 5 and is_digit(text.byte(0)) and is_digit(text.byte(1)) and is_digit(text.byte(2)) and is_digit(text.byte(3)) and text.byte(4) == 45:
+        return True
+    return n >= 3 and is_digit(text.byte(0)) and is_digit(text.byte(1)) and text.byte(2) == 58
+
+# `count` digits, as a number that must lie between `low` and `high`.
+priv manual fn digits(s: &mut Scanner, count: size, low: u32, high: u32, what: &str) -> str raises TomlError:
+    const at: size = s.mark()
+    mut text: str = ""
+    for _ in range(count):
+        const c: str = s.peek()
+        if byte_len(c) != 1 or not is_digit(c.byte(0)):
+            raise error(s, at, f"expected {count} digits for the {what}")
+        text += s.next()
+    mut value: u32 = 0
+    try:
+        value = check u32(text)
+    except ParseError as _e:
+        raise error(s, at, f"expected {count} digits for the {what}")
+    if value < low or value > high:
+        raise error(s, at, f"the {what} is out of range")
+    return text
+
+priv manual fn read_date(s: &mut Scanner) -> str raises TomlError:
+    mut out: str = ""
+    const ahead: str = s.rest()
+    if ahead.byte(2) != 58:
+        out += check digits(s, 4, 0, 9999, "year")
+        out += check sign(s, "-")
+        out += check digits(s, 2, 1, 12, "month")
+        out += check sign(s, "-")
+        out += check digits(s, 2, 1, 31, "day")
+        const rest: str = s.rest()
+        const timed: bool = byte_len(rest) >= 3 and is_digit(rest.byte(1)) and (rest.byte(0) == 84 or rest.byte(0) == 116 or rest.byte(0) == 32)
+        if not timed:
+            return out
+        s.next()
+        out += "T"
+    out += check read_time(s)
+    if s.eat("Z") or s.eat("z"):
+        return out + "Z"
+    if (s.next_is("+") or s.next_is("-")) and out.contains("T"):
+        out += s.next()
+        out += check digits(s, 2, 0, 23, "hour of the offset")
+        out += check sign(s, ":")
+        out += check digits(s, 2, 0, 59, "minute of the offset")
+    return out
+
+# `HH:MM:SS` and a fraction of a second, without its last zeros.
+priv manual fn read_time(s: &mut Scanner) -> str raises TomlError:
+    mut out: str = check digits(s, 2, 0, 23, "hour")
+    out += check sign(s, ":")
+    out += check digits(s, 2, 0, 59, "minute")
+    out += check sign(s, ":")
+    out += check digits(s, 2, 0, 60, "second")
+    if s.eat("."):
+        const fraction: str = s.take_while(Class.Digit)
+        if byte_len(fraction) == 0:
+            raise error(s, s.mark(), "expected digits after the point")
+        mut end: size = byte_len(fraction)
+        if end > 9:
+            end = 9
+        while end > 0 and fraction.byte(end - 1) == 48:
+            end -= 1
+        if end > 0:
+            out += "." + fraction.byte_slice(0, end)
+    return out
+
+priv manual fn sign(s: &mut Scanner, mark: &str) -> str raises TomlError:
+    if not s.eat(mark):
+        raise error(s, s.mark(), f"expected `{mark}`")
+    return mark.copy()
+
+# An integer, in decimal, hex `0x`, octal `0o` or binary `0b`, or a float, with `_` between
+# digits; `inf` and `nan` with their sign.
+priv manual fn read_number(s: &mut Scanner) -> Value raises TomlError:
+    const start: size = s.mark()
+    mut signed: str = ""
+    if s.next_is("+") or s.next_is("-"):
+        signed = s.next()
+    if s.eat("inf"):
+        const inf: f64 = 1e308 * 10.0
+        if signed == "-":
+            return Value.Float(-inf)
+        return Value.Float(inf)
+    if s.eat("nan"):
+        return Value.Float(0.0 * (1e308 * 10.0))
+    if s.next_is("0x") or s.next_is("0o") or s.next_is("0b"):
+        if byte_len(signed) > 0:
+            raise error(s, start, "a hex, octal or binary integer takes no sign")
+        return check read_radix(s, start)
+    const whole: str = check read_digits(s, start)
+    if byte_len(whole) > 1 and whole.byte(0) == 48:
+        raise error(s, start, "a number does not start with `0` and another digit")
+    mut text: str = signed + whole
+    mut float: bool = False
+    if s.eat("."):
+        text += "." + check read_digits(s, s.mark())
+        float = True
+    if s.eat("e") or s.eat("E"):
+        text += "e"
+        if s.next_is("+") or s.next_is("-"):
+            text += s.next()
+        text += check read_digits(s, s.mark())
+        float = True
+    if float:
+        mut number: f64 = 0.0
+        try:
+            number = check f64(text)
+        except ParseError as _e:
+            raise error(s, start, "not a number")
+        # Only `inf` stands for infinity: a float too large for 64 bits is refused.
+        if number > 1.7976931348623157e308 or number < -1.7976931348623157e308:
+            raise error(s, start, "this float does not fit 64 bits")
+        return Value.Float(number)
+    try:
+        return Value.Int(check i64(text))
+    except ParseError as _e:
+        raise error(s, start, "this integer does not fit 64 bits")
+
+# Digits with a `_` only between two of them; the digits alone.
+priv manual fn read_digits(s: &mut Scanner, at: size) -> str raises TomlError:
+    const start: size = s.mark()
+    while s.peek() == "_" or digit_next(s):
+        s.next()
+    const text: str = s.since(start)
+    mut out: str = ""
+    for i in range(byte_len(text)):
+        const b: u8 = text.byte(i)
+        if b == 95 and i > 0 and i + 1 < byte_len(text) and is_digit(text.byte(i - 1)) and is_digit(text.byte(i + 1)):
+            continue
+        if not is_digit(b):
+            raise error(s, at, "expected a value")
+        out += text.byte_slice(i, i + 1)
+    if byte_len(out) == 0:
+        raise error(s, at, "expected a value")
+    return out
+
+priv manual fn read_radix(s: &mut Scanner, start: size) -> Value raises TomlError:
+    s.next()
+    const kind: str = s.next()
+    mut base: u32 = 16
+    if kind == "o":
+        base = 8
+    elif kind == "b":
+        base = 2
+    const text: str = s.take_while(Class.Word)
+    mut out: str = ""
+    for i in range(byte_len(text)):
+        const b: u8 = text.byte(i)
+        if b == 95 and i > 0 and i + 1 < byte_len(text) and text.byte(i - 1) != 95 and text.byte(i + 1) != 95:
+            continue
+        out += text.byte_slice(i, i + 1)
+    if byte_len(out) == 0:
+        raise error(s, start, "expected digits after the base")
+    try:
+        return Value.Int(check i64(out, base=base))
+    except ParseError as _e:
+        raise error(s, start, "not an integer of this base, or one that does not fit 64 bits")
+
+# --- structs -----------------------------------------------------------------------------
+# A struct is read from a table: each field from the key of its name. A field can be a text,
+# an integer, a float, a `bool`, a struct, a `vector`, a `dict` from texts, an `Optional` of
+# them (absent is `None`), or a `Value`; a text field also takes a date. A `managed enum` is
+# the text of its case: `Mode.DryRun` is "dry-run". Keys that name no field are passed over.
+
+priv manual fn refused(reason: &str) -> TomlError:
+    return TomlError(line=0, column=0, reason=f": {reason}")
+
+priv manual fn within(e: &TomlError, part: &str) -> TomlError:
+    return TomlError(line=e.line, column=e.column, reason=f"{part}{e.reason}")
+
+priv manual fn holds_optional[T](_slot: &T) -> bool:
+    comptime if is_optional(T):
+        return True
+    else:
+        return False
+
+priv manual fn fill_case[T](out: &mut T, value: &Value) raises TomlError:
+    mut names: vector[str] = []
+    comptime for v in variants(T):
+        comptime for _f in fields(v):
+            comptime assert(False, "toml reads an enum whose cases carry no data")
+        match value:
+            case Value.Text(text):
+                if text == v.name.kebab_case():
+                    out = empty[T](v)
+                    return
+            case _:
+                pass
+        names.push(f"\"{v.name.kebab_case()}\"")
+    raise refused(f"expected one of {", ".join(&names)}")
+
+priv manual fn fill[T](out: &mut T, value: &Value) raises TomlError:
+    comptime if T == Value:
+        out = value.copy()
+    elif T == str:
+        match value:
+            case Value.Text(text):
+                out = text.copy()
+            case Value.Date(text):
+                out = text.copy()
+            case _:
+                raise refused("expected a text")
+    elif T == bool:
+        match value:
+            case Value.Bool(flag):
+                out = flag
+            case _:
+                raise refused("expected true or false")
+    elif T == f64:
+        match value:
+            case Value.Float(number):
+                out = number
+            case Value.Int(number):
+                out = f64(number)
+            case _:
+                raise refused("expected a number")
+    elif T == f32:
+        match value:
+            case Value.Float(number):
+                out = f32(number)
+            case Value.Int(number):
+                out = f32(number)
+            case _:
+                raise refused("expected a number")
+    elif is_int(T):
+        match value:
+            case Value.Int(number):
+                const fit: Optional[T] = T.checked(number)
+                if fit is None:
+                    raise refused(f"{number} does not fit the field's type")
+                out = fit
+            case _:
+                raise refused("expected an integer")
+    elif T == Optional:
+        mut one: item(T) = empty[item(T)]()
+        check fill(&mut one, value)
+        out = one
+    elif T == vector:
+        match value:
+            case Value.List(items):
+                out.clear()
+                for i in range(len(items)):
+                    mut one: item(T) = empty[item(T)]()
+                    try:
+                        check fill(&mut one, &items[i])
+                    except TomlError as e:
+                        raise within(&e, f"[{i}]")
+                    out.push(one)
+            case _:
+                raise refused("expected an array")
+    elif T == dict:
+        match value:
+            case Value.Table(entries):
+                out.clear()
+                const names: vector[str] = entries.keys()
+                for name in &names:
+                    mut one: item(T) = empty[item(T)]()
+                    try:
+                        check fill(&mut one, &entries[name])
+                    except TomlError as e:
+                        raise within(&e, f".{name}")
+                    out[name.copy()] = one
+            case _:
+                raise refused("expected a table")
+    elif is_enum(T):
+        check fill_case(out, value)
+    elif is_struct(T):
+        match value:
+            case Value.Table(entries):
+                comptime for f in fields(T):
+                    if f.name in entries:
+                        try:
+                            check fill(&mut field(out, f), &entries[f.name])
+                        except TomlError as e:
+                            raise within(&e, f".{f.name}")
+                    elif not holds_optional(&field(out, f)):
+                        raise TomlError(line=0, column=0, reason=f".{f.name}: missing")
+            case _:
+                raise refused("expected a table")
+    else:
+        comptime assert(False, "toml reads texts, numbers, `bool`, structs, enums, `vector`, `dict`, `Optional` and `Value`")
+
+# `text` read as a `T`: the document's table as a `Value` by default, or
+# `toml.parse[Config](text)` for a struct. What does not fit raises a `TomlError` whose reason
+# says where: "bin[1].path: missing".
+manual fn parse[T = Value](text: &str) -> T raises TomlError:
+    comptime if T == Value:
+        return check read_document(text)
+    else:
+        const value: Value = check read_document(text)
+        mut out: T = empty[T]()
+        try:
+            check fill(&mut out, &value)
+        except TomlError as e:
+            # The reason starts with ".name" or ": ": the mark in front goes.
+            if e.reason.starts_with(": "):
+                raise TomlError(line=e.line, column=e.column, reason=e.reason[2:])
+            if e.reason.starts_with("."):
+                raise TomlError(line=e.line, column=e.column, reason=e.reason[1:])
+            raise e
+        return out
+
+# What is written in the file, read as `parse` reads it: `toml.load[Config](f)`.
+manual fn load[T = Value](f: &File) -> T raises TomlError | IoError:
+    const text: Optional[str] = check io.read(f, end="")
+    if text is None:
+        return check parse[T]("")
+    return check parse[T](&text)

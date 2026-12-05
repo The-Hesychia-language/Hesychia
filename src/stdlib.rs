@@ -26,6 +26,7 @@ const MODULES: &[(&str, &str)] = &[
     ("args", include_str!("../stdlib/args.hsy")),
     ("binary", include_str!("../stdlib/binary.hsy")),
     ("elf", include_str!("../stdlib/elf.hsy")),
+    ("toml", include_str!("../stdlib/toml.hsy")),
     // OffSec: tools for security work, shipped with the compiler like the rest.
     ("offsec.cyclic", include_str!("../stdlib/offsec/cyclic.hsy")),
     ("offsec.encode", include_str!("../stdlib/offsec/encode.hsy")),

@@ -1222,6 +1222,23 @@ s.skip_space()
 port = i64(s.take_while(Class.Digit))
 ```
 
+### `toml`
+Read a configuration file: the struct is its schema.
+```python
+import toml
+
+manual struct Bin:
+    name: str
+    path: str
+
+manual struct Manifest:
+    bin: vector[Bin]          # [[bin]] tables
+    links: Optional[vector[str]]
+
+m = toml.parse[Manifest](text)
+value = toml.parse(text)          # a toml.Value, without a type
+```
+
 ### `json`
 Read and write JSON as structs.
 ```python

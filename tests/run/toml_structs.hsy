@@ -1,0 +1,82 @@
+# `toml.parse[T]` reads a document into a struct: each field from the key of its name.
+import toml
+from io import print
+
+managed enum Mode:
+    Debug
+    DryRun
+
+manual struct Project:
+    name: str
+    version: str
+    edition: Optional[i64]
+
+manual struct Dependency:
+    path: Optional[str]
+    git: Optional[str]
+    tag: Optional[str]
+
+manual struct Bin:
+    name: str
+    path: str
+
+manual struct Settings:
+    links: vector[str]
+    targets: vector[str]
+    ratio: f64
+    mode: Mode
+    released: str
+
+manual struct Manifest:
+    project: Project
+    dependencies: dict[str, Dependency]
+    settings: Settings
+    bin: vector[Bin]
+
+manual fn show_error(text: &str):
+    try:
+        const m: Manifest = check toml.parse[Manifest](text)
+        print(m.project.name)
+    except toml.TomlError as e:
+        print(f"{e.line}:{e.column} {e.reason}")
+
+manual fn main():
+    const text: str = "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../math\" }\ntext = { git = \"https://example.com/text.git\", tag = \"v1.0\" }\n\n[settings]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\"]\nratio = 2\nmode = \"dry-run\"\nreleased = 2026-12-05\nunknown = \"passed over\"\n\n[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+    try:
+        const m: Manifest = check toml.parse[Manifest](&text)
+        print(f"{m.project.name} {m.project.version} {m.project.edition is None}")
+        const math: Dependency = m.dependencies["math"].copy()
+        const lib: Dependency = m.dependencies["text"].copy()
+        print(f"{math.path} {lib.git} {lib.tag} {lib.path is None}")
+        print(f"{m.settings.links} {len(m.settings.targets)} {m.settings.ratio} {m.settings.mode == Mode.DryRun} {m.settings.released}")
+        for b in &m.bin:
+            print(f"{b.name} {b.path}")
+    except toml.TomlError as e:
+        print(f"{e.line}:{e.column} {e.reason}")
+    show_error("[project]\nversion = \"1\"\n")
+    show_error("[project]\nname = 1\nversion = \"1\"\n")
+    show_error("[project]\nname = \"a\"\nversion = \"1\"\n[dependencies]\n[settings]\nlinks = []\ntargets = []\nratio = 1.0\nmode = \"fast\"\nreleased = \"x\"\n")
+    show_error("[project]\nname = \"a\"\nversion = \"1\"\n[dependencies]\n[settings]\nlinks = []\ntargets = []\nratio = 1.0\nmode = \"debug\"\nreleased = \"x\"\n[[bin]]\nname = \"a\"\n")
+    show_error("[project]\nname = \"a\"\n[project]\n")
+    show_error("a = \"open\n")
+    try:
+        const value: toml.Value = check toml.parse("a.b = [1, 2.5, 'x', true, 07:32:00]\n")
+        match &value:
+            case toml.Value.Table(fields):
+                print(f"{len(fields)} {"a" in fields}")
+            case _:
+                pass
+    except toml.TomlError as e:
+        print(e.reason)
+# expect: app 0.1.0 True
+# expect: '../math' 'https://example.com/text.git' 'v1.0' True
+# expect: ['curl'] 2 2.0 True 2026-12-05
+# expect: Colleen Colleen.hsy
+# expect: Grace Grace.hsy
+# expect: 0:0 project.name: missing
+# expect: 0:0 project.name: expected a text
+# expect: 0:0 settings.mode: expected one of "debug", "dry-run"
+# expect: 0:0 bin[0].path: missing
+# expect: 3:1 `project` is defined twice
+# expect: 1:10 a string is not closed on its line
+# expect: 1 True
