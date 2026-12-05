@@ -294,15 +294,8 @@ impl Checker<'_> {
             let arg = match found {
                 Type::Ref(inner, _) if *inner == bytes => arg,
                 ty if ty == bytes && self.place_of(&arg).is_some() => borrow(arg, false),
-                // `managed` lends a temporary for the call, then releases it, as for any `&`.
-                ty if ty == bytes && self.managed => borrow(arg, false),
-                ty if ty == bytes => {
-                    return Err(Diagnostic::error(
-                        arg.span,
-                        "`str.from_bytes` borrows its bytes, and these are a temporary value",
-                    )
-                    .with_hint("store them in a variable first, then pass the variable: `data = ...`, `str.from_bytes(data)`"));
-                }
+                // A temporary is lent for the call, then released, as for any `&`.
+                ty if ty == bytes => borrow(arg, false),
                 ty => {
                     return Err(Diagnostic::error(
                         arg.span,
@@ -368,8 +361,12 @@ impl Checker<'_> {
             // A literal's characters live in the program itself.
             (ExprKind::Str(_), Builtin::StrToC | Builtin::StrLen) => receiver,
             (ExprKind::Str(_), Builtin::StrByte) => borrow(receiver, false),
-            // A number owns nothing: a temporary one, `(a ^ b).wrapping_mul(c)`, is lent too.
-            _ if !sig.mutates && receiver.ty().is_numeric() && self.place_of(&receiver).is_none() => {
+            // A number owns nothing: a temporary one, `(a ^ b).wrapping_mul(c)`, is lent too, and
+            // a temporary text to `byte`, `s.rest().byte(0)`, released after it.
+            _ if !sig.mutates
+                && (receiver.ty().is_numeric() || sig.op == Builtin::StrByte)
+                && self.place_of(&receiver).is_none() =>
+            {
                 borrow(receiver, false)
             }
             _ => {

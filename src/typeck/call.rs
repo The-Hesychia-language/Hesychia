@@ -358,12 +358,8 @@ impl Checker<'_> {
             arg.ty = Some(Type::Ref(Box::new(found), false));
             return Ok(());
         }
-        // `managed` lends a temporary value for the call, then releases it; `manual` lends one
-        // only when there is nothing to release, as `&(a + b)`.
-        if (self.managed || self.lends_temporaries || self.tables.types.is_copy(&found))
-            && !borrowed_mut
-            && self.place_of(inner).is_none()
-        {
+        // A temporary value, `&s.rest()`, is lent for the call, then released.
+        if !borrowed_mut && self.place_of(inner).is_none() {
             arg.ty = Some(Type::Ref(Box::new(found), false));
             return Ok(());
         }

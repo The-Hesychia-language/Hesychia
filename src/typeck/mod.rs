@@ -227,9 +227,6 @@ struct Checker<'a> {
     /// The variable the current statement assigns anew, as `x = f(x)`: moving it out in a
     /// loop is fine, it is filled again before the next turn.
     refilled: Option<usize>,
-    /// Set while the checker lends a value itself, as the one an f-string formats: a
-    /// temporary is then kept for the call and released after, in `manual` too.
-    lends_temporaries: bool,
     /// The mutexes the `with` blocks around the code hold, as written.
     locked: Vec<String>,
     loop_depth: usize,
@@ -250,7 +247,6 @@ impl<'a> Checker<'a> {
             returning: false,
             leaves_to: None,
             refilled: None,
-            lends_temporaries: false,
             locked: Vec::new(),
             managed: false,
             widened: HashMap::new(),

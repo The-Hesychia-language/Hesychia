@@ -1,0 +1,27 @@
+# A temporary value is lent to a borrow, `&f"..."` or `&s.rest()`, then released after the call.
+from io import print
+
+manual fn count(text: &str) -> size:
+    return byte_len(text)
+
+manual fn total(values: &vector[i32]) -> i32:
+    mut sum: i32 = 0
+    for v in values:
+        sum += v
+    return sum
+
+manual fn words() -> vector[str]:
+    return ["a", "bb", "ccc"]
+
+manual fn shout(text: &str) -> str:
+    return text + "!"
+
+manual fn main():
+    const name: str = "hesychia"
+    print(f"{count(&f"{name}-{name}")} {count(&shout(&name))} {total(&[1, 2, 3])}")
+    const all: vector[str] = words()
+    print(", ".join(&all[1:3]))
+    print(f"{shout(&name).byte(0)} {str.from_bytes(&name.bytes())}")
+# expect: 17 9 6
+# expect: bb, ccc
+# expect: 104 'hesychia'

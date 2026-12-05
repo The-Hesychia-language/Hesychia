@@ -206,9 +206,6 @@ impl Checker<'_> {
             literal(ExprKind::Char(spec.kind.unwrap_or(' '))),
         ];
         expr.kind = ExprKind::Call { callee: "formatted".into(), type_args: Vec::new(), args, target: None };
-        let outer = std::mem::replace(&mut self.lends_temporaries, true);
-        let result = self.check_generic_call(expr, index);
-        self.lends_temporaries = outer;
-        result
+        self.check_generic_call(expr, index)
     }
 }

@@ -217,6 +217,12 @@ impl Checker<'_> {
         if let Type::Errors(types) = ty {
             return self.check_error_pattern(pattern, types, may_bind);
         }
+        // A variant or a literal tests the value an `Optional` holds, when it holds one.
+        if let Type::Optional(inner) = ty
+            && matches!(pattern, Pattern::Variant { .. } | Pattern::Literal(_))
+        {
+            return self.check_pattern(pattern, inner, may_bind);
+        }
         match pattern {
             Pattern::Wildcard(_) => Ok(Vec::new()),
             Pattern::Bind(name, _) if may_bind => Ok(vec![(name.clone(), ty.clone(), span)]),
@@ -238,11 +244,33 @@ impl Checker<'_> {
                 expect_type(&found, ty, span)?;
                 Ok(Vec::new())
             }
+            // Each option binds the same names, of the same types: whichever matches gives them.
             Pattern::Or(options, _) => {
+                let mut first: Option<Vec<(String, Type, Span)>> = None;
                 for option in options {
-                    self.check_pattern(option, ty, false)?;
+                    let mut names = self.check_pattern(option, ty, may_bind)?;
+                    if !names.is_empty() && has_or(option) {
+                        return Err(Diagnostic::error(
+                            option.span(),
+                            "a `|` inside another one binds no names: write its options side by side",
+                        ));
+                    }
+                    names.sort_by(|a, b| a.0.cmp(&b.0));
+                    match &first {
+                        None => first = Some(names),
+                        Some(known) => {
+                            let same = known.len() == names.len()
+                                && known.iter().zip(&names).all(|(a, b)| a.0 == b.0 && a.1 == b.1);
+                            if !same {
+                                return Err(Diagnostic::error(
+                                    option.span(),
+                                    "each option of a `|` pattern binds the same names, of the same types",
+                                ));
+                            }
+                        }
+                    }
                 }
-                Ok(Vec::new())
+                Ok(first.unwrap_or_default())
             }
             Pattern::Variant { path, fields, variant, .. } => {
                 let found = self.variant_of(path, ty, span)?;
@@ -352,7 +380,26 @@ impl Checker<'_> {
         for case in cases.iter().filter(|c| c.guard.is_none()) {
             collect_covered(&case.pattern, &mut covered);
         }
-        let missing: Vec<String> = match ty {
+        let missing = self.missing_cases(ty, &covered);
+        if missing.is_empty() {
+            return Ok(());
+        }
+        Err(Diagnostic::error(span, format!("this `match` does not cover {}", missing.join(", ")))
+            .with_hint("add the missing cases, or `case _:`"))
+    }
+
+    /// The values of `ty` that no case covers, as an error names them.
+    fn missing_cases(&self, ty: &Type, covered: &HashSet<Covered>) -> Vec<String> {
+        match ty {
+            // `None`, and each value the `Optional` may hold.
+            Type::Optional(inner) => {
+                let mut missing = Vec::new();
+                if !covered.contains(&Covered::None) {
+                    missing.push("`None`".to_string());
+                }
+                missing.extend(self.missing_cases(inner, covered));
+                missing
+            }
             Type::Errors(types) => types
                 .iter()
                 .enumerate()
@@ -374,12 +421,7 @@ impl Checker<'_> {
                 .map(|(_, text)| text.to_string())
                 .collect(),
             _ => vec!["every other value".into()],
-        };
-        if missing.is_empty() {
-            return Ok(());
         }
-        Err(Diagnostic::error(span, format!("this `match` does not cover {}", missing.join(", ")))
-            .with_hint("add the missing cases, or `case _:`"))
     }
 }
 
@@ -387,6 +429,16 @@ impl Checker<'_> {
 enum Covered {
     Variant(usize),
     Bool(bool),
+    None,
+}
+
+/// Whether a `|` lies somewhere inside `pattern`.
+fn has_or(pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::Or(..) => true,
+        Pattern::Variant { fields, .. } => fields.iter().flatten().any(has_or),
+        _ => false,
+    }
 }
 
 fn collect_covered(pattern: &Pattern, out: &mut HashSet<Covered>) {
@@ -403,6 +455,9 @@ fn collect_covered(pattern: &Pattern, out: &mut HashSet<Covered>) {
         }
         Pattern::Literal(Expr { kind: ExprKind::Bool(value), .. }) => {
             out.insert(Covered::Bool(*value));
+        }
+        Pattern::None(_) => {
+            out.insert(Covered::None);
         }
         Pattern::Or(options, _) => options.iter().for_each(|p| collect_covered(p, out)),
         _ => {}

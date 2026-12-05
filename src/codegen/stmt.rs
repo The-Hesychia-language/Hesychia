@@ -399,6 +399,10 @@ impl Emitter<'_> {
     }
 
     pub(super) fn pattern_test(&mut self, pattern: &Pattern, ty: &Type, value: &str) -> String {
+        if let Some((inner, held)) = held_value(pattern, ty, value) {
+            let test = self.pattern_test(pattern, &inner, &held);
+            return format!("{} && ({test})", Self::has_value(ty, value));
+        }
         match pattern {
             Pattern::Wildcard(_) | Pattern::Bind(..) => "1".into(),
             Pattern::None(_) => format!("!{}", Self::has_value(ty, value)),
@@ -425,6 +429,9 @@ impl Emitter<'_> {
     }
 
     pub(super) fn emit_bindings(&mut self, pattern: &Pattern, ty: &Type, value: &str) {
+        if let Some((inner, held)) = held_value(pattern, ty, value) {
+            return self.emit_bindings(pattern, &inner, &held);
+        }
         match pattern {
             Pattern::Bind(name, _) => self.bind(name, value, ty.clone()),
             Pattern::ErrorType { name: Some(name), index: Some(index), .. } => {
@@ -439,7 +446,70 @@ impl Emitter<'_> {
                     self.emit_bindings(field, &field_ty, &part);
                 }
             }
+            Pattern::Or(options, _) => self.emit_or_bindings(options, ty, value),
             _ => {}
+        }
+    }
+
+    /// The names a `|` pattern binds, the same in every option: each is declared once, then
+    /// set from the option that matches.
+    fn emit_or_bindings(&mut self, options: &[Pattern], ty: &Type, value: &str) {
+        let per_option: Vec<Vec<(String, String, Type)>> =
+            options.iter().map(|option| self.binding_parts(option, ty, value)).collect();
+        let Some(first) = per_option.first().filter(|names| !names.is_empty()) else { return };
+        let by_address = |this: &Self, ty: &Type| match this.borrowed_match.last() {
+            Some(MatchBy::MutRef) => true,
+            Some(MatchBy::Ref) => !this.types.table.is_copy(ty),
+            _ => false,
+        };
+        let mut names: Vec<(String, Type)> = first.iter().map(|(n, _, t)| (n.clone(), t.clone())).collect();
+        names.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, field_ty) in &names {
+            let c_type = self.types.c_type(field_ty);
+            let star = if by_address(self, field_ty) { "*" } else { "" };
+            self.line(&format!("{c_type}{star} {};", c_ident(name)));
+        }
+        for (i, (option, parts)) in options.iter().zip(&per_option).enumerate() {
+            let test = self.pattern_test(option, ty, value);
+            let opener = if i == 0 { "if" } else { "else if" };
+            self.line(&format!("{opener} ({test}) {{"));
+            self.indent += 1;
+            for (name, part, field_ty) in parts {
+                if by_address(self, field_ty) {
+                    self.line(&format!("{} = &{part};", c_ident(name)));
+                } else {
+                    self.line(&format!("{} = {part};", c_ident(name)));
+                    if self.types.table.needs_drop(field_ty) {
+                        self.line(&format!("memset(&{part}, 0, sizeof {part});"));
+                    }
+                }
+            }
+            self.indent -= 1;
+            self.line("}");
+        }
+        for (name, field_ty) in names {
+            if !by_address(self, &field_ty) && self.types.table.needs_drop(&field_ty) {
+                self.own(c_ident(&name), field_ty);
+            }
+        }
+    }
+
+    /// The names a pattern binds, each with the C of the part it names and its type.
+    fn binding_parts(&mut self, pattern: &Pattern, ty: &Type, value: &str) -> Vec<(String, String, Type)> {
+        if let Some((inner, held)) = held_value(pattern, ty, value) {
+            return self.binding_parts(pattern, &inner, &held);
+        }
+        match pattern {
+            Pattern::Bind(name, _) => vec![(name.clone(), value.to_string(), ty.clone())],
+            Pattern::Variant { fields: Some(fields), variant: Some(index), .. } => {
+                let mut out = Vec::new();
+                for (field, (part, field_ty)) in fields.iter().zip(self.variant_parts(ty, *index, value)) {
+                    out.extend(self.binding_parts(field, &field_ty, &part));
+                }
+                out
+            }
+            Pattern::Or(options, _) => options.first().map(|o| self.binding_parts(o, ty, value)).unwrap_or_default(),
+            _ => Vec::new(),
         }
     }
 
@@ -478,6 +548,17 @@ impl Emitter<'_> {
             self.own(binding, ty);
         }
     }
+}
+
+/// A variant or literal pattern on an `Optional` reads the value it holds: that value's type,
+/// and its C.
+fn held_value(pattern: &Pattern, ty: &Type, value: &str) -> Option<(Type, String)> {
+    let Type::Optional(inner) = ty else { return None };
+    if !matches!(pattern, Pattern::Variant { .. } | Pattern::Literal(_)) {
+        return None;
+    }
+    let held = if super::types::is_pointer(inner) { value.to_string() } else { format!("{value}.value") };
+    Some((inner.as_ref().clone(), held))
 }
 
 /// Whether a block ends by leaving it, so that nothing after its last statement runs.

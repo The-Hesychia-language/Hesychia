@@ -1,0 +1,83 @@
+# Options of a `|` pattern may bind names, the same in each, of the same types; a variant or a
+# literal pattern on an `Optional` tests the value it holds.
+from io import print
+
+manual enum Value:
+    Text(text: str)
+    Date(text: str)
+    Int(number: i64)
+    Pair(left: i64, right: Optional[i64])
+
+manual fn describe(v: &Value) -> str:
+    match v:
+        case Value.Text(t) | Value.Date(t):
+            return f"text {t}"
+        case Value.Pair(n, 5) | Value.Int(n):
+            return f"number {n}"
+        case Value.Pair(_, None):
+            return "lonely pair"
+        case _:
+            return "other"
+
+# A moved subject: the binding owns the text, whichever option gave it.
+manual fn take(owned v: Value) -> str:
+    match v:
+        case Value.Text(t) | Value.Date(t):
+            return t
+        case _:
+            return "-"
+
+manual fn stamp(v: &mut Value):
+    match &mut v:
+        case Value.Text(t) | Value.Date(t):
+            t = t + "!"
+        case _:
+            pass
+
+manual fn find(values: &vector[Value], wanted: i64) -> Optional[Value]:
+    for v in values:
+        match v:
+            case Value.Int(n) if n == wanted:
+                return v.copy()
+            case _:
+                pass
+    return None
+
+manual fn show(found: &Optional[Value]) -> str:
+    match found:
+        case None:
+            return "none"
+        case Value.Int(n):
+            return f"int {n}"
+        case Value.Text(_) | Value.Date(_) | Value.Pair(_, _):
+            return "something else"
+
+manual fn level(n: Optional[i32]) -> str:
+    match n:
+        case None:
+            return "unknown"
+        case 0:
+            return "zero"
+        case _:
+            return "some"
+
+manual fn main():
+    const values: vector[Value] = [Value.Text("a"), Value.Date("2026-12-05"), Value.Int(3), Value.Pair(4, 5), Value.Pair(6, None), Value.Pair(7, 8)]
+    for v in &values:
+        print(describe(v))
+    print(take(Value.Date("owned")))
+    mut d: Value = Value.Date("d")
+    stamp(&mut d)
+    print(describe(&d))
+    print(f"{show(&find(&values, 3))} {show(&find(&values, 9))}")
+    print(f"{level(None)} {level(0)} {level(4)}")
+# expect: text a
+# expect: text 2026-12-05
+# expect: number 3
+# expect: number 4
+# expect: lonely pair
+# expect: other
+# expect: owned
+# expect: text d!
+# expect: int 3 none
+# expect: unknown zero some

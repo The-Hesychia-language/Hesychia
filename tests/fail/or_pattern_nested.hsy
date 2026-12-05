@@ -1,0 +1,15 @@
+# A `|` inside another `|` binds no names.
+manual enum E:
+    A(x: i64)
+    B(x: i64)
+
+manual fn f(e: &E) -> i64:
+    match e:
+        case E.A(n) | E.B(n | n):
+            return n
+        case _:
+            return 0
+
+manual fn main():
+    pass
+# error: a `|` inside another one binds no names: write its options side by side

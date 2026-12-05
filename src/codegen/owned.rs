@@ -239,7 +239,15 @@ impl Emitter<'_> {
             Builtin::StrToC => format!("hsy_str_c({})", values[0]),
             Builtin::StrFromC => format!("hsy_str_from_c({})", values[0]),
             Builtin::Hash => format!("hsy_hash64((uint64_t)*({}))", values[0]),
-            Builtin::StrByte => format!("hsy_str_byte({}, {})", values[0], values[1]),
+            Builtin::StrByte => match &args[0].kind {
+                // A temporary text, `s.rest().byte(0)`, released once read.
+                ExprKind::AddrOf { inner, .. } if !super::stmt::is_place(inner) => {
+                    let (setup, pointer, cleanup) = self.read_str(inner);
+                    let byte = self.temp("byte");
+                    format!("({{ {setup}uint8_t {byte} = hsy_str_byte({pointer}, {}); {cleanup}{byte}; }})", values[1])
+                }
+                _ => format!("hsy_str_byte({}, {})", values[0], values[1]),
+            },
             Builtin::WrappingAdd | Builtin::WrappingSub | Builtin::WrappingMul => {
                 let ty = args[1].ty();
                 let c_type = self.types.c_type(ty);

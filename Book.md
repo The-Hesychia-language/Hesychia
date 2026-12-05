@@ -561,7 +561,24 @@ match tok:
     case _:
         return "other"
 ```
-A `|` joins patterns that bind no name; `_` binds none.
+A `|` joins patterns; each option binds the same names, of the same types, and the one that matches gives them.
+```python
+match value:
+    case Value.Text(t) | Value.Date(t):
+        print(t)
+    case _:
+        pass
+```
+On an `Optional`, a variant or a literal tests the value it holds; `None` is a case of its own.
+```python
+match found:
+    case None:
+        print("absent")
+    case Shape.Circle(r):
+        print(f"{r}")
+    case _:
+        pass
+```
 
 ### Matching by reference
 `match &x:` binds parts as references and keeps `x` whole.
@@ -669,6 +686,7 @@ Lend a value with `&` to read or `&mut` to change.
 bump(&mut counter)
 print(f"{length(&segment)}")
 ```
+A value made on the spot is lent too, then released after the call: `length(&f"{a}{b}")`, `count(&s.rest())`.
 
 ### `.copy()`
 Make an independent duplicate.
