@@ -1,0 +1,90 @@
+# `load <file.hsy>`: prints the modules of the program whose main file it is, each with its
+# resolved imports and its declarations, or the error that stops the loading. The Rust
+# compiler's test `selfhost` prints its own graph the same way and compares.
+
+from io import print, IoError
+import os
+import fs
+from loader import Module, LoadError, load
+from ast import Item
+from diag import Diagnostic
+
+manual fn main():
+    const words: vector[str] = os.args()
+    if len(words) != 2:
+        print("usage: load <file.hsy>")
+        os.exit(2)
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(&words[1])
+        const text: Optional[str] = str.from_bytes(&bytes)
+        if text is None:
+            print("error the file is not UTF-8 text")
+            return
+        print(graph_text(&words[1], text), end="")
+    except IoError as e:
+        print(f"cannot read {e.path}: {e.reason}")
+        os.exit(1)
+
+manual fn graph_text(path: &str, owned text: str) -> str:
+    try:
+        const modules: vector[Module] = check load(path, text)
+        mut lines: vector[str] = []
+        for m in &modules:
+            module_lines(&mut lines, m)
+        return "\n".join(&lines) + "\n"
+    except LoadError as e:
+        const d: Diagnostic = e.diagnostic.copy()
+        mut out: str = f"error {e.path} {d.span.line}:{d.span.col} {d.message}\n"
+        if d.hint is not None:
+            out = out + "hint " + d.hint + "\n"
+        return out
+
+manual fn module_lines(lines: &mut vector[str], m: &Module):
+    mut place: str = " stdlib"
+    const path: Optional[str] = m.path.copy()
+    if path is not None:
+        place = " " + path
+    lines.push(f"module {m.name}{place}")
+    for each in &m.file.imports:
+        const at: str = f"{each.span.line}:{each.span.col}"
+        const module: str = ".".join(&each.module)
+        const names: Optional[vector[(str, Optional[str])]] = each.names.copy()
+        if names is None:
+            lines.push(f"  import {at} {module}{alias(&each.alias)}")
+        else:
+            lines.push(f"  from {at} {module}")
+            for name in &names:
+                lines.push(f"    name {name[0]}{alias(&name[1])}")
+    for item in &m.file.items:
+        lines.push("  " + item_line(item))
+
+manual fn alias(name: &Optional[str]) -> str:
+    const kept: Optional[str] = name.copy()
+    if kept is None:
+        return ""
+    return " as " + kept
+
+manual fn item_line(item: &Item) -> str:
+    match item:
+        case Item.Fn(f):
+            return f"fn {f.name}"
+        case Item.Extend(e):
+            return f"extend {e.ty}"
+        case Item.Global(g):
+            return f"global {g.name}"
+        case Item.Trait(t):
+            return f"trait {t.name}"
+        case Item.Struct(s):
+            return f"struct {s.name}"
+        case Item.Enum(e):
+            return f"enum {e.name}"
+        case Item.Extern(e):
+            return f"extern {e.name}"
+        case Item.Comptime(c):
+            return f"comptime {c.name}"
+        case Item.ComptimeFn(f):
+            return f"comptime-fn {f.name}"
+        case Item.ComptimeIf(_, _):
+            return "comptime-if"
+        case Item.ComptimeAssert(_):
+            return "comptime-assert"

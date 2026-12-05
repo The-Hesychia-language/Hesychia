@@ -470,6 +470,8 @@ Every program in `tests/run` is built in debug and release, its output is compar
 | --- | --- | --- |
 | Lexer | `selfhost/src/lexer.hsy`, `token.hsy` | Matches the Rust lexer on every input |
 | Parser | `selfhost/src/parser.hsy`, `ast.hsy` | Matches the Rust parser on every input; the syntax tree lives in arenas, its nodes linked by index |
-| Type checker, code generation | | Next |
+| Loader: the module graph | `selfhost/src/loader.hsy`, `stdlib.hsy` | Matches the Rust loader for a program that is a lone file: the modules it imports, from its folder and the standard library, in order, and its `@test` functions left out |
+| Loader: projects, `@derive` | | Next |
+| Type checker, code generation | | Later |
 
-In `selfhost/`, `hsy build` then `target/debug/lex <file.hsy>` prints the tokens of a file, and `target/debug/parse <file.hsy>` its syntax tree.
+In `selfhost/`, `hsy build` then `target/debug/lex <file.hsy>` prints the tokens of a file, `target/debug/parse <file.hsy>` its syntax tree, and `target/debug/load <file.hsy>` the modules of the program.

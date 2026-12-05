@@ -1,0 +1,66 @@
+# The standard library, built into the compiler: the same files `src/stdlib.rs` takes in.
+
+# Loaded with every program; its public names are known in every module.
+comptime PRELUDE: str = "prelude"
+
+# The source of a standard module, or None when there is none of that name.
+manual fn stdlib_source(name: &str) -> Optional[str]:
+    if name == "prelude":
+        return embed("../../stdlib/prelude.hsy")
+    if name == "io":
+        return embed("../../stdlib/io.hsy")
+    if name == "fs":
+        return embed("../../stdlib/fs.hsy")
+    if name == "math":
+        return embed("../../stdlib/math.hsy")
+    if name == "time":
+        return embed("../../stdlib/time.hsy")
+    if name == "os":
+        return embed("../../stdlib/os.hsy")
+    if name == "mem":
+        return embed("../../stdlib/mem.hsy")
+    if name == "random":
+        return embed("../../stdlib/random.hsy")
+    if name == "scan":
+        return embed("../../stdlib/scan.hsy")
+    if name == "csv":
+        return embed("../../stdlib/csv.hsy")
+    if name == "json":
+        return embed("../../stdlib/json.hsy")
+    if name == "thread":
+        return embed("../../stdlib/thread.hsy")
+    if name == "testing":
+        return embed("../../stdlib/testing.hsy")
+    if name == "net":
+        return embed("../../stdlib/net.hsy")
+    if name == "re":
+        return embed("../../stdlib/re.hsy")
+    if name == "url":
+        return embed("../../stdlib/url.hsy")
+    if name == "html":
+        return embed("../../stdlib/html.hsy")
+    if name == "http":
+        return embed("../../stdlib/http.hsy")
+    if name == "args":
+        return embed("../../stdlib/args.hsy")
+    if name == "binary":
+        return embed("../../stdlib/binary.hsy")
+    if name == "elf":
+        return embed("../../stdlib/elf.hsy")
+    if name == "offsec.cyclic":
+        return embed("../../stdlib/offsec/cyclic.hsy")
+    if name == "offsec.encode":
+        return embed("../../stdlib/offsec/encode.hsy")
+    if name == "offsec.fmt":
+        return embed("../../stdlib/offsec/fmt.hsy")
+    if name == "offsec.payload":
+        return embed("../../stdlib/offsec/payload.hsy")
+    if name == "offsec.quine":
+        return embed("../../stdlib/offsec/quine.hsy")
+    if name == "offsec.rop":
+        return embed("../../stdlib/offsec/rop.hsy")
+    if name == "offsec.shellcode":
+        return embed("../../stdlib/offsec/shellcode.hsy")
+    if name == "offsec.tube":
+        return embed("../../stdlib/offsec/tube.hsy")
+    return None

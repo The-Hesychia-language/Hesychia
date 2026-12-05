@@ -42,6 +42,35 @@ pub fn load_with(
     mode: &Mode,
     bin: &str,
 ) -> Result<Program> {
+    let Graph { mut modules, own } = graph(main_file, project, sources, mode)?;
+    let given: Vec<crate::sources::Own> = own
+        .iter()
+        .map(|&(index, package, file)| crate::sources::Own {
+            package,
+            path: sources.path(file),
+            text: sources.source(file),
+            embeds: embedded_paths(&mut modules[index].items),
+        })
+        .collect();
+    let files = crate::sources::collect(project, &given, bin)
+        .map_err(|message| Diagnostic::error(Span::new(main_file, 1, 1), message))?;
+    for (&(index, _, _), key) in own.iter().zip(files.keys) {
+        modules[index].key = key;
+    }
+    let mut program = Program { modules, files: files.list };
+    crate::derive::expand(&mut program, sources)?;
+    Ok(program)
+}
+
+/// The modules of a program, in the order they are found, and those of its own packages.
+pub struct Graph {
+    pub modules: Vec<Module>,
+    /// Each module of the program's packages: its index, its package and its file.
+    pub own: Vec<(usize, usize, usize)>,
+}
+
+/// Parses the main file and the prelude, then every module they import, directly or not.
+pub fn graph(main_file: usize, project: &Project, sources: &mut SourceMap, mode: &Mode) -> Result<Graph> {
     let (test, open) = match mode {
         Mode::Build { test } => (*test, None),
         Mode::Editor { open } => (None, Some(*open)),
@@ -86,23 +115,7 @@ pub fn load_with(
         let path = package.map(|_| PathBuf::from(sources.path(file)));
         modules.push(Module { name, stdlib, file: path, key: None, imports: parsed.imports, items });
     }
-    let given: Vec<crate::sources::Own> = own
-        .iter()
-        .map(|&(index, package, file)| crate::sources::Own {
-            package,
-            path: sources.path(file),
-            text: sources.source(file),
-            embeds: embedded_paths(&mut modules[index].items),
-        })
-        .collect();
-    let files = crate::sources::collect(project, &given, bin)
-        .map_err(|message| Diagnostic::error(Span::new(main_file, 1, 1), message))?;
-    for (&(index, _, _), key) in own.iter().zip(files.keys) {
-        modules[index].key = key;
-    }
-    let mut program = Program { modules, files: files.list };
-    crate::derive::expand(&mut program, sources)?;
-    Ok(program)
+    Ok(Graph { modules, own })
 }
 
 /// The `@test` functions of the file, checked to take and give nothing.

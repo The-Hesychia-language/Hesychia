@@ -1,0 +1,196 @@
+# Loader: the main file, and every module it imports, directly or not, from the folder of the
+# main file and the standard library. The port of the graph of `src/loader.rs`, for a program
+# that is a lone file: projects, their dependencies and `@derive` come next.
+
+import fs
+from diag import Span, Diagnostic
+from lexer import lex
+from parser import parse
+from token import Token
+from ast import ParsedFile, Import, Item, FnDecl
+from stdlib import PRELUDE, stdlib_source
+
+manual struct Module:
+    # Dotted name, such as `net.http` for `net/http.hsy`.
+    name: str
+    # Part of the standard library, which only sees the standard library.
+    stdlib: bool
+    # Its file on disk; None in the standard library.
+    path: Optional[str]
+    file: ParsedFile
+
+# An error in one of the program's files: its path, as errors show it.
+manual struct LoadError:
+    path: str
+    diagnostic: Diagnostic
+
+# A module found, waiting to be read.
+manual struct Pending:
+    name: str
+    # The path errors show: the file's, or `<stdlib>/name.hsy`.
+    shown: str
+    text: str
+    stdlib: bool
+
+# Where an import leads.
+manual struct Found:
+    # The module's full name.
+    name: vector[str]
+    # Its file; None for a standard module.
+    path: Optional[str]
+
+# The modules of the program whose main file, at `main_path`, holds `text`, in the order they
+# are found: the main module, the prelude, then what they import.
+manual fn load(main_path: &str, owned text: str) -> vector[Module] raises LoadError:
+    const root: str = parent(main_path)
+    mut seen: set[str] = set[str]()
+    seen.add("main")
+    seen.add(PRELUDE.copy())
+    const prelude: Optional[str] = stdlib_source(&PRELUDE)
+    if prelude is None:
+        panic("the prelude is built in")
+    mut queue: vector[Pending] = [Pending(name="main", shown=main_path.copy(), text=text, stdlib=False), Pending(name=PRELUDE.copy(), shown=stdlib_path(&PRELUDE), text=prelude, stdlib=True)]
+    mut modules: vector[Module] = []
+    mut next: size = 0
+    while next < len(queue):
+        const pending: Pending = queue[next].copy()
+        next += 1
+        mut file: ParsedFile = check parse_file(&pending)
+        for each in &mut file.imports:
+            const found: Found = check locate_from(&root, &each.module, each.span, &pending)
+            each.module = found.name.copy()
+            const full: str = ".".join(&found.name)
+            if not seen.contains(&full):
+                seen.add(full.copy())
+                queue.push(check read(&found, full, each.span, &pending.shown))
+        if not pending.stdlib:
+            check drop_tests(&mut file, &pending.shown)
+        mut path: Optional[str] = None
+        if not pending.stdlib:
+            path = pending.shown.copy()
+        modules.push(Module(name=pending.name.copy(), stdlib=pending.stdlib, path=path, file=file))
+    return modules
+
+manual fn parse_file(pending: &Pending) -> ParsedFile raises LoadError:
+    try:
+        const tokens: vector[Token] = check lex(&pending.text)
+        return check parse(tokens)
+    except Diagnostic as e:
+        raise LoadError(path=pending.shown.copy(), diagnostic=e)
+
+# Where an import of the module `pending` leads: a standard module only sees the others.
+manual fn locate_from(root: &str, parts: &vector[str], span: Span, pending: &Pending) -> Found raises LoadError:
+    try:
+        if pending.stdlib:
+            return check locate_stdlib(parts, span)
+        return check locate(root, parts, span)
+    except Diagnostic as e:
+        raise LoadError(path=pending.shown.copy(), diagnostic=e)
+
+# `a.b`: the file `a/b.hsy` beside the main file, or the standard module `a.b`. A name found in
+# both places is an error.
+manual fn locate(root: &str, parts: &vector[str], span: Span) -> Found raises Diagnostic:
+    const name: str = ".".join(parts)
+    if name == PRELUDE:
+        raise Diagnostic(span=span, message="the prelude is known in every module: no need to import it", hint="a module of your own cannot be named `prelude`")
+    const local: str = file_in(root, parts)
+    const here: bool = fs.kind(&local, fs.Kind.File)
+    const standard: bool = is_stdlib(&name)
+    if here and standard:
+        raise Diagnostic(span=span, message=f"`{name}` names both a module of this package and a dependency or a standard module", hint="rename the local module")
+    if here:
+        return Found(name=parts.copy(), path=local)
+    if standard:
+        return Found(name=parts.copy(), path=None)
+    raise Diagnostic(span=span, message=f"module `{name}` not found", hint=f"expected the file `{local}`, or a dependency named `{parts[0]}`")
+
+# A module of the standard library.
+manual fn locate_stdlib(parts: &vector[str], span: Span) -> Found raises Diagnostic:
+    const name: str = ".".join(parts)
+    if not is_stdlib(&name):
+        raise Diagnostic(span=span, message=f"no standard module `{name}`")
+    return Found(name=parts.copy(), path=None)
+
+manual fn is_stdlib(name: &str) -> bool:
+    return name != PRELUDE and stdlib_source(name) is not None
+
+manual fn stdlib_path(name: &str) -> str:
+    return f"<stdlib>/{name}.hsy"
+
+# The text of the module `found`, named `full`, which `importer` imports at `span`.
+manual fn read(found: &Found, owned full: str, span: Span, importer: &str) -> Pending raises LoadError:
+    const path: Optional[str] = found.path.copy()
+    if path is None:
+        const text: Optional[str] = stdlib_source(&full)
+        if text is None:
+            panic("a standard module")
+        return Pending(name=full.copy(), shown=stdlib_path(&full), text=text, stdlib=True)
+    mut text: Optional[str] = None
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(&path)
+        text = str.from_bytes(&bytes)
+    except fs.IoError as _unread:
+        pass
+    if text is None:
+        const missing: Diagnostic = Diagnostic(span=span, message=f"module `{full}` not found", hint=f"expected the file `{path}`")
+        raise LoadError(path=importer.copy(), diagnostic=missing)
+    return Pending(name=full, shown=path, text=text, stdlib=False)
+
+# A program leaves its `@test` functions out, once checked to take and give nothing.
+manual fn drop_tests(file: &mut ParsedFile, shown: &str) raises LoadError:
+    mut kept: vector[Item] = []
+    const items: vector[Item] = file.items.take()
+    for item in &items:
+        mut test: bool = False
+        match item:
+            case Item.Fn(f):
+                if is_test(f):
+                    test = True
+                    try:
+                        check check_test(f)
+                    except Diagnostic as e:
+                        raise LoadError(path=shown.copy(), diagnostic=e)
+            case _:
+                pass
+        if not test:
+            kept.push(item.copy())
+    file.items = kept
+
+manual fn is_test(f: &FnDecl) -> bool:
+    for d in &f.decorators:
+        if d.name == "test":
+            return True
+    return False
+
+manual fn check_test(f: &FnDecl) raises Diagnostic:
+    mut span: Span = f.span
+    for d in &f.decorators:
+        if d.name == "test":
+            span = d.span
+            break
+    if len(f.params) > 0 or f.ret is not None or len(f.generics) > 0 or len(f.decorators) > 1:
+        raise Diagnostic(span=span, message=f"a test is `fn {f.name}():`, with no parameters and no result", hint="`@test` goes alone above the function")
+
+# The folder of a path: what is before its last `/`, `/` for a file at the top, "" for none.
+manual fn parent(path: &str) -> str:
+    mut last: Optional[size] = None
+    for i in range(byte_len(path)):
+        if path.byte(i) == 47:
+            last = i
+    if last is None:
+        return ""
+    if last == 0:
+        return "/"
+    return path.byte_slice(0, last)
+
+# The file of the module `parts` under `root`: `root/a/b.hsy`.
+manual fn file_in(root: &str, parts: &vector[str]) -> str:
+    mut path: str = root.copy()
+    for part in parts:
+        if byte_len(path) == 0:
+            path = part.copy()
+        elif path.ends_with("/"):
+            path = path + part
+        else:
+            path = path + "/" + part
+    return path + ".hsy"

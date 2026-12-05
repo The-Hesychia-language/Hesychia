@@ -8,16 +8,19 @@ The Hesychia compiler, written in Hesychia, one stage at a time. Each stage give
 | `src/token.hsy` | Tokens, keywords and symbols |
 | `src/parser.hsy` | Turns tokens into a syntax tree: the port of `src/parser/` |
 | `src/ast.hsy` | The syntax tree. Expressions, statements and types live in the arenas of `Ast` and point to each other by index (`ExprId`, `StmtId`, `TypeId`) |
+| `src/loader.hsy` | Finds and parses the main file and every module it imports, from its folder and the standard library: the module graph of `src/loader.rs`, for a lone file |
+| `src/stdlib.hsy` | The standard library, built in: the files of `stdlib/`, taken in with `embed` |
 | `src/format_spec.hsy` | The format after `:` in an f-string |
 | `src/diag.hsy` | Positions and errors |
 | `src/text.hsy` | Code points: decoding, building texts, character classes |
-| `src/lex.hsy`, `src/parse.hsy` | `lex <file.hsy>` and `parse <file.hsy>`: print the tokens or the syntax tree of a file, in the format the test compares |
+| `src/lex.hsy`, `src/parse.hsy`, `src/load.hsy` | `lex`, `parse` and `load <file.hsy>`: print the tokens, the syntax tree, or the modules of the program, in the format the test compares |
 | `src/dump.hsy` | That format for the syntax tree: one node per line, its parts indented below it |
 
 ```sh
 hsy build
 target/debug/lex ../examples/milestone.hsy
 target/debug/parse ../examples/milestone.hsy
+target/debug/load ../examples/milestone.hsy
 ```
 
 A float keeps its digits as written (`2.5e3`); the value is read where it is used.

@@ -10,6 +10,7 @@ use crate::driver::{self, Build, BuildOptions};
 use crate::lexer::{self, FormatPart, Tok, Token};
 use crate::platform::Platform;
 
+mod load_dump;
 mod parse_dump;
 
 fn root() -> PathBuf {
@@ -164,6 +165,38 @@ const PARSER_EDGE_CASES: &[&str] = &[
     "manual fn f():\n    mut (a, b) = t\n",
 ];
 
+/// Files of small programs for the loader, written together: each is also loaded as a main file.
+const LOADER_FIXTURES: &[(&str, &str)] = &[
+    (
+        "app/main.hsy",
+        "import lib.util\nimport io as stream\nfrom helpers import twice as double, half\nimport offsec.payload\n\nmanaged fn main():\n    pass\n\n@test\nmanaged fn checks():\n    pass\n",
+    ),
+    ("app/lib/util.hsy", "import helpers\nimport cycle_a\n\nmanual fn one() -> i32:\n    return 1\n"),
+    (
+        "app/helpers.hsy",
+        "manual fn twice(x: i32) -> i32:\n    return x * 2\nmanual fn half(x: i32) -> i32:\n    return x // 2\n",
+    ),
+    ("app/cycle_a.hsy", "import cycle_b\nmanual struct A:\n    x: i32\n"),
+    ("app/cycle_b.hsy", "import cycle_a\nmanual enum B:\n    One\n"),
+    ("app/bad_test.hsy", "@test\nmanaged fn takes(x: i32):\n    pass\n"),
+    ("app/bad_test_ret.hsy", "@test\nmanaged fn gives() -> i32:\n    return 1\n"),
+    ("app/bad_test_two.hsy", "@test\n@inline\nmanaged fn twice():\n    pass\n"),
+    ("app/missing.hsy", "import nothing.here\n"),
+    ("app/missing_name.hsy", "from absent import x\n"),
+    ("app/prelude.hsy", "import prelude\n"),
+    ("app/io.hsy", "manual fn local() -> i32:\n    return 1\n"),
+    ("app/conflict.hsy", "import io\n"),
+    ("app/star.hsy", "from io import *\n"),
+    ("app/lib/broken.hsy", "manual fn f(:\n"),
+    ("app/uses_broken.hsy", "import lib.broken\n"),
+    (
+        "app/everything.hsy",
+        "import io\nimport fs\nimport net\nimport http\nimport json\nimport csv\nimport args\nimport re\nimport elf\nimport offsec.quine\nimport offsec.tube\nimport offsec.rop\n",
+    ),
+    ("app/deep/inner.hsy", "import helpers\n"),
+    ("app/uses_deep.hsy", "import deep.inner\n"),
+];
+
 /// Damaged copies of each corpus file, to reach the error paths with real code around them.
 const MUTANTS: usize = 3;
 
@@ -206,24 +239,47 @@ fn mutate(source: &str, pieces: &[&str], rng: &mut Rng) -> String {
 
 #[test]
 fn lexer_matches_rust() {
-    differential("lex", EDGE_CASES, LEXER_PIECES, rust_dump);
+    differential("lex", &numbered(EDGE_CASES), LEXER_PIECES, |path| text_dump(path, rust_dump));
 }
 
 #[test]
 fn parser_matches_rust() {
-    differential("parse", PARSER_EDGE_CASES, PARSER_PIECES, rust_parse_dump);
+    differential("parse", &numbered(PARSER_EDGE_CASES), PARSER_PIECES, |path| {
+        text_dump(path, rust_parse_dump)
+    });
 }
 
-/// Runs the selfhost binary `bin` and `rust` on the same inputs and compares what they print.
-fn differential(bin: &str, edge_cases: &[&str], pieces: &[&str], rust: fn(&str) -> String) {
+#[test]
+fn loader_matches_rust() {
+    let fixtures = LOADER_FIXTURES.iter().map(|(path, text)| (path.to_string(), *text)).collect::<Vec<_>>();
+    differential("load", &fixtures, PARSER_PIECES, load_dump::dump);
+}
+
+/// Edge cases with no file name of their own: `edge0.hsy`, `edge1.hsy`...
+fn numbered<'a>(sources: &[&'a str]) -> Vec<(String, &'a str)> {
+    sources.iter().enumerate().map(|(i, source)| (format!("edge{i}.hsy"), *source)).collect()
+}
+
+/// What `rust` gives for the text of the file at `path`.
+fn text_dump(path: &Path, rust: fn(&str) -> String) -> String {
+    match fs::read_to_string(path) {
+        Ok(source) => rust(&source),
+        Err(_) => "error the file is not UTF-8 text\n".into(),
+    }
+}
+
+/// Runs the selfhost binary `bin` and `rust` on the same files and compares what they print.
+/// The edge cases are written to a scratch folder, each at its path: a file may import another.
+fn differential(bin: &str, edge_cases: &[(String, &str)], pieces: &[&str], rust: fn(&Path) -> String) {
     let binary = build_selfhost(bin);
     let scratch = std::env::temp_dir().join(format!("hsy-selfhost-{bin}-{}", std::process::id()));
     fs::create_dir_all(&scratch).expect("scratch folder");
     let mut cases: Vec<(String, PathBuf)> = Vec::new();
-    for (i, source) in edge_cases.iter().enumerate() {
-        let path = scratch.join(format!("edge{i}.hsy"));
+    for (name, source) in edge_cases {
+        let path = scratch.join(name);
+        fs::create_dir_all(path.parent().expect("a folder")).expect("edge case folder");
         fs::write(&path, source).expect("edge case written");
-        cases.push((format!("edge case {i}: {source:?}"), path));
+        cases.push((format!("edge case {name}: {source:?}"), path));
     }
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     for path in corpus() {
@@ -240,9 +296,11 @@ fn differential(bin: &str, edge_cases: &[&str], pieces: &[&str], rust: fn(&str) 
     let mut failures = Vec::new();
     let mut compared = 0;
     for (name, path) in &cases {
-        let Ok(source) = fs::read_to_string(path) else { continue };
+        if fs::read_to_string(path).is_err() {
+            continue;
+        }
         compared += 1;
-        let expected = rust(&source);
+        let expected = rust(path);
         let output = Command::new(&binary).arg(path).output().expect("selfhost binary runs");
         let actual = normalize(&String::from_utf8_lossy(&output.stdout));
         if !output.status.success() {
