@@ -185,10 +185,10 @@ impl Emitter<'_> {
         let place = format!("{items}->data[{index}]");
         let binding = match iter.ty() {
             // A copy is read like the original; a vector of its own gives its items away.
-            _ if matches!(iter.kind, ExprKind::CopyOf(_)) && !item.is_copy() => {
+            _ if matches!(iter.kind, ExprKind::CopyOf(_)) && !self.types.table.is_copy(&item) => {
                 format!("{item_c}* {v} = &{place};")
             }
-            Type::Ref(_, false) if !item.is_copy() => format!("{item_c}* {v} = &{place};"),
+            Type::Ref(_, false) if !self.types.table.is_copy(&item) => format!("{item_c}* {v} = &{place};"),
             Type::Ref(_, true) => format!("{item_c}* {v} = &{place};"),
             _ => format!("{item_c} {v} = {place};"),
         };
@@ -444,7 +444,7 @@ impl Emitter<'_> {
     /// `name = part`. A borrowed match binds what owns data by address instead.
     fn bind(&mut self, name: &str, part: &str, ty: Type) {
         let c_type = self.types.c_type(&ty);
-        if self.borrowed_match.last() == Some(&true) && !ty.is_copy() {
+        if self.borrowed_match.last() == Some(&true) && !self.types.table.is_copy(&ty) {
             self.line(&format!("{c_type}* {} = &{part};", c_ident(name)));
             return;
         }

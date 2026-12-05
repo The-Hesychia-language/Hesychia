@@ -282,7 +282,9 @@ impl Type {
         }
     }
 
-    pub fn is_copy(&self) -> bool {
+    /// Whether values of this type are copied, without looking into structs, which only the
+    /// type table knows: use `TypeTable::is_copy`.
+    fn is_copy_alone(&self) -> bool {
         match self {
             Type::Int(_)
             | Type::Float(_)
@@ -293,8 +295,8 @@ impl Type {
             | Type::Simd(..)
             | Type::Fn(..) => true,
             Type::Enum { plain, .. } => *plain,
-            Type::Tuple(items) => items.iter().all(Type::is_copy),
-            Type::Optional(inner) => inner.is_copy(),
+            Type::Tuple(items) => items.iter().all(Type::is_copy_alone),
+            Type::Optional(inner) => inner.is_copy_alone(),
             Type::Str
             | Type::Void
             | Type::Struct(_)
@@ -394,6 +396,11 @@ pub struct StructDef {
     pub packed: bool,
     /// `@align(N)`: at least this alignment.
     pub align: Option<u64>,
+    /// The declaration names `Drop`: its values are never copied.
+    pub declares_drop: bool,
+    /// Copied like a number, never moved: no `Drop`, and every field is copied too. Known once
+    /// the fields of every struct are; `TypeTable::mark_copies` works it out.
+    pub copy: bool,
 }
 
 impl StructDef {
@@ -429,6 +436,43 @@ pub struct TypeTable {
 }
 
 impl TypeTable {
+    /// Whether values of `ty` are copied, never moved: numbers, plain enums, references, and
+    /// structs and tuples made only of such values.
+    pub fn is_copy(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Struct(named) => self.structs[named.id].copy,
+            Type::Tuple(items) => items.iter().all(|t| self.is_copy(t)),
+            Type::Optional(inner) => self.is_copy(inner),
+            other => other.is_copy_alone(),
+        }
+    }
+
+    /// Works out `StructDef::copy` for every struct, once their fields are known: a struct
+    /// without `Drop` is copied when each of its fields is.
+    pub fn mark_copies(&mut self) {
+        for def in &mut self.structs {
+            def.copy = !def.declares_drop;
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for id in 0..self.structs.len() {
+                if self.structs[id].copy && !self.structs[id].fields.iter().all(|f| self.is_copy(&f.ty)) {
+                    self.structs[id].copy = false;
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    /// `StructDef::copy` for one struct whose fields are all known, as a generic struct made
+    /// after the others.
+    pub fn mark_copy(&mut self, id: usize) {
+        let def = &self.structs[id];
+        let copy = !def.declares_drop && def.fields.iter().all(|f| self.is_copy(&f.ty));
+        self.structs[id].copy = copy;
+    }
+
     /// Size and alignment in bytes, laid out like the C code we emit.
     pub fn layout(&self, ty: &Type) -> Option<(u64, u64)> {
         // Every supported target is 64-bit.

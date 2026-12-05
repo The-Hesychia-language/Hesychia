@@ -17,7 +17,7 @@ enum Use {
 impl Checker<'_> {
     /// Records that a checked expression is used by value: non-copy places are moved.
     pub(super) fn consume(&mut self, expr: &mut Expr) -> Result<()> {
-        if expr.ty().is_copy() {
+        if self.tables.types.is_copy(expr.ty()) {
             return Ok(());
         }
         let Some(place) = self.place_of(expr) else { return Ok(()) };
@@ -148,7 +148,7 @@ impl Checker<'_> {
                 ExprKind::AddrOf { mutable, inner } => {
                     (inner.as_ref(), if *mutable { Use::BorrowMut } else { Use::Borrow })
                 }
-                _ if arg.ty().is_copy() => (arg, Use::Read),
+                _ if self.tables.types.is_copy(arg.ty()) => (arg, Use::Read),
                 _ => (arg, Use::Move),
             };
             let Some(place) = self.place_of(inner) else { continue };

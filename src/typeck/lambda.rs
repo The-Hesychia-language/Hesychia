@@ -28,7 +28,7 @@ impl Checker<'_> {
         let mut types = Vec::new();
         for p in params.iter() {
             let ty = self.resolve(&p.ty)?;
-            super::check_binding_mode(p, &ty)?;
+            super::check_binding_mode(p, &ty, &self.tables.types)?;
             if p.default.is_some() {
                 return Err(Diagnostic::error(p.span, "lambda parameters take no default value"));
             }

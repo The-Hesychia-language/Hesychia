@@ -113,8 +113,8 @@ pub fn operator_method(op: crate::ast::BinOp) -> Option<&'static str> {
 /// A parameter whose type is not `Copy` must be taken by reference or `owned`; declaring it as a
 /// plain value is an error. Shared by every site that type-checks a parameter's binding mode
 /// (functions, methods, lambdas, nested and generic ones).
-pub(super) fn check_binding_mode(p: &crate::ast::Param, ty: &Type) -> Result<()> {
-    if !ty.is_copy() && !p.owned {
+pub(super) fn check_binding_mode(p: &crate::ast::Param, ty: &Type, types: &TypeTable) -> Result<()> {
+    if !types.is_copy(ty) && !p.owned {
         return Err(Diagnostic::error(p.span, format!("`{}` must be borrowed or owned", p.name))
             .with_hint(format!("write `{0}: &{1}`, `{0}: &mut {1}` or `owned {0}: {1}`", p.name, ty)));
     }

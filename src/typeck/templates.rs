@@ -204,6 +204,8 @@ impl Tables {
             operators: HashMap::new(),
             packed: false,
             align: None,
+            declares_drop: decl.traits.iter().any(|(name, _)| name == "Drop"),
+            copy: false,
         };
         self.types.structs.push(def);
         let id = self.types.structs.len() - 1;
@@ -228,6 +230,7 @@ impl Tables {
             });
         }
         self.types.structs[id].fields = fields;
+        self.types.mark_copy(id);
         let concrete = !args.iter().any(|t| self.has_param(t));
         if concrete {
             self.check_bounds(&decl.generics, &decl.name, module, &args, span)?;
@@ -447,7 +450,7 @@ impl Tables {
         }
         for p in &method.params {
             let ty = self.resolve_mut(module, &p.ty, extra)?;
-            super::check_binding_mode(p, &ty)?;
+            super::check_binding_mode(p, &ty, &self.types)?;
             if p.default.is_some() {
                 return Err(Diagnostic::error(
                     p.span,

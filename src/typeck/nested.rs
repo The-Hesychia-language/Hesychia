@@ -27,7 +27,7 @@ impl Checker<'_> {
         let mut params = Vec::new();
         for p in &decl.params {
             let ty = self.resolve(&p.ty)?;
-            super::check_binding_mode(p, &ty)?;
+            super::check_binding_mode(p, &ty, &self.tables.types)?;
             if p.default.is_some() {
                 return Err(Diagnostic::error(p.span, "a nested function takes no default values"));
             }

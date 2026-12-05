@@ -6,7 +6,7 @@
 
 use super::Emitter;
 use crate::ast::{BinOp, Expr, ExprKind, Stmt, StmtKind};
-use crate::types::Type;
+use crate::types::{Type, TypeTable};
 
 impl Emitter<'_> {
     /// The statement with its early values taken out, once they are declared; `None` when it
@@ -31,7 +31,7 @@ impl Emitter<'_> {
         if total == 0 || !ordered(root, &mut 0, total) {
             return false;
         }
-        let mut walk = Walk { total, seen: 0, next: self.temps, hoisted: Vec::new() };
+        let mut walk = Walk { types: self.types.table, total, seen: 0, next: self.temps, hoisted: Vec::new() };
         walk.children(root);
         self.temps = walk.next;
         let any = !walk.hoisted.is_empty();
@@ -52,7 +52,7 @@ impl Emitter<'_> {
     pub(super) fn emit_hoisted_while(&mut self, cond: &Expr, body: &[Stmt]) -> bool {
         let mut cond = cond.clone();
         let total = checks(&cond);
-        if total == 0 || !ordered(&cond, &mut 0, total) || !needs_hoisting(&cond, total) {
+        if total == 0 || !ordered(&cond, &mut 0, total) || !needs_hoisting(self.types.table, &cond, total) {
             return false;
         }
         self.line("while (1) {");
@@ -77,7 +77,7 @@ impl Emitter<'_> {
     /// its own, run only when it has to be.
     pub(super) fn emit_hoisted_logic(&mut self, op: BinOp, left: &Expr, right: &Expr) -> Option<String> {
         let total = checks(right);
-        if total == 0 || !ordered(right, &mut 0, total) || !needs_hoisting(right, total) {
+        if total == 0 || !ordered(right, &mut 0, total) || !needs_hoisting(self.types.table, right, total) {
             return None;
         }
         let mut right = right.clone();
@@ -105,8 +105,8 @@ impl Emitter<'_> {
 
 /// Whether taking out early values would take out anything: a value computed before a
 /// fallible call, or a fallible call that is not the whole expression.
-fn needs_hoisting(expr: &Expr, total: usize) -> bool {
-    let mut walk = Walk { total, seen: 0, next: 0, hoisted: Vec::new() };
+fn needs_hoisting(types: &TypeTable, expr: &Expr, total: usize) -> bool {
+    let mut walk = Walk { types, total, seen: 0, next: 0, hoisted: Vec::new() };
     walk.children(&mut expr.clone());
     !walk.hoisted.is_empty()
 }
@@ -220,7 +220,8 @@ fn evaluated_mut(expr: &mut Expr) -> Vec<&mut Expr> {
     }
 }
 
-struct Walk {
+struct Walk<'a> {
+    types: &'a TypeTable,
     total: usize,
     seen: usize,
     /// Numbers the variables, after the emitter's own temporaries.
@@ -228,7 +229,7 @@ struct Walk {
     hoisted: Vec<(String, Expr)>,
 }
 
-impl Walk {
+impl Walk<'_> {
     fn children(&mut self, expr: &mut Expr) {
         let borrowed = matches!(expr.kind, ExprKind::AddrOf { .. });
         for child in evaluated_mut(expr) {
@@ -251,7 +252,7 @@ impl Walk {
         let ty = expr.ty().clone();
         let mut taken = Expr { kind: ExprKind::Name(name.clone()), span: expr.span, ty: Some(ty.clone()) };
         std::mem::swap(expr, &mut taken);
-        if !borrowed && !ty.is_copy() {
+        if !borrowed && !self.types.is_copy(&ty) {
             let place = expr.clone();
             expr.kind = ExprKind::Move { value: Box::new(place), root: name.clone() };
         }
