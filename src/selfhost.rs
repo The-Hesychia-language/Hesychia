@@ -10,6 +10,8 @@ use crate::driver::{self, Build, BuildOptions};
 use crate::lexer::{self, FormatPart, Tok, Token};
 use crate::platform::Platform;
 
+mod parse_dump;
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -97,12 +99,83 @@ const EDGE_CASES: &[&str] = &[
     "(\n  # inside\n)\n",
 ];
 
+/// Sources that reach the corners of the parser: every construct, and its errors.
+const PARSER_EDGE_CASES: &[&str] = &[
+    "",
+    "import a.b as c\nfrom x.y import p, q as r\n",
+    "from a import *\n",
+    "manual fn f[T: A + B, U = i32](owned a: &mut T, b: (i32, f64) = (1, 2.5)) -> fn(i32,) -> u8 raises E | F:\n    pass\n",
+    "manual fn f(a: i32, ...):\n    pass\n",
+    "extern fn printf(fmt: ptr[u8], ...) -> i32\n@symbol(\"puts\")\nextern fn say(s: ptr[u8])\n",
+    "extern fn bad(...)\n",
+    "@symbol(1)\nextern fn f()\n",
+    "@inline\ncomptime N: i32 = 1\n",
+    "priv comptime if a:\n    extern fn f()\n",
+    "comptime N: size = 4\ncomptime M = N * 2\ncomptime if target.os == \"linux\":\n    extern fn f() -> i32\nelif b:\n    extern fn g()\nelse:\n    extern fn h()\ncomptime assert(N > 1, \"small\")\ncomptime fn twice(n: i64) -> i64:\n    return n * 2\n",
+    "const stdout: File = open(1)\n",
+    "# A point.\n@derive(Equal, Show)\nmanual struct Point[T](Equal, Hash,):\n    # x doc\n    x: T = 1\n    priv y: T\n    @short(\"v\")\n    verbose: bool\n    priv method m(&self, a: i32) -> i32:\n        return a\n    method n(owned self):\n        pass\n    method o(&mut self, b: &str):\n        pass\n    method p():\n        pass\n",
+    "managed struct S(T):\n    x: i32\n",
+    "manual struct S:\n    @short(\"h\")\n    x: bool\n",
+    "manual struct S:\n    @short(\"a\")\n    x: bool\n    @short(\"a\")\n    y: bool\n",
+    "manual struct S:\n    @long(\"a\")\n    x: bool\n",
+    "manual struct S:\n    @short(1)\n    x: bool\n",
+    "manual struct S:\n    @short(\"a\")\n    method m(&self):\n        pass\n",
+    "# Shapes.\nmanual enum Shape[T](Show):\n    # round\n    Circle(r: f64, c: T = 2)\n    Empty\n    method area(&self) -> f64:\n        return 0.0\nmanaged enum C:\n    Red\n",
+    "managed enum E(Show):\n    A\n",
+    "trait Shape:\n    method area(&self) -> f64\n    method describe(&self) -> str:\n        return \"x\"\n",
+    "extend vector[T: Order]:\n    method first(&self) -> T:\n        return self[0]\n",
+    "manual fn main():\n    mut x: i32 = 1 + 2 * 3 - -4 ** 2 // 5 % 6\n    x += 1\n    x <<= 2\n    x **= 2\n    const (a, _): (i32, i32) = pair()\n    b, _, c = t\n    _ = f()\n    _ = g()\n    y = a and not b or c is not None and d in e and f not in g\n    z = a | b ^ c & d << e >> f\n    w = &mut a.b[1].c(x, name=2)[1:][:2][:][3:4]\n    v = [x * 2 for x in xs if x > 0]\n    u = [a + b for a, b in pairs]\n    t = {\"a\": 1, \"b\": 2,}\n    s = {1, 2}\n    r = {}\n    p = (a, b)\n    o = d[a, b]\n    n = size_of[T]()\n    m = a[i]\n    l = csv.load[dict](f)\n    k = check f(x)\n    j = lambda [&a, &mut b](x: i32) -> i32: x + a\n    i = f\"{a} b {c:>8.2f} {{ {d:x<+010,.3%}\"\n    h = 'c'\n    g = True\n    e = None\n    d = self\n    c = -1.5e3\n    return\n",
+    "manual fn f():\n    if a:\n        pass\n    elif b:\n        break\n    else:\n        continue\n    while x < 3: x += 1\n    for i in range(3):\n        pass\n    for k, v in d.items():\n        pass\n    parallel for x in xs:\n        pass\n    parallel = 1\n    select = 2\n    with m as n:\n        raise E(1)\n    manual fn inner[&a](b: i32):\n        return b\n",
+    "manual fn f():\n    parallel for a, b in xs:\n        pass\n",
+    "manual fn f():\n    match x:\n        case 1 | -2 | 3.5 | 'c' | True | False:\n            pass\n        case None:\n            pass\n        case _ if y > 1:\n            pass\n        case Shape.Circle(r, s,):\n            pass\n        case Shape.Empty:\n            pass\n        case name:\n            pass\n        case IoError as e:\n            pass\n        case a.b.C():\n            pass\n",
+    "manual fn f():\n    match x:\n        case \"s\":\n            pass\n",
+    "manual fn f():\n    match x:\n        case -True:\n            pass\n",
+    "manual fn f():\n    try:\n        pass\n    except E as e:\n        pass\n    except E.V(a, b):\n        pass\n    except E.W:\n        pass\n    except e:\n        pass\n",
+    "manual fn f():\n    try:\n        pass\n",
+    "manual fn f():\n    select:\n        case m = rx.receive():\n            pass\n        case time.sleep(2):\n            pass\n        else:\n            pass\n",
+    "manual fn f():\n    select:\n        else:\n            pass\n        case a():\n            pass\n",
+    "manual fn f():\n    select:\n        case a.b = c():\n            pass\n",
+    "manual fn f():\n    select:\n        pass\n",
+    "manual fn f():\n    asm(in(\"eax\") x, out(\"edx\") y, inout(\"ecx\") z, clobber(\"ebx\")):\n        \"mov eax, 1\"\n        \"nop\"\n",
+    "manual fn f():\n    asm(foo(\"eax\") x):\n        \"nop\"\n",
+    "manual fn f():\n    asm(in(eax) x):\n        \"nop\"\n",
+    "manual fn f():\n    asm():\n        nop\n",
+    "manual fn f():\n    comptime N: i32 = 1\n    comptime if a:\n        pass\n    else:\n        pass\n    comptime for f in fields(T):\n        pass\n    comptime assert(a)\n",
+    "manual fn f():\n    b = 1 < 2 < 3\n",
+    "manual fn f():\n    q = (1,)\n",
+    "manual fn f():\n    x = f(1,\n    y = 2\n",
+    "manual fn f():\n    x = [1,\n        2\n",
+    "manual fn f():\n    x = )\n",
+    "manual fn f():\n    x = f\"{a b}\"\n",
+    "manual fn f():\n    x = f\"{a:?}\"\n",
+    "manual fn f():\n    x = f\"{a:99999}\"\n",
+    "manual fn f():\n    x = f\"{a:.}\"\n",
+    "manual fn f():\n    x = f\"{_}{_}\"\n",
+    "manual fn f():\n    x = 340282366920938463463374607431768211455\n",
+    "manual fn f(a: array[u8, 340282366920938463463374607431768211455]):\n    pass\n",
+    "manual fn f():\n    lambda (x: i32, ...): x\n",
+    "manual fn f():\n    x = lambda [a](y: i32): y\n",
+    "manual fn f() -> i32: return 1\n",
+    "manual x\n",
+    "x = 1\n",
+    "manual fn f():\n    x.\n",
+    "manual fn f(a, b):\n    pass\n",
+    "manual fn f():\n    case = 1\n",
+    "manual fn f():\n    mut (a, b) = t\n",
+];
+
 /// Damaged copies of each corpus file, to reach the error paths with real code around them.
 const MUTANTS: usize = 3;
 
-/// Characters that matter to the lexer, put in at random places.
-const PIECES: &[char] =
-    &['"', '\'', '{', '}', '\\', '\t', '\n', '#', '0', 'x', '.', '_', 'e', 'é', ' ', '(', ')', 'f', 'r'];
+/// Pieces that matter to the lexer, put in at random places.
+const LEXER_PIECES: &[&str] =
+    &["\"", "'", "{", "}", "\\", "\t", "\n", "#", "0", "x", ".", "_", "e", "é", " ", "(", ")", "f", "r"];
+
+/// Pieces that matter to the parser: punctuation, keywords, and line breaks that change blocks.
+const PARSER_PIECES: &[&str] = &[
+    ":", ",", "=", "(", ")", "[", "]", "|", ".", "&", "\n", "\n    ", " if ", " case ", " as ", " in ",
+    " not ", "-", "*", "@", " _ ", " mut ", " owned ",
+];
 
 /// xorshift64: the same seed gives the same mutants, so a failure can be replayed.
 struct Rng(u64);
@@ -116,15 +189,16 @@ impl Rng {
     }
 }
 
-/// The source with two characters taken out or put in.
-fn mutate(source: &str, rng: &mut Rng) -> String {
+/// The source with two characters taken out or two pieces put in.
+fn mutate(source: &str, pieces: &[&str], rng: &mut Rng) -> String {
     let mut chars: Vec<char> = source.chars().collect();
     for _ in 0..2 {
         let at = rng.below(chars.len() + 1);
         if rng.below(2) == 0 && at < chars.len() {
             chars.remove(at);
         } else {
-            chars.insert(at, PIECES[rng.below(PIECES.len())]);
+            let piece = pieces[rng.below(pieces.len())];
+            chars.splice(at..at, piece.chars());
         }
     }
     chars.into_iter().collect()
@@ -132,11 +206,21 @@ fn mutate(source: &str, rng: &mut Rng) -> String {
 
 #[test]
 fn lexer_matches_rust() {
-    let binary = build_selfhost("lex");
-    let scratch = std::env::temp_dir().join(format!("hsy-selfhost-{}", std::process::id()));
+    differential("lex", EDGE_CASES, LEXER_PIECES, rust_dump);
+}
+
+#[test]
+fn parser_matches_rust() {
+    differential("parse", PARSER_EDGE_CASES, PARSER_PIECES, rust_parse_dump);
+}
+
+/// Runs the selfhost binary `bin` and `rust` on the same inputs and compares what they print.
+fn differential(bin: &str, edge_cases: &[&str], pieces: &[&str], rust: fn(&str) -> String) {
+    let binary = build_selfhost(bin);
+    let scratch = std::env::temp_dir().join(format!("hsy-selfhost-{bin}-{}", std::process::id()));
     fs::create_dir_all(&scratch).expect("scratch folder");
     let mut cases: Vec<(String, PathBuf)> = Vec::new();
-    for (i, source) in EDGE_CASES.iter().enumerate() {
+    for (i, source) in edge_cases.iter().enumerate() {
         let path = scratch.join(format!("edge{i}.hsy"));
         fs::write(&path, source).expect("edge case written");
         cases.push((format!("edge case {i}: {source:?}"), path));
@@ -147,7 +231,7 @@ fn lexer_matches_rust() {
         if let Ok(source) = fs::read_to_string(&path) {
             for m in 0..MUTANTS {
                 let mutant = scratch.join(format!("mutant{}-{m}.hsy", cases.len()));
-                fs::write(&mutant, mutate(&source, &mut rng)).expect("mutant written");
+                fs::write(&mutant, mutate(&source, pieces, &mut rng)).expect("mutant written");
                 cases.push((format!("{name} (mutant {m})"), mutant));
             }
         }
@@ -158,21 +242,21 @@ fn lexer_matches_rust() {
     for (name, path) in &cases {
         let Ok(source) = fs::read_to_string(path) else { continue };
         compared += 1;
-        let expected = rust_dump(&source);
-        let output = Command::new(&binary).arg(path).output().expect("selfhost lex runs");
+        let expected = rust(&source);
+        let output = Command::new(&binary).arg(path).output().expect("selfhost binary runs");
         let actual = normalize(&String::from_utf8_lossy(&output.stdout));
         if !output.status.success() {
             failures
-                .push(format!("{name}: selfhost lex stopped\n{}", String::from_utf8_lossy(&output.stderr)));
+                .push(format!("{name}: selfhost {bin} stopped\n{}", String::from_utf8_lossy(&output.stderr)));
         } else if let Some(diff) = first_difference(&expected, &actual) {
             failures.push(format!("{name}: {diff}"));
         }
     }
     let _ = fs::remove_dir_all(&scratch);
-    assert!(compared > EDGE_CASES.len(), "the corpus is empty");
+    assert!(compared > edge_cases.len(), "the corpus is empty");
     assert!(
         failures.is_empty(),
-        "{} of {compared} files lex differently:\n\n{}",
+        "{} of {compared} files differ for `{bin}`:\n\n{}",
         failures.len(),
         failures.join("\n\n")
     );
@@ -194,18 +278,40 @@ fn first_difference(expected: &str, actual: &str) -> Option<String> {
     None
 }
 
-/// The Hesychia lexer keeps a float as its written digits; the value is compared here.
+/// The Hesychia compiler keeps a float as its written digits; the value is compared here, on
+/// lines whose first word, after the indentation, is `float` (`float L:C text`, an expression),
+/// or whose second is (`L:C float text`, a token).
 fn normalize(dump: &str) -> String {
     let mut out = String::new();
     for line in dump.lines() {
-        match line.split_once(" float ") {
-            Some((at, text)) if !line.starts_with(' ') => match text.parse::<f64>() {
-                Ok(value) => out += &format!("{at} float {value:?}"),
-                Err(_) => out += line,
-            },
+        let indent = &line[..line.len() - line.trim_start().len()];
+        let words: Vec<&str> = line.trim_start().splitn(3, ' ').collect();
+        match words.as_slice() {
+            ["float", at, text] if text.parse::<f64>().is_ok() => {
+                out += &format!("{indent}float {at} {:?}", text.parse::<f64>().unwrap_or_default());
+            }
+            [at, "float", text] if text.parse::<f64>().is_ok() => {
+                out += &format!("{indent}{at} float {:?}", text.parse::<f64>().unwrap_or_default());
+            }
             _ => out += line,
         }
         out.push('\n');
+    }
+    out
+}
+
+/// The parser's result, in the format of `selfhost/src/parse.hsy`.
+fn rust_parse_dump(source: &str) -> String {
+    match lexer::lex(source, 0).and_then(crate::parser::parse) {
+        Ok(file) => parse_dump::dump(&file),
+        Err(diag) => error_lines(&diag),
+    }
+}
+
+fn error_lines(diag: &crate::diag::Diagnostic) -> String {
+    let mut out = format!("error {}:{} {}\n", diag.span.line, diag.span.col, diag.message);
+    if let Some(hint) = &diag.hint {
+        out += &format!("hint {hint}\n");
     }
     out
 }
@@ -214,13 +320,7 @@ fn normalize(dump: &str) -> String {
 fn rust_dump(source: &str) -> String {
     match lexer::lex(source, 0) {
         Ok(tokens) => tokens.iter().map(token_lines).collect(),
-        Err(diag) => {
-            let mut out = format!("error {}:{} {}\n", diag.span.line, diag.span.col, diag.message);
-            if let Some(hint) = &diag.hint {
-                out += &format!("hint {hint}\n");
-            }
-            out
-        }
+        Err(diag) => error_lines(&diag),
     }
 }
 
@@ -262,7 +362,7 @@ fn kind(tok: &Tok) -> String {
 
 /// `str.quoted()` of the prelude: `\` and `"` escaped, line breaks, tabs and NUL by their
 /// letter, other control bytes as `\x..`, the rest kept.
-fn quoted(text: &str) -> String {
+pub(super) fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {

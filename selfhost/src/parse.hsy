@@ -1,0 +1,38 @@
+# `parse <file.hsy>`: prints the syntax tree of a file, or the error that stops the lexer or
+# the parser. The Rust compiler's test `selfhost` prints its own tree the same way and compares.
+
+from io import print, IoError
+import os
+import fs
+from diag import Diagnostic
+from lexer import lex
+from token import Token
+from parser import parse
+from ast import ParsedFile
+from dump import dump
+
+manual fn main():
+    const words: vector[str] = os.args()
+    if len(words) != 2:
+        print("usage: parse <file.hsy>")
+        os.exit(2)
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(&words[1])
+        print(text_of_file(&bytes), end="")
+    except IoError as e:
+        print(f"cannot read {e.path}: {e.reason}")
+        os.exit(1)
+
+manual fn text_of_file(bytes: &vector[u8]) -> str:
+    const source: Optional[str] = str.from_bytes(bytes)
+    if source is None:
+        return "error the file is not UTF-8 text\n"
+    try:
+        const tokens: vector[Token] = check lex(&source)
+        const file: ParsedFile = check parse(tokens)
+        return dump(&file)
+    except Diagnostic as e:
+        mut out: str = f"error {e.span.line}:{e.span.col} {e.message}\n"
+        if e.hint is not None:
+            out = out + "hint " + e.hint + "\n"
+        return out

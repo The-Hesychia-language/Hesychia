@@ -411,7 +411,7 @@ manual fn main():
 | `src/lsp/` | `hsy lsp`: each open file loaded and checked as in a build; `typeck/refs.rs` records, while checking, what each name leads to |
 | `tests/run/`, `tests/fail/`, `tests/panic/` | Programs that must run, be rejected, or stop at runtime |
 | `selfhost/` | The compiler written in Hesychia, one stage at a time; today the lexer (see [Self-hosting](#self-hosting)) |
-| `src/selfhost.rs` | The differential test that compares each stage of `selfhost/` with this compiler |
+| `src/selfhost.rs`, `src/selfhost/` | The differential test that compares each stage of `selfhost/` with this compiler, and the Rust side of its dumps |
 | `tools/unicode_case.py` | Writes `src/codegen/case.c`, the Unicode case tables, from Python's Unicode data |
 
 ## Editor
@@ -461,12 +461,12 @@ Every program in `tests/run` is built in debug and release, its output is compar
 
 ## Self-hosting
 
-`selfhost/` is a Hesychia project that rewrites the compiler in Hesychia, one stage at a time, starting from the lexer. Each stage is checked against the Rust compiler, which serves as the reference: both read the same file and print their result in the same text format, and `cargo test` compares the two line by line (`src/selfhost.rs`). The inputs are every `.hsy` file of the repository, a set of edge cases, and three damaged copies of each file, so the error paths are compared too.
+`selfhost/` is a Hesychia project that rewrites the compiler in Hesychia, one stage at a time, starting from the lexer. Each stage is checked against the Rust compiler, which serves as the reference: both read the same file and print their result in the same text format, and `cargo test` compares the two line by line (`src/selfhost.rs`). The inputs are every `.hsy` file of the repository, a set of edge cases for each stage, and three damaged copies of each file, so the error paths are compared too.
 
 | Stage | Hesychia | Status |
 | --- | --- | --- |
 | Lexer | `selfhost/src/lexer.hsy`, `token.hsy` | Matches the Rust lexer on every input |
-| Parser | | Next, after the arena representation of the syntax tree |
-| Type checker, code generation | | Later |
+| Parser | `selfhost/src/parser.hsy`, `ast.hsy` | Matches the Rust parser on every input; the syntax tree lives in arenas, its nodes linked by index |
+| Type checker, code generation | | Next |
 
-In `selfhost/`, `hsy build` then `target/debug/lex <file.hsy>` prints the tokens of a file.
+In `selfhost/`, `hsy build` then `target/debug/lex <file.hsy>` prints the tokens of a file, and `target/debug/parse <file.hsy>` its syntax tree.
