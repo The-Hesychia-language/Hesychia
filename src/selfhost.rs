@@ -27,7 +27,14 @@ fn build_selfhost(bin: &str) -> PathBuf {
     if let Some((_, path)) = built.iter().find(|(name, _)| name == bin) {
         return path.clone();
     }
-    let path = build(bin);
+    // The compiler recurses deeply on large files: a test thread's stack is too small for it.
+    let name = bin.to_string();
+    let path = std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || build(&name))
+        .expect("build thread")
+        .join()
+        .unwrap_or_else(|_| panic!("selfhost `{bin}` does not build"));
     built.push((bin.to_string(), path.clone()));
     path
 }
@@ -236,6 +243,175 @@ const LOADER_FIXTURES: &[(&str, &str)] = &[
     ("outside.txt", "not copied\n"),
 ];
 
+/// Programs for the resolver's first phases: `comptime` items, names and imports.
+const NAMES_FIXTURES: &[(&str, &str)] = &[
+    (
+        "names/values.hsy",
+        "from io import print\nimport names_lib\nfrom names_lib import Shade, open_one as opened\n\nmanual struct Pair:\n    a: i32\n    b: u64\n\n@packed\nmanual struct Packed:\n    a: u8\n    b: u32\n\n@align(32)\nmanual struct Wide:\n    a: u8\n\nmanual enum Mode:\n    Slow\n    Fast\n\nmanual enum Shape:\n    Dot\n    Circle(radius: f64)\n    Rect(w: f32, h: f32)\n\nmanual struct Box[T]:\n    item: T\n\nmanual enum Either[A, B]:\n    Left(a: A)\n    Right(b: B)\n\ntrait Named:\n    method name(&self) -> str\n\ncomptime A: i64 = 2 ** 10 + (7 // 2) - (-7 % 3) * 3\ncomptime B: i64 = (1 << 40) >> 3 | 5 & 12 ^ 3\ncomptime F: f64 = 1.5 * 2.0 - 0.25 / 4.0 + 2.0 ** 0.5\ncomptime G: f32 = 3\ncomptime OK: bool = A > 1000 and not (B == 0) or False\ncomptime C: char = 'x'\ncomptime NAME: str = \"hesy\" + \"chia\"\ncomptime SIZE: size = size_of[Pair]() + align_of[array[u16, 3]]() + size_of[(u8, u64)]() + size_of[Optional[i32]]() + size_of[Optional[ptr[u8]]]() + size_of[SIMD[f32, 4]]()\ncomptime PACKED: size = size_of[Packed]()\ncomptime MODE: Mode = Mode.Fast\ncomptime SAME: bool = Mode.Fast == MODE and Mode.Slow != MODE\ncomptime ORDERED: bool = 'a' < 'b' and \"abc\" < \"abd\" and \"b\" >= \"a\"\ncomptime TYPES: bool = vector[i32] == vector[i32] and vector[i32] != vector[u8] and vector[i32] == vector\ncomptime TABLE: array[i32, 3] = [1, A, 3]\ncomptime NESTED: array[array[i32, 2], 2] = [[1, 2], [3, 4]]\ncomptime OS: bool = target.os == \"linux\" or target.os != \"linux\"\ncomptime BITS: i64 = target.pointer_bits\ncomptime DEBUG: bool = target.debug\ncomptime ENDIAN: str = target.endian\n\ncomptime if target.os == \"windows\":\n    manual fn native() -> i32:\n        return 1\nelif target.os == \"macos\":\n    manual fn native() -> i32:\n        return 2\nelse:\n    manual fn native() -> i32:\n        return 3\n    comptime if DEBUG:\n        manual fn debug_only() -> i32:\n            return 4\n\ncomptime assert(SIZE > 0, \"the sizes add up\")\ncomptime assert(A == 1024 + 3 + 3)\n\ncomptime fn fact(n: i64) -> i64:\n    if n <= 1:\n        return 1\n    return n * fact(n - 1)\n\ncomptime fn fib(n: i64) -> i64:\n    mut a: i64 = 0\n    mut b: i64 = 1\n    for i in range(n):\n        const next: i64 = a + b\n        a = b\n        b = next\n    return a\n\ncomptime fn steps(n: i64) -> i64:\n    mut total: i64 = 0\n    mut i: i64 = 10\n    while True:\n        i -= 1\n        if i % 2 == 0:\n            continue\n        if i < 0:\n            break\n        total += i\n    for j in range(10, 0, -3):\n        total = total * 2 + j\n        if j == 4:\n            break\n    return total + n\n\ncomptime fn kind(t: type) -> &str:\n    if is_int(t):\n        return \"int\"\n    elif is_float(t):\n        return \"float\"\n    elif is_struct(t) or is_enum(t):\n        return \"user\"\n    elif is_optional(t):\n        return \"optional\"\n    return \"other\"\n\ncomptime fn holder(t: type) -> type:\n    return item(t)\n\ncomptime FACT: i64 = fact(10)\ncomptime FIB: i64 = fib(50)\ncomptime STEPS: i64 = steps(1)\ncomptime KIND: str = kind(i32) + kind(f64) + kind(Pair) + kind(Mode) + kind(Optional[u8]) + kind(str)\ncomptime HELD: bool = holder(vector[u16]) == u16 and holder(array[u8, 3]) == u8\n\nmanaged fn main():\n    print(f\"{A}\")\n",
+    ),
+    (
+        "names/names_lib.hsy",
+        "comptime LIMIT: i32 = 10\npriv comptime SECRET: i32 = 3\n\nmanual enum Shade:\n    Light\n    Dark\n\nmanual fn open_one() -> i32:\n    return LIMIT\n\npriv manual fn hidden() -> i32:\n    return SECRET\n",
+    ),
+    ("names/private_import.hsy", "from names_lib import hidden\n"),
+    ("names/missing_import.hsy", "from names_lib import nothing\n"),
+    ("names/twice_import.hsy", "from names_lib import open_one\nfrom names_lib import open_one\n"),
+    ("names/clash_import.hsy", "import names_lib\nmanual fn names_lib() -> i32:\n    return 1\n"),
+    (
+        "names/alias_import.hsy",
+        "import names_lib as lib\nfrom names_lib import open_one as one, Shade\ncomptime L: i32 = 1\n",
+    ),
+    ("names/twice.hsy", "manual fn f() -> i32:\n    return 1\nmanual fn f() -> i32:\n    return 2\n"),
+    (
+        "names/method_twice.hsy",
+        "manual struct P:\n    x: i32\n\n    method a(&self) -> i32:\n        return 1\n\n    method a(&self) -> i32:\n        return 2\n",
+    ),
+    (
+        "names/enum_method_twice.hsy",
+        "manual enum E:\n    A\n\n    method a(&self) -> i32:\n        return 1\n\n    method a(&self) -> i32:\n        return 2\n",
+    ),
+    ("names/global.hsy", "const X: i32 = 1\n"),
+    ("names/extend.hsy", "extend str:\n    method twice(&self) -> str:\n        return self\n"),
+    ("names/managed_generic_fn.hsy", "managed fn f[T](x: T):\n    pass\n"),
+    ("names/managed_generic_struct.hsy", "managed struct B[T]:\n    x: T\n"),
+    (
+        "names/managed_generic_method.hsy",
+        "managed struct B:\n    x: i32\n\n    method m[T](self, y: T):\n        pass\n",
+    ),
+    ("names/managed_generic_enum.hsy", "managed enum E[T]:\n    A(x: T)\n"),
+    ("names/managed_layout.hsy", "@packed\nmanaged struct P:\n    x: i32\n"),
+    ("names/align_bad.hsy", "@align(12)\nmanual struct P:\n    x: i32\n"),
+    ("names/align_text.hsy", "@align(\"16\")\nmanual struct P:\n    x: i32\n"),
+    ("names/decorator_unknown.hsy", "@shiny\nmanual struct P:\n    x: i32\n"),
+    ("names/no_type.hsy", "comptime X = 3\n"),
+    ("names/not_scalar.hsy", "comptime X: vector[i32] = 3\n"),
+    ("names/does_not_fit.hsy", "comptime X: u8 = 256\n"),
+    ("names/negative_unsigned.hsy", "comptime X: u64 = -1\n"),
+    ("names/float_in_int.hsy", "comptime X: i32 = 1.5\n"),
+    ("names/variant_mismatch.hsy", "manual enum A:\n    X\nmanual enum B:\n    Y\ncomptime M: B = A.X\n"),
+    ("names/variant_fields.hsy", "manual enum A:\n    X(v: i32)\ncomptime M: A = A.X\n"),
+    ("names/variant_missing.hsy", "manual enum A:\n    X\ncomptime M: A = A.Z\n"),
+    ("names/overflow_add.hsy", "comptime X: i128 = 170141183460469231731687303715884105727 + 1\n"),
+    ("names/overflow_mul.hsy", "comptime X: i128 = 170141183460469231731687303715884105727 * 2\n"),
+    ("names/overflow_pow.hsy", "comptime X: i64 = 3 ** 81\n"),
+    ("names/overflow_shl.hsy", "comptime X: i64 = 1 << 127\n"),
+    ("names/shl_far.hsy", "comptime X: i64 = 1 << 200\n"),
+    ("names/shr_negative.hsy", "comptime X: i64 = 8 >> -1\n"),
+    ("names/neg_pow.hsy", "comptime X: i64 = 2 ** -1\n"),
+    ("names/divide_zero.hsy", "comptime X: i64 = 1 // 0\n"),
+    ("names/mod_zero.hsy", "comptime X: i64 = 1 % 0\n"),
+    ("names/mixed.hsy", "comptime X: i64 = 1 + 1.0\n"),
+    ("names/text_minus.hsy", "comptime X: str = \"a\" - \"b\"\n"),
+    ("names/bool_plus.hsy", "comptime X: bool = True + False\n"),
+    ("names/not_int.hsy", "comptime X: i64 = not 3\n"),
+    ("names/nan.hsy", "comptime X: bool = (0.0 / 0.0) < 1.0\n"),
+    ("names/float_mod.hsy", "comptime X: f64 = 5.0 % 2.0\n"),
+    ("names/text_not_text.hsy", "comptime X: str = 3\n"),
+    ("names/unknown_name.hsy", "comptime X: i32 = Y\n"),
+    ("names/unknown_target.hsy", "comptime X: bool = target.planet == \"mars\"\n"),
+    ("names/method_call.hsy", "comptime X: i32 = \"abc\".len()\n"),
+    ("names/list_untyped.hsy", "comptime X = [1, 2]\n"),
+    ("names/list_bad_item.hsy", "comptime X: array[i32, 2] = [1, foo()]\n"),
+    ("names/assert_fails.hsy", "comptime assert(1 > 2, \"one is not more than two\")\n"),
+    ("names/assert_plain.hsy", "comptime assert(1 > 2)\n"),
+    ("names/assert_not_bool.hsy", "comptime assert(3)\n"),
+    ("names/if_not_bool.hsy", "comptime if 3:\n    manual fn f() -> i32:\n        return 1\n"),
+    ("names/size_unsized.hsy", "comptime X: size = size_of[vector]()\n"),
+    ("names/size_void.hsy", "comptime X: size = size_of[mutex[i32]]()\n"),
+    ("names/size_unknown.hsy", "comptime X: size = size_of[Nope]()\n"),
+    ("names/size_generic.hsy", "manual struct B[T]:\n    x: T\ncomptime X: size = size_of[B[i32]]()\n"),
+    (
+        "names/size_generic_count.hsy",
+        "manual struct B[T]:\n    x: T\ncomptime X: size = size_of[B[i32, u8]]()\n",
+    ),
+    ("names/size_qualified.hsy", "comptime X: size = size_of[fs.Stat]()\n"),
+    ("names/size_self.hsy", "comptime X: size = size_of[Self]()\n"),
+    ("names/size_simd_bad.hsy", "comptime X: size = size_of[SIMD[str, 4]]()\n"),
+    ("names/size_atomic_bad.hsy", "comptime X: size = size_of[atomic[f64]]()\n"),
+    (
+        "names/size_array_const.hsy",
+        "comptime N: i64 = 4\ncomptime X: size = size_of[array[u8, N]]()\ncomptime Y: size = size_of[array[u8, M]]()\n",
+    ),
+    ("names/size_array_neg.hsy", "comptime N: i64 = -4\ncomptime X: size = size_of[array[u8, N]]()\n"),
+    (
+        "names/size_fn.hsy",
+        "comptime X: size = size_of[fn(i32) -> i32]() + size_of[&str]() + size_of[thread]()\n",
+    ),
+    ("names/other_call.hsy", "comptime X: i64 = abs(3)\n"),
+    ("names/item_value.hsy", "comptime X: bool = item(3) == i32\n"),
+    ("names/item_none.hsy", "comptime X: bool = item(i32) == i32\n"),
+    (
+        "names/panic.hsy",
+        "comptime fn stop(n: i64) -> i64:\n    if n > 2:\n        panic(\"too big\")\n    return n\ncomptime X: i64 = stop(1) + stop(5)\n",
+    ),
+    ("names/panic_direct.hsy", "comptime X: i64 = panic(\"right here\")\n"),
+    (
+        "names/deep.hsy",
+        "comptime fn down(n: i64) -> i64:\n    return down(n + 1)\ncomptime X: i64 = down(0)\n",
+    ),
+    (
+        "names/forever.hsy",
+        "comptime fn spin() -> i64:\n    mut i: i64 = 0\n    while True:\n        i += 1\n    return i\ncomptime X: i64 = spin()\n",
+    ),
+    ("names/arity.hsy", "comptime fn one(n: i64) -> i64:\n    return n\ncomptime X: i64 = one(1, 2)\n"),
+    (
+        "names/no_return.hsy",
+        "comptime fn none(n: i64) -> i64:\n    if n > 100:\n        return n\ncomptime X: i64 = none(1)\n",
+    ),
+    ("names/bad_param.hsy", "comptime fn one(n: u8) -> u8:\n    return n\ncomptime X: u8 = one(300)\n"),
+    ("names/bad_return.hsy", "comptime fn one(n: i64) -> u8:\n    return n\ncomptime X: u8 = one(300)\n"),
+    (
+        "names/type_param_value.hsy",
+        "comptime fn one(t: type) -> i64:\n    return 1\ncomptime X: i64 = one(3)\n",
+    ),
+    (
+        "names/value_param_type.hsy",
+        "comptime fn one(n: i64) -> i64:\n    return n\ncomptime X: i64 = one(i32)\n",
+    ),
+    (
+        "names/cannot.hsy",
+        "comptime fn one(n: i64) -> i64:\n    print(n)\n    return n\ncomptime X: i64 = one(1)\n",
+    ),
+    (
+        "names/cannot_match.hsy",
+        "comptime fn one(n: i64) -> i64:\n    match n:\n        case _:\n            return 1\ncomptime X: i64 = one(1)\n",
+    ),
+    (
+        "names/assign_field.hsy",
+        "comptime fn one(n: i64) -> i64:\n    n.x = 1\n    return n\ncomptime X: i64 = one(1)\n",
+    ),
+    (
+        "names/assign_unknown.hsy",
+        "comptime fn one(n: i64) -> i64:\n    y = 1\n    return n\ncomptime X: i64 = one(1)\n",
+    ),
+    (
+        "names/loop_other.hsy",
+        "comptime fn one(n: i64) -> i64:\n    for x in [1, 2]:\n        n += x\n    return n\ncomptime X: i64 = one(1)\n",
+    ),
+    (
+        "names/loop_text.hsy",
+        "comptime fn one(n: i64) -> i64:\n    for x in range(\"a\"):\n        n += 1\n    return n\ncomptime X: i64 = one(1)\n",
+    ),
+    (
+        "names/loop_step.hsy",
+        "comptime fn one(n: i64) -> i64:\n    for x in range(0, 4, 0):\n        n += 1\n    return n\ncomptime X: i64 = one(1)\n",
+    ),
+    (
+        "names/condition.hsy",
+        "comptime fn one(n: i64) -> i64:\n    if n:\n        return 1\n    return 0\ncomptime X: i64 = one(1)\n",
+    ),
+    ("names/return_nothing.hsy", "comptime fn one(n: i64) -> i64:\n    return\ncomptime X: i64 = one(1)\n"),
+    (
+        "names/tuple_var.hsy",
+        "comptime fn one(n: i64) -> i64:\n    a, b = (1, 2)\n    return n\ncomptime X: i64 = one(1)\n",
+    ),
+    (
+        "names/global_known.hsy",
+        "comptime T: str = \"abc\"\ncomptime U: str = T + \"d\"\ncomptime V: bool = T == \"abc\"\n",
+    ),
+    ("names/default_global.hsy", "import io\ncomptime X: bool = io.stdout == 1\n"),
+];
+
 /// Damaged copies of each corpus file, to reach the error paths with real code around them.
 const MUTANTS: usize = 3;
 
@@ -292,6 +468,12 @@ fn parser_matches_rust() {
 fn loader_matches_rust() {
     let fixtures = LOADER_FIXTURES.iter().map(|(path, text)| (path.to_string(), *text)).collect::<Vec<_>>();
     differential("load", &fixtures, PARSER_PIECES, load_dump::dump);
+}
+
+#[test]
+fn names_match_rust() {
+    let fixtures = NAMES_FIXTURES.iter().map(|(path, text)| (path.to_string(), *text)).collect::<Vec<_>>();
+    differential("names", &fixtures, PARSER_PIECES, crate::typeck::names_dump::dump);
 }
 
 /// Edge cases with no file name of their own: `edge0.hsy`, `edge1.hsy`...

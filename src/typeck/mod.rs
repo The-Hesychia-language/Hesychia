@@ -13,6 +13,8 @@ mod lambda;
 mod low_level;
 mod managed;
 mod matching;
+#[cfg(test)]
+pub mod names_dump;
 mod nested;
 mod operators;
 mod ownership;

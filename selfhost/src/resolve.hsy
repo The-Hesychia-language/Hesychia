@@ -1,0 +1,424 @@
+# Module-level resolution, its first two phases: each module's `comptime` items are expanded and
+# its names registered, then each module's namespace is built from those names and its imports.
+# The port of `src/typeck/resolve.rs`; types and signatures come next.
+
+from diag import Span, Diagnostic
+from ast import Ast, ParsedFile, Item, ItemBranch, FnDecl, StructDecl, EnumDecl, ExtendDecl, ComptimeConst, ComptimeAssert, GlobalDecl, Param, TypeExpr, TypeKind, TypeId, ExprId, Expr, ExprKind, Level, Receiver, Import, GenericParam
+from loader import Module
+from stdlib import PRELUDE
+from types import Type, Kind, TypeTable, StructDef, EnumDef, VariantDef, FieldDef, simple, scalar, shown
+from tables import Tables, Symbol, Value, Located, Export, Constant, Global, TraitDef, Template, ComptimeFn, TExpr, TypeForm, error, located, evaluate, tree, check_fits
+
+comptime BUILTIN_TRAITS: str = "Equal Add Sub Mul Div Mod Drop Index IndexSet Contains Slice Show Order Len Hash"
+
+# The program's tables once every module's names are known and its namespace built; the items of
+# each module are left with their `comptime` items expanded, in `items`.
+manual struct Named:
+    tables: Tables
+    items: vector[vector[Item]]
+
+manual fn names(modules: &mut vector[Module]) -> Named raises Located:
+    mut tables: Tables = Tables(asts=[], fns=0, globals=[], extensions=dict[str, (size, str)](), consts=[], types=TypeTable(structs=[], enums=[]), traits=[], struct_templates=[], enum_templates=[], methods=dict[str, size](), enum_methods=dict[str, size](), exports=[], namespaces=[], module_paths=[], comptime_fns=[], computed=[])
+    for name in BUILTIN_TRAITS.split(" "):
+        tables.traits.push(TraitDef(name=name, module=None))
+    for m in modules:
+        tables.asts.push(Ast(exprs=m.file.ast.exprs.take(), stmts=m.file.ast.stmts.take(), types=m.file.ast.types.take()))
+    mut all_items: vector[vector[Item]] = []
+    for index in range(len(modules)):
+        tables.module_paths.push(modules[index].name.copy())
+        tables.exports.push(stdlib_exports(&modules[index].name))
+        const items: vector[Item] = modules[index].file.items.take()
+        const kept: vector[Item] = check flatten(&mut tables, index, modules[index].stdlib, items)
+        check refuse_managed_generics(index, &kept)
+        all_items.push(kept)
+    mut indices: dict[str, size] = dict[str, size]()
+    for index in range(len(modules)):
+        indices[modules[index].name.copy()] = index
+    for index in range(len(modules)):
+        const namespace: dict[str, Symbol] = check build_namespace(&tables, index, &modules[index].file.imports, &indices)
+        tables.namespaces.push(namespace)
+    return Named(tables=tables, items=all_items)
+
+# The items the compiler provides for a standard module.
+manual fn stdlib_exports(module: &str) -> dict[str, Export]:
+    mut out: dict[str, Export] = dict[str, Export]()
+    mut items: vector[(str, str)] = []
+    if module == "io":
+        items = [("print", "Print")]
+    elif module == "thread":
+        items = [("spawn", "Spawn"), ("channel", "Channel"), ("atomic", "AtomicNew"), ("mutex", "MutexNew"), ("scope", "ScopeNew")]
+    for item in &items:
+        out[item[0].copy()] = Export(symbol=Symbol.Builtin(item[1].copy()), private=False, span=Span(line=1, col=1))
+    return out
+
+# --- phase 1: `comptime` items expanded, names registered ---
+
+manual fn flatten(tables: &mut Tables, module: size, stdlib: bool, owned items: vector[Item]) -> vector[Item] raises Located:
+    mut kept: vector[Item] = []
+    for item in &items:
+        match item:
+            case Item.Comptime(c):
+                if is_list(tables, module, c.value):
+                    const global: Item = Item.Global(check table(tables, module, c))
+                    check register(tables, module, &global)
+                    kept.push(global)
+                elif is_text(tables, module, c.ty):
+                    const made: (Item, str) = check text_constant(tables, module, c)
+                    check register(tables, module, &made[0])
+                    match tables.symbol(module, &c.name):
+                        case Symbol.Global(index):
+                            tables.globals[index].known = Value.Str(made[1].copy())
+                        case _:
+                            panic("registered above")
+                    kept.push(made[0].copy())
+                else:
+                    check add_const(tables, module, c)
+            case Item.ComptimeFn(decl):
+                tables.comptime_fns.push(ComptimeFn(module=module, decl=decl.copy()))
+                check export(tables, module, &decl.name, Symbol.ComptimeFn(len(tables.comptime_fns) - 1), decl.private, decl.span)
+            case Item.ComptimeAssert(a):
+                check check_assert(tables, module, a)
+            case Item.ComptimeIf(branches, otherwise):
+                const chosen: vector[Item] = check select_branch(tables, module, branches, otherwise)
+                for each in check flatten(tables, module, stdlib, chosen):
+                    kept.push(each.copy())
+            case Item.Global(decl):
+                if not stdlib:
+                    raise error(module, decl.span, "module constants are declared with `comptime`", "write `comptime NAME: T = ...`")
+                check register(tables, module, item)
+                kept.push(item.copy())
+            case Item.Extend(decl):
+                if not stdlib:
+                    raise error(module, decl.span, "only the standard library can `extend` a built-in type", "write a function that takes the value")
+                for meth in &decl.methods:
+                    const made: Item = Item.Fn(check extension_fn(tables, module, decl, meth))
+                    check register(tables, module, &made)
+                    tables.extensions[f"{decl.ty}.{meth.name}"] = (module, f"{decl.ty}__{meth.name}")
+                    kept.push(made)
+            case _:
+                check register(tables, module, item)
+                kept.push(item.copy())
+    return kept
+
+manual fn is_list(tables: &Tables, module: size, value: ExprId) -> bool:
+    match &tables.asts[module].exprs[value.at].kind:
+        case ExprKind.List(_):
+            return True
+        case _:
+            return False
+
+# `str`, the declared type of a `comptime` text.
+manual fn is_text(tables: &Tables, module: size, ty: Optional[TypeId]) -> bool:
+    const given: Optional[TypeId] = ty
+    if given is None:
+        return False
+    match &tables.asts[module].types[given.at].kind:
+        case TypeKind.Named(name, args):
+            return name == "str" and len(args) == 0
+        case _:
+            return False
+
+manual fn register(tables: &mut Tables, module: size, item: &Item) raises Located:
+    match item:
+        case Item.Fn(f):
+            const index: size = placeholder_fn(tables)
+            check export(tables, module, &f.name, Symbol.Fn(index), f.private, f.span)
+        case Item.Extern(e):
+            const index: size = placeholder_fn(tables)
+            check export(tables, module, &e.name, Symbol.Fn(index), e.private, e.span)
+        case Item.Struct(s):
+            check register_struct(tables, module, s)
+        case Item.Trait(t):
+            tables.traits.push(TraitDef(name=t.name.copy(), module=module))
+            check export(tables, module, &t.name, Symbol.Trait(len(tables.traits) - 1), t.private, t.span)
+        case Item.Enum(e):
+            if len(e.generics) > 0:
+                tables.enum_templates.push(Template(name=e.name.copy(), module=module, params=len(e.generics)))
+                check export(tables, module, &e.name, Symbol.GenericEnum(len(tables.enum_templates) - 1), e.private, e.span)
+                return
+            mut plain: bool = True
+            mut variants: vector[VariantDef] = []
+            for v in &e.variants:
+                if len(v.fields) > 0:
+                    plain = False
+                # The names are known from here on; the fields' types come with the other types.
+                mut fields: vector[FieldDef] = []
+                for _ in range(len(v.fields)):
+                    fields.push(FieldDef(name="", ty=simple(Kind.Void)))
+                variants.push(VariantDef(name=v.name.copy(), fields=fields))
+            tables.types.enums.push(EnumDef(name=e.name.copy(), module=module, plain=plain, variants=variants))
+            const id: size = len(tables.types.enums) - 1
+            for meth in &e.methods:
+                const index: size = placeholder_fn(tables)
+                const key: str = f"{id}.{meth.name}"
+                if key in tables.enum_methods:
+                    raise error(module, meth.span, f"method `{meth.name}` is defined twice")
+                tables.enum_methods[key] = index
+            check export(tables, module, &e.name, Symbol.Enum(id), e.private, e.span)
+        case Item.Global(g):
+            tables.globals.push(Global(module=module, name=g.name.copy(), known=None))
+            check export(tables, module, &g.name, Symbol.Global(len(tables.globals) - 1), g.private, g.span)
+        case _:
+            panic("handled by flatten")
+
+manual fn register_struct(tables: &mut Tables, module: size, s: &StructDecl) raises Located:
+    if len(s.generics) > 0:
+        tables.struct_templates.push(Template(name=s.name.copy(), module=module, params=len(s.generics)))
+        check export(tables, module, &s.name, Symbol.GenericStruct(len(tables.struct_templates) - 1), s.private, s.span)
+        return
+    const layout: (bool, Optional[u64]) = check struct_layout(tables, module, s)
+    mut drop: bool = False
+    for t in &s.traits:
+        if t[0] == "Drop":
+            drop = True
+    tables.types.structs.push(StructDef(name=s.name.copy(), module=module, fields=[], packed=layout[0], align=layout[1], declares_drop=drop))
+    const id: size = len(tables.types.structs) - 1
+    for meth in &s.methods:
+        const index: size = placeholder_fn(tables)
+        const key: str = f"{id}.{meth.name}"
+        if key in tables.methods:
+            raise error(module, meth.span, f"method `{meth.name}` is defined twice")
+        tables.methods[key] = index
+    check export(tables, module, &s.name, Symbol.Struct(id), s.private, s.span)
+
+# `@packed` and `@align(N)`, for `manual` structs.
+manual fn struct_layout(tables: &Tables, module: size, s: &StructDecl) -> (bool, Optional[u64]) raises Located:
+    mut packed: bool = False
+    mut align: Optional[u64] = None
+    for d in &s.decorators:
+        if s.level == Level.Managed:
+            raise error(module, d.span, "only `manual` structs choose their layout")
+        if d.name == "packed" and len(d.args) == 0:
+            packed = True
+        elif d.name == "align":
+            mut ok: bool = False
+            if len(d.args) == 1:
+                match &tables.asts[module].exprs[d.args[0].at].kind:
+                    case ExprKind.Int(n):
+                        if n > 0 and n <= 18446744073709551615 and (n & (n - 1)) == 0:
+                            align = u64(n)
+                            ok = True
+                    case _:
+                        pass
+            if not ok:
+                raise error(module, d.span, "`@align(N)` takes a power of two, such as `@align(16)`")
+        else:
+            raise error(module, d.span, f"unknown decorator `@{d.name}` on a struct", "structs take `@packed` and `@align(N)`")
+    return (packed, align)
+
+# Reserves a signature slot, filled in when signatures are resolved.
+manual fn placeholder_fn(tables: &mut Tables) -> size:
+    tables.fns += 1
+    return tables.fns - 1
+
+manual fn export(tables: &mut Tables, module: size, name: &str, owned symbol: Symbol, private: bool, span: Span) raises Located:
+    if name in tables.exports[module]:
+        raise error(module, span, f"`{name}` is defined twice in this module")
+    tables.exports[module][name.copy()] = Export(symbol=symbol, private=private, span=span)
+
+# `comptime PRIMES: array[i32, 4] = [2, 3, 5, 7]`: a table, kept as a module constant that code
+# reads where it is. Its items are values known when compiling.
+manual fn table(tables: &Tables, module: size, c: &ComptimeConst) -> GlobalDecl raises Located:
+    mut array: bool = False
+    const given: Optional[TypeId] = c.ty
+    if given is not None:
+        match &tables.asts[module].types[given.at].kind:
+            case TypeKind.Named(name, _):
+                array = name == "array"
+            case _:
+                pass
+    if not array or given is None:
+        raise error(module, c.span, f"the table `{c.name}` needs its type", f"write `comptime {c.name}: array[i32, 3] = [...]`")
+    check table_items(tables, module, c.value)
+    return GlobalDecl(private=c.private, name=c.name.copy(), ty=given, value=c.value, span=c.span)
+
+manual fn table_items(tables: &Tables, module: size, value: ExprId) raises Located:
+    match &tables.asts[module].exprs[value.at].kind:
+        case ExprKind.List(items):
+            for item in items:
+                check table_items(tables, module, item)
+        case _:
+            try:
+                _ = check evaluate(tables, module, value)
+            except Located as _unknown:
+                raise error(module, tables.asts[module].exprs[value.at].span, "the items of a table are values known when compiling", "numbers, texts, `comptime` constants, and what is computed from them")
+
+# `comptime NAME: str = ...`: the global holding the text, and the text.
+manual fn text_constant(tables: &mut Tables, module: size, c: &ComptimeConst) -> (Item, str) raises Located:
+    const span: Span = tables.asts[module].exprs[c.value.at].span
+    mut text: str = ""
+    match check evaluate(tables, module, c.value):
+        case Value.Str(found):
+            text = found.copy()
+        case _:
+            raise error(module, span, f"`{c.name}` is a `str`: give it a text")
+    tables.asts[module].exprs.push(Expr(kind=ExprKind.Str(text.copy()), span=span))
+    const value: ExprId = ExprId(at=len(tables.asts[module].exprs) - 1)
+    const ty: Optional[TypeId] = c.ty
+    if ty is None:
+        panic("a text has its type")
+    return (Item.Global(GlobalDecl(private=c.private, name=c.name.copy(), ty=ty, value=value, span=c.span)), text)
+
+manual fn add_const(tables: &mut Tables, module: size, c: &ComptimeConst) raises Located:
+    const constant: Constant = check evaluate_const(tables, module, c)
+    tables.consts.push(constant)
+    check export(tables, module, &c.name, Symbol.Const(len(tables.consts) - 1), c.private, c.span)
+
+# Evaluates a `comptime` constant and checks it against its declared type.
+manual fn evaluate_const(tables: &Tables, module: size, c: &ComptimeConst) -> Constant raises Located:
+    const given: Optional[TypeId] = c.ty
+    if given is None:
+        raise error(module, c.span, f"`{c.name}` needs an explicit type", f"write `comptime {c.name}: i32 = ...`")
+    const texpr: TExpr = tree(&tables.asts[module], given)
+    mut ty: Optional[Type] = None
+    if texpr.form == TypeForm.Named and len(texpr.args) == 0:
+        ty = scalar(&texpr.name)
+    if ty is None:
+        # Or an enum, for a variant without fields: `comptime MODE: Mode = Mode.Safe`.
+        match check evaluate(tables, module, c.value):
+            case Value.Variant(of, index):
+                if texpr.form == TypeForm.Named and len(texpr.args) == 0 and shown(&of) == texpr.name:
+                    return Constant(ty=of.copy(), value=Value.Variant(of.copy(), index))
+            case _:
+                pass
+        raise error(module, texpr.span, "a `comptime` constant has a scalar type, or is a variant without fields of its enum")
+    const value: Value = check evaluate(tables, module, c.value)
+    try:
+        check check_fits(&value, &ty, tables.asts[module].exprs[c.value.at].span)
+    except Diagnostic as e:
+        raise located(module, e)
+    return Constant(ty=ty, value=value)
+
+# The items of the first branch whose condition holds.
+manual fn select_branch(tables: &Tables, module: size, branches: &vector[ItemBranch], otherwise: &Optional[vector[Item]]) -> vector[Item] raises Located:
+    for branch in branches:
+        match check evaluate(tables, module, branch.cond):
+            case Value.Bool(holds):
+                if holds:
+                    return branch.items.copy()
+            case _:
+                raise error(module, tables.asts[module].exprs[branch.cond.at].span, "a `comptime if` condition must be a `bool`")
+    const rest: Optional[vector[Item]] = otherwise.copy()
+    if rest is None:
+        return []
+    return rest
+
+manual fn check_assert(tables: &Tables, module: size, a: &ComptimeAssert) raises Located:
+    match check evaluate(tables, module, a.cond):
+        case Value.Bool(holds):
+            if not holds:
+                mut message: str = "compile-time assertion failed"
+                const given: Optional[str] = a.message.copy()
+                if given is not None:
+                    message = given
+                raise error(module, a.span, message)
+        case _:
+            raise error(module, tables.asts[module].exprs[a.cond.at].span, "`comptime assert` needs a `bool` condition")
+
+# `extend vector[T]:` `method m(&self, x: i32)` is the function
+# `vector__m[T](self: &vector[T], x: i32)`, private to its module.
+manual fn extension_fn(tables: &mut Tables, module: size, decl: &ExtendDecl, meth: &FnDecl) -> FnDecl raises Located:
+    const span: Span = meth.span
+    mut args: vector[TypeId] = []
+    for g in &decl.generics:
+        args.push(add_type(tables, module, TypeKind.Named(g.name.copy(), []), span))
+    const ty: TypeId = add_type(tables, module, TypeKind.Named(decl.ty.copy(), args), span)
+    mut is_owned: bool = False
+    mut param_ty: TypeId = ty
+    match meth.receiver:
+        case Receiver.Shared:
+            param_ty = add_type(tables, module, TypeKind.Ref(False, ty), span)
+        case Receiver.Mut:
+            param_ty = add_type(tables, module, TypeKind.Ref(True, ty), span)
+        case Receiver.Owned:
+            is_owned = True
+        case _:
+            raise error(module, span, "a method added by `extend` takes `self`")
+    mut f: FnDecl = meth.copy()
+    f.name = f"{decl.ty}__{meth.name}"
+    f.private = True
+    f.receiver = None
+    mut generics: vector[GenericParam] = decl.generics.copy()
+    for g in &meth.generics:
+        generics.push(g.copy())
+    f.generics = generics
+    mut params: vector[Param] = [Param(is_owned=is_owned, name="self", ty=param_ty, default=None, span=span)]
+    for p in &meth.params:
+        params.push(p.copy())
+    f.params = params
+    return f
+
+manual fn add_type(tables: &mut Tables, module: size, owned kind: TypeKind, span: Span) -> TypeId:
+    return tables.asts[module].add_type(kind, span)
+
+# `managed` code uses generic types but declares none: type parameters are for `manual`.
+manual fn refuse_managed_generics(module: size, items: &vector[Item]) raises Located:
+    for item in items:
+        match item:
+            case Item.Fn(f):
+                if f.level == Level.Managed and len(f.generics) > 0:
+                    raise refusal(module, "function", f.span)
+            case Item.Struct(s):
+                if s.level == Level.Managed:
+                    if len(s.generics) > 0:
+                        raise refusal(module, "struct", s.span)
+                    for m in &s.methods:
+                        if len(m.generics) > 0:
+                            raise refusal(module, "method", m.span)
+            case Item.Enum(e):
+                if e.level == Level.Managed and len(e.generics) > 0:
+                    raise refusal(module, "enum", e.span)
+            case _:
+                pass
+
+manual fn refusal(module: size, kind: &str, span: Span) -> Located:
+    return error(module, span, f"a `managed` {kind} cannot have type parameters: write it in `manual`, and `managed` code can use it")
+
+# --- phase 2: namespaces ---
+
+manual fn build_namespace(tables: &Tables, module: size, imports: &vector[Import], indices: &dict[str, size]) -> dict[str, Symbol] raises Located:
+    mut namespace: dict[str, Symbol] = dict[str, Symbol]()
+    for name in tables.exports[module].keys():
+        namespace[name.copy()] = tables.exports[module][name].symbol.copy()
+    # Built-in traits are visible everywhere, unless a module defines or imports the same name;
+    # so are the public names of the standard prelude.
+    mut prelude: vector[(str, Symbol)] = []
+    for id in range(len(tables.traits)):
+        if tables.traits[id].module is None:
+            prelude.push((tables.traits[id].name.copy(), Symbol.Trait(id)))
+    const source: Optional[size] = indices.get(&PRELUDE)
+    if source is not None:
+        for name in tables.exports[source].keys():
+            const export: Export = tables.exports[source][name].copy()
+            if not export.private:
+                prelude.push((name.copy(), export.symbol.copy()))
+    for each in imports:
+        const origin: size = indices[".".join(&each.module)]
+        const names: Optional[vector[(str, Optional[str])]] = each.names.copy()
+        if names is None:
+            mut name: str = each.module[len(each.module) - 1].copy()
+            const alias: Optional[str] = each.alias.copy()
+            if alias is not None:
+                name = alias
+            check bind(module, &mut namespace, name, Symbol.Module(origin), each.span)
+        else:
+            for pair in &names:
+                mut symbol: Symbol = Symbol.Module(0)
+                try:
+                    symbol = check tables.export(origin, &pair[0], each.span)
+                except Diagnostic as e:
+                    raise located(module, e)
+                mut name: str = pair[0].copy()
+                const alias: Optional[str] = pair[1].copy()
+                if alias is not None:
+                    name = alias
+                check bind(module, &mut namespace, name, symbol, each.span)
+    for entry in &prelude:
+        if entry[0] not in namespace:
+            namespace[entry[0].copy()] = entry[1].copy()
+    return namespace
+
+manual fn bind(module: size, namespace: &mut dict[str, Symbol], owned name: str, owned symbol: Symbol, span: Span) raises Located:
+    if name in namespace:
+        raise error(module, span, f"`{name}` is already defined in this module", "rename the import with `as`")
+    namespace[name] = symbol

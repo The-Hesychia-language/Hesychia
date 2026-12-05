@@ -1,0 +1,367 @@
+# Semantic types: what a written type means once resolved. The port of `src/types.rs`.
+#
+# One record holds every type: `kind` says which, `args` holds the types inside it, and `name`,
+# `id`, `n` and `flag` what the kind needs. `Fn` keeps its parameters then its return type in
+# `args`.
+
+@derive(Equal)
+manual enum Kind:
+    Int
+    Float
+    Bool
+    Char
+    Str
+    Ptr
+    Void
+    Struct
+    Enum
+    Tuple
+    Array
+    Ref
+    Optional
+    Vector
+    Heap
+    Shared
+    Simd
+    Thread
+    Sender
+    Receiver
+    Atomic
+    Mutex
+    Locked
+    Scope
+    Param
+    Fn
+    Const
+    ArrayParam
+    Errors
+    Family
+    Computed
+
+# `Int` and `Float`: `name` is the type's name, `i32` or `f64`. `Struct` and `Enum`: `id` in the
+# type tables and `name` for messages; `flag` says an enum is plain. `Array` and `Simd`: the
+# length in `n`. `Ref`: `flag` for `&mut`. `Param`, `Family`: `name`. `Const`: the value in `n`.
+# `ArrayParam`: the parameter in `name`. `Computed`: the call in `n`, its text in `name`.
+@derive(Equal)
+manual struct Type:
+    kind: Kind
+    args: vector[Type]
+    name: str
+    id: size
+    n: u64
+    flag: bool
+
+# A type of `kind` holding `args`, with what else its kind needs.
+manual fn typed(kind: Kind, owned args: vector[Type], name: &str = "", id: size = 0, n: u64 = 0, flag: bool = False) -> Type:
+    return Type(kind=kind, args=args, name=name.copy(), id=id, n=n, flag=flag)
+
+manual fn simple(kind: Kind) -> Type:
+    return typed(kind, [])
+
+# A type holding one other: `vector[T]`, `Optional[T]`, `ptr[T]`...
+manual fn wrapping(kind: Kind, owned item: Type) -> Type:
+    return typed(kind, [item])
+
+manual fn int_type(name: &str) -> Type:
+    return typed(Kind.Int, [], name)
+
+manual fn named_type(kind: Kind, id: size, name: &str, plain: bool = False) -> Type:
+    return typed(kind, [], name, id, 0, plain)
+
+comptime INTS: str = "i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 size offset"
+
+# `i32`, `f64`, `bool`, `char`: a scalar type by name.
+manual fn scalar(name: &str) -> Optional[Type]:
+    for each in INTS.split(" "):
+        if each == name:
+            return int_type(name)
+    if name == "f32" or name == "f64":
+        return typed(Kind.Float, [], name)
+    if name == "bool":
+        return simple(Kind.Bool)
+    if name == "char":
+        return simple(Kind.Char)
+    return None
+
+# The width of an integer type in bits.
+manual fn bits(name: &str) -> u32:
+    if name == "i8" or name == "u8":
+        return 8
+    if name == "i16" or name == "u16":
+        return 16
+    if name == "i32" or name == "u32":
+        return 32
+    if name == "i128" or name == "u128":
+        return 128
+    return 64
+
+manual fn signed(name: &str) -> bool:
+    return name.starts_with("i") or name == "offset"
+
+# Whether `value` fits in the integer type `name`.
+manual fn fits(name: &str, value: i128) -> bool:
+    const width: u32 = bits(name)
+    if width == 128:
+        return value >= 0 or signed(name)
+    if signed(name):
+        const half: i128 = i128(1) << i128(width - 1)
+        return value >= -half and value < half
+    return value >= 0 and value < (i128(1) << i128(width))
+
+manual fn is_numeric(ty: &Type) -> bool:
+    return ty.kind == Kind.Int or ty.kind == Kind.Float
+
+# The type as messages show it.
+manual fn shown(ty: &Type) -> str:
+    match ty.kind:
+        case Kind.Int:
+            return ty.name.copy()
+        case Kind.Float:
+            return ty.name.copy()
+        case Kind.Bool:
+            return "bool"
+        case Kind.Char:
+            return "char"
+        case Kind.Str:
+            return "str"
+        case Kind.Ptr:
+            return f"ptr[{shown(&ty.args[0])}]"
+        case Kind.Void:
+            return "nothing"
+        case Kind.Struct:
+            return ty.name.copy()
+        case Kind.Enum:
+            return ty.name.copy()
+        case Kind.Tuple:
+            return "(" + listed(&ty.args, ", ") + ")"
+        case Kind.Array:
+            return f"array[{shown(&ty.args[0])}, {ty.n}]"
+        case Kind.Ref:
+            if ty.flag:
+                return f"&mut {shown(&ty.args[0])}"
+            return f"&{shown(&ty.args[0])}"
+        case Kind.Optional:
+            return f"Optional[{shown(&ty.args[0])}]"
+        case Kind.Vector:
+            return f"vector[{shown(&ty.args[0])}]"
+        case Kind.Heap:
+            return f"heap[{shown(&ty.args[0])}]"
+        case Kind.Shared:
+            return f"shared[{shown(&ty.args[0])}]"
+        case Kind.Simd:
+            return f"SIMD[{shown(&ty.args[0])}, {ty.n}]"
+        case Kind.Thread:
+            if ty.args[0].kind == Kind.Void:
+                return "thread"
+            return f"thread[{shown(&ty.args[0])}]"
+        case Kind.Sender:
+            return f"sender[{shown(&ty.args[0])}]"
+        case Kind.Receiver:
+            return f"receiver[{shown(&ty.args[0])}]"
+        case Kind.Atomic:
+            return f"atomic[{shown(&ty.args[0])}]"
+        case Kind.Mutex:
+            return f"mutex[{shown(&ty.args[0])}]"
+        case Kind.Locked:
+            return "a locked mutex"
+        case Kind.Scope:
+            return "scope"
+        case Kind.Param:
+            return ty.name.copy()
+        case Kind.Family:
+            return ty.name.copy()
+        case Kind.Computed:
+            return ty.name.copy()
+        case Kind.Const:
+            return f"{ty.n}"
+        case Kind.ArrayParam:
+            return f"array[{shown(&ty.args[0])}, {ty.name}]"
+        case Kind.Errors:
+            return listed(&ty.args, " | ")
+        case Kind.Fn:
+            mut params: vector[Type] = []
+            for i in range(len(ty.args) - 1):
+                params.push(ty.args[i].copy())
+            const ret: Type = ty.args[len(ty.args) - 1].copy()
+            if ret.kind == Kind.Void:
+                return "fn(" + listed(&params, ", ") + ")"
+            return "fn(" + listed(&params, ", ") + ") -> " + shown(&ret)
+
+manual fn listed(types: &vector[Type], separator: &str) -> str:
+    mut parts: vector[str] = []
+    for t in types:
+        parts.push(shown(t))
+    return separator.join(&parts)
+
+# The built-in types that wrap one other type, by name: `vector`, `heap`, `thread`...
+manual fn wrapper_kind(name: &str) -> Optional[Kind]:
+    if name == "ptr":
+        return Kind.Ptr
+    if name == "Optional":
+        return Kind.Optional
+    if name == "vector":
+        return Kind.Vector
+    if name == "heap":
+        return Kind.Heap
+    if name == "shared":
+        return Kind.Shared
+    if name == "thread":
+        return Kind.Thread
+    if name == "sender":
+        return Kind.Sender
+    if name == "receiver":
+        return Kind.Receiver
+    if name == "atomic":
+        return Kind.Atomic
+    if name == "mutex":
+        return Kind.Mutex
+    return None
+
+# The type a type holding others holds: `vector[T]`, `Optional[T]`, `array[T, N]`...
+manual fn item_of(ty: &Type) -> Optional[Type]:
+    match ty.kind:
+        case Kind.Ptr | Kind.Optional | Kind.Vector | Kind.Heap | Kind.Shared | Kind.Thread | Kind.Sender | Kind.Receiver | Kind.Atomic | Kind.Array | Kind.Simd:
+            return ty.args[0].copy()
+        case _:
+            return None
+
+# Whether `ty` holds a type parameter somewhere, which only a later call can give.
+manual fn has_param(ty: &Type) -> bool:
+    if ty.kind == Kind.Param or ty.kind == Kind.ArrayParam or ty.kind == Kind.Computed:
+        return True
+    for arg in &ty.args:
+        if has_param(arg):
+            return True
+    return False
+
+manual struct FieldDef:
+    name: str
+    ty: Type
+
+manual struct StructDef:
+    name: str
+    module: size
+    fields: vector[FieldDef]
+    packed: bool
+    align: Optional[u64]
+    declares_drop: bool
+    # Whether a `Drop` method was attached: the struct then carries a flag.
+    has_drop: bool = False
+
+manual struct VariantDef:
+    name: str
+    fields: vector[FieldDef]
+
+manual struct EnumDef:
+    name: str
+    module: size
+    plain: bool
+    variants: vector[VariantDef]
+
+# The user-defined types of a program, by `Type.id`.
+manual struct TypeTable:
+    structs: vector[StructDef]
+    enums: vector[EnumDef]
+
+    # Size and alignment in bytes, laid out like the C code the compiler writes.
+    method layout(&self, ty: &Type) -> Optional[(u64, u64)]:
+        match ty.kind:
+            case Kind.Int:
+                const width: u64 = u64(bits(&ty.name) // 8)
+                return (width, width)
+            case Kind.Float:
+                if ty.name == "f32":
+                    return (u64(4), u64(4))
+                return (u64(8), u64(8))
+            case Kind.Char:
+                return (u64(4), u64(4))
+            case Kind.Bool:
+                return (u64(1), u64(1))
+            case Kind.Ptr | Kind.Ref | Kind.Heap | Kind.Shared | Kind.Fn | Kind.Thread | Kind.Sender | Kind.Receiver:
+                return (u64(8), u64(8))
+            case Kind.Str | Kind.Vector | Kind.Scope:
+                return (u64(24), u64(8))
+            case Kind.Atomic:
+                return self.layout(&ty.args[0])
+            case Kind.Simd:
+                const inner: Optional[(u64, u64)] = self.layout(&ty.args[0])
+                if inner is None:
+                    return None
+                const width: u64 = inner[0] * ty.n
+                return (width, width)
+            case Kind.Array:
+                const inner: Optional[(u64, u64)] = self.layout(&ty.args[0])
+                if inner is None:
+                    return None
+                return (inner[0] * ty.n, inner[1])
+            case Kind.Tuple:
+                return self.record_layout(&ty.args)
+            case Kind.Struct:
+                const def: StructDef = self.structs[ty.id].copy()
+                mut fields: vector[Type] = []
+                for f in &def.fields:
+                    fields.push(f.ty.copy())
+                if def.has_drop:
+                    fields.push(simple(Kind.Bool))
+                mut found: Optional[(u64, u64)] = None
+                if def.packed:
+                    found = self.packed_layout(&fields)
+                else:
+                    found = self.record_layout(&fields)
+                if found is None:
+                    return None
+                mut align: u64 = found[1]
+                const wanted: Optional[u64] = def.align
+                if wanted is not None and wanted > align:
+                    align = wanted
+                return (round_up(found[0], align), align)
+            case Kind.Optional:
+                if ty.args[0].kind == Kind.Ptr:
+                    return (u64(8), u64(8))
+                return self.record_layout(&[simple(Kind.Bool), ty.args[0].copy()])
+            case Kind.Enum:
+                mut payload: (u64, u64) = (u64(0), u64(1))
+                for variant in &self.enums[ty.id].variants:
+                    mut fields: vector[Type] = []
+                    for f in &variant.fields:
+                        fields.push(f.ty.copy())
+                    const found: Optional[(u64, u64)] = self.record_layout(&fields)
+                    if found is None:
+                        return None
+                    payload = (larger(payload[0], found[0]), larger(payload[1], found[1]))
+                # `struct { uint32_t tag; union { ... } as; }`
+                const align: u64 = larger(payload[1], u64(4))
+                const offset: u64 = round_up(4, payload[1])
+                return (round_up(offset + round_up(payload[0], payload[1]), align), align)
+            case _:
+                return None
+
+    # Fields one after another, each aligned, the whole padded to its alignment.
+    method record_layout(&self, fields: &vector[Type]) -> Optional[(u64, u64)]:
+        mut total: u64 = 0
+        mut align: u64 = 1
+        for field in fields:
+            const found: Optional[(u64, u64)] = self.layout(field)
+            if found is None:
+                return None
+            total = round_up(total, found[1]) + found[0]
+            align = larger(align, found[1])
+        return (round_up(total, align), align)
+
+    # Fields one after another with no padding, as `@packed` asks.
+    method packed_layout(&self, fields: &vector[Type]) -> Optional[(u64, u64)]:
+        mut total: u64 = 0
+        for field in fields:
+            const found: Optional[(u64, u64)] = self.layout(field)
+            if found is None:
+                return None
+            total += found[0]
+        return (total, u64(1))
+
+manual fn larger(a: u64, b: u64) -> u64:
+    if a > b:
+        return a
+    return b
+
+manual fn round_up(value: u64, align: u64) -> u64:
+    return (value + align - 1) // align * align

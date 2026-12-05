@@ -74,7 +74,7 @@ pub(super) enum Symbol {
 
 pub(super) struct Export {
     pub symbol: Symbol,
-    private: bool,
+    pub private: bool,
     span: Span,
 }
 
@@ -125,6 +125,12 @@ pub(super) struct Tables {
 }
 
 impl Tables {
+    /// What `module` sees, once namespaces are built.
+    #[cfg(test)]
+    pub fn namespace(&self, module: usize) -> &HashMap<String, Symbol> {
+        &self.namespaces[module]
+    }
+
     /// A name as seen from inside `module`: its own items and its imports.
     pub fn lookup(&self, module: usize, name: &str) -> Option<Symbol> {
         self.symbol(module, name)
@@ -348,8 +354,9 @@ impl Tables {
     }
 }
 
-/// Runs the three resolution phases and checks `main`.
-pub(super) fn build(program: &mut Program, target: &Target) -> Result<Tables> {
+/// The first two phases: each module's `comptime` items expanded and its names registered,
+/// then each module's namespace.
+pub(super) fn names(program: &mut Program, target: &Target) -> Result<Tables> {
     let mut tables = Tables {
         traits: super::traits::builtin_traits(),
         target: Some(target.clone()),
@@ -372,6 +379,12 @@ pub(super) fn build(program: &mut Program, target: &Target) -> Result<Tables> {
         let namespace = build_namespace(&tables, index, &module.imports, &indices)?;
         tables.namespaces.push(namespace);
     }
+    Ok(tables)
+}
+
+/// Runs the three resolution phases and checks `main`.
+pub(super) fn build(program: &mut Program, target: &Target) -> Result<Tables> {
+    let mut tables = names(program, target)?;
     super::traits::sign_traits(&mut tables, program)?;
     super::traits::attach_traits(&mut tables, program)?;
     let mut externs = HashMap::new();

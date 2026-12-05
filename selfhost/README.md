@@ -13,11 +13,14 @@ The Hesychia compiler, written in Hesychia, one stage at a time. Each stage give
 | `src/derive.hsy` | Writes the methods `@derive(Equal, Order, Hash, Show)` asks for, then parses them into the file's arenas: the port of `src/derive.rs` |
 | `src/sources.hsy` | The files of a program as a copy of it holds them, for `source()` and `offsec.quine`: the port of `src/sources.rs` |
 | `src/paths.hsy` | Paths joined and cut as Rust's `Path` does, so both compilers show the same ones |
+| `src/resolve.hsy` | The resolver's first phases: `comptime` items worked out and each module's names registered, then each module's namespace: the port of `src/typeck/resolve.rs` |
+| `src/tables.hsy` | The tables of names, how a written type resolves through them, and compile-time evaluation, `comptime fn` calls included: the port of `src/comptime.rs` and `src/typeck/comptime_fn.rs` |
+| `src/types.hsy` | Types once resolved, as messages show them, and their size and alignment: the port of `src/types.rs` |
 | `src/stdlib.hsy` | The standard library, built in: the files of `stdlib/`, taken in with `embed` |
 | `src/format_spec.hsy` | The format after `:` in an f-string |
 | `src/diag.hsy` | Positions and errors |
 | `src/text.hsy` | Code points: decoding, building texts, character classes |
-| `src/lex.hsy`, `src/parse.hsy`, `src/load.hsy` | `lex`, `parse` and `load <file.hsy | folder>`: print the tokens, the syntax tree, or the modules of the program (and, for a folder, its project), in the format the test compares |
+| `src/lex.hsy`, `src/parse.hsy`, `src/load.hsy`, `src/names.hsy` | `lex`, `parse`, `load <file.hsy | folder>` and `names`: print the tokens, the syntax tree, the modules of the program (and, for a folder, its project), or its top-level names, in the format the test compares |
 | `src/dump.hsy` | That format for the syntax tree: one node per line, its parts indented below it |
 
 ```sh
@@ -26,6 +29,7 @@ target/debug/lex ../examples/milestone.hsy
 target/debug/parse ../examples/milestone.hsy
 target/debug/load ../examples/milestone.hsy
 target/debug/load .
+target/debug/names ../examples/milestone.hsy
 ```
 
 A float keeps its digits as written (`2.5e3`); the value is read where it is used.
