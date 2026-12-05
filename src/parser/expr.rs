@@ -290,8 +290,8 @@ impl Parser {
             return Ok(captures);
         }
         while !self.eat_sym(Sym::RBracket) {
-            if !captures.is_empty() {
-                self.expect_sym(Sym::Comma)?;
+            if !captures.is_empty() && self.list_comma(Sym::RBracket)? {
+                break;
             }
             let span = self.span();
             if !self.eat_sym(Sym::Amp) {
@@ -317,8 +317,8 @@ impl Parser {
             items.push(first);
         }
         while !self.eat_sym(Sym::RBracket) {
-            if !items.is_empty() {
-                self.expect_sym(Sym::Comma)?;
+            if !items.is_empty() && self.list_comma(Sym::RBracket)? {
+                break;
             }
             items.push(self.parse_expr()?);
         }
@@ -372,8 +372,8 @@ impl Parser {
         self.expect_sym(Sym::LParen)?;
         let mut args = Vec::new();
         while !self.eat_sym(Sym::RParen) {
-            if !args.is_empty() {
-                self.expect_sym(Sym::Comma)?;
+            if !args.is_empty() && self.list_comma(Sym::RParen)? {
+                break;
             }
             args.push(self.parse_arg()?);
         }

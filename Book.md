@@ -342,7 +342,7 @@ manual fn main():
 ## 6. Collections
 
 ### Lists and `vector`
-A growable list; `[1, 2, 3]` builds one.
+A growable list; `[1, 2, 3]` builds one. Any bracketed list may end with a `,`, as when each item has its own line.
 ```python
 v = [1, 2, 3]
 v.push(4)
