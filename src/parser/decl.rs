@@ -128,7 +128,18 @@ impl Parser {
             self.expect_newline()?;
             variants.push(VariantDecl { name, fields, doc, span });
         }
-        Ok(EnumDecl { level, private, name, generics, traits, variants, methods, decorators: Vec::new(), doc: String::new(), span })
+        Ok(EnumDecl {
+            level,
+            private,
+            name,
+            generics,
+            traits,
+            variants,
+            methods,
+            decorators: Vec::new(),
+            doc: String::new(),
+            span,
+        })
     }
 
     fn open_body(&mut self) -> Result<()> {
@@ -149,14 +160,23 @@ impl Parser {
         while self.at(&Tok::Sym(Sym::At)) {
             let decorator = self.parse_decorator()?;
             if !FIELD_DECORATORS.contains(&decorator.name.as_str()) {
-                return Err(Diagnostic::error(decorator.span, format!("a field takes no `@{}`", decorator.name))
-                    .with_hint("a field takes `@short(\"v\")`, the one-letter option of `args`"));
+                return Err(Diagnostic::error(
+                    decorator.span,
+                    format!("a field takes no `@{}`", decorator.name),
+                )
+                .with_hint("a field takes `@short(\"v\")`, the one-letter option of `args`"));
             }
             let [crate::ast::Expr { kind: crate::ast::ExprKind::Str(text), .. }] = &decorator.args[..] else {
-                return Err(Diagnostic::error(decorator.span, format!("write `@{}(\"...\")`", decorator.name)));
+                return Err(Diagnostic::error(
+                    decorator.span,
+                    format!("write `@{}(\"...\")`", decorator.name),
+                ));
             };
             if self.at(&Tok::Kw(Kw::Method)) || self.at_private_method() {
-                return Err(Diagnostic::error(decorator.span, format!("`@{}` goes above a field", decorator.name)));
+                return Err(Diagnostic::error(
+                    decorator.span,
+                    format!("`@{}` goes above a field", decorator.name),
+                ));
             }
             decorators.push((decorator.name, text.clone()));
         }

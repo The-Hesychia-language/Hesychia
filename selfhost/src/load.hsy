@@ -1,33 +1,39 @@
 # `load <file.hsy>`: prints the modules of the program whose main file it is, each with its
-# resolved imports and its declarations, or the error that stops the loading. The Rust
-# compiler's test `selfhost` prints its own graph the same way and compares.
+# resolved imports and its declarations, or the error that stops the loading.
+# `load <folder>`: prints the project around the folder, its packages, then the modules of each
+# of its binaries. The Rust compiler's test `selfhost` prints its own the same way and compares.
 
 from io import print, IoError
 import os
 import fs
 from loader import Module, LoadError, load
+from project import Project, Package, ProjectError, Manifest, single_file, find_root, open
+from paths import join
 from ast import Item
 from diag import Diagnostic
 
 manual fn main():
     const words: vector[str] = os.args()
     if len(words) != 2:
-        print("usage: load <file.hsy>")
+        print("usage: load <file.hsy | folder>")
         os.exit(2)
+    if fs.kind(&words[1], fs.Kind.Dir):
+        print(project_text(&words[1]), end="")
+        return
     try:
         const bytes: vector[u8] = check fs.read_bytes(&words[1])
         const text: Optional[str] = str.from_bytes(&bytes)
         if text is None:
             print("error the file is not UTF-8 text")
             return
-        print(graph_text(&words[1], text), end="")
+        print(graph_text(&single_file(&words[1]), &words[1], text), end="")
     except IoError as e:
         print(f"cannot read {e.path}: {e.reason}")
         os.exit(1)
 
-manual fn graph_text(path: &str, owned text: str) -> str:
+manual fn graph_text(project: &Project, path: &str, owned text: str) -> str:
     try:
-        const modules: vector[Module] = check load(path, text)
+        const modules: vector[Module] = check load(project, path, text)
         mut lines: vector[str] = []
         for m in &modules:
             module_lines(&mut lines, m)
@@ -38,6 +44,78 @@ manual fn graph_text(path: &str, owned text: str) -> str:
         if d.hint is not None:
             out = out + "hint " + d.hint + "\n"
         return out
+
+# The project whose `hesychia.toml` is in `dir` or above, its packages, then the graph of each
+# binary: its `[[bin]]`, or the project's name and `src/main.hsy`.
+manual fn project_text(dir: &str) -> str:
+    const root: Optional[str] = find_root(dir)
+    if root is None:
+        return "error no `hesychia.toml` in this folder or above\n"
+    try:
+        const project: Project = check open(&root)
+        return project_lines(&root, &project)
+    except ProjectError as e:
+        return f"error {shown_message(&e.message)}\n"
+
+# A project's error as the test compares it: what comes from the system or the TOML reader is
+# left out, as each compiler words it its own way.
+manual fn shown_message(message: &str) -> str:
+    const toml_error: str = "TOML parse error"
+    const at: Optional[size] = message.find(&toml_error)
+    if at is not None:
+        return message.byte_slice(0, at + byte_len(toml_error))
+    const unread: Optional[size] = message.find("cannot read ")
+    if unread is not None:
+        const rest: str = message.byte_slice(unread, byte_len(message))
+        const end: Optional[size] = rest.find(": ")
+        if end is not None:
+            return message.byte_slice(0, unread + end)
+    return message.copy()
+
+manual fn project_lines(root: &str, project: &Project) -> str:
+    const manifest: Optional[Manifest] = project.manifest.copy()
+    if manifest is None:
+        panic("a project has its manifest")
+    mut out: str = f"project {manifest.name} {manifest.version}\n"
+    const threshold: Optional[u64] = manifest.heap_threshold
+    if threshold is not None:
+        out = out + f"heap_threshold {threshold}\n"
+    for t in &manifest.targets:
+        out = out + f"target {t.arch} {t.os} {t.env}\n"
+    for link in &project.links:
+        out = out + f"link {link}\n"
+    for i in range(len(project.packages)):
+        out = out + package_lines(i, &project.packages[i])
+    mut bins: vector[(str, str)] = []
+    for bin in &manifest.bins:
+        bins.push((bin.name.copy(), bin.path.copy()))
+    if len(bins) == 0:
+        bins.push((manifest.name.copy(), join(root, "src/main.hsy")))
+    for bin in &bins:
+        out = out + f"binary {bin[0]} {bin[1]}\n"
+        mut text: Optional[str] = None
+        try:
+            const bytes: vector[u8] = check fs.read_bytes(&bin[1])
+            text = str.from_bytes(&bytes)
+        except IoError as _unread:
+            pass
+        if text is None:
+            out = out + "error the file cannot be read\n"
+        else:
+            out = out + graph_text(project, &bin[1], text)
+    return out
+
+manual fn package_lines(i: size, p: &Package) -> str:
+    mut folder: str = "-"
+    const given: Optional[str] = p.folder.copy()
+    if given is not None:
+        folder = given
+    mut out: str = f"package {i} prefix={p.prefix} root={p.root} folder={folder}\n"
+    mut names: vector[str] = p.dependencies.keys()
+    names.sort()
+    for name in &names:
+        out = out + f"  dep {name} {p.dependencies[name]}\n"
+    return out
 
 manual fn module_lines(lines: &mut vector[str], m: &Module):
     mut place: str = " stdlib"

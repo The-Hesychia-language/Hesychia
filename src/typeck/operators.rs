@@ -151,7 +151,8 @@ impl Checker<'_> {
             return Err(Diagnostic::error(expr.span, "`str.from_any_bytes` takes one `vector[u8]`"));
         }
         let index = self.prelude_fn("any_bytes_text").expect("the prelude reads any bytes");
-        expr.kind = ExprKind::Call { callee: "str.from_any_bytes".into(), type_args: Vec::new(), args, target: None };
+        expr.kind =
+            ExprKind::Call { callee: "str.from_any_bytes".into(), type_args: Vec::new(), args, target: None };
         self.check_fn_call(expr, index)
     }
 

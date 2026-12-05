@@ -31,7 +31,8 @@ impl Emitter<'_> {
         if total == 0 || !ordered(root, &mut 0, total) {
             return false;
         }
-        let mut walk = Walk { types: self.types.table, total, seen: 0, next: self.temps, hoisted: Vec::new() };
+        let mut walk =
+            Walk { types: self.types.table, total, seen: 0, next: self.temps, hoisted: Vec::new() };
         walk.children(root);
         self.temps = walk.next;
         let any = !walk.hoisted.is_empty();

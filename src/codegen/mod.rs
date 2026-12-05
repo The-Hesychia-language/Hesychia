@@ -423,11 +423,17 @@ impl Emitter<'_> {
         };
         let struct_ops = self.types.table.structs.iter().enumerate().flat_map(|(id, s)| {
             let owner = owner_of(s.module, &s.name, id);
-            s.operators.iter().filter(|(m, _)| IMPLICIT.contains(&m.as_str())).map(move |(_, c)| (c.clone(), owner.clone()))
+            s.operators
+                .iter()
+                .filter(|(m, _)| IMPLICIT.contains(&m.as_str()))
+                .map(move |(_, c)| (c.clone(), owner.clone()))
         });
         let enum_ops = self.types.table.enums.iter().enumerate().flat_map(|(id, e)| {
             let owner = owner_of(e.module, &e.name, id);
-            e.operators.iter().filter(|(m, _)| IMPLICIT.contains(&m.as_str())).map(move |(_, c)| (c.clone(), owner.clone()))
+            e.operators
+                .iter()
+                .filter(|(m, _)| IMPLICIT.contains(&m.as_str()))
+                .map(move |(_, c)| (c.clone(), owner.clone()))
         });
         let waiting: HashMap<String, String> = struct_ops.chain(enum_ops).collect();
         let mut roots: Vec<String> = waiting.keys().cloned().collect();
@@ -678,7 +684,8 @@ impl Emitter<'_> {
             Some(handler) => format!(
                 "hsy_str message = {{(char*)text, strlen(text), 0}};\n    {handler}(&message);\n    fflush(stdout);\n    "
             ),
-            None => "fflush(stdout);\n    fprintf(stderr, \"panic: %s\\n\", text);\n    hsy_where();\n    ".to_string(),
+            None => "fflush(stdout);\n    fprintf(stderr, \"panic: %s\\n\", text);\n    hsy_where();\n    "
+                .to_string(),
         };
         format!(
             "\nstatic void hsy_panic(void) {{\n    {call}__builtin_trap();\n}}\n\

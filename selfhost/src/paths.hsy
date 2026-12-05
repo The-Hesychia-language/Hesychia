@@ -1,0 +1,97 @@
+# Paths as the Rust compiler's `Path` handles them: parts joined by `\` on Windows and `/`
+# elsewhere, the text otherwise kept as written, so that both compilers show the same paths.
+
+# What joins the parts of a path.
+manual fn separator() -> str:
+    comptime if target.os == "windows":
+        return "\\"
+    else:
+        return "/"
+
+# Whether `b` ends a part of a path: `/`, and `\` on Windows too.
+manual fn ends_part(b: u8) -> bool:
+    comptime if target.os == "windows":
+        return b == 47 or b == 92
+    else:
+        return b == 47
+
+# How many bytes of `path` are its root: `/`; on Windows also `\`, or a drive, `C:` or `C:\`.
+manual fn root_len(path: &str) -> size:
+    const n: size = byte_len(path)
+    if n == 0:
+        return 0
+    if ends_part(path.byte(0)):
+        return 1
+    comptime if target.os == "windows":
+        if n >= 2 and path.byte(1) == 58:
+            if n >= 3 and ends_part(path.byte(2)):
+                return 3
+            return 2
+    return 0
+
+# `path` then `name`, as `Path::join` gives it: a `name` with a root replaces `path`.
+manual fn join(path: &str, name: &str) -> str:
+    if byte_len(path) == 0 or root_len(name) > 0:
+        return name.copy()
+    if ends_part(path.byte(byte_len(path) - 1)):
+        return f"{path}{name}"
+    return f"{path}{separator()}{name}"
+
+# Where `path`, cut at `end`, ends once its trailing separators and `.` parts are left out.
+priv manual fn trimmed(path: &str, root: size, end: size) -> size:
+    mut cut: size = end
+    while True:
+        while cut > root and ends_part(path.byte(cut - 1)):
+            cut -= 1
+        if cut >= root + 2 and path.byte(cut - 1) == 46 and ends_part(path.byte(cut - 2)):
+            cut -= 1
+        else:
+            return cut
+
+# The folder of a path, as `Path::parent` gives it: "" for a lone name, None for a root or "".
+manual fn parent(path: &str) -> Optional[str]:
+    const root: size = root_len(path)
+    const end: size = trimmed(path, root, byte_len(path))
+    if end == root:
+        return None
+    mut start: size = end
+    while start > root and not ends_part(path.byte(start - 1)):
+        start -= 1
+    return path.byte_slice(0, trimmed(path, root, start))
+
+# `path`, then each folder above it, as `Path::ancestors` gives them.
+manual fn ancestors(path: &str) -> vector[str]:
+    mut out: vector[str] = [path.copy()]
+    mut here: str = path.copy()
+    while True:
+        const up: Optional[str] = parent(&here)
+        if up is None:
+            return out
+        out.push(up.copy())
+        here = up
+
+# `path` with its `.` parts left out and each `..` taking the part before it away: two paths
+# with the same form lead to the same place, links aside.
+manual fn lexical(path: &str) -> str:
+    const root: size = root_len(path)
+    mut parts: vector[str] = []
+    mut start: size = root
+    for i in range(root, byte_len(path) + 1):
+        if i == byte_len(path) or ends_part(path.byte(i)):
+            const part: str = path.byte_slice(start, i)
+            if part == "..":
+                if len(parts) > 0 and parts[len(parts) - 1] != "..":
+                    _ = parts.pop()
+                elif root == 0:
+                    parts.push(part)
+            elif part != "" and part != ".":
+                parts.push(part)
+            start = i + 1
+    return path.byte_slice(0, root) + "/".join(&parts)
+
+# The file of the module `parts` under `root`: `root/a/b.hsy`.
+manual fn file_in(root: &str, parts: &vector[str]) -> str:
+    mut path: str = root.copy()
+    for part in parts:
+        path = join(&path, part)
+    return path + ".hsy"

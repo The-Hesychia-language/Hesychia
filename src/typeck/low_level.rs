@@ -3,9 +3,9 @@
 
 use super::Checker;
 use super::expr::is_literal;
+use super::templates::Templates;
 use crate::ast::{AsmKind, AsmOperand, BinOp, Builtin, CastKind, Expr, ExprKind, TypeExpr};
 use crate::diag::{Diagnostic, Result, Span};
-use super::templates::Templates;
 use crate::types::{IntTy, Named, Type};
 
 impl Checker<'_> {
@@ -117,9 +117,12 @@ impl Checker<'_> {
 
     /// `mem.Ref[item]`, made now if needed.
     fn arena_ref(&mut self, item: Type, span: Span) -> Result<Type> {
-        let template = self.tables.templates.list.iter().position(|t| {
-            t.decl.name == "Ref" && self.tables.module_paths[t.module] == "mem"
-        });
+        let template = self
+            .tables
+            .templates
+            .list
+            .iter()
+            .position(|t| t.decl.name == "Ref" && self.tables.module_paths[t.module] == "mem");
         let template = template.expect("`mem.Ref` is declared with `mem.Arena`");
         let id = Templates::struct_for(&mut self.tables, template, vec![item], span)?;
         let name = self.tables.types.structs[id].name.clone();
@@ -139,31 +142,44 @@ impl Checker<'_> {
         let span = expr.span;
         self.manual_only("`a[r]`", span)?;
         let ExprKind::Index { base, index } = &mut expr.kind else { unreachable!("an index") };
-        let (mut reference, mut position) = match std::mem::replace(index.as_mut(), Expr::new(ExprKind::None, span)).kind {
-            ExprKind::Tuple(items) if items.len() == 2 => {
-                let mut items = items.into_iter();
-                (items.next().unwrap(), items.next().unwrap())
-            }
-            ExprKind::Tuple(_) => {
-                return Err(Diagnostic::error(span, "an arena is indexed by a `Ref`, and an item number: `a[r, 3]`"));
-            }
-            kind => {
-                let mut zero = Expr::new(ExprKind::Int(0), span);
-                zero.ty = Some(Type::Int(IntTy::Size));
-                (Expr { kind, ..*index.clone() }, zero)
-            }
-        };
+        let (mut reference, mut position) =
+            match std::mem::replace(index.as_mut(), Expr::new(ExprKind::None, span)).kind {
+                ExprKind::Tuple(items) if items.len() == 2 => {
+                    let mut items = items.into_iter();
+                    (items.next().unwrap(), items.next().unwrap())
+                }
+                ExprKind::Tuple(_) => {
+                    return Err(Diagnostic::error(
+                        span,
+                        "an arena is indexed by a `Ref`, and an item number: `a[r, 3]`",
+                    ));
+                }
+                kind => {
+                    let mut zero = Expr::new(ExprKind::Int(0), span);
+                    zero.ty = Some(Type::Int(IntTy::Size));
+                    (Expr { kind, ..*index.clone() }, zero)
+                }
+            };
         let ty = self.check_expr(&mut reference, None)?;
         let Some(item) = self.arena_item(&ty) else {
-            return Err(Diagnostic::error(reference.span, format!("an arena is indexed by a `mem.Ref`, found `{ty}`")));
+            return Err(Diagnostic::error(
+                reference.span,
+                format!("an arena is indexed by a `mem.Ref`, found `{ty}`"),
+            ));
         };
         let wanted = Type::Int(IntTy::Size);
         let position_ty = self.check_expr(&mut position, Some(&wanted))?;
         if position_ty.as_int().is_none() {
-            return Err(Diagnostic::error(position.span, format!("an item number is an integer, found `{position_ty}`")));
+            return Err(Diagnostic::error(
+                position.span,
+                format!("an item number is an integer, found `{position_ty}`"),
+            ));
         }
         let arena = std::mem::replace(base.as_mut(), Expr::new(ExprKind::None, span));
-        let mut at = Expr::new(ExprKind::Builtin { op: Builtin::ArenaAt, args: vec![arena, reference, position] }, span);
+        let mut at = Expr::new(
+            ExprKind::Builtin { op: Builtin::ArenaAt, args: vec![arena, reference, position] },
+            span,
+        );
         at.ty = Some(Type::Ptr(Box::new(item.clone())));
         let mut zero = Expr::new(ExprKind::Int(0), span);
         zero.ty = Some(Type::Int(IntTy::Size));
@@ -178,7 +194,10 @@ impl Checker<'_> {
         let place = self.place_of(receiver);
         if !place.as_ref().is_some_and(|p| p.mutable) {
             let shown = place.map_or("the arena".to_string(), |p| format!("`{}`", p.text));
-            return Err(Diagnostic::error(receiver.span, format!("cannot put into {shown}: it is not `mut`")));
+            return Err(Diagnostic::error(
+                receiver.span,
+                format!("cannot put into {shown}: it is not `mut`"),
+            ));
         }
         let [value] = args.as_mut_slice() else {
             return Err(Diagnostic::error(span, "`put` takes the value to move into the arena"));

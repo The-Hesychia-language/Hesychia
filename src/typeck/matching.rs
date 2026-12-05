@@ -33,8 +33,11 @@ impl Checker<'_> {
             .ok_or_else(|| Diagnostic::error(span, format!("`{}` has no variant `{name}`", def.name)))?;
         super::refs::note(span, name, || super::resolve::item(def.module, Some(&def.name), name));
         let shown = format!("{}.{name}", def.name);
-        let fields: Vec<_> =
-            def.variants[index].fields.iter().map(|f| (f.name.clone(), f.ty.clone(), f.default.clone())).collect();
+        let fields: Vec<_> = def.variants[index]
+            .fields
+            .iter()
+            .map(|f| (f.name.clone(), f.ty.clone(), f.default.clone()))
+            .collect();
         let mut values = order_args(&shown, &fields, args, span)?;
         for (value, (_, ty, _)) in values.iter_mut().zip(&fields) {
             self.check_value(value, ty)?;
@@ -136,7 +139,9 @@ impl Checker<'_> {
                 *ty = Type::Ref(Box::new(ty.clone()), true);
             }
         } else if *by == MatchBy::Ref {
-            for (_, ty, _) in bindings.iter_mut().flatten().filter(|(_, ty, _)| !self.tables.types.is_copy(ty)) {
+            for (_, ty, _) in
+                bindings.iter_mut().flatten().filter(|(_, ty, _)| !self.tables.types.is_copy(ty))
+            {
                 *ty = Type::Ref(Box::new(ty.clone()), false);
             }
         } else if bindings.iter().flatten().any(|(_, ty, _)| !self.tables.types.is_copy(ty)) {
@@ -187,7 +192,10 @@ impl Checker<'_> {
     fn check_matched_place(&mut self, subject: &Expr, by: MatchBy) -> Result<()> {
         let sign = if by == MatchBy::MutRef { "&mut" } else { "&" };
         let place = self.place_of(subject).ok_or_else(|| {
-            Diagnostic::error(subject.span, format!("only a variable, field or item can be matched by `{sign}`"))
+            Diagnostic::error(
+                subject.span,
+                format!("only a variable, field or item can be matched by `{sign}`"),
+            )
         })?;
         if by == MatchBy::MutRef {
             if !place.mutable && !self.loop_needs_mut(place.var) {
@@ -276,8 +284,11 @@ impl Checker<'_> {
                 let found = self.variant_of(path, ty, span)?;
                 *variant = Some(found);
                 let Type::Enum { named, .. } = ty else { unreachable!("checked by variant_of") };
-                let types: Vec<Type> =
-                    self.tables.types.enums[named.id].variants[found].fields.iter().map(|f| f.ty.clone()).collect();
+                let types: Vec<Type> = self.tables.types.enums[named.id].variants[found]
+                    .fields
+                    .iter()
+                    .map(|f| f.ty.clone())
+                    .collect();
                 let Some(fields) = fields else { return Ok(Vec::new()) };
                 if fields.len() != types.len() {
                     let message = format!(
@@ -350,11 +361,10 @@ impl Checker<'_> {
                 format!("expected a variant of `{}`, found `{type_name}`", def.name),
             ));
         }
-        let index = def
-            .variants
-            .iter()
-            .position(|v| &v.name == variant)
-            .ok_or_else(|| Diagnostic::error(span, format!("`{}` has no variant `{variant}`", def.name)))?;
+        let index =
+            def.variants.iter().position(|v| &v.name == variant).ok_or_else(|| {
+                Diagnostic::error(span, format!("`{}` has no variant `{variant}`", def.name))
+            })?;
         let module = def.module;
         super::refs::note(span, type_name, || super::resolve::item(module, None, type_name));
         super::refs::note(span, variant, || super::resolve::item(module, Some(type_name), variant));

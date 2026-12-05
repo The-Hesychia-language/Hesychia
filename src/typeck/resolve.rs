@@ -586,7 +586,14 @@ impl Collector<'_> {
                     })
                     .collect();
                 let doc = e.doc.clone();
-                let def = EnumDef { name: e.name.clone(), module: self.module, doc, plain, variants, operators: HashMap::new() };
+                let def = EnumDef {
+                    name: e.name.clone(),
+                    module: self.module,
+                    doc,
+                    plain,
+                    variants,
+                    operators: HashMap::new(),
+                };
                 self.tables.types.enums.push(def);
                 let id = self.tables.types.enums.len() - 1;
                 for method in &e.methods {
@@ -855,7 +862,14 @@ impl Signer<'_> {
             let default = self.field_default(field, &ty)?;
             let doc = field.doc.clone();
             let decorators = field.decorators.clone();
-            fields.push(FieldDef { name: field.name.clone(), ty, private: field.private, default, doc, decorators });
+            fields.push(FieldDef {
+                name: field.name.clone(),
+                ty,
+                private: field.private,
+                default,
+                doc,
+                decorators,
+            });
         }
         self.tables.types.structs[id].fields = fields;
         self.self_type = None;
@@ -873,7 +887,14 @@ impl Signer<'_> {
 
     /// Signs the methods of a struct or enum; `is_enum` picks which method table to read the
     /// reserved slots from, since structs and enums have separate id spaces.
-    fn sign_methods(&mut self, methods: &[FnDecl], name: &str, owner: &Type, id: usize, is_enum: bool) -> Result<()> {
+    fn sign_methods(
+        &mut self,
+        methods: &[FnDecl],
+        name: &str,
+        owner: &Type,
+        id: usize,
+        is_enum: bool,
+    ) -> Result<()> {
         for method in methods {
             let index = if is_enum {
                 self.tables.enum_methods[&(id, method.name.clone())]
@@ -917,7 +938,14 @@ impl Signer<'_> {
             for f in &variant.fields {
                 let ty = self.field_type(&f.ty)?;
                 let default = self.field_default(f, &ty)?;
-                fields.push(FieldDef { name: f.name.clone(), ty, private: false, default, doc: f.doc.clone(), decorators: Vec::new() });
+                fields.push(FieldDef {
+                    name: f.name.clone(),
+                    ty,
+                    private: false,
+                    default,
+                    doc: f.doc.clone(),
+                    decorators: Vec::new(),
+                });
             }
             variants.push(VariantDef { name: variant.name.clone(), fields, doc: variant.doc.clone() });
         }
@@ -927,7 +955,10 @@ impl Signer<'_> {
 
     fn sign_enum(&mut self, e: &EnumDecl) -> Result<()> {
         let Symbol::Enum(id) = self.tables.exports[self.module][&e.name].symbol else { return Ok(()) };
-        let owner = Type::Enum { named: Named { id, name: e.name.clone() }, plain: e.variants.iter().all(|v| v.fields.is_empty()) };
+        let owner = Type::Enum {
+            named: Named { id, name: e.name.clone() },
+            plain: e.variants.iter().all(|v| v.fields.is_empty()),
+        };
         self.self_type = Some(owner.clone());
         self.sign_methods(&e.methods, &e.name, &owner, id, true)?;
         self.self_type = None;

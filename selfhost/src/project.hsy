@@ -1,0 +1,630 @@
+# Projects: what `hesychia.toml` says, the packages a program is built from, and fetching the
+# Git dependencies, pinned in `hesychia.lock`: the port of `src/project.rs`.
+
+import fs
+import os
+import toml
+from toml import Value, TomlError
+from text import decode, is_letter, is_digit, is_space
+from paths import join, parent, ancestors, lexical, ends_part, root_len
+
+comptime MANIFEST: str = "hesychia.toml"
+comptime LOCKFILE: str = "hesychia.lock"
+comptime ARCHES: str = "x86_64, aarch64, riscv64"
+
+# What stops a project from opening: the message the Rust compiler gives.
+manual struct ProjectError:
+    message: str
+
+# A platform to build for: `env` is `gnu` or `musl` on Linux, `gnu` on Windows, "" on macOS.
+manual struct Platform:
+    arch: str
+    os: str
+    env: str
+
+# `[[bin]] name = "Grace"  path = "Grace.hsy"`: a binary, and its file in the project.
+manual struct Bin:
+    name: str
+    path: str
+
+# Where a dependency comes from: a folder, or a repository at a tag, a branch or a commit.
+manual enum Source:
+    Folder(path: str)
+    Git(url: str, reference: GitRef)
+
+manual enum GitRef:
+    Tag(name: str)
+    Branch(name: str)
+    Rev(name: str)
+    Default
+
+manual struct Dependency:
+    name: str
+    source: Source
+
+# What `hesychia.toml` says.
+manual struct Manifest:
+    name: str
+    version: str
+    dependencies: vector[Dependency]
+    # `[settings] heap_threshold`, in bytes.
+    heap_threshold: Optional[u64]
+    # `[settings] targets`: what `hsy build` builds for; the host when empty.
+    targets: vector[Platform]
+    # `[settings] links`: C libraries the binary is linked with.
+    links: vector[str]
+    # `[[bin]]`: empty for one binary named after the project, from `src/main.hsy`.
+    bins: vector[Bin]
+
+# One package of the program: where its modules live, and the packages it depends on.
+manual struct Package:
+    # The prefix of its modules' names: "" for the project, the dependency's name otherwise.
+    prefix: str
+    # Its `src/` folder, or the folder of a lone `.hsy` file.
+    root: str
+    # The folder of its `hesychia.toml`: the project's or a `path` dependency's; None for a lone
+    # file and a Git dependency.
+    folder: Optional[str]
+    # Each dependency's name, with its package.
+    dependencies: dict[str, size]
+
+# The project being built, with every package it uses; package 0 is the project.
+manual struct Project:
+    manifest: Optional[Manifest]
+    packages: vector[Package]
+    # The C libraries of the project and of every dependency, each named once.
+    links: vector[str]
+
+# A single file, outside any project: its folder is the only package.
+manual fn single_file(path: &str) -> Project:
+    mut root: str = ""
+    const above: Optional[str] = parent(path)
+    if above is not None:
+        root = above
+    const only: Package = Package(prefix="", root=root, folder=None, dependencies=dict[str, size]())
+    return Project(manifest=None, packages=[only], links=[])
+
+# The project at `dir`, its dependencies fetched as needed.
+manual fn open(dir: &str) -> Project raises ProjectError:
+    const manifest: Manifest = check read_manifest(dir)
+    mut lock: Lock = read_lock(dir)
+    mut loader: Loader = Loader(packages=[], by_name=dict[str, (Source, size)](), cache=join(dir, ".hesychia/deps"), links=[])
+    loader.add_links(&manifest.links)
+    loader.packages.push(Package(prefix="", root=join(dir, "src"), folder=dir.copy(), dependencies=dict[str, size]()))
+    check loader.add_dependencies(0, &manifest, &mut lock)
+    check lock.write(dir)
+    return Project(manifest=manifest, packages=loader.packages.take(), links=loader.links.take())
+
+# The folder holding `hesychia.toml`, from `start` up.
+manual fn find_root(start: &str) -> Optional[str]:
+    for dir in ancestors(start):
+        if fs.kind(&join(&dir, &MANIFEST), fs.Kind.File):
+            return dir
+    return None
+
+manual fn failure(owned message: str) -> ProjectError:
+    return ProjectError(message=message)
+
+# The text of a file, None when it cannot be read or is not UTF-8.
+manual fn read_text(path: &str) -> Optional[str]:
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(path)
+        return str.from_bytes(&bytes)
+    except fs.IoError as _unread:
+        return None
+
+# The value at `key` of a table; None for a missing key or a value that is not a table.
+manual fn field(value: &Value, key: &str) -> Optional[Value]:
+    match value:
+        case Value.Table(fields):
+            return fields.get(key)
+        case _:
+            return None
+
+# The text at `key` of a table, when it is text.
+manual fn text_field(value: &Value, key: &str) -> Optional[str]:
+    match field(value, key):
+        case Value.Text(text):
+            return text.copy()
+        case _:
+            return None
+
+# The keys of a table, in the order the Rust compiler's table keeps them: sorted.
+manual fn sorted_keys(fields: &dict[str, Value]) -> vector[str]:
+    mut keys: vector[str] = fields.keys()
+    keys.sort()
+    return keys
+
+manual fn read_manifest(dir: &str) -> Manifest raises ProjectError:
+    const path: str = join(dir, &MANIFEST)
+    mut text: Optional[str] = None
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(&path)
+        text = str.from_bytes(&bytes)
+    except fs.IoError as e:
+        raise failure(f"cannot read {path}: {e.reason}")
+    if text is None:
+        raise failure(f"cannot read {path}: stream did not contain valid UTF-8")
+    mut table: Value = Value.Bool(False)
+    try:
+        table = check toml.parse(&text)
+    except TomlError as e:
+        raise failure(f"{path}: TOML parse error at line {e.line}, column {e.column}: {e.reason}")
+    const project: Optional[Value] = field(&table, "project")
+    if project is None:
+        raise failure(f"{path}: missing [project]")
+    match project:
+        case Value.Table(_):
+            pass
+        case _:
+            raise failure(f"{path}: missing [project]")
+    const name: Optional[str] = text_field(&project, "name")
+    mut version: str = "0.1.0"
+    const given: Optional[str] = text_field(&project, "version")
+    if given is not None:
+        version = given
+    if name is None:
+        raise failure(f"{path}: [project] needs a `name`")
+    mut dependencies: vector[Dependency] = []
+    match field(&table, "dependencies"):
+        case Value.Table(deps):
+            for dep in sorted_keys(&deps):
+                try:
+                    const source: Source = check dependency_source(&deps[dep], dir)
+                    dependencies.push(Dependency(name=dep.copy(), source=source))
+                except ProjectError as e:
+                    raise failure(f"{path}: dependency `{dep}`: {e.message}")
+        case _:
+            pass
+    const settings: Optional[Value] = field(&table, "settings")
+    mut heap_threshold: Optional[u64] = None
+    mut threshold: Optional[Value] = None
+    if settings is not None:
+        threshold = field(&settings, "heap_threshold")
+    if threshold is not None:
+        match threshold:
+            case Value.Int(n):
+                if n <= 0:
+                    raise failure(f"{path}: `heap_threshold` is a size in bytes")
+                heap_threshold = u64(n)
+            case _:
+                raise failure(f"{path}: `heap_threshold` is a size in bytes")
+    mut targets: vector[Platform] = []
+    mut links: vector[str] = []
+    if settings is not None:
+        targets = check read_targets(&settings, &path)
+        links = check read_links(&settings, &path)
+    const bins: vector[Bin] = check read_bins(&table, dir, &path)
+    return Manifest(name=name, version=version, dependencies=dependencies, heap_threshold=heap_threshold, targets=targets, links=links, bins=bins)
+
+manual fn read_targets(settings: &Value, shown: &str) -> vector[Platform] raises ProjectError:
+    mut targets: vector[Platform] = []
+    match field(settings, "targets"):
+        case None:
+            pass
+        case Value.List(names):
+            for name in &names:
+                match name:
+                    case Value.Text(triple):
+                        try:
+                            targets.push(check parse_platform(triple))
+                        except ProjectError as e:
+                            raise failure(f"{shown}: {e.message}")
+                    case _:
+                        raise failure(f"{shown}: `targets` is a list of target names")
+        case _:
+            raise failure(f"{shown}: `targets` is a list of target names")
+    return targets
+
+manual fn read_links(settings: &Value, shown: &str) -> vector[str] raises ProjectError:
+    const wrong: str = f"{shown}: `links` is a list of C library names, such as \"curl\""
+    mut links: vector[str] = []
+    match field(settings, "links"):
+        case None:
+            pass
+        case Value.List(names):
+            for name in &names:
+                match name:
+                    case Value.Text(library):
+                        if not is_library_name(library):
+                            raise failure(wrong.copy())
+                        links.push(library.copy())
+                    case _:
+                        raise failure(wrong.copy())
+        case _:
+            raise failure(wrong.copy())
+    return links
+
+# `x86_64-linux`, `aarch64-macos`, `x86_64-windows-gnu`...: <arch>-<os>[-<env>].
+manual fn parse_platform(triple: &str) -> Platform raises ProjectError:
+    const unknown: str = f"unknown target `{triple}`: write <arch>-<os>[-<env>], with arch one of {ARCHES}, os one of linux, windows, macos (for example x86_64-windows-gnu)"
+    const parts: vector[str] = triple.split("-")
+    if len(parts) != 2 and len(parts) != 3:
+        raise failure(unknown.copy())
+    const arch: str = parts[0].copy()
+    const os_name: str = parts[1].copy()
+    if arch != "x86_64" and arch != "aarch64" and arch != "riscv64":
+        raise failure(unknown.copy())
+    # The env given, if any: `none` tells it apart from an empty one, `x86_64-linux-`.
+    const none: bool = len(parts) == 2
+    mut env: str = ""
+    if not none:
+        env = parts[2].copy()
+    if (os_name == "linux" or os_name == "windows") and (none or env == "gnu"):
+        return Platform(arch=arch, os=os_name, env="gnu")
+    if os_name == "linux" and not none and env == "musl":
+        return Platform(arch=arch, os=os_name, env="musl")
+    if os_name == "macos" and none:
+        return Platform(arch=arch, os=os_name, env="")
+    if os_name == "windows" and not none and env == "msvc":
+        raise failure(f"target `{triple}`: MSVC cannot build the generated C; use {arch}-windows-gnu")
+    raise failure(unknown.copy())
+
+# A name the C compiler takes after `-l`: `curl`, `gtk-3`, `stdc++`, or `:libcurl.so.4` for the
+# file itself; not a flag or a path.
+manual fn is_library_name(name: &str) -> bool:
+    mut start: size = 0
+    if byte_len(name) > 0 and name.byte(0) == 58:
+        start = 1
+    if byte_len(name) == start or name.byte(start) == 45:
+        return False
+    for i in range(start, byte_len(name)):
+        const b: u8 = name.byte(i)
+        const plain: bool = is_letter(u32(b)) or is_digit(u32(b))
+        if not plain and b != 95 and b != 45 and b != 46 and b != 43:
+            return False
+    return True
+
+# The `[[bin]]` tables: each with a `name` (a file name, used once) and the `path` of its `.hsy`
+# file inside the project.
+manual fn read_bins(table: &Value, dir: &str, shown: &str) -> vector[Bin] raises ProjectError:
+    const wrong: str = f"{shown}: each `[[bin]]` has a `name` and the `path` of a `.hsy` file"
+    mut bins: vector[Bin] = []
+    mut entries: vector[Value] = []
+    match field(table, "bin"):
+        case None:
+            return bins
+        case Value.List(items):
+            entries = items.copy()
+        case _:
+            raise failure(wrong.copy())
+    for entry in &entries:
+        const name: Optional[str] = text_field(entry, "name")
+        if name is None:
+            raise failure(wrong.copy())
+        const path: Optional[str] = text_field(entry, "path")
+        if path is None:
+            raise failure(wrong.copy())
+        if not is_file_name(&name):
+            raise failure(f"{shown}: `[[bin]] name = \"{name}\"`: a binary's name is a plain file name")
+        for bin in &bins:
+            if bin.name == name:
+                raise failure(f"{shown}: two `[[bin]]` are named `{name}`")
+        if not is_inside(&path) or not has_extension(&path, "hsy"):
+            raise failure(f"{shown}: `[[bin]] path = \"{path}\"`: a `.hsy` file inside the project")
+        const full: str = join(dir, &path)
+        if not fs.kind(&full, fs.Kind.File):
+            raise failure(f"{shown}: `[[bin]] {name}`: no file `{path}`")
+        bins.push(Bin(name=name, path=full))
+    return bins
+
+# Letters, digits, `-`, `_` and `.`, not first. Letters outside ASCII count as letters: every
+# character but white space, close to Rust's `char::is_alphanumeric` for the names people write.
+manual fn is_file_name(name: &str) -> bool:
+    if byte_len(name) == 0 or name.byte(0) == 46:
+        return False
+    for c in decode(name):
+        const ascii_word: bool = is_letter(c) or is_digit(c) or c == 45 or c == 95 or c == 46
+        if not ascii_word and (c < 128 or is_space(c)):
+            return False
+    return True
+
+# A relative path whose parts are all names, as `Path::components` sees them: `.` parts after the
+# first and empty parts are left out.
+manual fn is_inside(path: &str) -> bool:
+    if root_len(path) > 0:
+        return False
+    mut start: size = 0
+    mut first: bool = True
+    for i in range(byte_len(path) + 1):
+        if i == byte_len(path) or ends_part(path.byte(i)):
+            const part: str = path.byte_slice(start, i)
+            if part == ".." or (first and part == "."):
+                return False
+            if byte_len(part) > 0:
+                first = False
+            start = i + 1
+    return not first
+
+# Whether the last name of `path` has the extension `ext`, as `Path::extension` reads it: after
+# its last `.`, which is not its first character.
+manual fn has_extension(path: &str, ext: &str) -> bool:
+    mut end: size = byte_len(path)
+    while True:
+        while end > 0 and ends_part(path.byte(end - 1)):
+            end -= 1
+        if end >= 1 and path.byte(end - 1) == 46 and (end == 1 or ends_part(path.byte(end - 2))):
+            end -= 1
+        else:
+            break
+    mut start: size = end
+    while start > 0 and not ends_part(path.byte(start - 1)):
+        start -= 1
+    const name: str = path.byte_slice(start, end)
+    if name == "..":
+        return False
+    mut dot: Optional[size] = None
+    for i in range(byte_len(name)):
+        if name.byte(i) == 46:
+            dot = i
+    if dot is None or dot == 0:
+        return False
+    return name.byte_slice(dot + 1, byte_len(name)) == ext
+
+# `{ path = "../lib" }` or `{ git = "https://...", tag = "v1.0" }` (or `branch`, `rev`).
+manual fn dependency_source(value: &Value, dir: &str) -> Source raises ProjectError:
+    match value:
+        case Value.Table(_):
+            pass
+        case _:
+            raise failure("expected `{ git = \"...\" }` or `{ path = \"...\" }`")
+    const path: Optional[str] = text_field(value, "path")
+    if path is not None:
+        return Source.Folder(join(dir, &path))
+    const url: Optional[str] = text_field(value, "git")
+    if url is None:
+        raise failure("expected a `git` or a `path` key")
+    const tag: Optional[str] = text_field(value, "tag")
+    const branch: Optional[str] = text_field(value, "branch")
+    const rev: Optional[str] = text_field(value, "rev")
+    mut given: size = 0
+    for each in [tag is not None, branch is not None, rev is not None]:
+        if each:
+            given += 1
+    if given > 1:
+        raise failure("give one of `tag`, `branch` and `rev`")
+    if tag is not None:
+        return Source.Git(url, GitRef.Tag(tag))
+    if branch is not None:
+        return Source.Git(url, GitRef.Branch(branch))
+    if rev is not None:
+        return Source.Git(url, GitRef.Rev(rev))
+    return Source.Git(url, GitRef.Default)
+
+# Whether two sources lead to one package: the same folder once `.` and `..` are resolved, or the
+# same repository at the same reference.
+manual fn same_source(a: &Source, b: &Source) -> bool:
+    match a:
+        case Source.Folder(x):
+            match b:
+                case Source.Folder(y):
+                    return lexical(x) == lexical(y)
+                case _:
+                    return False
+        case Source.Git(url, reference):
+            match b:
+                case Source.Git(other_url, other_reference):
+                    return url == other_url and lock_source(url, reference) == lock_source(other_url, other_reference)
+                case _:
+                    return False
+
+manual struct Loader:
+    packages: vector[Package]
+    # Each dependency by name, with its source: one name is one package.
+    by_name: dict[str, (Source, size)]
+    cache: str
+    links: vector[str]
+
+    method add_links(&mut self, links: &vector[str]):
+        for link in links:
+            mut known: bool = False
+            for seen in &self.links:
+                if seen == link:
+                    known = True
+            if not known:
+                self.links.push(link.copy())
+
+    method add_dependencies(&mut self, package: size, manifest: &Manifest, lock: &mut Lock) raises ProjectError:
+        for dep in &manifest.dependencies:
+            mut index: size = 0
+            const known: Optional[(Source, size)] = self.by_name.get(&dep.name)
+            if known is None:
+                index = check self.add_package(dep, lock)
+            elif same_source(&known[0], &dep.source):
+                index = known[1]
+            else:
+                raise failure(f"two dependencies are named `{dep.name}` but come from different places")
+            self.packages[package].dependencies[dep.name.copy()] = index
+
+    method add_package(&mut self, dep: &Dependency, lock: &mut Lock) -> size raises ProjectError:
+        mut folder: str = ""
+        mut copied: Optional[str] = None
+        match &dep.source:
+            case Source.Folder(path):
+                folder = path.copy()
+                copied = path.copy()
+            case Source.Git(url, reference):
+                folder = check fetch(&dep.name, url, reference, &self.cache, lock)
+        const index: size = len(self.packages)
+        self.by_name[dep.name.copy()] = (dep.source.copy(), index)
+        self.packages.push(Package(prefix=dep.name.copy(), root=join(&folder, "src"), folder=copied, dependencies=dict[str, size]()))
+        const manifest: Manifest = check dependency_manifest(&dep.name, &folder)
+        self.add_links(&manifest.links)
+        check self.add_dependencies(index, &manifest, lock)
+        return index
+
+manual fn dependency_manifest(name: &str, folder: &str) -> Manifest raises ProjectError:
+    try:
+        return check read_manifest(folder)
+    except ProjectError as e:
+        raise failure(f"dependency `{name}`: {e.message}")
+
+# Runs git, quietly where it can be, and tells whether it succeeded.
+manual fn git(owned folder: Optional[str], owned words: vector[str]) -> bool:
+    mut command: vector[str] = ["git"]
+    if folder is not None:
+        command.push("-C")
+        command.push(folder.copy())
+    for word in &words:
+        command.push(word.copy())
+    try:
+        return check os.run(&command) == 0
+    except os.IoError as _unstarted:
+        return False
+
+# Clones the repository once into the cache, then checks out the locked commit, or the one the
+# reference names now, which the lock then records. The commit checked out is read from
+# `.git/HEAD`, which a detached checkout fills with it.
+manual fn fetch(name: &str, url: &str, reference: &GitRef, cache: &str, lock: &mut Lock) -> str raises ProjectError:
+    const folder: str = join(cache, name)
+    if not fs.kind(&join(&folder, ".git"), fs.Kind.Dir):
+        try:
+            check fs.make_dir(cache, parents=True)
+        except fs.IoError as e:
+            raise failure(f"cannot create {cache}: {e.reason}")
+        if not git(None, ["clone", "--quiet", url.copy(), folder.copy()]):
+            raise failure(f"cannot fetch dependency `{name}` from {url}: git clone failed")
+    const locked: Optional[str] = lock.commit(name, url, reference)
+    mut commit: str = ""
+    if locked is not None:
+        commit = locked
+    else:
+        mut target: str = "origin/HEAD"
+        match reference:
+            case GitRef.Tag(tag):
+                target = f"refs/tags/{tag}"
+            case GitRef.Branch(branch):
+                target = f"origin/{branch}"
+            case GitRef.Rev(rev):
+                target = rev.copy()
+            case GitRef.Default:
+                pass
+        _ = git(folder.copy(), ["fetch", "--quiet", "--tags", "origin"])
+        if not git(folder.copy(), ["checkout", "--quiet", "--detach", f"{target}^{{commit}}"]):
+            raise failure(f"dependency `{name}`: {shown_ref(reference)} not found in {url}")
+        const found: Optional[str] = head_commit(&folder)
+        if found is None:
+            raise failure(f"dependency `{name}`: cannot read the commit checked out")
+        commit = found
+    if not git(folder.copy(), ["checkout", "--quiet", "--detach", commit.copy()]):
+        _ = git(folder.copy(), ["fetch", "--quiet", "--tags", "origin"])
+        if not git(folder.copy(), ["checkout", "--quiet", "--detach", commit.copy()]):
+            raise failure(f"dependency `{name}`: cannot check out {commit}")
+    lock.record(name, url, reference, &commit)
+    return folder
+
+# The commit of a detached checkout: the first line of `.git/HEAD`.
+manual fn head_commit(folder: &str) -> Optional[str]:
+    const text: Optional[str] = read_text(&join(&join(folder, ".git"), "HEAD"))
+    if text is None:
+        return None
+    const line: str = text.strip()
+    if byte_len(line) == 0 or line.starts_with("ref:"):
+        return None
+    return line
+
+manual fn shown_ref(reference: &GitRef) -> str:
+    match reference:
+        case GitRef.Tag(tag):
+            return f"tag `{tag}`"
+        case GitRef.Branch(branch):
+            return f"branch `{branch}`"
+        case GitRef.Rev(rev):
+            return f"commit `{rev}`"
+        case GitRef.Default:
+            return "the default branch"
+
+manual fn lock_source(url: &str, reference: &GitRef) -> str:
+    match reference:
+        case GitRef.Tag(tag):
+            return f"{url}#tag={tag}"
+        case GitRef.Branch(branch):
+            return f"{url}#branch={branch}"
+        case GitRef.Rev(rev):
+            return f"{url}#rev={rev}"
+        case GitRef.Default:
+            return url.copy()
+
+manual struct LockEntry:
+    name: str
+    source: str
+    commit: str
+
+# `hesychia.lock`: the commit each Git dependency was built from, so builds repeat.
+manual struct Lock:
+    entries: vector[LockEntry]
+    used: vector[LockEntry]
+
+    method commit(&self, name: &str, url: &str, reference: &GitRef) -> Optional[str]:
+        const source: str = lock_source(url, reference)
+        for e in &self.entries:
+            if e.name == name and e.source == source:
+                return e.commit.copy()
+        return None
+
+    method record(&mut self, name: &str, url: &str, reference: &GitRef, commit: &str):
+        self.used.push(LockEntry(name=name.copy(), source=lock_source(url, reference), commit=commit.copy()))
+
+    # Writes the entries used by this build, when there are any.
+    method write(&self, dir: &str) raises ProjectError:
+        if len(self.used) == 0:
+            return
+        mut text: str = "# Written by hsy: the commit of each Git dependency.\n"
+        for e in &self.used:
+            text = text + f"\n[[package]]\nname = {quoted(&e.name)}\nsource = {quoted(&e.source)}\ncommit = {quoted(&e.commit)}\n"
+        const bytes: vector[u8] = text.bytes()
+        try:
+            check fs.write_bytes(&join(dir, &LOCKFILE), &bytes)
+        except fs.IoError as e:
+            raise failure(f"cannot write {LOCKFILE}: {e.reason}")
+
+# The entries of `hesychia.lock`; none when it is missing or unreadable.
+manual fn read_lock(dir: &str) -> Lock:
+    mut entries: vector[LockEntry] = []
+    const text: Optional[str] = read_text(&join(dir, &LOCKFILE))
+    if text is not None:
+        try:
+            const table: Value = check toml.parse(&text)
+            match field(&table, "package"):
+                case Value.List(items):
+                    for p in &items:
+                        const name: Optional[str] = text_field(p, "name")
+                        const source: Optional[str] = text_field(p, "source")
+                        const commit: Optional[str] = text_field(p, "commit")
+                        if name is not None and source is not None and commit is not None:
+                            entries.push(LockEntry(name=name, source=source, commit=commit))
+                case _:
+                    pass
+        except TomlError as _unread:
+            pass
+    return Lock(entries=entries, used=[])
+
+# Text as Rust's `{:?}` writes it: in double quotes, `"`, `\` and control characters escaped.
+manual fn quoted(text: &str) -> str:
+    mut out: vector[u8] = [34]
+    for c in decode(text):
+        if c == 34 or c == 92:
+            out.push(92)
+            out.push(u8(c))
+        elif c == 10:
+            out.push(92)
+            out.push(110)
+        elif c == 13:
+            out.push(92)
+            out.push(114)
+        elif c == 9:
+            out.push(92)
+            out.push(116)
+        elif c == 0:
+            out.push(92)
+            out.push(48)
+        elif c < 32 or (c >= 127 and c <= 159):
+            for b in f"\\u{{{c:x}}}".bytes():
+                out.push(b)
+        else:
+            push_utf8(&mut out, c)
+    out.push(34)
+    const shown: Optional[str] = str.from_bytes(&out)
+    if shown is None:
+        panic("UTF-8 text")
+    return shown

@@ -170,11 +170,15 @@ pub(super) fn attach_traits(tables: &mut Tables, program: &mut Program) -> Resul
             // for a struct and an enum, which have separate id spaces.
             let (_name, declared, methods, id, is_enum) = match item {
                 Item::Struct(s) if s.generics.is_empty() => {
-                    let Some(Symbol::Struct(id)) = tables.lookup(module, &s.name) else { unreachable!("registered struct") };
+                    let Some(Symbol::Struct(id)) = tables.lookup(module, &s.name) else {
+                        unreachable!("registered struct")
+                    };
                     (s.name.clone(), &s.traits, &mut s.methods, id, false)
                 }
                 Item::Enum(e) if e.generics.is_empty() => {
-                    let Some(Symbol::Enum(id)) = tables.lookup(module, &e.name) else { unreachable!("registered enum") };
+                    let Some(Symbol::Enum(id)) = tables.lookup(module, &e.name) else {
+                        unreachable!("registered enum")
+                    };
                     (e.name.clone(), &e.traits, &mut e.methods, id, true)
                 }
                 _ => continue,
@@ -232,17 +236,24 @@ pub(super) fn check_impls(tables: &mut Tables, program: &Program) -> Result<()> 
         for item in items {
             let (type_name, decl_methods, decl_span, id, is_enum) = match item {
                 Item::Struct(s) if s.generics.is_empty() => {
-                    let Some(Symbol::Struct(id)) = tables.lookup(module, &s.name) else { unreachable!("registered struct") };
+                    let Some(Symbol::Struct(id)) = tables.lookup(module, &s.name) else {
+                        unreachable!("registered struct")
+                    };
                     (s.name.clone(), &s.methods, s.span, id, false)
                 }
                 Item::Enum(e) if e.generics.is_empty() => {
-                    let Some(Symbol::Enum(id)) = tables.lookup(module, &e.name) else { unreachable!("registered enum") };
+                    let Some(Symbol::Enum(id)) = tables.lookup(module, &e.name) else {
+                        unreachable!("registered enum")
+                    };
                     (e.name.clone(), &e.methods, e.span, id, true)
                 }
                 _ => continue,
             };
             let owner = if is_enum {
-                Type::Enum { named: Named { id, name: type_name.clone() }, plain: tables.types.enums[id].plain }
+                Type::Enum {
+                    named: Named { id, name: type_name.clone() },
+                    plain: tables.types.enums[id].plain,
+                }
             } else {
                 Type::Struct(Named { id, name: type_name.clone() })
             };
@@ -258,12 +269,16 @@ pub(super) fn check_impls(tables: &mut Tables, program: &Program) -> Result<()> 
                     let Some(&index) = slot else {
                         return Err(Diagnostic::error(
                             decl_span,
-                            format!("`{type_name}` implements `{}` but has no method `{}`", def.name, method.name),
+                            format!(
+                                "`{type_name}` implements `{}` but has no method `{}`",
+                                def.name, method.name
+                            ),
                         )
                         .with_hint(format!("define `{}`", shown(method, &owner))));
                     };
                     if !matches(&tables.fns[index], method, &owner) {
-                        let span = decl_methods.iter().find(|m| m.name == method.name).map_or(decl_span, |m| m.span);
+                        let span =
+                            decl_methods.iter().find(|m| m.name == method.name).map_or(decl_span, |m| m.span);
                         return Err(Diagnostic::error(
                             span,
                             format!("`{type_name}.{}` does not match the trait `{}`", method.name, def.name),

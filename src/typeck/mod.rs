@@ -288,7 +288,10 @@ impl<'a> Checker<'a> {
     fn check_methods(&mut self, methods: &mut [FnDecl], name: &str, is_enum: bool) -> Result<()> {
         self.self_type = Some(if is_enum {
             let Some(Symbol::Enum(id)) = self.global(name) else { unreachable!("registered enum") };
-            Type::Enum { named: crate::types::Named { id, name: name.to_string() }, plain: self.tables.types.enums[id].plain }
+            Type::Enum {
+                named: crate::types::Named { id, name: name.to_string() },
+                plain: self.tables.types.enums[id].plain,
+            }
         } else {
             let Some(Symbol::Struct(id)) = self.global(name) else { unreachable!("registered struct") };
             Type::Struct(crate::types::Named { id, name: name.to_string() })

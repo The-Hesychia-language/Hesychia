@@ -135,7 +135,8 @@ impl Checker<'_> {
             "doc" if type_args.is_empty() && args.len() == 1 && self.global("doc").is_none() => {
                 return self.check_doc(expr);
             }
-            "embed" | "embed_bytes" | "source" | "file_name" | "line" | "program_source" | "program_files"
+            "embed" | "embed_bytes" | "source" | "file_name" | "line" | "program_source"
+            | "program_files"
                 if type_args.is_empty() && self.global(callee).is_none() =>
             {
                 return self.check_embedded(expr, expected.as_ref());
@@ -268,7 +269,8 @@ impl Checker<'_> {
             ));
         }
         let ty = Type::Struct(Named { id, name: def.name.clone() });
-        let fields: Vec<_> = def.fields.iter().map(|f| (f.name.clone(), f.ty.clone(), f.default.clone())).collect();
+        let fields: Vec<_> =
+            def.fields.iter().map(|f| (f.name.clone(), f.ty.clone(), f.default.clone())).collect();
         let mut values = order_args(callee, &fields, std::mem::take(args), span)?;
         for (value, (_, field_ty, _)) in values.iter_mut().zip(&fields) {
             self.check_value(value, field_ty)?;
@@ -858,7 +860,10 @@ impl Checker<'_> {
             (&ty, name.strip_prefix("as.").and_then(|rest| rest.split_once('.')))
         {
             let variants = &self.tables.types.enums[named.id].variants;
-            let found = variants.iter().find(|v| v.name == case).and_then(|v| v.fields.iter().find(|f| f.name == field));
+            let found = variants
+                .iter()
+                .find(|v| v.name == case)
+                .and_then(|v| v.fields.iter().find(|f| f.name == field));
             if let Some(found) = found {
                 return Ok(found.ty.clone());
             }
@@ -924,7 +929,10 @@ impl Checker<'_> {
         if let Type::Tuple(items) = &ty {
             // `pair[0]`: the position is known when compiling, and so is the item's type.
             let ExprKind::Int(position) = index.kind else {
-                return Err(Diagnostic::error(index.span, "a tuple is indexed by a number written here: `pair[0]`"));
+                return Err(Diagnostic::error(
+                    index.span,
+                    "a tuple is indexed by a number written here: `pair[0]`",
+                ));
             };
             let Some(item) = usize::try_from(position).ok().and_then(|i| items.get(i)) else {
                 return Err(Diagnostic::error(

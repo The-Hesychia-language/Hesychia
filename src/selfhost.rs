@@ -12,13 +12,28 @@ use crate::platform::Platform;
 
 mod load_dump;
 mod parse_dump;
+mod project_dump;
+mod projects;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Builds one binary of `selfhost/` and returns its path.
+/// Builds the selfhost binary `bin` once for all the tests: one build at a time, so that no test
+/// runs a binary another is writing.
 fn build_selfhost(bin: &str) -> PathBuf {
+    static BUILT: std::sync::Mutex<Vec<(String, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+    let mut built = BUILT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, path)) = built.iter().find(|(name, _)| name == bin) {
+        return path.clone();
+    }
+    let path = build(bin);
+    built.push((bin.to_string(), path.clone()));
+    path
+}
+
+/// Builds one binary of `selfhost/` and returns its path.
+fn build(bin: &str) -> PathBuf {
     let mut input = driver::Input::project(&root().join("selfhost")).expect("selfhost/hesychia.toml");
     let chosen = input.binaries(Some(bin)).expect("selfhost binary").remove(0);
     input.select(chosen);
@@ -450,10 +465,16 @@ fn selfhost_stdlib_is_the_same() {
         if let Some(name) = line.trim().strip_prefix("if name == \"").and_then(|l| l.strip_suffix("\":")) {
             found.push(name.to_string());
         }
-        if let Some(path) = line.trim().strip_prefix("return embed(\"../../stdlib/").and_then(|l| l.strip_suffix(".hsy\")")) {
+        if let Some(path) =
+            line.trim().strip_prefix("return embed(\"../../stdlib/").and_then(|l| l.strip_suffix(".hsy\")"))
+        {
             let name = found.last().expect("a name before its file");
             assert_eq!(&path.replace('/', "."), name, "stdlib.hsy embeds another file for `{name}`");
         }
     }
-    assert_eq!(found, crate::stdlib::names(), "selfhost/src/stdlib.hsy lists other modules than src/stdlib.rs");
+    assert_eq!(
+        found,
+        crate::stdlib::names(),
+        "selfhost/src/stdlib.hsy lists other modules than src/stdlib.rs"
+    );
 }

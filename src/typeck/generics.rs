@@ -40,7 +40,9 @@ impl Checker<'_> {
     /// The type `[T = Value]` gives a parameter of the generic function `index`, if it has one.
     fn generic_default(&mut self, index: usize, position: usize) -> Result<Option<Type>> {
         let Some((module, decl)) = self.generics.decls.get(&index) else { return Ok(None) };
-        let Some(default) = decl.generics.get(position).and_then(|g| g.default.clone()) else { return Ok(None) };
+        let Some(default) = decl.generics.get(position).and_then(|g| g.default.clone()) else {
+            return Ok(None);
+        };
         let module = *module;
         self.tables.resolve_mut(module, &default, &[]).map(Some)
     }

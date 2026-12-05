@@ -410,7 +410,9 @@ impl Emitter<'_> {
             Pattern::Variant { variant, fields, .. } => {
                 let index = variant.expect("resolved variant");
                 let mut tests = vec![format!("{value}.tag == {index}")];
-                for (field, (part, field_ty)) in fields.iter().flatten().zip(self.variant_parts(ty, index, value)) {
+                for (field, (part, field_ty)) in
+                    fields.iter().flatten().zip(self.variant_parts(ty, index, value))
+                {
                     if !matches!(field, Pattern::Wildcard(_) | Pattern::Bind(..)) {
                         tests.push(format!("({})", self.pattern_test(field, &field_ty, &part)));
                     }
@@ -512,7 +514,9 @@ impl Emitter<'_> {
                 }
                 out
             }
-            Pattern::Or(options, _) => options.first().map(|o| self.binding_parts(o, ty, value)).unwrap_or_default(),
+            Pattern::Or(options, _) => {
+                options.first().map(|o| self.binding_parts(o, ty, value)).unwrap_or_default()
+            }
             _ => Vec::new(),
         }
     }

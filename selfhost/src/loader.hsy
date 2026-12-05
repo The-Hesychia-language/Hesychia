@@ -1,6 +1,5 @@
-# Loader: the main file, and every module it imports, directly or not, from the folder of the
-# main file and the standard library. The port of the graph of `src/loader.rs`, for a program
-# that is a lone file: projects, their dependencies and `@derive` come next.
+# Loader: the main file, and every module it imports, directly or not, from the project's
+# packages and the standard library: the module graph of `src/loader.rs`. `@derive` comes next.
 
 import fs
 from diag import Span, Diagnostic
@@ -9,6 +8,8 @@ from parser import parse
 from token import Token
 from ast import ParsedFile, Import, Item, FnDecl
 from stdlib import PRELUDE, stdlib_source
+from project import Project
+from paths import file_in, join
 
 manual struct Module:
     # Dotted name, such as `net.http` for `net/http.hsy`.
@@ -30,7 +31,8 @@ manual struct Pending:
     # The path errors show: the file's, or `<stdlib>/name.hsy`.
     shown: str
     text: str
-    stdlib: bool
+    # Its package; None in the standard library.
+    package: Optional[size]
 
 # Where an import leads.
 manual struct Found:
@@ -38,18 +40,20 @@ manual struct Found:
     name: vector[str]
     # Its file; None for a standard module.
     path: Optional[str]
+    # None for a standard module.
+    package: Optional[size]
 
-# The modules of the program whose main file, at `main_path`, holds `text`, in the order they
-# are found: the main module, the prelude, then what they import.
-manual fn load(main_path: &str, owned text: str) -> vector[Module] raises LoadError:
-    const root: str = parent(main_path)
+# The modules of the program whose main file, at `main_path` in the first package of
+# `project`, holds `text`, in the order they are found: the main module, the prelude, then what
+# they import.
+manual fn load(project: &Project, main_path: &str, owned text: str) -> vector[Module] raises LoadError:
     mut seen: set[str] = set[str]()
     seen.add("main")
     seen.add(PRELUDE.copy())
     const prelude: Optional[str] = stdlib_source(&PRELUDE)
     if prelude is None:
         panic("the prelude is built in")
-    mut queue: vector[Pending] = [Pending(name="main", shown=main_path.copy(), text=text, stdlib=False), Pending(name=PRELUDE.copy(), shown=stdlib_path(&PRELUDE), text=prelude, stdlib=True)]
+    mut queue: vector[Pending] = [Pending(name="main", shown=main_path.copy(), text=text, package=0), Pending(name=PRELUDE.copy(), shown=stdlib_path(&PRELUDE), text=prelude, package=None)]
     mut modules: vector[Module] = []
     mut next: size = 0
     while next < len(queue):
@@ -57,18 +61,19 @@ manual fn load(main_path: &str, owned text: str) -> vector[Module] raises LoadEr
         next += 1
         mut file: ParsedFile = check parse_file(&pending)
         for each in &mut file.imports:
-            const found: Found = check locate_from(&root, &each.module, each.span, &pending)
+            const found: Found = check locate_from(project, &each.module, each.span, &pending)
             each.module = found.name.copy()
             const full: str = ".".join(&found.name)
             if not seen.contains(&full):
                 seen.add(full.copy())
                 queue.push(check read(&found, full, each.span, &pending.shown))
-        if not pending.stdlib:
+        const stdlib: bool = pending.package is None
+        if not stdlib:
             check drop_tests(&mut file, &pending.shown)
         mut path: Optional[str] = None
-        if not pending.stdlib:
+        if not stdlib:
             path = pending.shown.copy()
-        modules.push(Module(name=pending.name.copy(), stdlib=pending.stdlib, path=path, file=file))
+        modules.push(Module(name=pending.name.copy(), stdlib=stdlib, path=path, file=file))
     return modules
 
 manual fn parse_file(pending: &Pending) -> ParsedFile raises LoadError:
@@ -79,37 +84,58 @@ manual fn parse_file(pending: &Pending) -> ParsedFile raises LoadError:
         raise LoadError(path=pending.shown.copy(), diagnostic=e)
 
 # Where an import of the module `pending` leads: a standard module only sees the others.
-manual fn locate_from(root: &str, parts: &vector[str], span: Span, pending: &Pending) -> Found raises LoadError:
+manual fn locate_from(project: &Project, parts: &vector[str], span: Span, pending: &Pending) -> Found raises LoadError:
     try:
-        if pending.stdlib:
+        const package: Optional[size] = pending.package
+        if package is None:
             return check locate_stdlib(parts, span)
-        return check locate(root, parts, span)
+        return check locate(project, package, parts, span)
     except Diagnostic as e:
         raise LoadError(path=pending.shown.copy(), diagnostic=e)
 
-# `a.b`: the file `a/b.hsy` beside the main file, or the standard module `a.b`. A name found in
-# both places is an error.
-manual fn locate(root: &str, parts: &vector[str], span: Span) -> Found raises Diagnostic:
+# `a.b` in a package: the file `a/b.hsy` of the package, a dependency named `a`, or the standard
+# module `a.b`. A name found in two of these places is an error.
+manual fn locate(project: &Project, package: size, parts: &vector[str], span: Span) -> Found raises Diagnostic:
     const name: str = ".".join(parts)
     if name == PRELUDE:
         raise Diagnostic(span=span, message="the prelude is known in every module: no need to import it", hint="a module of your own cannot be named `prelude`")
-    const local: str = file_in(root, parts)
-    const here: bool = fs.kind(&local, fs.Kind.File)
-    const standard: bool = is_stdlib(&name)
-    if here and standard:
+    mut found: vector[Found] = []
+    const local: str = file_in(&project.packages[package].root, parts)
+    if fs.kind(&local, fs.Kind.File):
+        found.push(Found(name=prefixed(&project.packages[package].prefix, parts), path=local.copy(), package=package))
+    const dep: Optional[size] = project.packages[package].dependencies.get(&parts[0])
+    if dep is not None:
+        mut rest: vector[str] = []
+        for i in range(1, len(parts)):
+            rest.push(parts[i].copy())
+        mut path: str = join(&project.packages[dep].root, "lib.hsy")
+        if len(rest) > 0:
+            path = file_in(&project.packages[dep].root, &rest)
+        found.push(Found(name=prefixed(&project.packages[dep].prefix, &rest), path=path, package=dep))
+    if is_stdlib(&name):
+        found.push(Found(name=parts.copy(), path=None, package=None))
+    if len(found) == 0:
+        raise Diagnostic(span=span, message=f"module `{name}` not found", hint=f"expected the file `{local}`, or a dependency named `{parts[0]}`")
+    if len(found) > 1:
         raise Diagnostic(span=span, message=f"`{name}` names both a module of this package and a dependency or a standard module", hint="rename the local module")
-    if here:
-        return Found(name=parts.copy(), path=local)
-    if standard:
-        return Found(name=parts.copy(), path=None)
-    raise Diagnostic(span=span, message=f"module `{name}` not found", hint=f"expected the file `{local}`, or a dependency named `{parts[0]}`")
+    return found[0].copy()
+
+# The parts of `prefix`, `a.b`, then `parts`.
+manual fn prefixed(prefix: &str, parts: &vector[str]) -> vector[str]:
+    mut out: vector[str] = []
+    for part in prefix.split("."):
+        if byte_len(part) > 0:
+            out.push(part.copy())
+    for part in parts:
+        out.push(part.copy())
+    return out
 
 # A module of the standard library.
 manual fn locate_stdlib(parts: &vector[str], span: Span) -> Found raises Diagnostic:
     const name: str = ".".join(parts)
     if not is_stdlib(&name):
         raise Diagnostic(span=span, message=f"no standard module `{name}`")
-    return Found(name=parts.copy(), path=None)
+    return Found(name=parts.copy(), path=None, package=None)
 
 manual fn is_stdlib(name: &str) -> bool:
     return name != PRELUDE and stdlib_source(name) is not None
@@ -124,7 +150,7 @@ manual fn read(found: &Found, owned full: str, span: Span, importer: &str) -> Pe
         const text: Optional[str] = stdlib_source(&full)
         if text is None:
             panic("a standard module")
-        return Pending(name=full.copy(), shown=stdlib_path(&full), text=text, stdlib=True)
+        return Pending(name=full.copy(), shown=stdlib_path(&full), text=text, package=None)
     mut text: Optional[str] = None
     try:
         const bytes: vector[u8] = check fs.read_bytes(&path)
@@ -134,7 +160,7 @@ manual fn read(found: &Found, owned full: str, span: Span, importer: &str) -> Pe
     if text is None:
         const missing: Diagnostic = Diagnostic(span=span, message=f"module `{full}` not found", hint=f"expected the file `{path}`")
         raise LoadError(path=importer.copy(), diagnostic=missing)
-    return Pending(name=full, shown=path, text=text, stdlib=False)
+    return Pending(name=full, shown=path, text=text, package=found.package)
 
 # A program leaves its `@test` functions out, once checked to take and give nothing.
 manual fn drop_tests(file: &mut ParsedFile, shown: &str) raises LoadError:
@@ -170,42 +196,3 @@ manual fn check_test(f: &FnDecl) raises Diagnostic:
             break
     if len(f.params) > 0 or f.ret is not None or len(f.generics) > 0 or len(f.decorators) > 1:
         raise Diagnostic(span=span, message=f"a test is `fn {f.name}():`, with no parameters and no result", hint="`@test` goes alone above the function")
-
-# What joins the parts of a path: `\\` on Windows, `/` elsewhere, as the Rust compiler writes it.
-manual fn separator() -> str:
-    comptime if target.os == "windows":
-        return "\\"
-    else:
-        return "/"
-
-# Whether `b` ends a part of a path: `/`, and `\\` on Windows too.
-manual fn ends_part(b: u8) -> bool:
-    comptime if target.os == "windows":
-        return b == 47 or b == 92
-    else:
-        return b == 47
-
-# The folder of a path: what is before its last separator, the separator alone for a file at
-# the top, "" for none.
-manual fn parent(path: &str) -> str:
-    mut last: Optional[size] = None
-    for i in range(byte_len(path)):
-        if ends_part(path.byte(i)):
-            last = i
-    if last is None:
-        return ""
-    if last == 0:
-        return path.byte_slice(0, 1)
-    return path.byte_slice(0, last)
-
-# The file of the module `parts` under `root`: `root/a/b.hsy`.
-manual fn file_in(root: &str, parts: &vector[str]) -> str:
-    mut path: str = root.copy()
-    for part in parts:
-        if byte_len(path) == 0:
-            path = part.copy()
-        elif ends_part(path.byte(byte_len(path) - 1)):
-            path = path + part
-        else:
-            path = path + separator() + part
-    return path + ".hsy"

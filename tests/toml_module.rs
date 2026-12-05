@@ -72,8 +72,13 @@ fn build_reader() -> PathBuf {
     let source = dir.join("reader.hsy");
     fs::write(&source, READER).expect("reader written");
     let binary = dir.join("reader");
-    let output = Command::new(HSY).arg("build").arg(&source).arg("-o").arg(&binary).output().expect("hsy runs");
-    assert!(output.status.success(), "the reader does not build:\n{}", String::from_utf8_lossy(&output.stderr));
+    let output =
+        Command::new(HSY).arg("build").arg(&source).arg("-o").arg(&binary).output().expect("hsy runs");
+    assert!(
+        output.status.success(),
+        "the reader does not build:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     binary
 }
 
@@ -273,7 +278,8 @@ impl Rng {
     }
 }
 
-const PIECES: &[&str] = &["=", ".", "[", "]", "{", "}", ",", "\"", "'", "\n", "#", " ", "_", "0", "-", "+", "e", ":"];
+const PIECES: &[&str] =
+    &["=", ".", "[", "]", "{", "}", ",", "\"", "'", "\n", "#", " ", "_", "0", "-", "+", "e", ":"];
 
 fn mutate(text: &str, rng: &mut Rng) -> String {
     let mut chars: Vec<char> = text.chars().collect();
@@ -307,7 +313,8 @@ fn toml_matches_the_toml_crate() {
         let actual = normalize(&String::from_utf8_lossy(&output.stdout));
         let want = expected(text);
         if !output.status.success() {
-            failures.push(format!("{text:?}: the reader stopped\n{}", String::from_utf8_lossy(&output.stderr)));
+            failures
+                .push(format!("{text:?}: the reader stopped\n{}", String::from_utf8_lossy(&output.stderr)));
         } else if actual != want {
             failures.push(format!("{text:?}\n--- toml crate\n{want}--- hesychia\n{actual}"));
         }
@@ -318,5 +325,11 @@ fn toml_matches_the_toml_crate() {
     for (i, text) in INVALID.iter().enumerate() {
         assert_eq!(expected(text), "error\n", "invalid sample {i} is read by the toml crate: {text:?}");
     }
-    assert!(failures.is_empty(), "{} of {} texts differ:\n\n{}", failures.len(), texts.len(), failures.join("\n\n"));
+    assert!(
+        failures.is_empty(),
+        "{} of {} texts differ:\n\n{}",
+        failures.len(),
+        texts.len(),
+        failures.join("\n\n")
+    );
 }

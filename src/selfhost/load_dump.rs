@@ -20,7 +20,7 @@ pub fn dump(path: &Path) -> String {
     }
 }
 
-fn error(diag: &Diagnostic, sources: &SourceMap) -> String {
+pub(super) fn error(diag: &Diagnostic, sources: &SourceMap) -> String {
     let mut out = format!(
         "error {} {}:{} {}\n",
         sources.path(diag.span.file),
@@ -34,7 +34,7 @@ fn error(diag: &Diagnostic, sources: &SourceMap) -> String {
     out
 }
 
-fn module(m: &Module) -> String {
+pub(super) fn module(m: &Module) -> String {
     let place = m.file.as_ref().map_or_else(|| " stdlib".to_string(), |f| format!(" {}", f.display()));
     let mut out = format!("module {}{place}\n", m.name);
     for import in &m.imports {

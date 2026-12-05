@@ -238,6 +238,35 @@ fn dependency_source(value: &toml::Value, dir: &Path) -> Result<Source, String> 
     Ok(Source::Git { url, reference })
 }
 
+/// Whether two sources lead to one package: the same folder once `.` and `..` are resolved, or
+/// the same repository at the same reference.
+fn same_source(a: &Source, b: &Source) -> bool {
+    match (a, b) {
+        (Source::Path(a), Source::Path(b)) => lexical(a) == lexical(b),
+        _ => a == b,
+    }
+}
+
+/// `path` with its `.` parts left out and each `..` taking the part before it away.
+fn lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::ParentDir) | None => out.push(".."),
+                _ => {}
+            },
+            part => out.push(part),
+        }
+    }
+    out
+}
+
 struct PackageLoader {
     packages: Vec<Package>,
     /// Each dependency by name, with its source: one name is one package.
@@ -263,7 +292,7 @@ impl PackageLoader {
     ) -> Result<(), String> {
         for dep in &manifest.dependencies {
             let index = match self.by_name.get(&dep.name) {
-                Some((source, index)) if *source == dep.source => *index,
+                Some((source, index)) if same_source(source, &dep.source) => *index,
                 Some(_) => {
                     return Err(format!(
                         "two dependencies are named `{}` but come from different places",

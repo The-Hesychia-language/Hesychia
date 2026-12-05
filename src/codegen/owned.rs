@@ -244,7 +244,10 @@ impl Emitter<'_> {
                 ExprKind::AddrOf { inner, .. } if !super::stmt::is_place(inner) => {
                     let (setup, pointer, cleanup) = self.read_str(inner);
                     let byte = self.temp("byte");
-                    format!("({{ {setup}uint8_t {byte} = hsy_str_byte({pointer}, {}); {cleanup}{byte}; }})", values[1])
+                    format!(
+                        "({{ {setup}uint8_t {byte} = hsy_str_byte({pointer}, {}); {cleanup}{byte}; }})",
+                        values[1]
+                    )
                 }
                 _ => format!("hsy_str_byte({}, {})", values[0], values[1]),
             },
@@ -383,9 +386,10 @@ impl Emitter<'_> {
                 let c = self.types.c_type(item);
                 let (value, at) = (self.temp("put"), self.temp("at"));
                 let arena = format!("({}).handle", values[0]);
-                let keep = self.types.release_fn(item).map_or(String::new(), |release| {
-                    format!(" hsy_arena_keep({arena}, {at}, {release});")
-                });
+                let keep = self
+                    .types
+                    .release_fn(item)
+                    .map_or(String::new(), |release| format!(" hsy_arena_keep({arena}, {at}, {release});"));
                 let reference = self.types.c_type(ty);
                 format!(
                     "({{ {c} {value} = {}; {c}* {at} = ({c}*)hsy_arena_bytes({arena}, sizeof({c}), _Alignof({c})); \

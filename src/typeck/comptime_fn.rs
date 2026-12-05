@@ -486,9 +486,9 @@ pub(super) fn builtin_call(tables: &Tables, callee: &str, args: Vec<Value>, span
         ty => item(ty).cloned(),
     };
     match (callee, args.as_slice()) {
-        ("item", [Value::Type(ty)]) => held(ty)
-            .map(Value::Type)
-            .ok_or_else(|| Diagnostic::error(span, format!("`{ty}` holds no items"))),
+        ("item", [Value::Type(ty)]) => {
+            held(ty).map(Value::Type).ok_or_else(|| Diagnostic::error(span, format!("`{ty}` holds no items")))
+        }
         ("item", _) => Err(Diagnostic::error(span, "`item` takes one type")),
         ("is_struct", [Value::Type(ty)]) => Ok(Value::Bool(matches!(ty, Type::Struct(_)))),
         ("is_enum", [Value::Type(ty)]) => Ok(Value::Bool(matches!(ty, Type::Enum { .. }))),

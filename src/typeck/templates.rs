@@ -393,7 +393,14 @@ impl Tables {
         let (decl, module, params) = (decl.clone(), *module, params.clone());
         let name = display(&decl.name, &args);
         let plain = decl.variants.iter().all(|v| v.fields.is_empty());
-        self.types.enums.push(EnumDef { name, module, doc: decl.doc.clone(), plain, variants: Vec::new(), operators: HashMap::new() });
+        self.types.enums.push(EnumDef {
+            name,
+            module,
+            doc: decl.doc.clone(),
+            plain,
+            variants: Vec::new(),
+            operators: HashMap::new(),
+        });
         let id = self.types.enums.len() - 1;
         self.templates.made.insert((Kind::Enum, template, args.clone()), id);
         let mut extra: Vec<(String, Type)> = params.into_iter().zip(args.iter().cloned()).collect();
@@ -407,7 +414,14 @@ impl Tables {
                     return Err(Diagnostic::error(field.span, "a field cannot hold a reference"));
                 }
                 let doc = field.doc.clone();
-                fields.push(FieldDef { name: field.name.clone(), ty, private: false, default: None, doc, decorators: Vec::new() });
+                fields.push(FieldDef {
+                    name: field.name.clone(),
+                    ty,
+                    private: false,
+                    default: None,
+                    doc,
+                    decorators: Vec::new(),
+                });
             }
             variants.push(VariantDef { name: variant.name.clone(), fields, doc: variant.doc.clone() });
         }

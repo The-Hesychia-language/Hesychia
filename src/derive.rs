@@ -4,12 +4,15 @@
 //! through the same checks as any hand-written method — a field whose type lacks the trait is
 //! reported there.
 
-use crate::ast::{Decorator, EnumDecl, ExprKind, FieldDecl, FnDecl, Item, Level, Program, StructDecl, VariantDecl};
+use crate::ast::{
+    Decorator, EnumDecl, ExprKind, FieldDecl, FnDecl, Item, Level, Program, StructDecl, VariantDecl,
+};
 use crate::diag::{Diagnostic, Result, SourceMap, Span};
 use crate::{lexer, parser};
 
 /// The traits `@derive` understands, and the method each one generates.
-const DERIVABLE: &[(&str, &str)] = &[("Equal", "equal"), ("Order", "compare"), ("Hash", "hash"), ("Show", "show")];
+const DERIVABLE: &[(&str, &str)] =
+    &[("Equal", "equal"), ("Order", "compare"), ("Hash", "hash"), ("Show", "show")];
 // An FNV-1a-style fold, with the same constants as `str.hash` so the combiners stay consistent.
 const SEED: &str = "14695981039346656037";
 const PRIME: &str = "1099511628211";
@@ -34,7 +37,10 @@ fn wanted(decorators: &[Decorator]) -> Result<Vec<(String, Span)>> {
     for d in decorators.iter().filter(|d| d.name == "derive") {
         for arg in &d.args {
             let ExprKind::Name(name) = &arg.kind else {
-                return Err(Diagnostic::error(arg.span, "write `@derive(Equal, Hash, ...)` with trait names"));
+                return Err(Diagnostic::error(
+                    arg.span,
+                    "write `@derive(Equal, Hash, ...)` with trait names",
+                ));
             };
             if !DERIVABLE.iter().any(|(t, _)| t == name) {
                 return Err(Diagnostic::error(
@@ -49,7 +55,13 @@ fn wanted(decorators: &[Decorator]) -> Result<Vec<(String, Span)>> {
 }
 
 /// Checks the type is one `@derive` supports, and that it is not already given the trait by hand.
-fn guard(level: Level, generics: bool, traits: &[(String, Span)], name: &str, want: &[(String, Span)]) -> Result<()> {
+fn guard(
+    level: Level,
+    generics: bool,
+    traits: &[(String, Span)],
+    name: &str,
+    want: &[(String, Span)],
+) -> Result<()> {
     if want.is_empty() {
         return Ok(());
     }
@@ -140,7 +152,8 @@ fn struct_show(name: &str, fields: &[FieldDecl]) -> String {
     let text = if fields.is_empty() {
         name.to_string()
     } else {
-        let inside = fields.iter().map(|f| format!("{0}={{self.{0}}}", f.name)).collect::<Vec<_>>().join(", ");
+        let inside =
+            fields.iter().map(|f| format!("{0}={{self.{0}}}", f.name)).collect::<Vec<_>>().join(", ");
         format!("{name}({inside})")
     };
     format!("    method show(&self) -> str:\n        return f\"{text}\"\n")
@@ -172,7 +185,8 @@ fn enum_equal(name: &str, variants: &[VariantDecl]) -> String {
         let inner = if v.fields.is_empty() {
             "                        return True\n".to_string()
         } else {
-            let cond = v.fields.iter().map(|f| format!("{0} == o_{0}", f.name)).collect::<Vec<_>>().join(" and ");
+            let cond =
+                v.fields.iter().map(|f| format!("{0} == o_{0}", f.name)).collect::<Vec<_>>().join(" and ");
             format!("                        return {cond}\n")
         };
         arms += &format!(
@@ -188,7 +202,9 @@ fn enum_hash(name: &str, variants: &[VariantDecl]) -> String {
     let mut arms = String::new();
     for (i, v) in variants.iter().enumerate() {
         // Fields are bound with an `f_` prefix so they never clash with the `acc` accumulator.
-        let mut b = format!("                mut acc: u64 = {SEED}\n                acc = (acc ^ u64({i})).wrapping_mul({PRIME})\n");
+        let mut b = format!(
+            "                mut acc: u64 = {SEED}\n                acc = (acc ^ u64({i})).wrapping_mul({PRIME})\n"
+        );
         for f in &v.fields {
             b += &format!("                acc = (acc ^ f_{0}.hash()).wrapping_mul({PRIME})\n", f.name);
         }
@@ -204,7 +220,8 @@ fn enum_show(name: &str, variants: &[VariantDecl]) -> String {
         let text = if v.fields.is_empty() {
             format!("\"{name}.{}\"", v.name)
         } else {
-            let inside = v.fields.iter().map(|f| format!("{0}={{{0}}}", f.name)).collect::<Vec<_>>().join(", ");
+            let inside =
+                v.fields.iter().map(|f| format!("{0}={{{0}}}", f.name)).collect::<Vec<_>>().join(", ");
             format!("f\"{name}.{}({inside})\"", v.name)
         };
         arms += &format!("            case {}:\n                return {text}\n", bound(name, v, ""));

@@ -80,7 +80,9 @@ fn definition(helper: Helper) -> String {
         Helper::Pow(t) => power(&fname, t),
         Helper::RangeNext(t) => range_next(&fname, t),
         Helper::Shl(t) => left_shift(&fname, t),
-        Helper::ShlWrap(t) => shift(&fname, t, &format!("({})(({})a << n)", t.c_name(), t.unsigned().c_name())),
+        Helper::ShlWrap(t) => {
+            shift(&fname, t, &format!("({})(({})a << n)", t.c_name(), t.unsigned().c_name()))
+        }
         Helper::Shr(t) => shift(&fname, t, &format!("({})(a >> n)", t.c_name())),
         Helper::IntToInt(from, to) => int_to_int(&fname, from, to),
         Helper::FloatToInt(from, to) => float_to_int(&fname, from, to),

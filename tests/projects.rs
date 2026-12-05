@@ -103,6 +103,27 @@ fn dependencies_by_path_and_git() {
 }
 
 #[test]
+fn a_dependency_reached_by_two_paths_is_one_package() {
+    let dir = workspace("diamond");
+    library(&dir.join("util"), "util", "managed fn one() -> i32:\n    return 1\n");
+    library(&dir.join("lib"), "lib", "import util\n\nmanaged fn two() -> i32:\n    return util.one() + 1\n");
+    let manifest = fs::read_to_string(dir.join("lib/hesychia.toml")).expect("manifest");
+    write(
+        &dir.join("lib/hesychia.toml"),
+        &format!("{manifest}\n[dependencies]\nutil = {{ path = \"../util\" }}\n"),
+    );
+    write(
+        &dir.join("app/hesychia.toml"),
+        "[project]\nname = \"app\"\n\n[dependencies]\nlib = { path = \"../lib\" }\nutil = { path = \"../util\" }\n",
+    );
+    write(
+        &dir.join("app/src/main.hsy"),
+        "from io import print\nimport lib\nimport util\n\nmanaged fn main():\n    print(f\"{lib.two() + util.one()}\")\n",
+    );
+    assert_eq!(stdout(&hsy(&dir.join("app"), &["run"])), "3\n");
+}
+
+#[test]
 fn a_name_in_two_places_is_refused() {
     let dir = workspace("clash");
     library(&dir.join("text"), "text", "managed fn f() -> i32:\n    return 1\n");

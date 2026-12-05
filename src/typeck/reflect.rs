@@ -32,7 +32,8 @@ struct Part {
 impl Checker<'_> {
     /// Replaces a `comptime for` with one copy of its body for each field or case.
     pub(super) fn expand_comptime_for(&mut self, stmt: &mut Stmt) -> Result<()> {
-        let StmtKind::ComptimeFor { var, source, body } = std::mem::replace(&mut stmt.kind, StmtKind::Pass) else {
+        let StmtKind::ComptimeFor { var, source, body } = std::mem::replace(&mut stmt.kind, StmtKind::Pass)
+        else {
             unreachable!("called on a comptime for")
         };
         let mut copies = Vec::new();
@@ -62,8 +63,11 @@ impl Checker<'_> {
     /// The fields of `fields(T)`, or the cases of `variants(T)`.
     fn reflected(&mut self, source: &Expr) -> Result<Vec<Part>> {
         let wrong = || {
-            Diagnostic::error(source.span, "a `comptime for` goes over the fields of a struct or the cases of an enum")
-                .with_hint("write `comptime for f in fields(T):` or `comptime for v in variants(T):`")
+            Diagnostic::error(
+                source.span,
+                "a `comptime for` goes over the fields of a struct or the cases of an enum",
+            )
+            .with_hint("write `comptime for f in fields(T):` or `comptime for v in variants(T):`")
         };
         let ExprKind::Call { callee, args, .. } = &source.kind else { return Err(wrong()) };
         let (name, span, case) = match args.as_slice() {
@@ -151,7 +155,8 @@ impl Checker<'_> {
                 let def = &self.tables.types.enums[named.id];
                 def.variants.iter().position(|v| &v.name == case).and_then(|index| {
                     let fields = &self.tables.types.enums[named.id].variants[index].fields;
-                    let args = fields.iter().map(|f| self.field_start(f, expr.span)).collect::<Option<_>>()?;
+                    let args =
+                        fields.iter().map(|f| self.field_start(f, expr.span)).collect::<Option<_>>()?;
                     let mut value = Expr::new(ExprKind::Variant { index, args }, expr.span);
                     value.ty = Some(ty.clone());
                     Some(value)
@@ -201,7 +206,9 @@ impl Checker<'_> {
                 if def.drop_method().is_some() {
                     return None;
                 }
-                ExprKind::Construct(def.fields.iter().map(|f| self.field_start(f, span)).collect::<Option<_>>()?)
+                ExprKind::Construct(
+                    def.fields.iter().map(|f| self.field_start(f, span)).collect::<Option<_>>()?,
+                )
             }
             Type::Tuple(items) => {
                 ExprKind::Tuple(items.iter().map(|t| self.starting_value(t, span)).collect::<Option<_>>()?)
@@ -232,7 +239,11 @@ fn use_part(expr: &mut Expr, var: &str, part: &Part) -> Result<()> {
                 "doc" => ExprKind::Str(part.doc.clone()),
                 "has_default" if part.of.is_none() => ExprKind::Bool(part.has_default),
                 other => {
-                    let known = if part.of.is_some() { "`name` and `doc`" } else { "`name`, `doc` and `has_default`" };
+                    let known = if part.of.is_some() {
+                        "`name` and `doc`"
+                    } else {
+                        "`name`, `doc` and `has_default`"
+                    };
                     return Err(Diagnostic::error(expr.span, format!("`{var}` has {known}, not `{other}`")));
                 }
             };
@@ -264,7 +275,10 @@ fn use_part(expr: &mut Expr, var: &str, part: &Part) -> Result<()> {
                 return Err(Diagnostic::error(expr.span, format!("`{var}` is a field: it has no fields")));
             };
             let span = args[0].span;
-            *args = vec![Expr::new(ExprKind::Name(of.clone()), span), Expr::new(ExprKind::Str(part.name.clone()), span)];
+            *args = vec![
+                Expr::new(ExprKind::Name(of.clone()), span),
+                Expr::new(ExprKind::Str(part.name.clone()), span),
+            ];
         }
         ExprKind::Call { callee, args, .. }
             if callee == "empty" && args.len() == 1 && is_var(&args[0]) && part.of.is_some() =>

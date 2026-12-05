@@ -238,7 +238,11 @@ fn compile_to_c(input: &Input, options: &BuildOptions, platform: &Platform) -> R
         Path::new(path).strip_prefix(&here).map_or(path.to_string(), |p| p.display().to_string())
     };
     let file_names = (0..sources.len()).map(|file| shown(sources.path(file))).collect();
-    Ok(codegen::generate(&program, &checked, &codegen::Options { debug, file_names, test: options.test.clone() }))
+    Ok(codegen::generate(
+        &program,
+        &checked,
+        &codegen::Options { debug, file_names, test: options.test.clone() },
+    ))
 }
 
 struct CFlags<'a> {
