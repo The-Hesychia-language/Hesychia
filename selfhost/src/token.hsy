@@ -1,0 +1,168 @@
+# Token definitions.
+
+from diag import Span
+
+manual enum Kw:
+    Managed
+    Manual
+    Fn
+    Method
+    Struct
+    Enum
+    Trait
+    Type
+    Extern
+    Priv
+    Const
+    Mut
+    Owned
+    SelfValue
+    If
+    Elif
+    Else
+    While
+    For
+    In
+    Break
+    Continue
+    Return
+    Match
+    Case
+    Pass
+    With
+    As
+    Raise
+    Raises
+    Try
+    Except
+    Check
+    Lambda
+    And
+    Or
+    Not
+    Is
+    NoneValue
+    TrueValue
+    FalseValue
+    Import
+    From
+    Comptime
+    Asm
+
+# Every keyword with its text.
+manual fn keywords() -> vector[(str, Kw)]:
+    return [
+        ("managed", Kw.Managed), ("manual", Kw.Manual), ("fn", Kw.Fn), ("method", Kw.Method),
+        ("struct", Kw.Struct), ("enum", Kw.Enum), ("trait", Kw.Trait), ("type", Kw.Type),
+        ("extern", Kw.Extern), ("priv", Kw.Priv), ("const", Kw.Const), ("mut", Kw.Mut),
+        ("owned", Kw.Owned), ("self", Kw.SelfValue), ("if", Kw.If), ("elif", Kw.Elif),
+        ("else", Kw.Else), ("while", Kw.While), ("for", Kw.For), ("in", Kw.In),
+        ("break", Kw.Break), ("continue", Kw.Continue), ("return", Kw.Return),
+        ("match", Kw.Match), ("case", Kw.Case), ("pass", Kw.Pass), ("with", Kw.With),
+        ("as", Kw.As), ("raise", Kw.Raise), ("raises", Kw.Raises), ("try", Kw.Try),
+        ("except", Kw.Except), ("check", Kw.Check), ("lambda", Kw.Lambda), ("and", Kw.And),
+        ("or", Kw.Or), ("not", Kw.Not), ("is", Kw.Is), ("None", Kw.NoneValue), ("True", Kw.TrueValue),
+        ("False", Kw.FalseValue), ("import", Kw.Import), ("from", Kw.From),
+        ("comptime", Kw.Comptime), ("asm", Kw.Asm)
+    ]
+
+manual enum Sym:
+    Plus
+    Minus
+    Star
+    Slash
+    SlashSlash
+    Percent
+    StarStar
+    EqEq
+    NotEq
+    Lt
+    Le
+    Gt
+    Ge
+    Amp
+    Pipe
+    Caret
+    Tilde
+    Shl
+    Shr
+    Assign
+    PlusEq
+    MinusEq
+    StarEq
+    SlashEq
+    SlashSlashEq
+    PercentEq
+    StarStarEq
+    AmpEq
+    PipeEq
+    CaretEq
+    ShlEq
+    ShrEq
+    Colon
+    Arrow
+    Comma
+    Dot
+    Ellipsis
+    At
+    LParen
+    RParen
+    LBracket
+    RBracket
+    LBrace
+    RBrace
+
+# Every symbol with its text, longest first, so that `**=` wins over `**` and `*`.
+manual fn symbols() -> vector[(str, Sym)]:
+    return [
+        ("//=", Sym.SlashSlashEq), ("**=", Sym.StarStarEq), ("<<=", Sym.ShlEq),
+        (">>=", Sym.ShrEq), ("...", Sym.Ellipsis),
+        ("//", Sym.SlashSlash), ("**", Sym.StarStar), ("==", Sym.EqEq), ("!=", Sym.NotEq),
+        ("<=", Sym.Le), (">=", Sym.Ge), ("<<", Sym.Shl), (">>", Sym.Shr), ("+=", Sym.PlusEq),
+        ("-=", Sym.MinusEq), ("*=", Sym.StarEq), ("/=", Sym.SlashEq), ("%=", Sym.PercentEq),
+        ("&=", Sym.AmpEq), ("|=", Sym.PipeEq), ("^=", Sym.CaretEq), ("->", Sym.Arrow),
+        ("+", Sym.Plus), ("-", Sym.Minus), ("*", Sym.Star), ("/", Sym.Slash),
+        ("%", Sym.Percent), ("<", Sym.Lt), (">", Sym.Gt), ("&", Sym.Amp), ("|", Sym.Pipe),
+        ("^", Sym.Caret), ("~", Sym.Tilde), ("=", Sym.Assign), (":", Sym.Colon),
+        (",", Sym.Comma), (".", Sym.Dot), ("@", Sym.At), ("(", Sym.LParen),
+        (")", Sym.RParen), ("[", Sym.LBracket), ("]", Sym.RBracket), ("{", Sym.LBrace),
+        ("}", Sym.RBrace)
+    ]
+
+# A piece of an f-string.
+manual enum FormatPart:
+    Text(text: str)
+    # The source of an embedded expression, where it starts, and its format after `:`.
+    Expr(source: str, at: Span, spec: Optional[str])
+
+manual enum Tok:
+    Ident(name: str)
+    Int(value: u128)
+    # The digits as written, without `_`: the value is read when it is used.
+    Float(text: str)
+    Str(text: str)
+    # A code point.
+    Char(code: u32)
+    # `f"..."`, split into text and embedded expressions.
+    Format(parts: vector[FormatPart])
+    Kw(kw: Kw)
+    Sym(sym: Sym)
+    Newline
+    Indent
+    Dedent
+    Eof
+
+    # Whether the token only marks the shape of the code: a line end or a block change.
+    method is_layout(&self) -> bool:
+        match self:
+            case Tok.Newline | Tok.Indent | Tok.Dedent:
+                return True
+            case _:
+                return False
+
+manual struct Token:
+    tok: Tok
+    span: Span
+    # The comment lines right above the token's line, when it starts that line: what
+    # documents a struct, a field or an enum case.
+    doc: Optional[str]

@@ -410,6 +410,8 @@ manual fn main():
 | `src/diag.rs` | Error and warning rendering |
 | `src/lsp/` | `hsy lsp`: each open file loaded and checked as in a build; `typeck/refs.rs` records, while checking, what each name leads to |
 | `tests/run/`, `tests/fail/`, `tests/panic/` | Programs that must run, be rejected, or stop at runtime |
+| `selfhost/` | The compiler written in Hesychia, one stage at a time; today the lexer (see [Self-hosting](#self-hosting)) |
+| `src/selfhost.rs` | The differential test that compares each stage of `selfhost/` with this compiler |
 | `tools/unicode_case.py` | Writes `src/codegen/case.c`, the Unicode case tables, from Python's Unicode data |
 
 ## Editor
@@ -456,3 +458,15 @@ cargo test
 Every program in `tests/run` is built in debug and release, its output is compared with its `# expect:` lines (`# expect-debug:` / `# expect-release:` for one mode), its generated C must compile with `-Wall -Wextra -Werror`, and, when `valgrind` is installed, the debug build must free all its memory and touch only valid memory. Programs in `tests/fail` must be rejected with their `# error:` text; programs in `tests/panic` must stop at runtime (built in release, or in debug with `# build: debug`), with their `# stderr:` text. Helper modules live in `lib/` subfolders. `tests/projects.rs` builds projects with path and Git dependencies, and for several targets, in `target/tmp/projects`. The `app_*` programs in `tests/run` are small whole programs: a word count through files and CSV, a search tree, accounts with errors and JSON, a pipeline of threads. With MinGW and Wine installed, `cargo test --test programs -- --ignored` also builds every program in `tests/run` for Windows and runs it under Wine.
 
 `cargo test --test fuzz -- --ignored` damages every test program in small ways (lines removed, swapped or cut, pieces of the language put in at random) and compiles each result: the compiler must accept it or reject it with a message, finish quickly, and write C that compiles. `HSY_FUZZ` sets the damaged copies per program (8 by default), `HSY_FUZZ_SEED` the seed, `HSY_FUZZ_ONLY` a part of the names to keep; what fails stays in `target/tmp/fuzz-<seed>`.
+
+## Self-hosting
+
+`selfhost/` is a Hesychia project that rewrites the compiler in Hesychia, one stage at a time, starting from the lexer. Each stage is checked against the Rust compiler, which serves as the reference: both read the same file and print their result in the same text format, and `cargo test` compares the two line by line (`src/selfhost.rs`). The inputs are every `.hsy` file of the repository, a set of edge cases, and three damaged copies of each file, so the error paths are compared too.
+
+| Stage | Hesychia | Status |
+| --- | --- | --- |
+| Lexer | `selfhost/src/lexer.hsy`, `token.hsy` | Matches the Rust lexer on every input |
+| Parser | | Next, after the arena representation of the syntax tree |
+| Type checker, code generation | | Later |
+
+In `selfhost/`, `hsy build` then `target/debug/lex <file.hsy>` prints the tokens of a file.

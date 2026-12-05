@@ -175,7 +175,8 @@ impl Lexer {
         if self.peek() == Some('"') {
             return Err(Diagnostic::error(span, format!("string prefix `{word}` is not supported yet")));
         }
-        if self.peek().is_some_and(char::is_alphabetic) {
+        // Any non-ASCII character glued to a name, so the rule needs no Unicode letter table.
+        if self.peek().is_some_and(|c| !c.is_ascii() && !c.is_whitespace()) {
             return Err(Diagnostic::error(self.span(), "identifiers must use ASCII letters"));
         }
         Ok(Kw::from_word(&word).map_or(Tok::Ident(word), Tok::Kw))

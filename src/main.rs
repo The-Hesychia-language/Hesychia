@@ -12,6 +12,8 @@ mod lsp;
 mod parser;
 mod platform;
 mod project;
+#[cfg(test)]
+mod selfhost;
 mod sources;
 mod stdlib;
 mod typeck;

@@ -1,0 +1,498 @@
+# Lexer: turns source text into tokens, including INDENT/DEDENT for blocks.
+
+from diag import Span, Diagnostic
+from token import Kw, Sym, FormatPart, Tok, Token, keywords, symbols
+from text import END, decode, push_char, text_of, char_text, is_scalar, is_digit, is_letter, is_word, digit_value, is_space, is_other_letter
+
+manual fn lex(source: &str) -> vector[Token] raises Diagnostic:
+    mut tokens: vector[Token] = []
+    mut lexer: Lexer = Lexer.new(source)
+    check lexer.run(&mut tokens)
+    return tokens
+
+manual struct Lexer:
+    chars: vector[u32]
+    pos: size
+    line: u32
+    col: u32
+    indents: vector[size]
+    indent_char: u32
+    bracket_depth: size
+    line_start: bool
+    keywords: vector[(str, Kw)]
+    symbols: vector[(str, Sym)]
+    # Comment lines not yet followed by code or a blank line.
+    doc: vector[str]
+    # A token was read on the current line.
+    line_has_token: bool
+
+    method new(source: &str) -> Lexer:
+        return Lexer(
+            chars=decode(source), pos=0, line=1, col=1, indents=[0], indent_char=END,
+            bracket_depth=0, line_start=True, keywords=keywords(), symbols=symbols(), doc=[],
+            line_has_token=False
+        )
+
+    method run(&mut self, tokens: &mut vector[Token]) raises Diagnostic:
+        while True:
+            if self.line_start and self.bracket_depth == 0:
+                self.line_start = False
+                check self.lex_indentation(tokens)
+            const c: u32 = self.peek()
+            if c == END:
+                break
+            if c == 10:
+                self.lex_newline(tokens)
+            elif c == 32 or c == 9 or c == 13:
+                self.advance()
+            elif c == 35:
+                self.skip_comment()
+            else:
+                check self.lex_token(tokens, c)
+        self.finish(tokens)
+
+    method lex_newline(&mut self, tokens: &mut vector[Token]):
+        const span: Span = self.span()
+        self.advance()
+        self.line_has_token = False
+        if self.bracket_depth == 0 and self.needs_newline(tokens):
+            self.push(tokens, Tok.Newline, &span)
+        self.line_start = True
+
+    method needs_newline(&self, tokens: &vector[Token]) -> bool:
+        const count: size = len(tokens)
+        return count > 0 and not tokens[count - 1].tok.is_layout()
+
+    # A comment alone on its line may document what follows it.
+    method skip_comment(&mut self):
+        mut text: vector[u32] = []
+        while self.peek() != END and self.peek() != 10:
+            text.push(self.advance())
+        if not self.line_has_token and self.bracket_depth == 0:
+            self.doc.push(doc_line(&text))
+
+    # Measures the indentation of a new line and emits INDENT/DEDENT tokens.
+    method lex_indentation(&mut self, tokens: &mut vector[Token]) raises Diagnostic:
+        const span: Span = self.span()
+        mut width: size = 0
+        mut used: u32 = END
+        while self.peek() == 32 or self.peek() == 9:
+            const c: u32 = self.peek()
+            check self.check_indent_char(c, used, &span)
+            used = c
+            width += 1
+            self.advance()
+        const next: u32 = self.peek()
+        if next == END or next == 10 or next == 35 or next == 13:
+            if next != 35:
+                # A blank line parts a comment from the code below it.
+                self.doc.clear()
+            return
+        if used != END:
+            self.indent_char = used
+        check self.apply_indent(tokens, width, &span)
+
+    method check_indent_char(&self, c: u32, used: u32, span: &Span) raises Diagnostic:
+        mut expected: u32 = used
+        if expected == END:
+            expected = self.indent_char
+        if expected != END and expected != c:
+            raise Diagnostic(
+                span=span.copy(), message="mixed tabs and spaces in indentation",
+                hint="indent the whole file with either tabs or spaces"
+            )
+
+    method apply_indent(&mut self, tokens: &mut vector[Token], width: size, span: &Span) raises Diagnostic:
+        if width > self.indents[len(self.indents) - 1]:
+            self.indents.push(width)
+            self.push(tokens, Tok.Indent, span)
+            return
+        while width < self.indents[len(self.indents) - 1]:
+            self.indents.pop()
+            self.push(tokens, Tok.Dedent, span)
+        if width != self.indents[len(self.indents) - 1]:
+            raise Diagnostic(span=span.copy(), message="this line does not match any outer indentation level")
+
+    method lex_token(&mut self, tokens: &mut vector[Token], c: u32) raises Diagnostic:
+        const span: Span = self.span()
+        mut tok: Tok = Tok.Eof
+        if c == 34:
+            tok = check self.lex_string(&span)
+        elif c == 39:
+            tok = check self.lex_char(&span)
+        elif is_digit(c):
+            tok = check self.lex_number(&span)
+        elif is_letter(c) or c == 95:
+            tok = check self.lex_word(&span)
+        else:
+            tok = check self.lex_symbol(&span)
+        self.push(tokens, tok, &span)
+
+    method lex_word(&mut self, span: &Span) -> Tok raises Diagnostic:
+        mut bytes: vector[u8] = []
+        while is_word(self.peek()):
+            push_char(&mut bytes, self.advance())
+        const word: str = text_of(&bytes)
+        if self.peek() == 34 and word == "f":
+            return check self.lex_format_string(span)
+        if self.peek() == 34 and word == "r":
+            return check self.lex_raw_string(span)
+        if self.peek() == 34:
+            raise Diagnostic(span=span.copy(), message=f"string prefix `{word}` is not supported yet")
+        if is_other_letter(self.peek()):
+            raise Diagnostic(span=self.span(), message="identifiers must use ASCII letters")
+        for entry in &self.keywords:
+            if entry[0] == word:
+                return Tok.Kw(entry[1])
+        return Tok.Ident(word)
+
+    method lex_number(&mut self, span: &Span) -> Tok raises Diagnostic:
+        mut radix: u32 = 10
+        if self.peek() == 48:
+            const mark: u32 = self.peek_at(1)
+            if mark == 120:
+                radix = 16
+            elif mark == 98:
+                radix = 2
+            elif mark == 111:
+                radix = 8
+        mut tok: Tok = Tok.Eof
+        if radix == 10:
+            tok = check self.lex_decimal(span)
+        else:
+            tok = check self.lex_radix(radix, span)
+        if is_word(self.peek()):
+            raise Diagnostic(span=self.span(), message="invalid character in number literal")
+        return tok
+
+    method lex_radix(&mut self, radix: u32, span: &Span) -> Tok raises Diagnostic:
+        self.advance()
+        self.advance()
+        const digits: vector[u32] = self.take_digits(radix)
+        const value: Optional[u128] = number_of(&digits, radix)
+        if len(digits) == 0 or value is None:
+            raise Diagnostic(span=span.copy(), message="invalid or too large integer literal")
+        return Tok.Int(value)
+
+    method lex_decimal(&mut self, span: &Span) -> Tok raises Diagnostic:
+        const digits: vector[u32] = self.take_digits(10)
+        mut text: vector[u8] = []
+        for d in &digits:
+            push_char(&mut text, d)
+        mut is_float: bool = False
+        if self.peek() == 46 and is_digit(self.peek_at(1)):
+            self.advance()
+            text.push(46)
+            const fraction: vector[u32] = self.take_digits(10)
+            for d in &fraction:
+                push_char(&mut text, d)
+            is_float = True
+        if self.peek() == 101 or self.peek() == 69:
+            text.extend(check self.lex_exponent(span))
+            is_float = True
+        if is_float:
+            return Tok.Float(text_of(&text))
+        const value: Optional[u128] = number_of(&digits, 10)
+        if value is None:
+            raise Diagnostic(span=span.copy(), message="integer literal is too large")
+        return Tok.Int(value)
+
+    method lex_exponent(&mut self, span: &Span) -> vector[u8] raises Diagnostic:
+        mut text: vector[u8] = [101]
+        self.advance()
+        if self.peek() == 43 or self.peek() == 45:
+            text.push(u8(self.advance()))
+        const digits: vector[u32] = self.take_digits(10)
+        if len(digits) == 0:
+            raise Diagnostic(span=span.copy(), message="missing digits after the exponent")
+        for d in &digits:
+            push_char(&mut text, d)
+        return text
+
+    # Reads digits of `radix`, skipping `_` separators.
+    method take_digits(&mut self, radix: u32) -> vector[u32]:
+        mut digits: vector[u32] = []
+        while digit_value(self.peek(), radix) is not None or self.peek() == 95:
+            const c: u32 = self.advance()
+            if c != 95:
+                digits.push(c)
+        return digits
+
+    method lex_string(&mut self, span: &Span) -> Tok raises Diagnostic:
+        self.advance()
+        mut text: vector[u8] = []
+        while True:
+            const c: u32 = self.peek()
+            if c == END or c == 10:
+                raise unterminated(span)
+            if c == 34:
+                break
+            if c == 92:
+                push_char(&mut text, check self.lex_escape())
+            else:
+                push_char(&mut text, c)
+                self.advance()
+        self.advance()
+        return Tok.Str(text_of(&text))
+
+    # `r"\d+"`: a backslash is kept as written; `\"` keeps both and does not end the string.
+    method lex_raw_string(&mut self, span: &Span) -> Tok raises Diagnostic:
+        self.advance()
+        mut text: vector[u8] = []
+        while True:
+            const c: u32 = self.advance()
+            if c == END or c == 10:
+                raise unterminated(span)
+            if c == 34:
+                return Tok.Str(text_of(&text))
+            push_char(&mut text, c)
+            if c == 92:
+                const escaped: u32 = self.advance()
+                if escaped == END or escaped == 10:
+                    raise unterminated(span)
+                push_char(&mut text, escaped)
+
+    # `f"text {expr} text"`: text pieces and the source of each embedded expression.
+    method lex_format_string(&mut self, span: &Span) -> Tok raises Diagnostic:
+        self.advance()
+        mut parts: vector[FormatPart] = []
+        mut text: vector[u8] = []
+        while True:
+            const c: u32 = self.peek()
+            if c == END or c == 10:
+                raise unterminated(span)
+            if c == 34:
+                break
+            if c == 92:
+                push_char(&mut text, check self.lex_escape())
+            elif (c == 123 or c == 125) and self.peek_at(1) == c:
+                self.advance()
+                self.advance()
+                text.push(u8(c))
+            elif c == 123:
+                parts.push(FormatPart.Text(text_of(&text)))
+                text.clear()
+                const at: Span = self.span()
+                self.advance()
+                const (source, spec): (str, Optional[str]) = check self.lex_embedded(span)
+                parts.push(FormatPart.Expr(source, at, spec))
+            elif c == 125:
+                raise Diagnostic(span=self.span(), message="a single `}` must be written `}}`")
+            else:
+                push_char(&mut text, c)
+                self.advance()
+        self.advance()
+        parts.push(FormatPart.Text(text_of(&text)))
+        return Tok.Format(parts)
+
+    # The source of an embedded expression, up to its closing `}`, and the format written
+    # after a `:`, as in `{x:.2f}`.
+    method lex_embedded(&mut self, span: &Span) -> (str, Optional[str]) raises Diagnostic:
+        mut source: vector[u8] = []
+        mut depth: i64 = 0
+        while True:
+            const c: u32 = self.advance()
+            if c == END or c == 10:
+                raise Diagnostic(span=span.copy(), message="unterminated `{` in an f-string")
+            if c == 34:
+                # A string inside the expression, as in `f"{name == "Ada"}"`.
+                check self.copy_string(&mut source, span)
+            elif c == 125 and depth == 0:
+                return (text_of(&source), None)
+            elif c == 58 and depth == 0:
+                const spec: Optional[str] = check self.lex_spec(span)
+                return (text_of(&source), spec)
+            else:
+                if c == 40 or c == 91 or c == 123:
+                    depth += 1
+                elif c == 41 or c == 93 or c == 125:
+                    depth -= 1
+                push_char(&mut source, c)
+
+    # Copies a string of an embedded expression, quotes included, its opening quote just read.
+    method copy_string(&mut self, source: &mut vector[u8], span: &Span) raises Diagnostic:
+        source.push(34)
+        while True:
+            const c: u32 = self.advance()
+            if c == END or c == 10:
+                raise unterminated(span)
+            if c == 34:
+                break
+            push_char(source, c)
+            if c == 92:
+                const escaped: u32 = self.advance()
+                if escaped != END:
+                    push_char(source, escaped)
+        source.push(34)
+
+    # The format of an embedded expression, after its `:`, up to the closing `}`.
+    method lex_spec(&mut self, span: &Span) -> str raises Diagnostic:
+        mut spec: vector[u8] = []
+        while True:
+            const c: u32 = self.advance()
+            if c == END or c == 10:
+                raise Diagnostic(span=span.copy(), message="unterminated `{` in an f-string")
+            if c == 125:
+                return text_of(&spec)
+            push_char(&mut spec, c)
+
+    method lex_char(&mut self, span: &Span) -> Tok raises Diagnostic:
+        self.advance()
+        const c: u32 = self.peek()
+        mut code: u32 = c
+        if c == 92:
+            code = check self.lex_escape()
+        elif c != END and c != 39 and c != 10:
+            self.advance()
+        else:
+            raise Diagnostic(span=span.copy(), message="empty character literal")
+        if self.peek() != 39:
+            raise Diagnostic(span=span.copy(), message="character literal must contain exactly one character")
+        self.advance()
+        return Tok.Char(code)
+
+    method lex_escape(&mut self) -> u32 raises Diagnostic:
+        const span: Span = self.span()
+        self.advance()
+        const c: u32 = self.advance()
+        if c == END:
+            raise Diagnostic(span=span.copy(), message="unterminated escape")
+        match c:
+            case 110:
+                return 10
+            case 116:
+                return 9
+            case 114:
+                return 13
+            case 48:
+                return 0
+            case 92 | 34 | 39:
+                return c
+            case 120:
+                return check self.lex_hex_escape(&span)
+            case 117:
+                return check self.lex_unicode_escape(&span)
+            case _:
+                raise Diagnostic(span=span.copy(), message=f"unknown escape `\\{char_text(c)}`")
+
+    # `\x41`: exactly two hex digits.
+    method lex_hex_escape(&mut self, span: &Span) -> u32 raises Diagnostic:
+        const high: Optional[u32] = digit_value(self.advance(), 16)
+        const low: Optional[u32] = digit_value(self.advance(), 16)
+        if high is None or low is None:
+            raise Diagnostic(span=span.copy(), message="invalid `\\x` escape")
+        return high * 16 + low
+
+    # `\u{1F600}`: a code point in hex, `_` allowed between digits.
+    method lex_unicode_escape(&mut self, span: &Span) -> u32 raises Diagnostic:
+        const invalid: str = "invalid `\\u{...}` escape"
+        if self.advance() != 123:
+            raise Diagnostic(span=span.copy(), message=invalid)
+        const digits: vector[u32] = self.take_digits(16)
+        if self.advance() != 125:
+            raise Diagnostic(span=span.copy(), message=invalid)
+        const value: Optional[u128] = number_of(&digits, 16)
+        if len(digits) == 0 or value is None or value > 4294967295 or not is_scalar(u32(value)):
+            raise Diagnostic(span=span.copy(), message=invalid)
+        return u32(value)
+
+    method lex_symbol(&mut self, span: &Span) -> Tok raises Diagnostic:
+        for i in range(len(self.symbols)):
+            const (text, sym): (str, Sym) = self.symbols[i].copy()
+            if self.matches_text(&text):
+                for _ in range(byte_len(text)):
+                    self.advance()
+                self.track_brackets(sym)
+                return Tok.Sym(sym)
+        raise Diagnostic(span=span.copy(), message=f"unexpected character `{char_text(self.peek())}`")
+
+    # Whether the ASCII `text` comes next.
+    method matches_text(&self, text: &str) -> bool:
+        for i in range(byte_len(text)):
+            if self.peek_at(i) != u32(text.byte(i)):
+                return False
+        return True
+
+    method track_brackets(&mut self, sym: Sym):
+        match sym:
+            case Sym.LParen | Sym.LBracket | Sym.LBrace:
+                self.bracket_depth += 1
+            case Sym.RParen | Sym.RBracket | Sym.RBrace:
+                if self.bracket_depth > 0:
+                    self.bracket_depth -= 1
+            case _:
+                pass
+
+    method finish(&mut self, tokens: &mut vector[Token]):
+        const span: Span = self.span()
+        if self.needs_newline(tokens):
+            self.push(tokens, Tok.Newline, &span)
+        while len(self.indents) > 1:
+            self.indents.pop()
+            self.push(tokens, Tok.Dedent, &span)
+        self.push(tokens, Tok.Eof, &span)
+
+    method push(&mut self, tokens: &mut vector[Token], owned tok: Tok, span: &Span):
+        mut doc: Optional[str] = None
+        if not tok.is_layout():
+            if len(self.doc) > 0:
+                doc = "\n".join(&self.doc)
+                self.doc.clear()
+            self.line_has_token = True
+        tokens.push(Token(tok=tok, span=span.copy(), doc=doc))
+
+    method span(&self) -> Span:
+        return Span(line=self.line, col=self.col)
+
+    method peek(&self) -> u32:
+        return self.peek_at(0)
+
+    method peek_at(&self, offset: size) -> u32:
+        if self.pos + offset >= len(self.chars):
+            return END
+        return self.chars[self.pos + offset]
+
+    # Takes the next character; END at the end.
+    method advance(&mut self) -> u32:
+        const c: u32 = self.peek()
+        if c == END:
+            return END
+        self.pos += 1
+        if c == 10:
+            self.line += 1
+            self.col = 1
+        else:
+            self.col += 1
+        return c
+
+manual fn unterminated(span: &Span) -> Diagnostic:
+    return Diagnostic(span=span.copy(), message="unterminated string")
+
+# The value of digits of `radix`, or None when it does not fit 128 bits.
+manual fn number_of(digits: &vector[u32], radix: u32) -> Optional[u128]:
+    const max: u128 = ~u128(0)
+    mut value: u128 = 0
+    for c in digits:
+        const d: Optional[u32] = digit_value(c, radix)
+        if d is None:
+            return None
+        if value > (max - u128(d)) // u128(radix):
+            return None
+        value = value * u128(radix) + u128(d)
+    return value
+
+# The text of a comment line kept as documentation: without its `#`s, one space after them,
+# and the spaces at its end.
+manual fn doc_line(comment: &vector[u32]) -> str:
+    mut start: size = 0
+    while start < len(comment) and comment[start] == 35:
+        start += 1
+    if start < len(comment) and comment[start] == 32:
+        start += 1
+    mut end: size = len(comment)
+    while end > start and is_space(comment[end - 1]):
+        end -= 1
+    mut bytes: vector[u8] = []
+    for i in range(start, end):
+        push_char(&mut bytes, comment[i])
+    return text_of(&bytes)

@@ -1,0 +1,12 @@
+# Compiler diagnostics: errors tied to a source position.
+
+# A position in a source file; line and column are 1-based, the column counted in characters.
+manual struct Span:
+    line: u32
+    col: u32
+
+# An error at a position, and what to do about it.
+manual struct Diagnostic:
+    span: Span
+    message: str
+    hint: Optional[str] = None

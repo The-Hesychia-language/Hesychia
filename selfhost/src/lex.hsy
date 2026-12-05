@@ -1,0 +1,100 @@
+# `lex <file.hsy>`: prints the tokens of a file, one per line, or the error that stops the lexer.
+# The Rust compiler's test `selfhost` prints its own tokens the same way and compares both.
+
+from io import print, IoError
+import os
+import fs
+from diag import Span, Diagnostic
+from token import Kw, Sym, FormatPart, Tok, Token, keywords, symbols
+from lexer import lex
+
+manual fn main():
+    const words: vector[str] = os.args()
+    if len(words) != 2:
+        print("usage: lex <file.hsy>")
+        os.exit(2)
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(&words[1])
+        print(dump(&bytes))
+    except IoError as e:
+        print(f"cannot read {e.path}: {e.reason}")
+        os.exit(1)
+
+# The tokens of the source, one per line, or the error that stops the lexer.
+manual fn dump(bytes: &vector[u8]) -> str:
+    const source: Optional[str] = str.from_bytes(bytes)
+    if source is None:
+        return "error the file is not UTF-8 text"
+    try:
+        const tokens: vector[Token] = check lex(&source)
+        const kws: vector[(str, Kw)] = keywords()
+        const syms: vector[(str, Sym)] = symbols()
+        mut lines: vector[str] = []
+        for token in &tokens:
+            lines.push(token_line(token, &kws, &syms))
+        return "\n".join(&lines)
+    except Diagnostic as e:
+        mut out: str = f"error {place(&e.span)} {e.message}"
+        if e.hint is not None:
+            out = out + "\nhint " + e.hint
+        return out
+
+manual fn place(span: &Span) -> str:
+    return f"{span.line}:{span.col}"
+
+# The lines of one token: its kind and value, then its parts and documentation, indented.
+manual fn token_line(token: &Token, kws: &vector[(str, Kw)], syms: &vector[(str, Sym)]) -> str:
+    mut line: str = f"{place(&token.span)} {kind(&token.tok, kws, syms)}"
+    match &token.tok:
+        case Tok.Format(parts):
+            for part in parts:
+                line = line + "\n  " + format_part(part)
+        case _:
+            pass
+    if token.doc is not None:
+        line = line + "\n  doc " + token.doc.quoted()
+    return line
+
+manual fn kind(tok: &Tok, kws: &vector[(str, Kw)], syms: &vector[(str, Sym)]) -> str:
+    match tok:
+        case Tok.Ident(name):
+            return f"ident {name}"
+        case Tok.Int(value):
+            return f"int {value}"
+        case Tok.Float(text):
+            return f"float {text}"
+        case Tok.Str(text):
+            return f"str {text.quoted()}"
+        case Tok.Char(code):
+            return f"char {code}"
+        case Tok.Format(_):
+            return "format"
+        case Tok.Kw(kw):
+            for entry in kws:
+                if entry[1] == kw:
+                    return f"kw {entry[0]}"
+            return "kw ?"
+        case Tok.Sym(sym):
+            for entry in syms:
+                if entry[1] == sym:
+                    return f"sym {entry[0]}"
+            return "sym ?"
+        case Tok.Newline:
+            return "newline"
+        case Tok.Indent:
+            return "indent"
+        case Tok.Dedent:
+            return "dedent"
+        case Tok.Eof:
+            return "eof"
+
+manual fn format_part(part: &FormatPart) -> str:
+    match part:
+        case FormatPart.Text(text):
+            return f"text {text.quoted()}"
+        case FormatPart.Expr(source, at, spec):
+            mut line: str = f"expr {place(at)} {source.quoted()}"
+            const written: Optional[str] = spec.copy()
+            if written is not None:
+                line = line + " spec " + written.quoted()
+            return line
