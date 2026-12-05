@@ -60,8 +60,8 @@ impl Parser {
         let mut params = Vec::new();
         let mut variadic = false;
         while !self.eat_sym(Sym::RParen) {
-            if !params.is_empty() || variadic {
-                self.expect_sym(Sym::Comma)?;
+            if (!params.is_empty() || variadic) && self.list_comma(Sym::RParen)? {
+                break;
             }
             if self.eat_sym(Sym::Ellipsis) {
                 variadic = true;
@@ -94,8 +94,8 @@ impl Parser {
             return Ok(generics);
         }
         while !self.eat_sym(Sym::RBracket) {
-            if !generics.is_empty() {
-                self.expect_sym(Sym::Comma)?;
+            if !generics.is_empty() && self.list_comma(Sym::RBracket)? {
+                break;
             }
             let span = self.span();
             let name = self.expect_ident()?;
@@ -154,8 +154,8 @@ impl Parser {
                 self.expect_sym(Sym::LParen)?;
                 let mut params = Vec::new();
                 while !self.eat_sym(Sym::RParen) {
-                    if !params.is_empty() {
-                        self.expect_sym(Sym::Comma)?;
+                    if !params.is_empty() && self.list_comma(Sym::RParen)? {
+                        break;
                     }
                     params.push(self.parse_type()?);
                 }
@@ -182,8 +182,8 @@ impl Parser {
                 if self.eat_sym(Sym::LParen) {
                     let mut args = Vec::new();
                     while !self.eat_sym(Sym::RParen) {
-                        if !args.is_empty() {
-                            self.expect_sym(Sym::Comma)?;
+                        if !args.is_empty() && self.list_comma(Sym::RParen)? {
+                            break;
                         }
                         args.push(self.parse_type()?);
                     }
@@ -201,7 +201,9 @@ impl Parser {
         self.expect_sym(Sym::LBracket)?;
         let mut args = vec![self.parse_type()?];
         while !self.eat_sym(Sym::RBracket) {
-            self.expect_sym(Sym::Comma)?;
+            if self.list_comma(Sym::RBracket)? {
+                break;
+            }
             args.push(self.parse_type()?);
         }
         Ok(args)
@@ -252,6 +254,13 @@ impl Parser {
 
     fn expect(&mut self, tok: Tok) -> Result<()> {
         if self.eat(&tok) { Ok(()) } else { Err(self.unexpected(&tok.describe())) }
+    }
+
+    /// The `,` between two items of a list that `close` ends. A `,` right before `close` is
+    /// allowed, and `close` is then taken too: says whether the list has ended.
+    fn list_comma(&mut self, close: Sym) -> Result<bool> {
+        self.expect_sym(Sym::Comma)?;
+        Ok(self.eat_sym(close))
     }
 
     fn expect_sym(&mut self, sym: Sym) -> Result<()> {

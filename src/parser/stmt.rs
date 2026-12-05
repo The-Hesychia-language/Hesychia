@@ -106,8 +106,8 @@ impl Parser {
         self.expect_sym(Sym::LParen)?;
         let mut operands = Vec::new();
         while !self.eat_sym(Sym::RParen) {
-            if !operands.is_empty() {
-                self.expect_sym(Sym::Comma)?;
+            if !operands.is_empty() && self.list_comma(Sym::RParen)? {
+                break;
             }
             operands.push(self.parse_asm_operand()?);
         }

@@ -1,0 +1,97 @@
+# Characters as code points: decoding a source, building texts, and the classes the lexer tests.
+
+# What `peek` gives past the last character: no code point has this value.
+comptime END: u32 = 4294967295
+
+# The code points of UTF-8 text.
+manual fn decode(text: &str) -> vector[u32]:
+    mut out: vector[u32] = []
+    mut i: size = 0
+    while i < byte_len(text):
+        const b: u32 = u32(text.byte(i))
+        mut n: size = 1
+        mut code: u32 = b
+        if b >= 240:
+            n = 4
+            code = b & 7
+        elif b >= 224:
+            n = 3
+            code = b & 15
+        elif b >= 128:
+            n = 2
+            code = b & 31
+        for k in range(1, n):
+            code = (code << 6) | (u32(text.byte(i + k)) & 63)
+        out.push(code)
+        i += n
+    return out
+
+# Adds the UTF-8 bytes of `code` to `out`.
+manual fn push_char(out: &mut vector[u8], code: u32):
+    if code < 128:
+        out.push(u8(code))
+    elif code < 2048:
+        out.push(u8(192 | (code >> 6)))
+        out.push(u8(128 | (code & 63)))
+    elif code < 65536:
+        out.push(u8(224 | (code >> 12)))
+        out.push(u8(128 | ((code >> 6) & 63)))
+        out.push(u8(128 | (code & 63)))
+    else:
+        out.push(u8(240 | (code >> 18)))
+        out.push(u8(128 | ((code >> 12) & 63)))
+        out.push(u8(128 | ((code >> 6) & 63)))
+        out.push(u8(128 | (code & 63)))
+
+# The text of bytes built from whole characters.
+manual fn text_of(bytes: &vector[u8]) -> str:
+    const text: Optional[str] = str.from_bytes(bytes)
+    if text is None:
+        panic("not UTF-8 text")
+    return text
+
+# The text of one character.
+manual fn char_text(code: u32) -> str:
+    mut out: vector[u8] = []
+    push_char(&mut out, code)
+    return text_of(&out)
+
+# Whether `code` is a Unicode scalar value, what a `char` holds.
+manual fn is_scalar(code: u32) -> bool:
+    return code <= 1114111 and (code < 55296 or code > 57343)
+
+manual fn is_digit(c: u32) -> bool:
+    return c >= 48 and c <= 57
+
+manual fn is_letter(c: u32) -> bool:
+    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+
+# A letter, a digit or `_`: what a name is made of.
+manual fn is_word(c: u32) -> bool:
+    return is_letter(c) or is_digit(c) or c == 95
+
+# The value of `c` as a digit of `radix` (up to 16), or None.
+manual fn digit_value(c: u32, radix: u32) -> Optional[u32]:
+    mut value: u32 = 99
+    if is_digit(c):
+        value = c - 48
+    elif c >= 97 and c <= 102:
+        value = c - 87
+    elif c >= 65 and c <= 70:
+        value = c - 55
+    if value < radix:
+        return value
+    return None
+
+# White space as Unicode defines it.
+manual fn is_space(c: u32) -> bool:
+    if (c >= 9 and c <= 13) or c == 32 or c == 133 or c == 160 or c == 5760:
+        return True
+    if c >= 8192 and c <= 8202:
+        return True
+    return c == 8232 or c == 8233 or c == 8239 or c == 8287 or c == 12288
+
+# A character outside ASCII glued to a name, which a name may not use: every one but white space,
+# so the rule needs no Unicode letter table.
+manual fn is_other_letter(c: u32) -> bool:
+    return c >= 128 and c != END and not is_space(c)

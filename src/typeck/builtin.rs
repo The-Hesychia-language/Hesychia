@@ -428,6 +428,7 @@ fn method_sig(ty: &Type, name: &str) -> Option<MethodSig> {
         }
         (Type::Str, "byte") => sig(Builtin::StrByte, false, vec![size.clone()], Type::Int(IntTy::U8)),
         (Type::Str, "to_c") => sig(Builtin::StrToC, false, vec![], Type::Ptr(Box::new(Type::Int(IntTy::U8)))),
+        (Type::Str | Type::Vector(_) | Type::Optional(_), "take") => sig(Builtin::Take, true, vec![], ty.clone()),
         (Type::Vector(item), _) => {
             let item = item.as_ref().clone();
             match name {

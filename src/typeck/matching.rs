@@ -132,10 +132,10 @@ impl Checker<'_> {
             .map(|case| self.check_pattern(&mut case.pattern, &ty, true))
             .collect::<Result<Vec<_>>>()?;
         if *borrowed {
-            for (_, ty, _) in bindings.iter_mut().flatten().filter(|(_, ty, _)| !ty.is_copy()) {
+            for (_, ty, _) in bindings.iter_mut().flatten().filter(|(_, ty, _)| !self.tables.types.is_copy(ty)) {
                 *ty = Type::Ref(Box::new(ty.clone()), false);
             }
-        } else if bindings.iter().flatten().any(|(_, ty, _)| !ty.is_copy()) {
+        } else if bindings.iter().flatten().any(|(_, ty, _)| !self.tables.types.is_copy(ty)) {
             self.consume(subject)?;
         }
         self.check_exhaustive(cases, &ty, span)?;
@@ -149,7 +149,7 @@ impl Checker<'_> {
                 self.push_scope();
                 for (name, ty, span) in &names {
                     let lent = match ty {
-                        ty if ty.is_copy() || matches!(ty, Type::Ref(..)) => ty.clone(),
+                        ty if self.tables.types.is_copy(ty) || matches!(ty, Type::Ref(..)) => ty.clone(),
                         ty => Type::Ref(Box::new(ty.clone()), false),
                     };
                     let var = self.new_var(lent, false, *span);

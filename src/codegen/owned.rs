@@ -275,6 +275,7 @@ impl Emitter<'_> {
             }
             Builtin::VecNew => format!("(({}){{0}})", self.types.c_type(ty)),
             Builtin::VecLen => format!("({}->len)", values[0]),
+            Builtin::Take => self.emit_take(ty, &values[0]),
             _ => self.emit_vector_method(op, &args[0], &values),
         }
     }
@@ -322,6 +323,18 @@ impl Emitter<'_> {
             "({{ {block}* {temp} = hsy_alloc(sizeof *{temp}); {temp}->rc = (hsy_rc){{1, 0, 0, {children}, {release}}}; \
              {temp}->value = {value}; {temp}; }})"
         )
+    }
+
+    /// `x.take()`: the value, and an empty one of the same type left behind.
+    fn emit_take(&mut self, ty: &Type, place: &str) -> String {
+        let c_type = self.types.c_type(ty);
+        let empty = match ty {
+            Type::Str => "((hsy_str){(char*)\"\", 0, 0})".to_string(),
+            Type::Optional(_) => self.emit_none(ty),
+            _ => format!("(({c_type}){{0}})"),
+        };
+        let (at, value) = (self.temp("at"), self.temp("taken"));
+        format!("({{ {c_type}* {at} = {place}; {c_type} {value} = *{at}; *{at} = {empty}; {value}; }})")
     }
 
     /// `v.push(x)` and the other methods of a vector, which take it by pointer.

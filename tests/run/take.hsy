@@ -1,0 +1,40 @@
+# `take()` moves a `str`, `vector`, `Optional`, `dict` or `set` out of a field or variable that
+# stays usable, leaving an empty one in its place.
+from io import print
+
+manual struct Builder:
+    items: vector[str]
+    name: str
+    last: Optional[str]
+    seen: set[str]
+    counts: dict[str, i32]
+
+    method add(&mut self, owned item: str):
+        self.seen.add(item.copy())
+        self.counts[item.copy()] = i32(len(self.items))
+        self.last = item.copy()
+        self.items.push(item)
+
+    # Gives the items away; the builder can start again.
+    method finish(&mut self) -> vector[str]:
+        return self.items.take()
+
+manual fn main():
+    mut b: Builder = Builder(items=[], name="words", last=None, seen=set[str](), counts=dict[str, i32]())
+    b.add("a")
+    b.add("b")
+    const first: vector[str] = b.finish()
+    b.add("c")
+    const second: vector[str] = b.finish()
+    const name: str = b.name.take()
+    const last: Optional[str] = b.last.take()
+    const seen: set[str] = b.seen.take()
+    const counts: dict[str, i32] = b.counts.take()
+    print(f"{len(first)} {len(second)} {len(b.items)} [{name}] [{b.name}] {b.last is None} {len(seen)} {len(b.seen)} {counts["c"]} {len(b.counts)}")
+    if last is not None:
+        print(last)
+    b.add("d")
+    print(f"{len(b.items)} {b.counts["d"]}")
+# expect: 2 1 0 [words] [] True 3 0 0 0
+# expect: c
+# expect: 1 0

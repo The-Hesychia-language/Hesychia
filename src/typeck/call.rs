@@ -360,7 +360,7 @@ impl Checker<'_> {
         }
         // `managed` lends a temporary value for the call, then releases it; `manual` lends one
         // only when there is nothing to release, as `&(a + b)`.
-        if (self.managed || self.lends_temporaries || found.is_copy())
+        if (self.managed || self.lends_temporaries || self.tables.types.is_copy(&found))
             && !borrowed_mut
             && self.place_of(inner).is_none()
         {
@@ -1034,7 +1034,7 @@ impl Checker<'_> {
             }
             self.forget_narrowing(place.var);
         }
-        let element = match (mutable, item.is_copy()) {
+        let element = match (mutable, self.tables.types.is_copy(item)) {
             (true, _) => Type::Ref(item.clone(), true),
             (false, true) => item.as_ref().clone(),
             (false, false) => Type::Ref(item.clone(), false),

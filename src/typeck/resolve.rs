@@ -375,16 +375,22 @@ pub(super) fn build(program: &mut Program, target: &Target) -> Result<Tables> {
     super::traits::sign_traits(&mut tables, program)?;
     super::traits::attach_traits(&mut tables, program)?;
     let mut externs = HashMap::new();
-    for (index, module) in program.modules.iter().enumerate() {
-        Signer {
-            tables: &mut tables,
-            module: index,
-            target,
-            externs: &mut externs,
-            self_type: None,
-            type_params: Vec::new(),
+    // Every field first: whether a struct is copied, which signatures depend on, needs them all.
+    for pass in [Pass::Fields, Pass::Signatures] {
+        for (index, module) in program.modules.iter().enumerate() {
+            Signer {
+                tables: &mut tables,
+                module: index,
+                target,
+                externs: &mut externs,
+                self_type: None,
+                type_params: Vec::new(),
+            }
+            .sign(module, pass)?;
         }
-        .sign(module)?;
+        if pass == Pass::Fields {
+            tables.types.mark_copies();
+        }
     }
     super::traits::check_impls(&mut tables, program)?;
     check_recursion(&tables.types, program)?;
@@ -628,6 +634,8 @@ impl Collector<'_> {
             operators: HashMap::new(),
             packed,
             align,
+            declares_drop: s.traits.iter().any(|(name, _)| name == "Drop"),
+            copy: false,
         };
         self.tables.types.structs.push(def);
         let id = self.tables.types.structs.len() - 1;
@@ -733,9 +741,24 @@ struct Signer<'a> {
     type_params: Vec<(String, Type)>,
 }
 
+/// Signing reads each module twice: the fields of its structs and enums, then the rest.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    Fields,
+    Signatures,
+}
+
 impl Signer<'_> {
-    fn sign(&mut self, module: &Module) -> Result<()> {
+    fn sign(&mut self, module: &Module, pass: Pass) -> Result<()> {
         for item in &module.items {
+            if pass == Pass::Fields {
+                match item {
+                    Item::Struct(s) => self.sign_struct_fields(s)?,
+                    Item::Enum(e) => self.sign_enum_variants(e)?,
+                    _ => {}
+                }
+                continue;
+            }
             match item {
                 Item::Fn(f) => {
                     if let Some(capture) = f.captures.first() {
@@ -814,7 +837,7 @@ impl Signer<'_> {
         }
     }
 
-    fn sign_struct(&mut self, s: &StructDecl) -> Result<()> {
+    fn sign_struct_fields(&mut self, s: &StructDecl) -> Result<()> {
         let Symbol::Struct(id) = self.tables.exports[self.module][&s.name].symbol else { return Ok(()) };
         self.self_type = Some(Type::Struct(Named { id, name: s.name.clone() }));
         let mut fields = Vec::new();
@@ -835,7 +858,14 @@ impl Signer<'_> {
             fields.push(FieldDef { name: field.name.clone(), ty, private: field.private, default, doc, decorators });
         }
         self.tables.types.structs[id].fields = fields;
+        self.self_type = None;
+        Ok(())
+    }
+
+    fn sign_struct(&mut self, s: &StructDecl) -> Result<()> {
+        let Symbol::Struct(id) = self.tables.exports[self.module][&s.name].symbol else { return Ok(()) };
         let owner = Type::Struct(Named { id, name: s.name.clone() });
+        self.self_type = Some(owner.clone());
         self.sign_methods(&s.methods, &s.name, &owner, id, false)?;
         self.self_type = None;
         Ok(())
@@ -875,7 +905,7 @@ impl Signer<'_> {
         Ok(())
     }
 
-    fn sign_enum(&mut self, e: &EnumDecl) -> Result<()> {
+    fn sign_enum_variants(&mut self, e: &EnumDecl) -> Result<()> {
         let Symbol::Enum(id) = self.tables.exports[self.module][&e.name].symbol else { return Ok(()) };
         let mut variants = Vec::new();
         for variant in &e.variants {
@@ -892,6 +922,11 @@ impl Signer<'_> {
             variants.push(VariantDef { name: variant.name.clone(), fields, doc: variant.doc.clone() });
         }
         self.tables.types.enums[id].variants = variants;
+        Ok(())
+    }
+
+    fn sign_enum(&mut self, e: &EnumDecl) -> Result<()> {
+        let Symbol::Enum(id) = self.tables.exports[self.module][&e.name].symbol else { return Ok(()) };
         let owner = Type::Enum { named: Named { id, name: e.name.clone() }, plain: e.variants.iter().all(|v| v.fields.is_empty()) };
         self.self_type = Some(owner.clone());
         self.sign_methods(&e.methods, &e.name, &owner, id, true)?;
@@ -1039,7 +1074,7 @@ impl Signer<'_> {
         }
         for (i, p) in f.params.iter().enumerate() {
             let param = &mut sig.params[offset + i];
-            if p.owned || param.ty.is_copy() || matches!(param.ty, Type::Ref(..)) {
+            if p.owned || self.tables.types.is_copy(&param.ty) || matches!(param.ty, Type::Ref(..)) {
                 continue;
             }
             inferred.push((offset + i, param.ty.clone()));
@@ -1065,7 +1100,7 @@ impl Signer<'_> {
     fn param(&mut self, p: &Param, level: Level) -> Result<ParamSig> {
         let ty = self.ty(&p.ty)?;
         if level == Level::Manual {
-            super::check_binding_mode(p, &ty)?;
+            super::check_binding_mode(p, &ty, &self.tables.types)?;
         }
         let default = match &p.default {
             Some(expr) => {

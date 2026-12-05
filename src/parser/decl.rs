@@ -53,8 +53,8 @@ impl Parser {
         let mut traits = Vec::new();
         if self.eat_sym(Sym::LParen) {
             while !self.eat_sym(Sym::RParen) {
-                if !traits.is_empty() {
-                    self.expect_sym(Sym::Comma)?;
+                if !traits.is_empty() && self.list_comma(Sym::RParen)? {
+                    break;
                 }
                 let span = self.span();
                 traits.push((self.expect_ident()?, span));
@@ -119,8 +119,8 @@ impl Parser {
             let mut fields = Vec::new();
             if self.eat_sym(Sym::LParen) {
                 while !self.eat_sym(Sym::RParen) {
-                    if !fields.is_empty() {
-                        self.expect_sym(Sym::Comma)?;
+                    if !fields.is_empty() && self.list_comma(Sym::RParen)? {
+                        break;
                     }
                     fields.push(self.parse_field()?);
                 }
@@ -254,8 +254,8 @@ impl Parser {
     fn parse_params_after_receiver(&mut self, has_receiver: bool) -> Result<Vec<Param>> {
         let mut params = Vec::new();
         while !self.eat_sym(Sym::RParen) {
-            if has_receiver || !params.is_empty() {
-                self.expect_sym(Sym::Comma)?;
+            if (has_receiver || !params.is_empty()) && self.list_comma(Sym::RParen)? {
+                break;
             }
             params.push(self.parse_param()?);
         }

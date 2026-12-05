@@ -1,0 +1,427 @@
+# Syntax tree produced by the parser. Expressions, statements and types live in the arenas of
+# `Ast`, and refer to each other by index: an `ExprId`, `StmtId` or `TypeId`.
+
+from diag import Span
+
+manual struct ExprId:
+    at: size
+
+manual struct StmtId:
+    at: size
+
+manual struct TypeId:
+    at: size
+
+# Every expression, statement and type of a file.
+manual struct Ast:
+    exprs: vector[Expr]
+    stmts: vector[Stmt]
+    types: vector[TypeExpr]
+
+    method add_expr(&mut self, owned kind: ExprKind, span: Span) -> ExprId:
+        self.exprs.push(Expr(kind=kind, span=span))
+        return ExprId(at=len(self.exprs) - 1)
+
+    method add_stmt(&mut self, owned kind: StmtKind, span: Span) -> StmtId:
+        self.stmts.push(Stmt(kind=kind, span=span))
+        return StmtId(at=len(self.stmts) - 1)
+
+    method add_type(&mut self, owned kind: TypeKind, span: Span) -> TypeId:
+        self.types.push(TypeExpr(kind=kind, span=span))
+        return TypeId(at=len(self.types) - 1)
+
+# The parsed content of one file.
+manual struct ParsedFile:
+    imports: vector[Import]
+    items: vector[Item]
+    ast: Ast
+
+manual struct Import:
+    module: vector[str]
+    # `import a.b as c`: the alias; `from a.b import x as y`: the names, each with its alias.
+    alias: Optional[str]
+    names: Optional[vector[(str, Optional[str])]]
+    span: Span
+
+manual enum Level:
+    Managed
+    Manual
+
+manual enum Item:
+    Fn(decl: FnDecl)
+    # `extend str:` or `extend vector[T]:`, standard library only.
+    Extend(decl: ExtendDecl)
+    # `const stdout: File = ...` at module level, standard library only.
+    Global(decl: GlobalDecl)
+    Trait(decl: TraitDecl)
+    Struct(decl: StructDecl)
+    Enum(decl: EnumDecl)
+    Extern(decl: ExternFn)
+    Comptime(decl: ComptimeConst)
+    ComptimeFn(decl: FnDecl)
+    ComptimeIf(branches: vector[ItemBranch], otherwise: Optional[vector[Item]])
+    ComptimeAssert(decl: ComptimeAssert)
+
+# A branch of a `comptime if` among declarations.
+manual struct ItemBranch:
+    cond: ExprId
+    items: vector[Item]
+
+manual enum Receiver:
+    # `self` in a `managed` struct.
+    Plain
+    Shared
+    Mut
+    Owned
+
+manual struct FnDecl:
+    level: Level
+    private: bool
+    name: str
+    generics: vector[GenericParam]
+    captures: vector[Capture]
+    receiver: Optional[Receiver]
+    params: vector[Param]
+    ret: Optional[TypeId]
+    # The error types of `raises A | B`.
+    errors: vector[TypeId]
+    body: vector[StmtId]
+    decorators: vector[Decorator]
+    span: Span
+
+manual struct Decorator:
+    name: str
+    args: vector[ExprId]
+    span: Span
+
+manual struct ExternFn:
+    private: bool
+    name: str
+    # The C symbol: the name, or the one `@symbol("...")` gives.
+    symbol: str
+    params: vector[Param]
+    variadic: bool
+    ret: Optional[TypeId]
+    span: Span
+
+manual struct Param:
+    # Declared `owned`.
+    is_owned: bool
+    name: str
+    ty: TypeId
+    default: Optional[ExprId]
+    span: Span
+
+manual struct StructDecl:
+    level: Level
+    private: bool
+    name: str
+    generics: vector[GenericParam]
+    traits: vector[(str, Span)]
+    fields: vector[FieldDecl]
+    methods: vector[FnDecl]
+    decorators: vector[Decorator]
+    doc: str
+    span: Span
+
+manual struct ExtendDecl:
+    ty: str
+    generics: vector[GenericParam]
+    methods: vector[FnDecl]
+    span: Span
+
+manual struct GenericParam:
+    name: str
+    bounds: vector[(str, Span)]
+    default: Optional[TypeId]
+    span: Span
+
+# `&name` or `&mut name` in a capture list.
+manual struct Capture:
+    name: str
+    mutable: bool
+    span: Span
+
+manual struct TraitDecl:
+    private: bool
+    name: str
+    methods: vector[TraitMethod]
+    span: Span
+
+manual struct TraitMethod:
+    decl: FnDecl
+    # The method has a body.
+    default: bool
+
+manual struct FieldDecl:
+    private: bool
+    name: str
+    ty: TypeId
+    default: Optional[ExprId]
+    doc: str
+    # `@short("v")` above the field: each decorator's name and its text.
+    decorators: vector[(str, str)]
+    span: Span
+
+manual struct EnumDecl:
+    level: Level
+    private: bool
+    name: str
+    generics: vector[GenericParam]
+    traits: vector[(str, Span)]
+    variants: vector[VariantDecl]
+    methods: vector[FnDecl]
+    decorators: vector[Decorator]
+    doc: str
+    span: Span
+
+manual struct VariantDecl:
+    name: str
+    fields: vector[FieldDecl]
+    doc: str
+    span: Span
+
+manual struct GlobalDecl:
+    private: bool
+    name: str
+    ty: TypeId
+    value: ExprId
+    span: Span
+
+manual struct ComptimeConst:
+    private: bool
+    name: str
+    ty: Optional[TypeId]
+    value: ExprId
+    span: Span
+
+manual struct ComptimeAssert:
+    cond: ExprId
+    message: Optional[str]
+    span: Span
+
+# A type as written in the source.
+manual struct TypeExpr:
+    kind: TypeKind
+    span: Span
+
+manual enum TypeKind:
+    # `i32`, `Point`, `ptr[u8]`, `array[u8, 4]`
+    Named(name: str, args: vector[TypeId])
+    Ref(mutable: bool, inner: TypeId)
+    Tuple(items: vector[TypeId])
+    # A number among type arguments, such as the `4` of `array[u8, 4]`.
+    Size(value: u64)
+    Fn(params: vector[TypeId], ret: Optional[TypeId])
+    # `row(R)`: the type a `comptime fn` gives for these arguments.
+    Call(name: str, args: vector[TypeId])
+
+manual struct Stmt:
+    kind: StmtKind
+    span: Span
+
+manual enum StmtKind:
+    # `names` holds one name, or the parts of a tuple when `tuple` is set.
+    Var(mutable: bool, names: vector[str], tuple: bool, ty: Optional[TypeId], value: ExprId)
+    Assign(target: ExprId, op: Optional[BinOp], value: ExprId)
+    Expr(value: ExprId)
+    If(branches: vector[Branch], otherwise: Optional[vector[StmtId]])
+    While(cond: ExprId, body: vector[StmtId])
+    For(var: str, iter: ExprId, body: vector[StmtId])
+    Return(value: Optional[ExprId])
+    Break
+    Continue
+    Pass
+    Comptime(decl: ComptimeConst)
+    ComptimeIf(branches: vector[Branch], otherwise: Optional[vector[StmtId]])
+    ComptimeFor(var: str, source: ExprId, body: vector[StmtId])
+    ComptimeAssert(decl: ComptimeAssert)
+    Match(subject: ExprId, cases: vector[Case])
+    Raise(value: ExprId)
+    Fn(decl: FnDecl)
+    With(value: ExprId, name: str, body: vector[StmtId])
+    Asm(operands: vector[AsmOperand], lines: vector[str])
+    Try(body: vector[StmtId], handlers: vector[Handler])
+    ParallelFor(var: str, iter: ExprId, body: vector[StmtId])
+    Select(cases: vector[SelectCase], otherwise: Optional[vector[StmtId]])
+
+manual struct Branch:
+    cond: ExprId
+    body: vector[StmtId]
+
+manual enum AsmKind:
+    In
+    Out
+    InOut
+    Clobber
+
+manual struct AsmOperand:
+    kind: AsmKind
+    register: str
+    value: Optional[ExprId]
+    span: Span
+
+manual struct SelectCase:
+    name: Optional[str]
+    wait: ExprId
+    body: vector[StmtId]
+    span: Span
+
+manual struct Handler:
+    catch: Catch
+    body: vector[StmtId]
+    span: Span
+
+manual enum Catch:
+    # `except ParseError as e:`
+    Type(path: vector[str], name: str)
+    # `except ParseError.Empty:` or `except ParseError.InvalidChar(pos):`
+    Variant(pattern: Pattern)
+    # `except e:`
+    All(name: str)
+
+manual struct Case:
+    pattern: Pattern
+    guard: Optional[ExprId]
+    body: vector[StmtId]
+    span: Span
+
+manual enum Pattern:
+    Wildcard(span: Span)
+    Bind(name: str, span: Span)
+    Literal(value: ExprId)
+    # `Shape.Circle(r)` or `Shape.Empty`
+    Variant(path: vector[str], bindings: Optional[vector[str]], span: Span)
+    NoneValue(span: Span)
+    Or(options: vector[Pattern], span: Span)
+    # `IoError as e` (or `IoError`) on a caught error.
+    ErrorType(path: vector[str], name: Optional[str], span: Span)
+
+manual struct Expr:
+    kind: ExprKind
+    span: Span
+
+manual enum ExprKind:
+    Int(value: i128)
+    # The digits as written, `-` before them for a negative pattern.
+    Float(text: str)
+    Bool(value: bool)
+    Str(text: str)
+    Char(code: u32)
+    Name(name: str)
+    NoneValue
+    Unary(op: UnOp, inner: ExprId)
+    Binary(op: BinOp, left: ExprId, right: ExprId)
+    Call(callee: str, type_args: vector[TypeId], args: vector[ExprId])
+    Method(receiver: ExprId, name: str, type_args: vector[TypeId], args: vector[ExprId])
+    Field(base: ExprId, name: str)
+    # `name=value` inside call arguments.
+    Named(name: str, value: ExprId)
+    AddrOf(mutable: bool, inner: ExprId)
+    Slice(base: ExprId, start: Optional[ExprId], end: Optional[ExprId])
+    Index(base: ExprId, index: ExprId)
+    Tuple(items: vector[ExprId])
+    List(items: vector[ExprId])
+    # `[value for var in iter if filter]`; `names` for `for a, b in pairs`.
+    Comprehension(value: ExprId, var: str, names: vector[str], iter: ExprId, filter: Optional[ExprId])
+    # `{k: v}`, a `dict` (`values` holds the values), or `{a, b}`, a `set`.
+    Collection(keys: vector[ExprId], values: Optional[vector[ExprId]])
+    Check(call: ExprId)
+    Format(parts: vector[ExprId])
+    Formatted(value: ExprId, spec: FormatSpec)
+    Lambda(captures: vector[Capture], params: vector[Param], ret: Optional[TypeId], body: ExprId)
+
+manual enum UnOp:
+    Neg
+    Not
+    BitNot
+
+manual enum BinOp:
+    Add
+    Sub
+    Mul
+    Div
+    FloorDiv
+    Mod
+    Pow
+    BitAnd
+    BitOr
+    BitXor
+    Shl
+    Shr
+    Eq
+    Ne
+    Lt
+    Le
+    Gt
+    Ge
+    And
+    Or
+    Is
+    IsNot
+    In
+    NotIn
+
+manual fn binop_text(op: BinOp) -> str:
+    match op:
+        case BinOp.Add:
+            return "+"
+        case BinOp.Sub:
+            return "-"
+        case BinOp.Mul:
+            return "*"
+        case BinOp.Div:
+            return "/"
+        case BinOp.FloorDiv:
+            return "//"
+        case BinOp.Mod:
+            return "%"
+        case BinOp.Pow:
+            return "**"
+        case BinOp.BitAnd:
+            return "&"
+        case BinOp.BitOr:
+            return "|"
+        case BinOp.BitXor:
+            return "^"
+        case BinOp.Shl:
+            return "<<"
+        case BinOp.Shr:
+            return ">>"
+        case BinOp.Eq:
+            return "=="
+        case BinOp.Ne:
+            return "!="
+        case BinOp.Lt:
+            return "<"
+        case BinOp.Le:
+            return "<="
+        case BinOp.Gt:
+            return ">"
+        case BinOp.Ge:
+            return ">="
+        case BinOp.And:
+            return "and"
+        case BinOp.Or:
+            return "or"
+        case BinOp.Is:
+            return "is"
+        case BinOp.IsNot:
+            return "is not"
+        case BinOp.In:
+            return "in"
+        case BinOp.NotIn:
+            return "not in"
+
+# The format after `:` in an f-string: `[[fill]align][+][0][width][,][.precision][kind]`.
+manual struct FormatSpec:
+    fill: u32
+    # `<`, `>`, `^`, or none.
+    align: Optional[u32]
+    plus: bool
+    zero: bool
+    width: u32
+    comma: bool
+    precision: Optional[u32]
+    # `d`, `x`, `X`, `b`, `o`, `f`, `e`, `%`, or none.
+    kind: Optional[u32]

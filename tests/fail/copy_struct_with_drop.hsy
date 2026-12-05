@@ -1,0 +1,12 @@
+# A struct with `Drop` runs code when released: it is moved, never copied.
+manual struct Guard(Drop):
+    id: u32
+
+    method drop(&mut self):
+        pass
+
+manual fn main():
+    const a: Guard = Guard(id=1)
+    const b: Guard = a
+    const c: Guard = a
+# error: moved

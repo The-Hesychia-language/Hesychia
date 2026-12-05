@@ -1,0 +1,1802 @@
+# Recursive-descent parser: tokens to syntax tree. The port of `src/parser/`, in its order:
+# the file and its declarations, types, statements, patterns, expressions, then the helpers.
+
+from diag import Span, Diagnostic
+from token import Kw, Sym, FormatPart, Tok, Token, keywords, symbols
+from lexer import lex
+from format_spec import parse_spec
+from ast import Ast, ExprId, StmtId, TypeId, ParsedFile, Import, Level, Item, ItemBranch, Receiver, FnDecl, Decorator, ExternFn, Param, StructDecl, ExtendDecl, GenericParam, Capture, TraitDecl, TraitMethod, FieldDecl, EnumDecl, VariantDecl, GlobalDecl, ComptimeConst, ComptimeAssert, TypeKind, StmtKind, Branch, AsmKind, AsmOperand, SelectCase, Handler, Catch, Case, Pattern, ExprKind, UnOp, BinOp, FormatSpec
+
+# The start of the hidden name of a `for a, b in ...` loop's item.
+comptime LOOP_ITEM: str = "hsy_item_"
+# The start of the hidden names `_` becomes where it is bound.
+comptime DISCARD: str = "_hsy_discard"
+# The largest `i128`, the largest integer an expression holds.
+comptime I128_MAX: u128 = 170141183460469231731687303715884105727
+
+manual fn parse(owned tokens: vector[Token]) -> ParsedFile raises Diagnostic:
+    mut p: Parser = Parser.new(tokens)
+    mut imports: vector[Import] = []
+    mut items: vector[Item] = []
+    try:
+        check p.parse_file(&mut imports, &mut items)
+    except Diagnostic as e:
+        raise unclosed(&p.tokens, e)
+    const ast: Ast = Ast(exprs=p.ast.exprs.take(), stmts=p.ast.stmts.take(), types=p.ast.types.take())
+    return ParsedFile(imports=imports, items=items, ast=ast)
+
+# An error at the start of a new statement, while a bracket opened on an earlier line is still
+# open, comes from that bracket: it is reported there, as "`(` is never closed". A line indented
+# deeper than the bracket's is taken as its continuation, and keeps the error.
+manual fn unclosed(tokens: &vector[Token], owned error: Diagnostic) -> Diagnostic:
+    const line: u32 = error.span.line
+    const col: u32 = error.span.col
+    mut count: size = 0
+    while count < len(tokens) and before(tokens[count].span, line, col):
+        count += 1
+    const starts_line: bool = count == 0 or tokens[count - 1].span.line < line
+    mut open: vector[size] = []
+    for i in range(count):
+        match &tokens[i].tok:
+            case Tok.Sym(sym):
+                if sym == Sym.LParen or sym == Sym.LBracket or sym == Sym.LBrace:
+                    open.push(i)
+                elif sym == Sym.RParen or sym == Sym.RBracket or sym == Sym.RBrace:
+                    _ = open.pop()
+            case _:
+                pass
+    if len(open) == 0:
+        return error
+    const opener: Span = tokens[open[len(open) - 1]].span
+    if opener.line >= line:
+        return error
+    mut indent: u32 = 1
+    for token in tokens:
+        if token.span.line == opener.line and not token.tok.is_layout():
+            indent = token.span.col
+            break
+    if not starts_line or col > indent:
+        return error
+    mut symbol: str = "{"
+    const kind: Optional[Sym] = tok_sym(&tokens[open[len(open) - 1]].tok)
+    if kind is not None and kind == Sym.LParen:
+        symbol = "("
+    elif kind is not None and kind == Sym.LBracket:
+        symbol = "["
+    return Diagnostic(span=opener, message=f"`{symbol}` is never closed", hint=f"it is still open on line {line}, where a new statement starts")
+
+manual fn before(span: Span, line: u32, col: u32) -> bool:
+    return span.line < line or (span.line == line and span.col < col)
+
+manual struct Parser:
+    tokens: vector[Token]
+    pos: size
+    # Names given so far to `_`, each a variable of its own.
+    discards: size
+    ast: Ast
+    keywords: vector[(str, Kw)]
+    symbols: vector[(str, Sym)]
+
+    method new(owned tokens: vector[Token]) -> Parser:
+        const ast: Ast = Ast(exprs=[], stmts=[], types=[])
+        return Parser(tokens=tokens, pos=0, discards=0, ast=ast, keywords=keywords(), symbols=symbols())
+
+    # --- the file and its declarations ---
+
+    method parse_file(&mut self, imports: &mut vector[Import], items: &mut vector[Item]) raises Diagnostic:
+        while not self.at_eof():
+            if self.at_kw(Kw.Import) or self.at_kw(Kw.From):
+                imports.push(check self.parse_import())
+            else:
+                items.push(check self.parse_item())
+
+    # A declaration, with the decorators written above it.
+    method parse_item(&mut self) -> Item raises Diagnostic:
+        const doc: str = self.doc()
+        mut decorators: vector[Decorator] = []
+        while self.at_sym(Sym.At):
+            decorators.push(check self.parse_decorator())
+        const item: Item = check self.parse_bare_item(&doc, &decorators)
+        mut accepted: bool = len(decorators) == 0
+        match &item:
+            case Item.Fn(_):
+                accepted = True
+            case Item.Struct(_):
+                accepted = True
+            case Item.Enum(_):
+                accepted = True
+            case Item.Extern(_):
+                # `parse_extern` has read `@symbol("sqrt")`.
+                accepted = accepted or takes_symbol(&decorators)
+            case _:
+                pass
+        if accepted:
+            return item
+        raise Diagnostic(span=decorators[0].span, message="only functions and structs take decorators, and an `extern fn` takes `@symbol(...)`")
+
+    # The name `@symbol("name")` gives.
+    method symbol_of(&self, decorator: &Decorator) -> str raises Diagnostic:
+        if len(decorator.args) == 1:
+            match &self.ast.exprs[decorator.args[0].at].kind:
+                case ExprKind.Str(text):
+                    return text.copy()
+                case _:
+                    pass
+        raise Diagnostic(span=decorator.span, message="write `@symbol(\"name\")`")
+
+    # `@name` or `@name(args)`, on its own line.
+    method parse_decorator(&mut self) -> Decorator raises Diagnostic:
+        const span: Span = self.span()
+        check self.expect_sym(Sym.At)
+        const name: str = check self.expect_ident()
+        mut args: vector[ExprId] = []
+        if self.at_sym(Sym.LParen):
+            args = check self.parse_args()
+        check self.expect_newline()
+        return Decorator(name=name, args=args, span=span)
+
+    method parse_bare_item(&mut self, doc: &str, decorators: &vector[Decorator]) -> Item raises Diagnostic:
+        const private: bool = self.eat_kw(Kw.Priv)
+        if not private and self.at_extend():
+            return Item.Extend(check self.parse_extend())
+        if self.at_kw(Kw.Extern):
+            return Item.Extern(check self.parse_extern(private, decorators))
+        if self.at_kw(Kw.Trait):
+            return Item.Trait(check self.parse_trait(private))
+        if self.at_kw(Kw.Manual) or self.at_kw(Kw.Managed):
+            return check self.parse_leveled(private, doc, decorators)
+        if self.at_kw(Kw.Comptime):
+            return check self.parse_comptime_item(private)
+        if self.at_kw(Kw.Const):
+            return Item.Global(check self.parse_global(private))
+        raise self.unexpected("a declaration")
+
+    # `manual` or `managed`, followed by `fn`, `struct` or `enum`.
+    method parse_leveled(&mut self, private: bool, doc: &str, decorators: &vector[Decorator]) -> Item raises Diagnostic:
+        const span: Span = self.span()
+        mut level: Level = Level.Managed
+        if self.eat_kw(Kw.Manual):
+            level = Level.Manual
+        else:
+            self.skip()
+        const next: Tok = self.advance()
+        const kw: Optional[Kw] = tok_kw(&next)
+        if kw is not None and kw == Kw.Fn:
+            mut f: FnDecl = check self.parse_fn_rest(level, private, span)
+            f.decorators = decorators.copy()
+            return Item.Fn(f)
+        if kw is not None and kw == Kw.Struct:
+            mut s: StructDecl = check self.parse_struct(level, private, span)
+            s.doc = doc.copy()
+            s.decorators = decorators.copy()
+            return Item.Struct(s)
+        if kw is not None and kw == Kw.Enum:
+            mut e: EnumDecl = check self.parse_enum(level, private, span)
+            e.doc = doc.copy()
+            e.decorators = decorators.copy()
+            return Item.Enum(e)
+        raise Diagnostic(span=span, message=f"expected `fn`, `struct` or `enum`, found {self.describe(&next)}")
+
+    # A function after `fn`: name, parameters, return type and body.
+    method parse_fn_rest(&mut self, level: Level, private: bool, span: Span) -> FnDecl raises Diagnostic:
+        const name: str = check self.expect_ident()
+        mut captures: vector[Capture] = []
+        if self.at_captures():
+            captures = check self.parse_captures()
+        const generics: vector[GenericParam] = check self.parse_generics()
+        const (params, variadic): (vector[Param], bool) = check self.parse_params()
+        if variadic:
+            raise Diagnostic(span=span, message="only `extern` functions can be variadic")
+        const ret: Optional[TypeId] = check self.parse_return_type()
+        const raised: vector[TypeId] = check self.parse_raises()
+        const body: vector[StmtId] = check self.parse_block()
+        return FnDecl(level=level, private=private, name=name, generics=generics, captures=captures, receiver=None, params=params, ret=ret, errors=raised, body=body, decorators=[], span=span)
+
+    # `@symbol("sqrt")` above binds an `extern fn` of another name to that C function.
+    method parse_extern(&mut self, private: bool, decorators: &vector[Decorator]) -> ExternFn raises Diagnostic:
+        const span: Span = self.span()
+        check self.expect_kw(Kw.Extern)
+        check self.expect_kw(Kw.Fn)
+        const name: str = check self.expect_ident()
+        const (params, variadic): (vector[Param], bool) = check self.parse_params()
+        if variadic and len(params) == 0:
+            raise Diagnostic(span=span, message="a variadic function needs at least one fixed parameter")
+        const ret: Optional[TypeId] = check self.parse_return_type()
+        check self.expect_newline()
+        mut symbol: str = name.copy()
+        if takes_symbol(decorators):
+            symbol = check self.symbol_of(&decorators[0])
+        return ExternFn(private=private, name=name, symbol=symbol, params=params, variadic=variadic, ret=ret, span=span)
+
+    method parse_comptime_item(&mut self, private: bool) -> Item raises Diagnostic:
+        const span: Span = self.span()
+        check self.expect_kw(Kw.Comptime)
+        if self.eat_kw(Kw.Fn):
+            return Item.ComptimeFn(check self.parse_fn_rest(Level.Manual, private, span))
+        if self.at_kw(Kw.If):
+            const item: Item = check self.parse_comptime_if_items()
+            check refuse_private(private, span)
+            return item
+        if self.at_ident("assert"):
+            const item: Item = Item.ComptimeAssert(check self.parse_comptime_assert(span))
+            check refuse_private(private, span)
+            return item
+        return Item.Comptime(check self.parse_comptime_const(private, span))
+
+    method parse_item_block(&mut self) -> vector[Item] raises Diagnostic:
+        check self.expect_sym(Sym.Colon)
+        check self.expect_newline()
+        check self.expect_indent()
+        mut items: vector[Item] = []
+        while not self.eat_dedent():
+            items.push(check self.parse_item())
+        return items
+
+    # `if cond: items` with `elif`/`else`, after `comptime`.
+    method parse_comptime_if_items(&mut self) -> Item raises Diagnostic:
+        check self.expect_kw(Kw.If)
+        const first: ExprId = check self.parse_expr()
+        mut branches: vector[ItemBranch] = [ItemBranch(cond=first, items=check self.parse_item_block())]
+        while self.eat_kw(Kw.Elif):
+            const cond: ExprId = check self.parse_expr()
+            branches.push(ItemBranch(cond=cond, items=check self.parse_item_block()))
+        mut otherwise: Optional[vector[Item]] = None
+        if self.eat_kw(Kw.Else):
+            otherwise = check self.parse_item_block()
+        return Item.ComptimeIf(branches, otherwise)
+
+    # `if cond: body` with `elif`/`else`, after `comptime`, among statements.
+    method parse_comptime_if_stmts(&mut self) -> StmtKind raises Diagnostic:
+        check self.expect_kw(Kw.If)
+        const (branches, otherwise): (vector[Branch], Optional[vector[StmtId]]) = check self.parse_branches()
+        return StmtKind.ComptimeIf(branches, otherwise)
+
+    # `assert(cond[, "message"])`, after `comptime`.
+    method parse_comptime_assert(&mut self, span: Span) -> ComptimeAssert raises Diagnostic:
+        self.skip()
+        check self.expect_sym(Sym.LParen)
+        const cond: ExprId = check self.parse_expr()
+        mut message: Optional[str] = None
+        if self.eat_sym(Sym.Comma):
+            message = check self.expect_str()
+        check self.expect_sym(Sym.RParen)
+        check self.expect_newline()
+        return ComptimeAssert(cond=cond, message=message, span=span)
+
+    # `const NAME: T = value` at module level.
+    method parse_global(&mut self, private: bool) -> GlobalDecl raises Diagnostic:
+        const span: Span = self.span()
+        self.skip()
+        const name: str = check self.expect_ident()
+        check self.expect_sym(Sym.Colon)
+        const ty: TypeId = check self.parse_type()
+        check self.expect_sym(Sym.Assign)
+        const value: ExprId = check self.parse_expr()
+        check self.expect_newline()
+        return GlobalDecl(private=private, name=name, ty=ty, value=value, span=span)
+
+    # `NAME[: T] = value`, after `comptime`.
+    method parse_comptime_const(&mut self, private: bool, span: Span) -> ComptimeConst raises Diagnostic:
+        const name: str = check self.expect_ident()
+        const ty: Optional[TypeId] = check self.parse_optional_type()
+        check self.expect_sym(Sym.Assign)
+        const value: ExprId = check self.parse_expr()
+        check self.expect_newline()
+        return ComptimeConst(private=private, name=name, ty=ty, value=value, span=span)
+
+    method parse_import(&mut self) -> Import raises Diagnostic:
+        const span: Span = self.span()
+        if self.eat_kw(Kw.Import):
+            const module: vector[str] = check self.parse_module_path()
+            const alias: Optional[str] = check self.parse_alias()
+            check self.expect_newline()
+            return Import(module=module, alias=alias, names=None, span=span)
+        check self.expect_kw(Kw.From)
+        const module: vector[str] = check self.parse_module_path()
+        check self.expect_kw(Kw.Import)
+        mut names: vector[(str, Optional[str])] = [check self.parse_imported_name()]
+        while self.eat_sym(Sym.Comma):
+            names.push(check self.parse_imported_name())
+        check self.expect_newline()
+        return Import(module=module, alias=None, names=names, span=span)
+
+    method parse_imported_name(&mut self) -> (str, Optional[str]) raises Diagnostic:
+        if self.at_sym(Sym.Star):
+            raise Diagnostic(span=self.span(), message="`import *` is not allowed", hint="import each name explicitly")
+        const name: str = check self.expect_ident()
+        const alias: Optional[str] = check self.parse_alias()
+        return (name, alias)
+
+    method parse_module_path(&mut self) -> vector[str] raises Diagnostic:
+        mut path: vector[str] = [check self.expect_ident()]
+        while self.eat_sym(Sym.Dot):
+            path.push(check self.expect_ident())
+        return path
+
+    method parse_alias(&mut self) -> Optional[str] raises Diagnostic:
+        if self.eat_kw(Kw.As):
+            return check self.expect_ident()
+        return None
+
+    # --- structs, enums, traits and methods ---
+
+    # A struct after `struct`: an indented list of fields and methods.
+    method parse_struct(&mut self, level: Level, private: bool, span: Span) -> StructDecl raises Diagnostic:
+        const name: str = check self.expect_ident()
+        const generics: vector[GenericParam] = check self.parse_generics()
+        const traits: vector[(str, Span)] = check self.parse_trait_list()
+        if level == Level.Managed and len(traits) > 0:
+            raise Diagnostic(span=span, message="`managed` structs do not implement traits", hint="declare a `manual struct` to implement traits")
+        mut fields: vector[FieldDecl] = []
+        mut methods: vector[FnDecl] = []
+        check self.open_body()
+        while not self.eat_dedent():
+            if self.at_kw(Kw.Method) or self.at_private_method():
+                methods.push(check self.parse_method(level))
+            else:
+                const doc: str = self.doc()
+                const decorators: vector[(str, str)] = check self.parse_field_decorators()
+                mut field: FieldDecl = check self.parse_field()
+                field.doc = doc
+                field.decorators = decorators
+                check self.expect_newline()
+                fields.push(field)
+        check check_shorts(&fields)
+        return StructDecl(level=level, private=private, name=name, generics=generics, traits=traits, fields=fields, methods=methods, decorators=[], doc="", span=span)
+
+    # `(TraitA, TraitB)` after a struct's name.
+    method parse_trait_list(&mut self) -> vector[(str, Span)] raises Diagnostic:
+        mut traits: vector[(str, Span)] = []
+        if self.eat_sym(Sym.LParen):
+            while not self.eat_sym(Sym.RParen):
+                if len(traits) > 0 and check self.list_comma(Sym.RParen):
+                    break
+                const span: Span = self.span()
+                traits.push((check self.expect_ident(), span))
+        return traits
+
+    # `extend` is a word, not a keyword, so that `v.extend(w)` stays a method name.
+    method at_extend(&self) -> bool:
+        if not self.at_ident("extend") or self.pos + 1 >= len(self.tokens):
+            return False
+        match &self.tokens[self.pos + 1].tok:
+            case Tok.Ident(_):
+                return True
+            case _:
+                return False
+
+    # `extend vector[T: Order]:` followed by `manual` methods.
+    method parse_extend(&mut self) -> ExtendDecl raises Diagnostic:
+        const span: Span = self.span()
+        self.skip()
+        const ty: str = check self.expect_ident()
+        const generics: vector[GenericParam] = check self.parse_generics()
+        check self.open_body()
+        mut methods: vector[FnDecl] = []
+        while not self.eat_dedent():
+            methods.push(check self.parse_method(Level.Manual))
+        return ExtendDecl(ty=ty, generics=generics, methods=methods, span=span)
+
+    # `trait Name:` followed by method signatures, each with or without a default body.
+    method parse_trait(&mut self, private: bool) -> TraitDecl raises Diagnostic:
+        const span: Span = self.span()
+        check self.expect_kw(Kw.Trait)
+        const name: str = check self.expect_ident()
+        check self.open_body()
+        mut methods: vector[TraitMethod] = []
+        while not self.eat_dedent():
+            methods.push(check self.parse_method_header(Level.Manual))
+        return TraitDecl(private=private, name=name, methods=methods, span=span)
+
+    # An enum after `enum`: one variant per line, with optional fields.
+    method parse_enum(&mut self, level: Level, private: bool, span: Span) -> EnumDecl raises Diagnostic:
+        const name: str = check self.expect_ident()
+        const generics: vector[GenericParam] = check self.parse_generics()
+        const traits: vector[(str, Span)] = check self.parse_trait_list()
+        if level == Level.Managed and len(traits) > 0:
+            raise Diagnostic(span=span, message="`managed` enums do not implement traits", hint="declare a `manual enum` to implement traits")
+        mut variants: vector[VariantDecl] = []
+        mut methods: vector[FnDecl] = []
+        check self.open_body()
+        while not self.eat_dedent():
+            if self.at_kw(Kw.Method) or self.at_private_method():
+                methods.push(check self.parse_method(level))
+                continue
+            variants.push(check self.parse_variant())
+        return EnumDecl(level=level, private=private, name=name, generics=generics, traits=traits, variants=variants, methods=methods, decorators=[], doc="", span=span)
+
+    method parse_variant(&mut self) -> VariantDecl raises Diagnostic:
+        const span: Span = self.span()
+        const doc: str = self.doc()
+        const name: str = check self.expect_ident()
+        mut fields: vector[FieldDecl] = []
+        if self.eat_sym(Sym.LParen):
+            while not self.eat_sym(Sym.RParen):
+                if len(fields) > 0 and check self.list_comma(Sym.RParen):
+                    break
+                fields.push(check self.parse_field())
+        check self.expect_newline()
+        return VariantDecl(name=name, fields=fields, doc=doc, span=span)
+
+    method open_body(&mut self) raises Diagnostic:
+        check self.expect_sym(Sym.Colon)
+        check self.expect_newline()
+        check self.expect_indent()
+
+    method at_private_method(&self) -> bool:
+        return self.at_kw(Kw.Priv) and self.kw_at(self.pos + 1, Kw.Method)
+
+    # `@name("text")` lines above a field. Only the decorators that a library reads are taken,
+    # so that a misspelt one is not passed over.
+    method parse_field_decorators(&mut self) -> vector[(str, str)] raises Diagnostic:
+        mut decorators: vector[(str, str)] = []
+        while self.at_sym(Sym.At):
+            const decorator: Decorator = check self.parse_decorator()
+            if decorator.name != "short":
+                raise Diagnostic(span=decorator.span, message=f"a field takes no `@{decorator.name}`", hint="a field takes `@short(\"v\")`, the one-letter option of `args`")
+            mut text: Optional[str] = None
+            if len(decorator.args) == 1:
+                match &self.ast.exprs[decorator.args[0].at].kind:
+                    case ExprKind.Str(written):
+                        text = written.copy()
+                    case _:
+                        pass
+            if text is None:
+                raise Diagnostic(span=decorator.span, message=f"write `@{decorator.name}(\"...\")`")
+            if self.at_kw(Kw.Method) or self.at_private_method():
+                raise Diagnostic(span=decorator.span, message=f"`@{decorator.name}` goes above a field")
+            decorators.push((decorator.name.copy(), text))
+        return decorators
+
+    method parse_field(&mut self) -> FieldDecl raises Diagnostic:
+        const span: Span = self.span()
+        const doc: str = self.doc()
+        const private: bool = self.eat_kw(Kw.Priv)
+        const name: str = check self.expect_ident()
+        check self.expect_sym(Sym.Colon)
+        const ty: TypeId = check self.parse_type()
+        mut default: Optional[ExprId] = None
+        if self.eat_sym(Sym.Assign):
+            default = check self.parse_expr()
+        return FieldDecl(private=private, name=name, ty=ty, default=default, doc=doc, decorators=[], span=span)
+
+    # `method name(self-or-params) [-> T]: body`; the method takes the struct's level.
+    method parse_method(&mut self, level: Level) -> FnDecl raises Diagnostic:
+        const span: Span = self.span()
+        const private: bool = self.eat_kw(Kw.Priv)
+        check self.expect_kw(Kw.Method)
+        const name: str = check self.expect_ident()
+        const generics: vector[GenericParam] = check self.parse_generics()
+        const receiver: Optional[Receiver] = check self.parse_receiver()
+        const params: vector[Param] = check self.parse_params_after_receiver(receiver is not None)
+        const ret: Optional[TypeId] = check self.parse_return_type()
+        const raised: vector[TypeId] = check self.parse_raises()
+        const body: vector[StmtId] = check self.parse_block()
+        return FnDecl(level=level, private=private, name=name, generics=generics, captures=[], receiver=receiver, params=params, ret=ret, errors=raised, body=body, decorators=[], span=span)
+
+    # A trait method: its signature, and its body when it has a default one.
+    method parse_method_header(&mut self, level: Level) -> TraitMethod raises Diagnostic:
+        const span: Span = self.span()
+        check self.expect_kw(Kw.Method)
+        const name: str = check self.expect_ident()
+        const receiver: Optional[Receiver] = check self.parse_receiver()
+        const params: vector[Param] = check self.parse_params_after_receiver(receiver is not None)
+        const ret: Optional[TypeId] = check self.parse_return_type()
+        const raised: vector[TypeId] = check self.parse_raises()
+        const default: bool = not self.at_newline()
+        mut body: vector[StmtId] = []
+        if default:
+            body = check self.parse_block()
+        else:
+            check self.expect_newline()
+        const decl: FnDecl = FnDecl(level=level, private=False, name=name, generics=[], captures=[], receiver=receiver, params=params, ret=ret, errors=raised, body=body, decorators=[], span=span)
+        return TraitMethod(decl=decl, default=default)
+
+    # Reads `(` and an optional `self`, `&self`, `&mut self` or `owned self`.
+    method parse_receiver(&mut self) -> Optional[Receiver] raises Diagnostic:
+        check self.expect_sym(Sym.LParen)
+        mut receiver: Optional[Receiver] = None
+        mut length: size = 0
+        if self.kw_at(self.pos, Kw.SelfValue):
+            receiver = Receiver.Plain
+            length = 1
+        elif self.kw_at(self.pos, Kw.Owned) and self.kw_at(self.pos + 1, Kw.SelfValue):
+            receiver = Receiver.Owned
+            length = 2
+        elif self.sym_at(self.pos, Sym.Amp) and self.kw_at(self.pos + 1, Kw.SelfValue):
+            receiver = Receiver.Shared
+            length = 2
+        elif self.sym_at(self.pos, Sym.Amp) and self.kw_at(self.pos + 1, Kw.Mut) and self.kw_at(self.pos + 2, Kw.SelfValue):
+            receiver = Receiver.Mut
+            length = 3
+        for _ in range(length):
+            self.skip()
+        return receiver
+
+    # The parameters after the receiver, up to and including `)`.
+    method parse_params_after_receiver(&mut self, has_receiver: bool) -> vector[Param] raises Diagnostic:
+        mut params: vector[Param] = []
+        while not self.eat_sym(Sym.RParen):
+            if (has_receiver or len(params) > 0) and check self.list_comma(Sym.RParen):
+                break
+            params.push(check self.parse_param())
+        return params
+
+    # --- parameters, generics and types ---
+
+    # Parses `(a: T, b: U)`, with an optional trailing `...`.
+    method parse_params(&mut self) -> (vector[Param], bool) raises Diagnostic:
+        check self.expect_sym(Sym.LParen)
+        mut params: vector[Param] = []
+        mut variadic: bool = False
+        while not self.eat_sym(Sym.RParen):
+            if (len(params) > 0 or variadic) and check self.list_comma(Sym.RParen):
+                break
+            if self.eat_sym(Sym.Ellipsis):
+                variadic = True
+                check self.expect_sym(Sym.RParen)
+                break
+            params.push(check self.parse_param())
+        return (params, variadic)
+
+    method parse_param(&mut self) -> Param raises Diagnostic:
+        const span: Span = self.span()
+        const is_owned: bool = self.eat_kw(Kw.Owned)
+        const name: str = check self.expect_ident()
+        check self.expect_sym(Sym.Colon)
+        const ty: TypeId = check self.parse_type()
+        mut default: Optional[ExprId] = None
+        if self.eat_sym(Sym.Assign):
+            default = check self.parse_expr()
+        return Param(is_owned=is_owned, name=name, ty=ty, default=default, span=span)
+
+    method parse_return_type(&mut self) -> Optional[TypeId] raises Diagnostic:
+        if self.eat_sym(Sym.Arrow):
+            return check self.parse_type()
+        return None
+
+    # `[T: A + B, U]` after a function's name.
+    method parse_generics(&mut self) -> vector[GenericParam] raises Diagnostic:
+        mut generics: vector[GenericParam] = []
+        if not self.eat_sym(Sym.LBracket):
+            return generics
+        while not self.eat_sym(Sym.RBracket):
+            if len(generics) > 0 and check self.list_comma(Sym.RBracket):
+                break
+            const span: Span = self.span()
+            const name: str = check self.expect_ident()
+            mut bounds: vector[(str, Span)] = []
+            if self.eat_sym(Sym.Colon):
+                while True:
+                    const at: Span = self.span()
+                    bounds.push((check self.expect_ident(), at))
+                    if not self.eat_sym(Sym.Plus):
+                        break
+            mut default: Optional[TypeId] = None
+            if self.eat_sym(Sym.Assign):
+                default = check self.parse_type()
+            generics.push(GenericParam(name=name, bounds=bounds, default=default, span=span))
+        return generics
+
+    # `raises A | B` after a signature.
+    method parse_raises(&mut self) -> vector[TypeId] raises Diagnostic:
+        mut types: vector[TypeId] = []
+        if self.eat_kw(Kw.Raises):
+            types.push(check self.parse_type())
+            while self.eat_sym(Sym.Pipe):
+                types.push(check self.parse_type())
+        return types
+
+    method parse_optional_type(&mut self) -> Optional[TypeId] raises Diagnostic:
+        if self.eat_sym(Sym.Colon):
+            return check self.parse_type()
+        return None
+
+    # Parses a type such as `i32`, `ptr[u8]`, `&mut Point`, `(i32, f64)` or `fs.Stat`.
+    method parse_type(&mut self) -> TypeId raises Diagnostic:
+        const span: Span = self.span()
+        if self.eat_sym(Sym.Amp):
+            const mutable: bool = self.eat_kw(Kw.Mut)
+            const inner: TypeId = check self.parse_type()
+            return self.ast.add_type(TypeKind.Ref(mutable, inner), span)
+        if self.eat_sym(Sym.LParen):
+            mut items: vector[TypeId] = [check self.parse_type()]
+            while self.eat_sym(Sym.Comma):
+                items.push(check self.parse_type())
+            check self.expect_sym(Sym.RParen)
+            return self.ast.add_type(TypeKind.Tuple(items), span)
+        if self.eat_kw(Kw.Fn):
+            return check self.parse_fn_type(span)
+        # The type of types, for the parameters of a `comptime fn`.
+        if self.eat_kw(Kw.Type):
+            return self.ast.add_type(TypeKind.Named("type", []), span)
+        const number: Optional[u128] = self.int_here()
+        if number is not None:
+            self.skip()
+            if number > u128(~u64(0)):
+                raise Diagnostic(span=span, message="this size is too large")
+            return self.ast.add_type(TypeKind.Size(u64(number)), span)
+        mut name: str = check self.expect_ident()
+        # `fs.Stat`: a type reached through its module.
+        while self.eat_sym(Sym.Dot):
+            name = name + "." + check self.expect_ident()
+        if self.eat_sym(Sym.LParen):
+            mut args: vector[TypeId] = []
+            while not self.eat_sym(Sym.RParen):
+                if len(args) > 0 and check self.list_comma(Sym.RParen):
+                    break
+                args.push(check self.parse_type())
+            return self.ast.add_type(TypeKind.Call(name, args), span)
+        mut args: vector[TypeId] = []
+        if self.at_sym(Sym.LBracket):
+            args = check self.parse_type_args()
+        return self.ast.add_type(TypeKind.Named(name, args), span)
+
+    # `fn(A, B) -> R`, after `fn`.
+    method parse_fn_type(&mut self, span: Span) -> TypeId raises Diagnostic:
+        check self.expect_sym(Sym.LParen)
+        mut params: vector[TypeId] = []
+        while not self.eat_sym(Sym.RParen):
+            if len(params) > 0 and check self.list_comma(Sym.RParen):
+                break
+            params.push(check self.parse_type())
+        mut ret: Optional[TypeId] = None
+        if self.eat_sym(Sym.Arrow):
+            ret = check self.parse_type()
+        return self.ast.add_type(TypeKind.Fn(params, ret), span)
+
+    # Parses `[T, U]`.
+    method parse_type_args(&mut self) -> vector[TypeId] raises Diagnostic:
+        check self.expect_sym(Sym.LBracket)
+        mut args: vector[TypeId] = [check self.parse_type()]
+        while not self.eat_sym(Sym.RBracket):
+            if check self.list_comma(Sym.RBracket):
+                break
+            args.push(check self.parse_type())
+        return args
+
+    # --- statements ---
+
+    # Parses `:` followed by an indented block, or a single statement on the same line.
+    method parse_block(&mut self) -> vector[StmtId] raises Diagnostic:
+        check self.expect_sym(Sym.Colon)
+        if not self.eat_newline():
+            return [check self.parse_simple_stmt()]
+        check self.expect_indent()
+        mut body: vector[StmtId] = []
+        while not self.eat_dedent():
+            body.push(check self.parse_stmt())
+        return body
+
+    method parse_stmt(&mut self) -> StmtId raises Diagnostic:
+        const span: Span = self.span()
+        mut kind: StmtKind = StmtKind.Pass
+        if self.at_kw(Kw.If):
+            self.skip()
+            const (branches, otherwise): (vector[Branch], Optional[vector[StmtId]]) = check self.parse_branches()
+            kind = StmtKind.If(branches, otherwise)
+        elif self.at_kw(Kw.While):
+            kind = check self.parse_while()
+        elif self.at_kw(Kw.For):
+            kind = check self.parse_for()
+        elif self.at_kw(Kw.Match):
+            kind = check self.parse_match()
+        elif self.at_kw(Kw.Manual) or self.at_kw(Kw.Managed):
+            mut level: Level = Level.Managed
+            if self.eat_kw(Kw.Manual):
+                level = Level.Manual
+            else:
+                self.skip()
+            check self.expect_kw(Kw.Fn)
+            kind = StmtKind.Fn(check self.parse_fn_rest(level, False, span))
+        elif self.at_kw(Kw.Try):
+            kind = check self.parse_try()
+        elif self.at_kw(Kw.Asm):
+            kind = check self.parse_asm()
+        elif self.eat_kw(Kw.With):
+            const value: ExprId = check self.parse_expr()
+            check self.expect_kw(Kw.As)
+            const name: str = check self.binding()
+            kind = StmtKind.With(value, name, check self.parse_block())
+        elif self.at_kw(Kw.Comptime):
+            return check self.parse_comptime_stmt()
+        # `parallel` and `select` are names elsewhere.
+        elif self.at_ident("parallel") and self.kw_at(self.pos + 1, Kw.For):
+            kind = check self.parse_parallel_for(span)
+        elif self.at_ident("select") and self.sym_at(self.pos + 1, Sym.Colon):
+            kind = check self.parse_select()
+        else:
+            return check self.parse_simple_stmt()
+        return self.ast.add_stmt(kind, span)
+
+    method parse_parallel_for(&mut self, span: Span) -> StmtKind raises Diagnostic:
+        self.skip()
+        const loop: StmtKind = check self.parse_for()
+        match loop:
+            case StmtKind.For(var, iter, body):
+                if var.starts_with(&LOOP_ITEM):
+                    raise Diagnostic(span=span, message="a `parallel for` takes one name")
+                return StmtKind.ParallelFor(var, iter, body)
+            case _:
+                panic("a for loop")
+
+    # `select:` then `case [name =] call:` blocks and an optional `else:`.
+    method parse_select(&mut self) -> StmtKind raises Diagnostic:
+        self.skip()
+        check self.expect_sym(Sym.Colon)
+        check self.expect_newline()
+        check self.expect_indent()
+        mut cases: vector[SelectCase] = []
+        mut otherwise: Optional[vector[StmtId]] = None
+        while not self.eat_dedent():
+            const span: Span = self.span()
+            if self.eat_kw(Kw.Else):
+                otherwise = check self.parse_block()
+                continue
+            if otherwise is not None:
+                raise Diagnostic(span=span, message="`else` comes last in a `select`")
+            check self.expect_kw(Kw.Case)
+            const first: ExprId = check self.parse_expr()
+            mut name: Optional[str] = None
+            mut wait: ExprId = first
+            if self.eat_sym(Sym.Assign):
+                name = check self.name_of(first, "a `case` takes the message into a name")
+                wait = check self.parse_expr()
+            cases.push(SelectCase(name=name, wait=wait, body=check self.parse_block(), span=span))
+        if len(cases) == 0:
+            raise self.unexpected("a `case`")
+        return StmtKind.Select(cases, otherwise)
+
+    # The name an expression is, or `message` at it.
+    method name_of(&self, expr: ExprId, message: &str) -> str raises Diagnostic:
+        match &self.ast.exprs[expr.at].kind:
+            case ExprKind.Name(name):
+                return name.copy()
+            case _:
+                raise Diagnostic(span=self.ast.exprs[expr.at].span, message=message.copy())
+
+    # `asm(operands):` then one string per line of assembly.
+    method parse_asm(&mut self) -> StmtKind raises Diagnostic:
+        check self.expect_kw(Kw.Asm)
+        check self.expect_sym(Sym.LParen)
+        mut operands: vector[AsmOperand] = []
+        while not self.eat_sym(Sym.RParen):
+            if len(operands) > 0 and check self.list_comma(Sym.RParen):
+                break
+            operands.push(check self.parse_asm_operand())
+        check self.expect_sym(Sym.Colon)
+        check self.expect_newline()
+        check self.expect_indent()
+        mut lines: vector[str] = []
+        while not self.eat_dedent():
+            const line: Optional[str] = self.str_here()
+            self.skip()
+            if line is None:
+                raise Diagnostic(span=self.span(), message="the body of `asm` is lines of text, one string each")
+            lines.push(line)
+            check self.expect_newline()
+        return StmtKind.Asm(operands, lines)
+
+    # `in("reg") x`, `out("reg") y`, `inout("reg") z` or `clobber("reg")`.
+    method parse_asm_operand(&mut self) -> AsmOperand raises Diagnostic:
+        const span: Span = self.span()
+        mut kind: Optional[AsmKind] = None
+        if self.at_kw(Kw.In):
+            kind = AsmKind.In
+        elif self.at_ident("out"):
+            kind = AsmKind.Out
+        elif self.at_ident("inout"):
+            kind = AsmKind.InOut
+        elif self.at_ident("clobber"):
+            kind = AsmKind.Clobber
+        self.skip()
+        if kind is None:
+            raise Diagnostic(span=span, message="expected `in`, `out`, `inout` or `clobber`")
+        check self.expect_sym(Sym.LParen)
+        const register: Optional[str] = self.str_here()
+        self.skip()
+        if register is None:
+            raise Diagnostic(span=span, message="a register is named by a string: `in(\"eax\") x`")
+        check self.expect_sym(Sym.RParen)
+        mut value: Optional[ExprId] = None
+        if kind != AsmKind.Clobber:
+            value = check self.parse_expr()
+        return AsmOperand(kind=kind, register=register, value=value, span=span)
+
+    # A statement that fits on one line and ends with a newline.
+    method parse_simple_stmt(&mut self) -> StmtId raises Diagnostic:
+        const span: Span = self.span()
+        mut kind: StmtKind = StmtKind.Pass
+        if self.at_kw(Kw.Mut) or self.at_kw(Kw.Const):
+            kind = check self.parse_var()
+        elif self.eat_kw(Kw.Return):
+            mut value: Optional[ExprId] = None
+            if not self.at_newline():
+                value = check self.parse_expr()
+            kind = StmtKind.Return(value)
+        elif self.eat_kw(Kw.Break):
+            kind = StmtKind.Break
+        elif self.eat_kw(Kw.Continue):
+            kind = StmtKind.Continue
+        elif self.eat_kw(Kw.Pass):
+            kind = StmtKind.Pass
+        elif self.eat_kw(Kw.Raise):
+            kind = StmtKind.Raise(check self.parse_expr())
+        else:
+            kind = check self.parse_expr_or_assign()
+        check self.expect_newline()
+        return self.ast.add_stmt(kind, span)
+
+    method parse_var(&mut self) -> StmtKind raises Diagnostic:
+        const mutable: bool = self.eat_kw(Kw.Mut)
+        if not mutable:
+            self.skip()
+        mut names: vector[str] = []
+        mut tuple: bool = False
+        if self.eat_sym(Sym.LParen):
+            tuple = True
+            names.push(check self.binding())
+            while self.eat_sym(Sym.Comma):
+                names.push(check self.binding())
+            check self.expect_sym(Sym.RParen)
+        else:
+            names.push(check self.binding())
+        const ty: Optional[TypeId] = check self.parse_optional_type()
+        check self.expect_sym(Sym.Assign)
+        const value: ExprId = check self.parse_expr()
+        return StmtKind.Var(mutable, names, tuple, ty, value)
+
+    method parse_expr_or_assign(&mut self) -> StmtKind raises Diagnostic:
+        const target: ExprId = check self.parse_expr()
+        # `a, b = pair` takes a tuple apart into new variables (`managed`).
+        const first: Optional[str] = self.plain_name(target)
+        if first is not None and self.at_sym(Sym.Comma):
+            mut names: vector[str] = [self.discarded(&first)]
+            while self.eat_sym(Sym.Comma):
+                names.push(check self.binding())
+            check self.expect_sym(Sym.Assign)
+            const value: ExprId = check self.parse_expr()
+            return StmtKind.Var(True, names, True, None, value)
+        const sym: Optional[Sym] = self.sym_here()
+        if sym is None or not is_assignment(sym):
+            return StmtKind.Expr(target)
+        const op: Optional[BinOp] = assignment_op(sym)
+        self.skip()
+        const value: ExprId = check self.parse_expr()
+        # `_ = f()` computes `f()` and lets its value go at once.
+        if op is None and first is not None and first == "_":
+            return StmtKind.Expr(value)
+        return StmtKind.Assign(target, op, value)
+
+    # The name an expression is, if it is a plain name.
+    method plain_name(&self, expr: ExprId) -> Optional[str]:
+        match &self.ast.exprs[expr.at].kind:
+            case ExprKind.Name(name):
+                return name.copy()
+            case _:
+                return None
+
+    # The branches of an `if`, after its keyword: `cond: body`, then `elif` and `else`.
+    method parse_branches(&mut self) -> (vector[Branch], Optional[vector[StmtId]]) raises Diagnostic:
+        const first: ExprId = check self.parse_expr()
+        mut branches: vector[Branch] = [Branch(cond=first, body=check self.parse_block())]
+        while self.eat_kw(Kw.Elif):
+            const cond: ExprId = check self.parse_expr()
+            branches.push(Branch(cond=cond, body=check self.parse_block()))
+        mut otherwise: Optional[vector[StmtId]] = None
+        if self.eat_kw(Kw.Else):
+            otherwise = check self.parse_block()
+        return (branches, otherwise)
+
+    # `for x in it:`, or `for a, b in pairs:`, whose body starts by taking each item apart.
+    method parse_for(&mut self) -> StmtKind raises Diagnostic:
+        const span: Span = self.span()
+        self.skip()
+        mut names: vector[str] = [check self.binding()]
+        while self.eat_sym(Sym.Comma):
+            names.push(check self.binding())
+        check self.expect_kw(Kw.In)
+        const iter: ExprId = check self.parse_expr()
+        mut body: vector[StmtId] = check self.parse_block()
+        if len(names) == 1:
+            return StmtKind.For(names[0].copy(), iter, body)
+        const var: str = LOOP_ITEM.copy() + "_".join(&names)
+        const value: ExprId = self.ast.add_expr(ExprKind.Name(var.copy()), span)
+        const unpack: StmtId = self.ast.add_stmt(StmtKind.Var(False, names, True, None, value), span)
+        body.insert(0, unpack)
+        return StmtKind.For(var, iter, body)
+
+    method parse_comptime_stmt(&mut self) -> StmtId raises Diagnostic:
+        const span: Span = self.span()
+        self.skip()
+        mut kind: StmtKind = StmtKind.Pass
+        if self.at_kw(Kw.If):
+            kind = check self.parse_comptime_if_stmts()
+        elif self.at_kw(Kw.For):
+            const loop: StmtKind = check self.parse_for()
+            match loop:
+                case StmtKind.For(var, iter, body):
+                    kind = StmtKind.ComptimeFor(var, iter, body)
+                case _:
+                    panic("a for loop")
+        elif self.at_ident("assert"):
+            kind = StmtKind.ComptimeAssert(check self.parse_comptime_assert(span))
+        else:
+            kind = StmtKind.Comptime(check self.parse_comptime_const(False, span))
+        return self.ast.add_stmt(kind, span)
+
+    method parse_while(&mut self) -> StmtKind raises Diagnostic:
+        self.skip()
+        const cond: ExprId = check self.parse_expr()
+        return StmtKind.While(cond, check self.parse_block())
+
+    # --- match, patterns and try ---
+
+    # `match subject:` followed by an indented list of `case pattern: body`.
+    method parse_match(&mut self) -> StmtKind raises Diagnostic:
+        self.skip()
+        const subject: ExprId = check self.parse_expr()
+        check self.expect_sym(Sym.Colon)
+        check self.expect_newline()
+        check self.expect_indent()
+        mut cases: vector[Case] = []
+        while not self.eat_dedent():
+            const span: Span = self.span()
+            check self.expect_kw(Kw.Case)
+            const pattern: Pattern = check self.parse_pattern()
+            mut guard: Optional[ExprId] = None
+            if self.eat_kw(Kw.If):
+                guard = check self.parse_expr()
+            cases.push(Case(pattern=pattern, guard=guard, body=check self.parse_block(), span=span))
+        return StmtKind.Match(subject, cases)
+
+    method parse_pattern(&mut self) -> Pattern raises Diagnostic:
+        const span: Span = self.span()
+        const first: Pattern = check self.parse_single_pattern()
+        if not self.at_sym(Sym.Pipe):
+            return first
+        mut options: vector[Pattern] = [first]
+        while self.eat_sym(Sym.Pipe):
+            options.push(check self.parse_single_pattern())
+        return Pattern.Or(options, span)
+
+    method parse_single_pattern(&mut self) -> Pattern raises Diagnostic:
+        const span: Span = self.span()
+        if self.eat_kw(Kw.NoneValue):
+            return Pattern.NoneValue(span)
+        if self.at_ident("_"):
+            self.skip()
+            return Pattern.Wildcard(span)
+        if self.ident_here() is not None:
+            return check self.parse_path_pattern()
+        if self.at_literal_pattern():
+            return Pattern.Literal(check self.parse_literal_pattern())
+        const here: Tok = self.tokens[self.pos].tok.copy()
+        raise Diagnostic(span=span, message=f"expected a pattern, found {self.describe(&here)}")
+
+    method at_literal_pattern(&self) -> bool:
+        if self.at_kw(Kw.TrueValue) or self.at_kw(Kw.FalseValue) or self.at_sym(Sym.Minus):
+            return True
+        match &self.tokens[self.pos].tok:
+            case Tok.Int(_):
+                return True
+            case Tok.Float(_):
+                return True
+            case Tok.Char(_):
+                return True
+            case _:
+                return False
+
+    # `name`, `Type.Variant` or `Type.Variant(a, b)`.
+    method parse_path_pattern(&mut self) -> Pattern raises Diagnostic:
+        const span: Span = self.span()
+        mut path: vector[str] = [check self.expect_ident()]
+        while self.eat_sym(Sym.Dot):
+            path.push(check self.expect_ident())
+        mut bindings: Optional[vector[str]] = None
+        if self.eat_sym(Sym.LParen):
+            mut names: vector[str] = []
+            while not self.eat_sym(Sym.RParen):
+                names.push(check self.expect_ident())
+                if not self.eat_sym(Sym.Comma):
+                    check self.expect_sym(Sym.RParen)
+                    break
+            bindings = names
+        if bindings is None and self.eat_kw(Kw.As):
+            const name: str = check self.expect_ident()
+            return Pattern.ErrorType(path, name, span)
+        if len(path) == 1 and bindings is None:
+            return Pattern.Bind(path[0].copy(), span)
+        return Pattern.Variant(path, bindings, span)
+
+    method parse_literal_pattern(&mut self) -> ExprId raises Diagnostic:
+        const span: Span = self.span()
+        const negative: bool = self.eat_sym(Sym.Minus)
+        const tok: Tok = self.advance()
+        mut kind: Optional[ExprKind] = None
+        match &tok:
+            case Tok.Int(value):
+                if value > I128_MAX:
+                    raise Diagnostic(span=span, message="integer literal is too large")
+                if negative:
+                    kind = ExprKind.Int(-i128(value))
+                else:
+                    kind = ExprKind.Int(i128(value))
+            case Tok.Float(text):
+                if negative:
+                    kind = ExprKind.Float("-" + text.copy())
+                else:
+                    kind = ExprKind.Float(text.copy())
+            case Tok.Char(code):
+                if not negative:
+                    kind = ExprKind.Char(code)
+            case Tok.Kw(kw):
+                if not negative and kw == Kw.TrueValue:
+                    kind = ExprKind.Bool(True)
+                elif not negative and kw == Kw.FalseValue:
+                    kind = ExprKind.Bool(False)
+            case _:
+                pass
+        if kind is None:
+            raise Diagnostic(span=span, message=f"expected a literal, found {self.describe(&tok)}")
+        return self.ast.add_expr(kind, span)
+
+    # `try:` followed by one or more `except ...:` clauses.
+    method parse_try(&mut self) -> StmtKind raises Diagnostic:
+        self.skip()
+        const body: vector[StmtId] = check self.parse_block()
+        mut handlers: vector[Handler] = []
+        while self.at_kw(Kw.Except):
+            const span: Span = self.span()
+            self.skip()
+            const catch: Catch = check self.parse_catch()
+            handlers.push(Handler(catch=catch, body=check self.parse_block(), span=span))
+        if len(handlers) == 0:
+            raise Diagnostic(span=self.span(), message="a `try` needs at least one `except` clause")
+        return StmtKind.Try(body, handlers)
+
+    # `T as e`, `T.Variant`, `T.Variant(a, b)` or `e`.
+    method parse_catch(&mut self) -> Catch raises Diagnostic:
+        const start: size = self.pos
+        mut path: vector[str] = [check self.expect_ident()]
+        while self.eat_sym(Sym.Dot):
+            path.push(check self.expect_ident())
+        if self.eat_kw(Kw.As):
+            const name: str = check self.expect_ident()
+            return Catch.Type(path, name)
+        if len(path) == 1 and not self.at_sym(Sym.LParen):
+            return Catch.All(path[0].copy())
+        self.pos = start
+        return Catch.Variant(check self.parse_path_pattern())
+
+    # --- expressions, by increasing precedence ---
+
+    method parse_expr(&mut self) -> ExprId raises Diagnostic:
+        return check self.parse_logic(Kw.Or)
+
+    # `or` binds looser than `and`, which binds looser than `not`.
+    method parse_logic(&mut self, kw: Kw) -> ExprId raises Diagnostic:
+        mut op: BinOp = BinOp.And
+        if kw == Kw.Or:
+            op = BinOp.Or
+        mut left: ExprId = check self.parse_logic_operand(kw)
+        while self.at_kw(kw):
+            const span: Span = self.span()
+            self.skip()
+            const right: ExprId = check self.parse_logic_operand(kw)
+            left = self.ast.add_expr(ExprKind.Binary(op, left, right), span)
+        return left
+
+    method parse_logic_operand(&mut self, kw: Kw) -> ExprId raises Diagnostic:
+        if kw == Kw.Or:
+            return check self.parse_logic(Kw.And)
+        return check self.parse_not()
+
+    method parse_not(&mut self) -> ExprId raises Diagnostic:
+        const span: Span = self.span()
+        if self.eat_kw(Kw.Not):
+            const operand: ExprId = check self.parse_not()
+            return self.ast.add_expr(ExprKind.Unary(UnOp.Not, operand), span)
+        return check self.parse_comparison()
+
+    method parse_comparison(&mut self) -> ExprId raises Diagnostic:
+        const left: ExprId = check self.parse_binary(0)
+        const span: Span = self.span()
+        const not_in: bool = self.at_kw(Kw.Not) and self.kw_at(self.pos + 1, Kw.In)
+        mut op: BinOp = BinOp.Eq
+        if self.eat_kw(Kw.Is):
+            op = BinOp.Is
+            if self.eat_kw(Kw.Not):
+                op = BinOp.IsNot
+        elif self.eat_kw(Kw.In):
+            op = BinOp.In
+        elif not_in:
+            self.skip()
+            self.skip()
+            op = BinOp.NotIn
+        else:
+            const found: Optional[BinOp] = self.comparison_here()
+            if found is None:
+                return left
+            self.skip()
+            op = found
+        const right: ExprId = check self.parse_binary(0)
+        if self.comparison_here() is not None:
+            raise Diagnostic(span=self.span(), message="comparisons cannot be chained", hint="write `a < b and b < c`")
+        return self.ast.add_expr(ExprKind.Binary(op, left, right), span)
+
+    # Binary operator levels between comparisons and unary operators, loosest first.
+    method parse_binary(&mut self, level: size) -> ExprId raises Diagnostic:
+        if level >= BINARY_LEVELS:
+            return check self.parse_unary()
+        mut left: ExprId = check self.parse_binary(level + 1)
+        while True:
+            const op: Optional[BinOp] = self.binary_here(level)
+            if op is not None:
+                const span: Span = self.span()
+                self.skip()
+                const right: ExprId = check self.parse_binary(level + 1)
+                left = self.ast.add_expr(ExprKind.Binary(op, left, right), span)
+                continue
+            break
+        return left
+
+    method binary_here(&self, level: size) -> Optional[BinOp]:
+        const sym: Optional[Sym] = self.sym_here()
+        if sym is None:
+            return None
+        return binary_op(level, sym)
+
+    method comparison_here(&self) -> Optional[BinOp]:
+        const sym: Optional[Sym] = self.sym_here()
+        if sym is None:
+            return None
+        return comparison_op(sym)
+
+    method parse_unary(&mut self) -> ExprId raises Diagnostic:
+        const span: Span = self.span()
+        mut op: UnOp = UnOp.Neg
+        if self.at_sym(Sym.Minus):
+            op = UnOp.Neg
+        elif self.at_sym(Sym.Tilde):
+            op = UnOp.BitNot
+        elif self.at_sym(Sym.Amp):
+            return check self.parse_addr_of()
+        elif self.eat_kw(Kw.Check):
+            const call: ExprId = check self.parse_unary()
+            return self.ast.add_expr(ExprKind.Check(call), span)
+        else:
+            return check self.parse_power()
+        self.skip()
+        const operand: ExprId = check self.parse_unary()
+        return self.ast.add_expr(ExprKind.Unary(op, operand), span)
+
+    # `&x` or `&mut x`.
+    method parse_addr_of(&mut self) -> ExprId raises Diagnostic:
+        const span: Span = self.span()
+        self.skip()
+        const mutable: bool = self.eat_kw(Kw.Mut)
+        const inner: ExprId = check self.parse_unary()
+        return self.ast.add_expr(ExprKind.AddrOf(mutable, inner), span)
+
+    # `**` is right-associative and binds tighter than a unary minus on its left.
+    method parse_power(&mut self) -> ExprId raises Diagnostic:
+        const base: ExprId = check self.parse_postfix()
+        if not self.at_sym(Sym.StarStar):
+            return base
+        const span: Span = self.span()
+        self.skip()
+        const exponent: ExprId = check self.parse_unary()
+        return self.ast.add_expr(ExprKind.Binary(BinOp.Pow, base, exponent), span)
+
+    # `[i]`, or a slice `[a:b]` whose ends may be left out, after `[`.
+    method parse_index(&mut self, base: ExprId, span: Span) -> ExprId raises Diagnostic:
+        const start: Optional[ExprId] = check self.slice_bound()
+        if not self.eat_sym(Sym.Colon):
+            if start is None:
+                raise self.unexpected("an index")
+            mut index: ExprId = start
+            # `d[a, b]` indexes with a tuple; in `comptime` code, `dict[str, str]` is a type.
+            if self.at_sym(Sym.Comma):
+                mut items: vector[ExprId] = [index]
+                while self.eat_sym(Sym.Comma):
+                    items.push(check self.parse_expr())
+                index = self.ast.add_expr(ExprKind.Tuple(items), span)
+            check self.expect_sym(Sym.RBracket)
+            return self.ast.add_expr(ExprKind.Index(base, index), span)
+        const end: Optional[ExprId] = check self.slice_bound()
+        check self.expect_sym(Sym.RBracket)
+        return self.ast.add_expr(ExprKind.Slice(base, start, end), span)
+
+    # An end of a slice, or None where it is left out.
+    method slice_bound(&mut self) -> Optional[ExprId] raises Diagnostic:
+        if self.at_sym(Sym.Colon) or self.at_sym(Sym.RBracket):
+            return None
+        return check self.parse_expr()
+
+    method parse_postfix(&mut self) -> ExprId raises Diagnostic:
+        mut expr: ExprId = check self.parse_primary()
+        while True:
+            const span: Span = self.span()
+            if self.eat_sym(Sym.LBracket):
+                expr = check self.parse_index(expr, span)
+                continue
+            if not self.eat_sym(Sym.Dot):
+                break
+            const name: str = check self.expect_ident()
+            const type_args: vector[TypeId] = self.parse_call_type_args()
+            if self.at_sym(Sym.LParen):
+                const args: vector[ExprId] = check self.parse_args()
+                expr = self.ast.add_expr(ExprKind.Method(expr, name, type_args, args), span)
+            else:
+                expr = self.ast.add_expr(ExprKind.Field(expr, name), span)
+        return expr
+
+    method parse_primary(&mut self) -> ExprId raises Diagnostic:
+        const span: Span = self.span()
+        const tok: Tok = self.advance()
+        match &tok:
+            case Tok.Int(value):
+                if value > I128_MAX:
+                    raise Diagnostic(span=span, message="integer literal is too large")
+                return self.ast.add_expr(ExprKind.Int(i128(value)), span)
+            case Tok.Float(text):
+                return self.ast.add_expr(ExprKind.Float(text.copy()), span)
+            case Tok.Str(text):
+                return self.ast.add_expr(ExprKind.Str(text.copy()), span)
+            case Tok.Format(parts):
+                return check self.parse_format(parts, span)
+            case Tok.Char(code):
+                return self.ast.add_expr(ExprKind.Char(code), span)
+            case Tok.Ident(name):
+                return check self.parse_name_or_call(name.copy(), span)
+            case Tok.Kw(kw):
+                if kw == Kw.TrueValue:
+                    return self.ast.add_expr(ExprKind.Bool(True), span)
+                if kw == Kw.FalseValue:
+                    return self.ast.add_expr(ExprKind.Bool(False), span)
+                if kw == Kw.SelfValue:
+                    return self.ast.add_expr(ExprKind.Name("self"), span)
+                if kw == Kw.NoneValue:
+                    return self.ast.add_expr(ExprKind.NoneValue, span)
+                if kw == Kw.Lambda:
+                    return check self.parse_lambda(span)
+            case Tok.Sym(sym):
+                if sym == Sym.LParen:
+                    return check self.parse_parenthesized(span)
+                if sym == Sym.LBracket:
+                    return check self.parse_array_literal(span)
+                if sym == Sym.LBrace:
+                    return check self.parse_collection_literal(span)
+            case _:
+                pass
+        raise Diagnostic(span=span, message=f"expected an expression, found {self.describe(&tok)}")
+
+    # `f(x)`, `f[T](x)`, or a plain name.
+    method parse_name_or_call(&mut self, owned callee: str, span: Span) -> ExprId raises Diagnostic:
+        const type_args: vector[TypeId] = self.parse_call_type_args()
+        if not self.at_sym(Sym.LParen):
+            return self.ast.add_expr(ExprKind.Name(callee), span)
+        const args: vector[ExprId] = check self.parse_args()
+        return self.ast.add_expr(ExprKind.Call(callee, type_args, args), span)
+
+    # Type arguments are only taken when a call follows, as in `size_of[T]()`.
+    method parse_call_type_args(&mut self) -> vector[TypeId]:
+        if not self.at_sym(Sym.LBracket):
+            return []
+        const start: size = self.pos
+        try:
+            const args: vector[TypeId] = check self.parse_type_args()
+            if self.at_sym(Sym.LParen):
+                return args
+        except Diagnostic as _refused:
+            pass
+        self.pos = start
+        return []
+
+    # `(x)` or a tuple `(a, b)`.
+    method parse_parenthesized(&mut self, span: Span) -> ExprId raises Diagnostic:
+        const first: ExprId = check self.parse_expr()
+        if self.eat_sym(Sym.RParen):
+            return first
+        mut items: vector[ExprId] = [first]
+        while self.eat_sym(Sym.Comma):
+            items.push(check self.parse_expr())
+        check self.expect_sym(Sym.RParen)
+        return self.ast.add_expr(ExprKind.Tuple(items), span)
+
+    # `lambda (x: i32, y: i32) -> i32: x + y`, after the `lambda` keyword.
+    method parse_lambda(&mut self, span: Span) -> ExprId raises Diagnostic:
+        const captures: vector[Capture] = check self.parse_captures()
+        const (params, variadic): (vector[Param], bool) = check self.parse_params()
+        if variadic:
+            raise Diagnostic(span=self.span(), message="a lambda cannot take `...`")
+        const ret: Optional[TypeId] = check self.parse_return_type()
+        check self.expect_sym(Sym.Colon)
+        const body: ExprId = check self.parse_expr()
+        return self.ast.add_expr(ExprKind.Lambda(captures, params, ret, body), span)
+
+    # `[` followed by `&`: a capture list, not type parameters.
+    method at_captures(&self) -> bool:
+        return self.at_sym(Sym.LBracket) and self.sym_at(self.pos + 1, Sym.Amp)
+
+    # `[&a, &mut b]`: lambdas capture by reference only.
+    method parse_captures(&mut self) -> vector[Capture] raises Diagnostic:
+        mut captures: vector[Capture] = []
+        if not self.eat_sym(Sym.LBracket):
+            return captures
+        while not self.eat_sym(Sym.RBracket):
+            if len(captures) > 0 and check self.list_comma(Sym.RBracket):
+                break
+            const span: Span = self.span()
+            if not self.eat_sym(Sym.Amp):
+                raise Diagnostic(span=span, message="lambdas capture by reference: write `&name` or `&mut name`")
+            const mutable: bool = self.eat_kw(Kw.Mut)
+            const name: str = check self.expect_ident()
+            captures.push(Capture(name=name, mutable=mutable, span=span))
+        return captures
+
+    method parse_array_literal(&mut self, span: Span) -> ExprId raises Diagnostic:
+        mut items: vector[ExprId] = []
+        if not self.at_sym(Sym.RBracket):
+            const first: ExprId = check self.parse_expr()
+            if self.eat_kw(Kw.For):
+                return check self.parse_comprehension(first, span)
+            items.push(first)
+        while not self.eat_sym(Sym.RBracket):
+            if len(items) > 0 and check self.list_comma(Sym.RBracket):
+                break
+            items.push(check self.parse_expr())
+        return self.ast.add_expr(ExprKind.List(items), span)
+
+    # `{k: v, ...}` for a `dict`, `{a, b}` for a `set`, after `{`; `{}` is an empty `dict`.
+    method parse_collection_literal(&mut self, span: Span) -> ExprId raises Diagnostic:
+        mut keys: vector[ExprId] = []
+        mut values: vector[ExprId] = []
+        mut is_dict: bool = True
+        while not self.eat_sym(Sym.RBrace):
+            if len(keys) > 0:
+                check self.expect_sym(Sym.Comma)
+                if self.eat_sym(Sym.RBrace):
+                    break
+            keys.push(check self.parse_expr())
+            if len(keys) == 1 and not self.at_sym(Sym.Colon):
+                is_dict = False
+            if is_dict:
+                check self.expect_sym(Sym.Colon)
+                values.push(check self.parse_expr())
+        mut kept: Optional[vector[ExprId]] = None
+        if is_dict:
+            kept = values
+        return self.ast.add_expr(ExprKind.Collection(keys, kept), span)
+
+    # `[value for var in iter if filter]`, after `for`.
+    method parse_comprehension(&mut self, value: ExprId, span: Span) -> ExprId raises Diagnostic:
+        mut names: vector[str] = [check self.binding()]
+        while self.eat_sym(Sym.Comma):
+            names.push(check self.binding())
+        mut var: str = names[0].copy()
+        if len(names) == 1:
+            names.clear()
+        else:
+            var = LOOP_ITEM.copy() + "_".join(&names)
+        check self.expect_kw(Kw.In)
+        const iter: ExprId = check self.parse_expr()
+        mut filter: Optional[ExprId] = None
+        if self.eat_kw(Kw.If):
+            filter = check self.parse_expr()
+        check self.expect_sym(Sym.RBracket)
+        return self.ast.add_expr(ExprKind.Comprehension(value, var, names, iter, filter), span)
+
+    method parse_args(&mut self) -> vector[ExprId] raises Diagnostic:
+        check self.expect_sym(Sym.LParen)
+        mut args: vector[ExprId] = []
+        while not self.eat_sym(Sym.RParen):
+            if len(args) > 0 and check self.list_comma(Sym.RParen):
+                break
+            args.push(check self.parse_arg())
+        return args
+
+    # An argument, possibly named: `port=443`.
+    method parse_arg(&mut self) -> ExprId raises Diagnostic:
+        const span: Span = self.span()
+        const name: Optional[str] = self.ident_here()
+        if name is not None and self.sym_at(self.pos + 1, Sym.Assign):
+            self.skip()
+            self.skip()
+            const value: ExprId = check self.parse_expr()
+            return self.ast.add_expr(ExprKind.Named(name, value), span)
+        return check self.parse_expr()
+
+    # The pieces of an f-string: its texts, and its embedded expressions, parsed here with
+    # their positions counted from the `{`.
+    method parse_format(&mut self, parts: &vector[FormatPart], span: Span) -> ExprId raises Diagnostic:
+        mut out: vector[ExprId] = []
+        for part in parts:
+            match part:
+                case FormatPart.Text(text):
+                    if byte_len(text) > 0:
+                        out.push(self.ast.add_expr(ExprKind.Str(text.copy()), span))
+                case FormatPart.Expr(source, at, spec):
+                    out.push(check self.parse_embedded(source, at, spec))
+        return self.ast.add_expr(ExprKind.Format(out), span)
+
+    # One expression of an f-string, parsed from its own tokens in place of the file's.
+    method parse_embedded(&mut self, source: &str, at: Span, spec: &Optional[str]) -> ExprId raises Diagnostic:
+        mut tokens: vector[Token] = check lex(source)
+        for token in &mut tokens:
+            token.span = Span(line=at.line, col=at.col + token.span.col)
+        const outer: vector[Token] = self.tokens.take()
+        const (pos, discards): (size, size) = (self.pos, self.discards)
+        self.tokens = tokens
+        self.pos = 0
+        self.discards = 0
+        mut parsed: Optional[ExprId] = None
+        mut failure: Optional[Diagnostic] = None
+        try:
+            parsed = check self.parse_whole_embedded()
+        except Diagnostic as e:
+            failure = e
+        self.tokens = outer
+        self.pos = pos
+        self.discards = discards
+        if failure is not None:
+            raise failure
+        if parsed is None:
+            panic("parsed or failed")
+        const written: Optional[str] = spec.copy()
+        if written is None:
+            return parsed
+        const format: FormatSpec = check parse_spec(&written, at)
+        const where: Span = self.ast.exprs[parsed.at].span
+        return self.ast.add_expr(ExprKind.Formatted(parsed, format), where)
+
+    method parse_whole_embedded(&mut self) -> ExprId raises Diagnostic:
+        const expr: ExprId = check self.parse_expr()
+        if not self.at_newline() and not self.at_eof():
+            raise Diagnostic(span=self.span(), message="expected `}` after the expression")
+        return expr
+
+    # --- token helpers ---
+
+    method span(&self) -> Span:
+        return self.tokens[self.pos].span
+
+    # The comment above the line that the next token starts.
+    method doc(&self) -> str:
+        const doc: Optional[str] = self.tokens[self.pos].doc.copy()
+        if doc is None:
+            return ""
+        return doc
+
+    # Takes the next token; the last one, `Eof`, stays.
+    method advance(&mut self) -> Tok:
+        const tok: Tok = self.tokens[self.pos].tok.copy()
+        self.skip()
+        return tok
+
+    method skip(&mut self):
+        if not self.at_eof():
+            self.pos += 1
+
+    method at_sym(&self, sym: Sym) -> bool:
+        return self.sym_at(self.pos, sym)
+
+    method at_kw(&self, kw: Kw) -> bool:
+        return self.kw_at(self.pos, kw)
+
+    method sym_at(&self, at: size, sym: Sym) -> bool:
+        if at >= len(self.tokens):
+            return False
+        match &self.tokens[at].tok:
+            case Tok.Sym(found):
+                return found == sym
+            case _:
+                return False
+
+    method kw_at(&self, at: size, kw: Kw) -> bool:
+        if at >= len(self.tokens):
+            return False
+        match &self.tokens[at].tok:
+            case Tok.Kw(found):
+                return found == kw
+            case _:
+                return False
+
+    method sym_here(&self) -> Optional[Sym]:
+        match &self.tokens[self.pos].tok:
+            case Tok.Sym(found):
+                return found
+            case _:
+                return None
+
+    method ident_here(&self) -> Optional[str]:
+        match &self.tokens[self.pos].tok:
+            case Tok.Ident(name):
+                return name.copy()
+            case _:
+                return None
+
+    method str_here(&self) -> Optional[str]:
+        match &self.tokens[self.pos].tok:
+            case Tok.Str(text):
+                return text.copy()
+            case _:
+                return None
+
+    method int_here(&self) -> Optional[u128]:
+        match &self.tokens[self.pos].tok:
+            case Tok.Int(value):
+                return value
+            case _:
+                return None
+
+    method at_ident(&self, word: &str) -> bool:
+        const name: Optional[str] = self.ident_here()
+        return name is not None and name == word
+
+    method at_newline(&self) -> bool:
+        match &self.tokens[self.pos].tok:
+            case Tok.Newline:
+                return True
+            case _:
+                return False
+
+    method at_eof(&self) -> bool:
+        match &self.tokens[self.pos].tok:
+            case Tok.Eof:
+                return True
+            case _:
+                return False
+
+    method at_dedent(&self) -> bool:
+        match &self.tokens[self.pos].tok:
+            case Tok.Dedent:
+                return True
+            case _:
+                return False
+
+    method at_indent(&self) -> bool:
+        match &self.tokens[self.pos].tok:
+            case Tok.Indent:
+                return True
+            case _:
+                return False
+
+    method eat_sym(&mut self, sym: Sym) -> bool:
+        const found: bool = self.at_sym(sym)
+        if found:
+            self.skip()
+        return found
+
+    method eat_kw(&mut self, kw: Kw) -> bool:
+        const found: bool = self.at_kw(kw)
+        if found:
+            self.skip()
+        return found
+
+    method eat_newline(&mut self) -> bool:
+        const found: bool = self.at_newline()
+        if found:
+            self.skip()
+        return found
+
+    method eat_dedent(&mut self) -> bool:
+        const found: bool = self.at_dedent()
+        if found:
+            self.skip()
+        return found
+
+    # The `,` between two items of a list that `close` ends. A `,` right before `close` is
+    # allowed, and `close` is then taken too: says whether the list has ended.
+    method list_comma(&mut self, close: Sym) -> bool raises Diagnostic:
+        check self.expect_sym(Sym.Comma)
+        return self.eat_sym(close)
+
+    method expect_sym(&mut self, sym: Sym) raises Diagnostic:
+        if not self.eat_sym(sym):
+            raise self.unexpected(f"`{self.sym_text(sym)}`")
+
+    method expect_kw(&mut self, kw: Kw) raises Diagnostic:
+        if not self.eat_kw(kw):
+            raise self.unexpected(f"`{self.kw_text(kw)}`")
+
+    method expect_newline(&mut self) raises Diagnostic:
+        if not self.eat_newline():
+            raise self.unexpected("end of line")
+
+    method expect_indent(&mut self) raises Diagnostic:
+        if not self.at_indent():
+            raise self.unexpected("an indented block")
+        self.skip()
+
+    method expect_ident(&mut self) -> str raises Diagnostic:
+        const name: Optional[str] = self.ident_here()
+        if name is None:
+            raise self.unexpected("a name")
+        self.skip()
+        return name
+
+    # A name a value is bound to. `_` discards: each one becomes a hidden variable of its own,
+    # which nothing can read, so `a, _ = f()` can be written twice in a block.
+    method binding(&mut self) -> str raises Diagnostic:
+        const name: str = check self.expect_ident()
+        return self.discarded(&name)
+
+    # `name`, or a new hidden name for `_`.
+    method discarded(&mut self, name: &str) -> str:
+        if name != "_":
+            return name.copy()
+        self.discards += 1
+        return f"{DISCARD}{self.discards}"
+
+    method expect_str(&mut self) -> str raises Diagnostic:
+        const text: Optional[str] = self.str_here()
+        if text is None:
+            raise self.unexpected("a string")
+        self.skip()
+        return text
+
+    method unexpected(&self, expected: &str) -> Diagnostic:
+        const here: Tok = self.tokens[self.pos].tok.copy()
+        return Diagnostic(span=self.span(), message=f"expected {expected}, found {self.describe(&here)}")
+
+    # A token as error messages name it.
+    method describe(&self, tok: &Tok) -> str:
+        match tok:
+            case Tok.Ident(name):
+                return f"`{name}`"
+            case Tok.Int(_):
+                return "a number"
+            case Tok.Float(_):
+                return "a number"
+            case Tok.Str(_):
+                return "a string"
+            case Tok.Format(_):
+                return "a string"
+            case Tok.Char(_):
+                return "a character"
+            case Tok.Kw(kw):
+                return f"`{self.kw_text(kw)}`"
+            case Tok.Sym(sym):
+                return f"`{self.sym_text(sym)}`"
+            case Tok.Newline:
+                return "end of line"
+            case Tok.Indent:
+                return "an indented block"
+            case Tok.Dedent:
+                return "end of block"
+            case Tok.Eof:
+                return "end of file"
+
+    method kw_text(&self, kw: Kw) -> str:
+        for entry in &self.keywords:
+            if entry[1] == kw:
+                return entry[0].copy()
+        return "?"
+
+    method sym_text(&self, sym: Sym) -> str:
+        for entry in &self.symbols:
+            if entry[1] == sym:
+                return entry[0].copy()
+        return "?"
+
+# The decorators are `@symbol(...)` alone, which an `extern fn` takes.
+manual fn takes_symbol(decorators: &vector[Decorator]) -> bool:
+    return len(decorators) == 1 and decorators[0].name == "symbol"
+
+manual fn tok_kw(tok: &Tok) -> Optional[Kw]:
+    match tok:
+        case Tok.Kw(kw):
+            return kw
+        case _:
+            return None
+
+manual fn tok_sym(tok: &Tok) -> Optional[Sym]:
+    match tok:
+        case Tok.Sym(sym):
+            return sym
+        case _:
+            return None
+
+manual fn refuse_private(private: bool, span: Span) raises Diagnostic:
+    if private:
+        raise Diagnostic(span=span, message="`priv` only applies to declarations")
+
+# `@short("v")`: one ASCII letter or digit, not `h`, which is `-h` for the help, and given to
+# one field only.
+manual fn check_shorts(fields: &vector[FieldDecl]) raises Diagnostic:
+    mut taken: vector[str] = []
+    for field in fields:
+        for decorator in &field.decorators:
+            if decorator[0] != "short":
+                continue
+            const text: str = decorator[1].copy()
+            const one: bool = byte_len(text) == 1 and is_alphanumeric(text.byte(0))
+            if not one or text == "h":
+                raise Diagnostic(span=field.span, message=f"`@short(\"{text}\")` is not one letter or digit other than `h`", hint="`-h` shows the help")
+            if taken.contains(&text):
+                raise Diagnostic(span=field.span, message=f"`-{text}` is given to two fields")
+            taken.push(text)
+
+manual fn is_alphanumeric(b: u8) -> bool:
+    return (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+
+# How many levels of binary operators lie between comparisons and unary operators.
+comptime BINARY_LEVELS: size = 6
+
+# The operator of `sym` at `level`, loosest first: `|`, `^`, `&`, shifts, `+ -`, `* / // %`.
+manual fn binary_op(level: size, sym: Sym) -> Optional[BinOp]:
+    if level == 0 and sym == Sym.Pipe:
+        return BinOp.BitOr
+    if level == 1 and sym == Sym.Caret:
+        return BinOp.BitXor
+    if level == 2 and sym == Sym.Amp:
+        return BinOp.BitAnd
+    if level == 3 and sym == Sym.Shl:
+        return BinOp.Shl
+    if level == 3 and sym == Sym.Shr:
+        return BinOp.Shr
+    if level == 4 and sym == Sym.Plus:
+        return BinOp.Add
+    if level == 4 and sym == Sym.Minus:
+        return BinOp.Sub
+    if level == 5 and sym == Sym.Star:
+        return BinOp.Mul
+    if level == 5 and sym == Sym.Slash:
+        return BinOp.Div
+    if level == 5 and sym == Sym.SlashSlash:
+        return BinOp.FloorDiv
+    if level == 5 and sym == Sym.Percent:
+        return BinOp.Mod
+    return None
+
+manual fn comparison_op(sym: Sym) -> Optional[BinOp]:
+    match sym:
+        case Sym.EqEq:
+            return BinOp.Eq
+        case Sym.NotEq:
+            return BinOp.Ne
+        case Sym.Lt:
+            return BinOp.Lt
+        case Sym.Le:
+            return BinOp.Le
+        case Sym.Gt:
+            return BinOp.Gt
+        case Sym.Ge:
+            return BinOp.Ge
+        case _:
+            return None
+
+manual fn is_assignment(sym: Sym) -> bool:
+    return sym == Sym.Assign or assignment_op(sym) is not None
+
+# The operator of `+=`-style symbols; None for `=` and the rest.
+manual fn assignment_op(sym: Sym) -> Optional[BinOp]:
+    match sym:
+        case Sym.PlusEq:
+            return BinOp.Add
+        case Sym.MinusEq:
+            return BinOp.Sub
+        case Sym.StarEq:
+            return BinOp.Mul
+        case Sym.SlashEq:
+            return BinOp.Div
+        case Sym.SlashSlashEq:
+            return BinOp.FloorDiv
+        case Sym.PercentEq:
+            return BinOp.Mod
+        case Sym.StarStarEq:
+            return BinOp.Pow
+        case Sym.AmpEq:
+            return BinOp.BitAnd
+        case Sym.PipeEq:
+            return BinOp.BitOr
+        case Sym.CaretEq:
+            return BinOp.BitXor
+        case Sym.ShlEq:
+            return BinOp.Shl
+        case Sym.ShrEq:
+            return BinOp.Shr
+        case _:
+            return None

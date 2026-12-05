@@ -342,7 +342,7 @@ manual fn main():
 ## 6. Collections
 
 ### Lists and `vector`
-A growable list; `[1, 2, 3]` builds one.
+A growable list; `[1, 2, 3]` builds one. Any bracketed list may end with a `,`, as when each item has its own line.
 ```python
 v = [1, 2, 3]
 v.push(4)
@@ -646,6 +646,30 @@ print(f"{length(&segment)}")
 Make an independent duplicate.
 ```python
 const b: Point = a.copy()
+```
+
+### `take()`
+Move a `str`, `vector`, `Optional`, `dict` or `set` out of a field: an empty one stays in its place.
+```python
+manual struct Builder:
+    items: vector[str]
+
+    method finish(&mut self) -> vector[str]:
+        return self.items.take()    # `self.items` is now `[]`
+```
+
+### Copied structs
+A struct without `Drop` whose fields are all copied (numbers, `bool`, `char`, plain enums, other such structs) is copied like a number: no `&` or `owned`, and the original stays usable.
+```python
+manual struct Span:
+    line: u32
+    col: u32
+
+manual fn next_line(s: Span) -> Span:
+    return Span(line=s.line + 1, col=1)
+
+const a: Span = Span(line=1, col=4)
+const b: Span = next_line(a)    # `a` is still usable
 ```
 
 ### Automatic release

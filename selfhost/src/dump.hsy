@@ -1,0 +1,619 @@
+# The parser's result as text, one node per line and its parts indented below it:
+# `kind line:col details`. `src/selfhost/parse_dump.rs` writes the Rust parser's the same way.
+
+from diag import Span
+from ast import Ast, ExprId, StmtId, TypeId, ParsedFile, Import, Level, Item, ItemBranch, Receiver, FnDecl, Decorator, Param, StructDecl, GenericParam, Capture, FieldDecl, EnumDecl, ComptimeConst, ComptimeAssert, TypeKind, StmtKind, Branch, AsmKind, Handler, Catch, Case, Pattern, ExprKind, UnOp, FormatSpec, binop_text
+from text import char_text
+
+# Lines written so far, and how deep the next one goes.
+manual struct Out:
+    lines: vector[str]
+    depth: size
+
+    method line(&mut self, text: &str):
+        mut indent: str = ""
+        for _ in range(self.depth):
+            indent = indent + "  "
+        self.lines.push(indent + text)
+
+    # A line whose parts come next, one level deeper, until `close`.
+    method open(&mut self, text: &str):
+        self.line(text)
+        self.depth += 1
+
+    method close(&mut self):
+        self.depth -= 1
+
+manual fn dump(file: &ParsedFile) -> str:
+    mut out: Out = Out(lines=[], depth=0)
+    for each in &file.imports:
+        dump_import(&mut out, each)
+    dump_items(&mut out, &file.ast, &file.items)
+    if len(out.lines) == 0:
+        return ""
+    return "\n".join(&out.lines) + "\n"
+
+manual fn at(span: Span) -> str:
+    return f"{span.line}:{span.col}"
+
+manual fn level(level: Level) -> str:
+    if level == Level.Manual:
+        return "manual"
+    return "managed"
+
+manual fn flag(on: bool, word: &str) -> str:
+    if on:
+        return " " + word
+    return ""
+
+manual fn alias(name: &Optional[str]) -> str:
+    const kept: Optional[str] = name.copy()
+    if kept is None:
+        return ""
+    return " as " + kept
+
+manual fn dump_import(out: &mut Out, line: &Import):
+    const path: str = ".".join(&line.module)
+    const names: Optional[vector[(str, Optional[str])]] = line.names.copy()
+    if names is None:
+        out.line(f"import {at(line.span)} {path}{alias(&line.alias)}")
+        return
+    out.open(f"from {at(line.span)} {path}")
+    for name in &names:
+        out.line(f"name {name[0]}{alias(&name[1])}")
+    out.close()
+
+manual fn dump_items(out: &mut Out, ast: &Ast, items: &vector[Item]):
+    for item in items:
+        dump_item(out, ast, item)
+
+manual fn dump_item(out: &mut Out, ast: &Ast, item: &Item):
+    match item:
+        case Item.Fn(f):
+            dump_fn(out, ast, f)
+        case Item.Extend(e):
+            out.open(f"extend {at(e.span)} {e.ty}")
+            dump_generics(out, ast, &e.generics)
+            for m in &e.methods:
+                dump_fn(out, ast, m)
+            out.close()
+        case Item.Global(g):
+            out.open(f"global {at(g.span)} {g.name}{flag(g.private, "priv")}")
+            dump_type(out, ast, g.ty)
+            dump_expr(out, ast, g.value)
+            out.close()
+        case Item.Trait(t):
+            out.open(f"trait {at(t.span)} {t.name}{flag(t.private, "priv")}")
+            for signature in &t.methods:
+                out.open(f"method{flag(signature.default, "default")}")
+                dump_fn(out, ast, &signature.decl)
+                out.close()
+            out.close()
+        case Item.Struct(s):
+            dump_struct(out, ast, s)
+        case Item.Enum(e):
+            dump_enum(out, ast, e)
+        case Item.Extern(e):
+            out.open(f"extern {at(e.span)} {e.name}{flag(e.private, "priv")} symbol={e.symbol}{flag(e.variadic, "variadic")}")
+            dump_params(out, ast, &e.params)
+            dump_optional_type(out, ast, "ret", e.ret)
+            out.close()
+        case Item.Comptime(c):
+            dump_comptime_const(out, ast, c)
+        case Item.ComptimeFn(f):
+            out.open("comptime-fn")
+            dump_fn(out, ast, f)
+            out.close()
+        case Item.ComptimeIf(branches, otherwise):
+            out.open("comptime-if")
+            for branch in branches:
+                out.open("branch")
+                dump_expr(out, ast, branch.cond)
+                dump_items(out, ast, &branch.items)
+                out.close()
+            const rest: Optional[vector[Item]] = otherwise.copy()
+            if rest is not None:
+                out.open("else")
+                dump_items(out, ast, &rest)
+                out.close()
+            out.close()
+        case Item.ComptimeAssert(a):
+            dump_comptime_assert(out, ast, a)
+
+manual fn receiver_text(receiver: Optional[Receiver]) -> str:
+    if receiver is None:
+        return ""
+    match receiver:
+        case Receiver.Plain:
+            return " self"
+        case Receiver.Shared:
+            return " &self"
+        case Receiver.Mut:
+            return " &mut-self"
+        case Receiver.Owned:
+            return " owned-self"
+
+manual fn dump_fn(out: &mut Out, ast: &Ast, f: &FnDecl):
+    out.open(f"fn {at(f.span)} {f.name} {level(f.level)}{flag(f.private, "priv")}{receiver_text(f.receiver)}")
+    dump_decorators(out, ast, &f.decorators)
+    dump_generics(out, ast, &f.generics)
+    dump_captures(out, &f.captures)
+    dump_params(out, ast, &f.params)
+    dump_optional_type(out, ast, "ret", f.ret)
+    for raised in &f.errors:
+        out.open("raises")
+        dump_type(out, ast, raised)
+        out.close()
+    out.open("body")
+    dump_stmts(out, ast, &f.body)
+    out.close()
+    out.close()
+
+manual fn dump_decorators(out: &mut Out, ast: &Ast, decorators: &vector[Decorator]):
+    for d in decorators:
+        out.open(f"decorator {at(d.span)} {d.name}")
+        dump_exprs(out, ast, &d.args)
+        out.close()
+
+manual fn dump_generics(out: &mut Out, ast: &Ast, generics: &vector[GenericParam]):
+    for g in generics:
+        out.open(f"generic {at(g.span)} {g.name}")
+        for bound in &g.bounds:
+            out.line(f"bound {at(bound[1])} {bound[0]}")
+        dump_optional_type(out, ast, "default", g.default)
+        out.close()
+
+manual fn dump_captures(out: &mut Out, captures: &vector[Capture]):
+    for capture in captures:
+        out.line(f"capture {at(capture.span)} {capture.name}{flag(capture.mutable, "mut")}")
+
+manual fn dump_params(out: &mut Out, ast: &Ast, params: &vector[Param]):
+    for p in params:
+        out.open(f"param {at(p.span)} {p.name}{flag(p.is_owned, "owned")}")
+        dump_type(out, ast, p.ty)
+        dump_optional_expr(out, ast, "default", p.default)
+        out.close()
+
+manual fn dump_struct(out: &mut Out, ast: &Ast, s: &StructDecl):
+    out.open(f"struct {at(s.span)} {s.name} {level(s.level)}{flag(s.private, "priv")}")
+    dump_doc(out, &s.doc)
+    dump_decorators(out, ast, &s.decorators)
+    dump_generics(out, ast, &s.generics)
+    dump_traits(out, &s.traits)
+    dump_fields(out, ast, &s.fields)
+    for m in &s.methods:
+        dump_fn(out, ast, m)
+    out.close()
+
+manual fn dump_enum(out: &mut Out, ast: &Ast, e: &EnumDecl):
+    out.open(f"enum {at(e.span)} {e.name} {level(e.level)}{flag(e.private, "priv")}")
+    dump_doc(out, &e.doc)
+    dump_decorators(out, ast, &e.decorators)
+    dump_generics(out, ast, &e.generics)
+    dump_traits(out, &e.traits)
+    for v in &e.variants:
+        out.open(f"variant {at(v.span)} {v.name}")
+        dump_doc(out, &v.doc)
+        dump_fields(out, ast, &v.fields)
+        out.close()
+    for m in &e.methods:
+        dump_fn(out, ast, m)
+    out.close()
+
+manual fn dump_doc(out: &mut Out, doc: &str):
+    if byte_len(doc) > 0:
+        out.line(f"doc {doc.quoted()}")
+
+manual fn dump_traits(out: &mut Out, traits: &vector[(str, Span)]):
+    for t in traits:
+        out.line(f"implements {at(t[1])} {t[0]}")
+
+manual fn dump_fields(out: &mut Out, ast: &Ast, fields: &vector[FieldDecl]):
+    for f in fields:
+        out.open(f"field {at(f.span)} {f.name}{flag(f.private, "priv")}")
+        dump_doc(out, &f.doc)
+        for d in &f.decorators:
+            out.line(f"decorator {d[0]} {d[1].quoted()}")
+        dump_type(out, ast, f.ty)
+        dump_optional_expr(out, ast, "default", f.default)
+        out.close()
+
+manual fn dump_comptime_const(out: &mut Out, ast: &Ast, c: &ComptimeConst):
+    out.open(f"comptime {at(c.span)} {c.name}{flag(c.private, "priv")}")
+    if c.ty is not None:
+        dump_type(out, ast, c.ty)
+    dump_expr(out, ast, c.value)
+    out.close()
+
+manual fn dump_comptime_assert(out: &mut Out, ast: &Ast, a: &ComptimeAssert):
+    out.open(f"comptime-assert {at(a.span)}")
+    dump_expr(out, ast, a.cond)
+    const message: Optional[str] = a.message.copy()
+    if message is not None:
+        out.line(f"message {message.quoted()}")
+    out.close()
+
+# --- types ---
+
+manual fn dump_type(out: &mut Out, ast: &Ast, t: TypeId):
+    out.line(f"type {at(ast.types[t.at].span)} {type_text(ast, t)}")
+
+manual fn dump_optional_type(out: &mut Out, ast: &Ast, role: &str, t: Optional[TypeId]):
+    if t is not None:
+        out.open(role)
+        dump_type(out, ast, t)
+        out.close()
+
+manual fn type_list(ast: &Ast, types: &vector[TypeId]) -> str:
+    mut parts: vector[str] = []
+    for t in types:
+        parts.push(type_text(ast, t))
+    return ", ".join(&parts)
+
+manual fn type_text(ast: &Ast, t: TypeId) -> str:
+    match &ast.types[t.at].kind:
+        case TypeKind.Named(name, args):
+            if len(args) == 0:
+                return name.copy()
+            return f"{name}[{type_list(ast, args)}]"
+        case TypeKind.Ref(mutable, inner):
+            if mutable:
+                return "&mut " + type_text(ast, inner)
+            return "&" + type_text(ast, inner)
+        case TypeKind.Tuple(items):
+            return f"({type_list(ast, items)})"
+        case TypeKind.Size(value):
+            return f"{value}"
+        case TypeKind.Fn(params, ret):
+            mut text: str = f"fn({type_list(ast, params)})"
+            if ret is not None:
+                text = text + " -> " + type_text(ast, ret)
+            return text
+        case TypeKind.Call(name, args):
+            return f"{name}({type_list(ast, args)})"
+
+# --- statements ---
+
+manual fn dump_stmts(out: &mut Out, ast: &Ast, body: &vector[StmtId]):
+    for s in body:
+        dump_stmt(out, ast, s)
+
+manual fn dump_branches(out: &mut Out, ast: &Ast, branches: &vector[Branch], otherwise: &Optional[vector[StmtId]]):
+    for branch in branches:
+        out.open("branch")
+        dump_expr(out, ast, branch.cond)
+        dump_stmts(out, ast, &branch.body)
+        out.close()
+    const rest: Optional[vector[StmtId]] = otherwise.copy()
+    if rest is not None:
+        out.open("else")
+        dump_stmts(out, ast, &rest)
+        out.close()
+
+# A line, then an expression and the statements of a body below it.
+manual fn dump_headed_body(out: &mut Out, ast: &Ast, owned line: str, head: ExprId, body: &vector[StmtId]):
+    out.open(&line)
+    dump_expr(out, ast, head)
+    dump_stmts(out, ast, body)
+    out.close()
+
+manual fn dump_stmt(out: &mut Out, ast: &Ast, id: StmtId):
+    const here: str = at(ast.stmts[id.at].span)
+    match &ast.stmts[id.at].kind:
+        case StmtKind.Var(mutable, names, tuple, ty, value):
+            mut target: str = ", ".join(names)
+            if tuple:
+                target = "(" + target + ")"
+            mut word: str = "const"
+            if mutable:
+                word = "mut"
+            out.open(f"var {here} {word} {target}")
+            if ty is not None:
+                dump_type(out, ast, ty)
+            dump_expr(out, ast, value)
+            out.close()
+        case StmtKind.Assign(target, op, value):
+            mut text: str = "="
+            if op is not None:
+                text = binop_text(op) + "="
+            out.open(f"assign {here} {text}")
+            dump_expr(out, ast, target)
+            dump_expr(out, ast, value)
+            out.close()
+        case StmtKind.Expr(value):
+            out.open(f"expr {here}")
+            dump_expr(out, ast, value)
+            out.close()
+        case StmtKind.If(branches, otherwise):
+            out.open(f"if {here}")
+            dump_branches(out, ast, branches, otherwise)
+            out.close()
+        case StmtKind.While(cond, body):
+            dump_headed_body(out, ast, f"while {here}", cond, body)
+        case StmtKind.For(var, iter, body):
+            dump_headed_body(out, ast, f"for {here} {var}", iter, body)
+        case StmtKind.Return(value):
+            out.open(f"return {here}")
+            if value is not None:
+                dump_expr(out, ast, value)
+            out.close()
+        case StmtKind.Break:
+            out.line(f"break {here}")
+        case StmtKind.Continue:
+            out.line(f"continue {here}")
+        case StmtKind.Pass:
+            out.line(f"pass {here}")
+        case StmtKind.Comptime(c):
+            dump_comptime_const(out, ast, c)
+        case StmtKind.ComptimeIf(branches, otherwise):
+            out.open("comptime-if")
+            dump_branches(out, ast, branches, otherwise)
+            out.close()
+        case StmtKind.ComptimeFor(var, source, body):
+            dump_headed_body(out, ast, f"comptime-for {here} {var}", source, body)
+        case StmtKind.ComptimeAssert(a):
+            dump_comptime_assert(out, ast, a)
+        case StmtKind.Match(subject, cases):
+            out.open(f"match {here}")
+            dump_expr(out, ast, subject)
+            for c in cases:
+                dump_case(out, ast, c)
+            out.close()
+        case StmtKind.Raise(value):
+            out.open(f"raise {here}")
+            dump_expr(out, ast, value)
+            out.close()
+        case StmtKind.Fn(decl):
+            out.open(f"nested {here}")
+            dump_fn(out, ast, decl)
+            out.close()
+        case StmtKind.With(value, name, body):
+            dump_headed_body(out, ast, f"with {here} {name}", value, body)
+        case StmtKind.Asm(operands, lines):
+            out.open(f"asm {here}")
+            for o in operands:
+                out.open(f"operand {at(o.span)} {asm_kind(o.kind)} {o.register.quoted()}")
+                if o.value is not None:
+                    dump_expr(out, ast, o.value)
+                out.close()
+            for line in lines:
+                out.line(f"line {line.quoted()}")
+            out.close()
+        case StmtKind.Try(body, handlers):
+            out.open(f"try {here}")
+            dump_stmts(out, ast, body)
+            for h in handlers:
+                dump_handler(out, ast, h)
+            out.close()
+        case StmtKind.ParallelFor(var, iter, body):
+            dump_headed_body(out, ast, f"parallel-for {here} {var}", iter, body)
+        case StmtKind.Select(cases, otherwise):
+            out.open(f"select {here}")
+            for c in cases:
+                mut name: str = ""
+                const kept: Optional[str] = c.name.copy()
+                if kept is not None:
+                    name = " " + kept
+                dump_headed_body(out, ast, f"select-case {at(c.span)}{name}", c.wait, &c.body)
+            const rest: Optional[vector[StmtId]] = otherwise.copy()
+            if rest is not None:
+                out.open("else")
+                dump_stmts(out, ast, &rest)
+                out.close()
+            out.close()
+
+manual fn asm_kind(kind: AsmKind) -> str:
+    match kind:
+        case AsmKind.In:
+            return "in"
+        case AsmKind.Out:
+            return "out"
+        case AsmKind.InOut:
+            return "inout"
+        case AsmKind.Clobber:
+            return "clobber"
+
+manual fn dump_case(out: &mut Out, ast: &Ast, c: &Case):
+    out.open(f"case {at(c.span)}")
+    dump_pattern(out, ast, &c.pattern)
+    dump_optional_expr(out, ast, "guard", c.guard)
+    dump_stmts(out, ast, &c.body)
+    out.close()
+
+manual fn dump_handler(out: &mut Out, ast: &Ast, h: &Handler):
+    out.open(f"except {at(h.span)}")
+    match &h.catch:
+        case Catch.Type(path, name):
+            out.line(f"catch-type {".".join(path)} as {name}")
+        case Catch.Variant(pattern):
+            out.open("catch-variant")
+            dump_pattern(out, ast, pattern)
+            out.close()
+        case Catch.All(name):
+            out.line(f"catch-all {name}")
+    dump_stmts(out, ast, &h.body)
+    out.close()
+
+manual fn dump_pattern(out: &mut Out, ast: &Ast, p: &Pattern):
+    match p:
+        case Pattern.Wildcard(span):
+            out.line(f"pattern-wildcard {at(span)}")
+        case Pattern.Bind(name, span):
+            out.line(f"pattern-bind {at(span)} {name}")
+        case Pattern.Literal(value):
+            out.open("pattern-literal")
+            dump_expr(out, ast, value)
+            out.close()
+        case Pattern.Variant(path, bindings, span):
+            mut names: str = ""
+            const kept: Optional[vector[str]] = bindings.copy()
+            if kept is not None:
+                names = " (" + ", ".join(&kept) + ")"
+            out.line(f"pattern-variant {at(span)} {".".join(path)}{names}")
+        case Pattern.NoneValue(span):
+            out.line(f"pattern-none {at(span)}")
+        case Pattern.Or(options, span):
+            out.open(f"pattern-or {at(span)}")
+            for option in options:
+                dump_pattern(out, ast, option)
+            out.close()
+        case Pattern.ErrorType(path, name, span):
+            out.line(f"pattern-error {at(span)} {".".join(path)}{alias(name)}")
+
+# --- expressions ---
+
+manual fn dump_optional_expr(out: &mut Out, ast: &Ast, role: &str, e: Optional[ExprId]):
+    if e is not None:
+        out.open(role)
+        dump_expr(out, ast, e)
+        out.close()
+
+manual fn dump_exprs(out: &mut Out, ast: &Ast, list: &vector[ExprId]):
+    for e in list:
+        dump_expr(out, ast, e)
+
+manual fn dump_types(out: &mut Out, ast: &Ast, list: &vector[TypeId]):
+    for t in list:
+        dump_type(out, ast, t)
+
+manual fn unop_text(op: UnOp) -> str:
+    match op:
+        case UnOp.Neg:
+            return "-"
+        case UnOp.Not:
+            return "not"
+        case UnOp.BitNot:
+            return "~"
+
+manual fn dump_expr(out: &mut Out, ast: &Ast, id: ExprId):
+    const here: str = at(ast.exprs[id.at].span)
+    match &ast.exprs[id.at].kind:
+        case ExprKind.Int(value):
+            out.line(f"int {here} {value}")
+        case ExprKind.Float(text):
+            out.line(f"float {here} {text}")
+        case ExprKind.Bool(value):
+            if value:
+                out.line(f"bool {here} true")
+            else:
+                out.line(f"bool {here} false")
+        case ExprKind.Str(text):
+            out.line(f"str {here} {text.quoted()}")
+        case ExprKind.Char(code):
+            out.line(f"char {here} {code}")
+        case ExprKind.Name(name):
+            out.line(f"name {here} {name}")
+        case ExprKind.NoneValue:
+            out.line(f"none {here}")
+        case ExprKind.Unary(op, inner):
+            out.open(f"unary {here} {unop_text(op)}")
+            dump_expr(out, ast, inner)
+            out.close()
+        case ExprKind.Binary(op, left, right):
+            out.open(f"binary {here} {binop_text(op)}")
+            dump_expr(out, ast, left)
+            dump_expr(out, ast, right)
+            out.close()
+        case ExprKind.Call(callee, type_args, args):
+            out.open(f"call {here} {callee}")
+            dump_types(out, ast, type_args)
+            dump_exprs(out, ast, args)
+            out.close()
+        case ExprKind.Method(receiver, name, type_args, args):
+            out.open(f"method {here} {name}")
+            dump_expr(out, ast, receiver)
+            dump_types(out, ast, type_args)
+            dump_exprs(out, ast, args)
+            out.close()
+        case ExprKind.Field(base, name):
+            out.open(f"field {here} {name}")
+            dump_expr(out, ast, base)
+            out.close()
+        case ExprKind.Named(name, value):
+            out.open(f"named {here} {name}")
+            dump_expr(out, ast, value)
+            out.close()
+        case ExprKind.AddrOf(mutable, inner):
+            out.open(f"addr {here}{flag(mutable, "mut")}")
+            dump_expr(out, ast, inner)
+            out.close()
+        case ExprKind.Slice(base, start, end):
+            out.open(f"slice {here}")
+            dump_expr(out, ast, base)
+            dump_optional_expr(out, ast, "start", start)
+            dump_optional_expr(out, ast, "end", end)
+            out.close()
+        case ExprKind.Index(base, index):
+            out.open(f"index {here}")
+            dump_expr(out, ast, base)
+            dump_expr(out, ast, index)
+            out.close()
+        case ExprKind.Tuple(items):
+            out.open(f"tuple {here}")
+            dump_exprs(out, ast, items)
+            out.close()
+        case ExprKind.List(items):
+            out.open(f"list {here}")
+            dump_exprs(out, ast, items)
+            out.close()
+        case ExprKind.Comprehension(value, var, names, iter, filter):
+            mut listed: str = ""
+            if len(names) > 0:
+                listed = " (" + ", ".join(names) + ")"
+            out.open(f"comprehension {here} {var}{listed}")
+            dump_expr(out, ast, value)
+            dump_expr(out, ast, iter)
+            dump_optional_expr(out, ast, "filter", filter)
+            out.close()
+        case ExprKind.Collection(keys, values):
+            dump_collection(out, ast, &here, keys, values)
+        case ExprKind.Check(call):
+            out.open(f"check {here}")
+            dump_expr(out, ast, call)
+            out.close()
+        case ExprKind.Format(parts):
+            out.open(f"format {here}")
+            dump_exprs(out, ast, parts)
+            out.close()
+        case ExprKind.Formatted(value, spec):
+            out.open(f"formatted {here} {spec_text(spec)}")
+            dump_expr(out, ast, value)
+            out.close()
+        case ExprKind.Lambda(captures, params, ret, body):
+            out.open(f"lambda {here}")
+            dump_captures(out, captures)
+            dump_params(out, ast, params)
+            dump_optional_type(out, ast, "ret", ret)
+            dump_expr(out, ast, body)
+            out.close()
+
+manual fn dump_collection(out: &mut Out, ast: &Ast, here: &str, keys: &vector[ExprId], values: &Optional[vector[ExprId]]):
+    const kept: Optional[vector[ExprId]] = values.copy()
+    if kept is None:
+        out.open(f"set {here}")
+        dump_exprs(out, ast, keys)
+        out.close()
+        return
+    out.open(f"dict {here}")
+    for i in range(len(keys)):
+        out.open("entry")
+        dump_expr(out, ast, keys[i])
+        dump_expr(out, ast, kept[i])
+        out.close()
+    out.close()
+
+manual fn char_or_dash(c: Optional[u32]) -> str:
+    if c is None:
+        return "-"
+    return char_text(c)
+
+manual fn spec_text(spec: FormatSpec) -> str:
+    mut precision: str = "-"
+    if spec.precision is not None:
+        precision = f"{spec.precision}"
+    return f"fill={spec.fill} align={char_or_dash(spec.align)} plus={bool_text(spec.plus)} zero={bool_text(spec.zero)} width={spec.width} comma={bool_text(spec.comma)} precision={precision} kind={char_or_dash(spec.kind)}"
+
+manual fn bool_text(value: bool) -> str:
+    if value:
+        return "true"
+    return "false"

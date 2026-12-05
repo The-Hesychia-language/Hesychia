@@ -1,0 +1,79 @@
+# The format after `:` in an f-string, as Python writes it:
+# `[[fill]align][+][0][width][,][.precision][kind]`.
+
+from diag import Span, Diagnostic
+from ast import FormatSpec
+from text import decode, push_char, text_of, is_digit, char_text
+
+# Reads `text`; errors are reported at `at`, the `{` of the f-string.
+manual fn parse_spec(text: &str, at: Span) -> FormatSpec raises Diagnostic:
+    const chars: vector[u32] = decode(text)
+    mut i: size = 0
+    mut spec: FormatSpec = FormatSpec(fill=32, align=None, plus=False, zero=False, width=0, comma=False, precision=None, kind=None)
+    if len(chars) > 1 and is_align(chars[1]):
+        spec.fill = chars[0]
+        spec.align = chars[1]
+        i = 2
+    elif len(chars) > 0 and is_align(chars[0]):
+        spec.align = chars[0]
+        i = 1
+    if char_at(&chars, i) == 43:
+        spec.plus = True
+        i += 1
+    if char_at(&chars, i) == 48:
+        spec.zero = True
+        i += 1
+    const width: Optional[u32] = check number(&chars, &mut i, at)
+    if width is not None:
+        spec.width = width
+    if char_at(&chars, i) == 44:
+        spec.comma = True
+        i += 1
+    if char_at(&chars, i) == 46:
+        i += 1
+        const precision: Optional[u32] = check number(&chars, &mut i, at)
+        if precision is None:
+            raise Diagnostic(span=at, message="a format's `.` is followed by a number of digits")
+        spec.precision = precision
+    if i < len(chars):
+        const kind: u32 = chars[i]
+        const written: str = char_text(kind)
+        if not "dxXbofe%".contains(&written):
+            raise Diagnostic(span=at, message=f"unknown format `{written}`: it is one of `d x X b o f e %`")
+        spec.kind = kind
+        i += 1
+    if i < len(chars):
+        raise Diagnostic(span=at, message=f"unexpected `{text_from(&chars, i)}` in a format")
+    return spec
+
+manual fn is_align(c: u32) -> bool:
+    return c == 60 or c == 62 or c == 94
+
+# The character at `i`, or 0 past the end.
+manual fn char_at(chars: &vector[u32], i: size) -> u32:
+    if i < len(chars):
+        return chars[i]
+    return 0
+
+# The digits from `i`, as a number up to 1000; None when there are none.
+manual fn number(chars: &vector[u32], i: &mut size, at: Span) -> Optional[u32] raises Diagnostic:
+    const start: size = i
+    mut value: u32 = 0
+    while i < len(chars) and is_digit(chars[i]):
+        if value <= 1000:
+            value = value * 10 + (chars[i] - 48)
+        i += 1
+    if i == start:
+        return None
+    if value > 1000:
+        raise Diagnostic(span=at, message=f"`{text_between(chars, start, i)}` is too large for a format")
+    return value
+
+manual fn text_from(chars: &vector[u32], start: size) -> str:
+    return text_between(chars, start, len(chars))
+
+manual fn text_between(chars: &vector[u32], start: size, end: size) -> str:
+    mut bytes: vector[u8] = []
+    for k in range(start, end):
+        push_char(&mut bytes, chars[k])
+    return text_of(&bytes)
