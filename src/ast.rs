@@ -720,6 +720,8 @@ pub enum Builtin {
     VecRemove,
     VecClear,
     VecSwap,
+    /// `x.take()` of a `str`, `vector` or `Optional`: the value, an empty one left in its place.
+    Take,
 }
 
 /// The C name of a Hesychia function, unique across modules.

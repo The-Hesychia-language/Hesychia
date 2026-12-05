@@ -34,17 +34,17 @@ manual fn dump(bytes: &vector[u8]) -> str:
             lines.push(token_line(token, &kws, &syms))
         return "\n".join(&lines)
     except Diagnostic as e:
-        mut out: str = f"error {place(&e.span)} {e.message}"
+        mut out: str = f"error {place(e.span)} {e.message}"
         if e.hint is not None:
             out = out + "\nhint " + e.hint
         return out
 
-manual fn place(span: &Span) -> str:
+manual fn place(span: Span) -> str:
     return f"{span.line}:{span.col}"
 
 # The lines of one token: its kind and value, then its parts and documentation, indented.
 manual fn token_line(token: &Token, kws: &vector[(str, Kw)], syms: &vector[(str, Sym)]) -> str:
-    mut line: str = f"{place(&token.span)} {kind(&token.tok, kws, syms)}"
+    mut line: str = f"{place(token.span)} {kind(&token.tok, kws, syms)}"
     match &token.tok:
         case Tok.Format(parts):
             for part in parts:

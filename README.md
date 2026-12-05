@@ -209,7 +209,7 @@ manual fn show(s: &vector[u8]):
 
 ### Ownership
 
-Values that own memory (`str`, `vector`, `heap`, and anything containing them) are released when their variable goes out of scope, including on `return`, `break` and `continue`. Assigning a new value releases the old one. Moving a value out of a variable leaves it empty in the generated C, so it is never released twice; the checker refuses any later use of it.
+Values that own memory (`str`, `vector`, `heap`, and anything containing them) are released when their variable goes out of scope, including on `return`, `break` and `continue`. Assigning a new value releases the old one. Moving a value out of a variable leaves it empty in the generated C, so it is never released twice; the checker refuses any later use of it. A struct without `Drop` whose fields are all copied (numbers, `bool`, `char`, plain enums, references, and other such structs) is copied like a number: it is passed and assigned without `&` or `owned`, and stays usable. `x.take()` moves a `str`, `vector`, `Optional`, `dict` or `set` out of a field, leaving an empty one in its place.
 
 ```python
 from io import print

@@ -835,6 +835,10 @@ manual struct dict[K: Hash + Equal, V](Index, IndexSet, Contains, Len, Show):
     # Open addressing: 0 for an empty slot, else the entry's position plus one.
     priv slots: vector[size]
 
+    # The whole dict, an empty one left in its place: to move it out of a field.
+    method take(&mut self) -> dict[K, V]:
+        return dict(names=self.names.take(), entries=self.entries.take(), hashes=self.hashes.take(), slots=self.slots.take())
+
     # The slot holding `key`, or the empty slot where it would go.
     priv method slot_of(&self, key: &K, hash: u64) -> size:
         const mask: size = len(self.slots) - 1
@@ -941,6 +945,10 @@ manual struct dict[K: Hash + Equal, V](Index, IndexSet, Contains, Len, Show):
 # Values without repeats: `s = set[str]()`, `s.add("a")`, `"a" in s`.
 manual struct set[T: Hash + Equal](Contains, Len, Show):
     priv table: dict[T, bool]
+
+    # The whole set, an empty one left in its place: to move it out of a field.
+    method take(&mut self) -> set[T]:
+        return set(table=self.table.take())
 
     method add(&mut self, owned item: T):
         self.table[item] = True
