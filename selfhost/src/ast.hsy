@@ -290,8 +290,8 @@ manual enum Pattern:
     Wildcard(span: Span)
     Bind(name: str, span: Span)
     Literal(value: ExprId)
-    # `Shape.Circle(r)` or `Shape.Empty`
-    Variant(path: vector[str], bindings: Optional[vector[str]], span: Span)
+    # `Shape.Circle(r)`, `Tok.Sym(Sym.LParen)` or `Shape.Empty`: one pattern per field.
+    Variant(path: vector[str], fields: Optional[vector[Pattern]], span: Span)
     NoneValue(span: Span)
     Or(options: vector[Pattern], span: Span)
     # `IoError as e` (or `IoError`) on a caught error.

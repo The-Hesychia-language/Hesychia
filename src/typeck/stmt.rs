@@ -90,7 +90,7 @@ impl Checker<'_> {
             }
             StmtKind::ComptimeAssert(a) => resolve::check_assert(a, |e| self.eval(e)),
             StmtKind::Block(body) => self.check_block(body),
-            StmtKind::Match { subject, cases, borrowed } => self.check_match(subject, cases, borrowed, span),
+            StmtKind::Match { subject, cases, by } => self.check_match(subject, cases, by, span),
             StmtKind::Raise(value) => self.check_raise(value, span),
             StmtKind::Fn { decl, c_name } => self.check_nested_fn(decl, c_name, span),
             StmtKind::Try { body, handlers, errors } => self.check_try(body, handlers, errors, span),

@@ -444,12 +444,15 @@ manual fn dump_pattern(out: &mut Out, ast: &Ast, p: &Pattern):
             out.open("pattern-literal")
             dump_expr(out, ast, value)
             out.close()
-        case Pattern.Variant(path, bindings, span):
-            mut names: str = ""
-            const kept: Optional[vector[str]] = bindings.copy()
-            if kept is not None:
-                names = " (" + ", ".join(&kept) + ")"
-            out.line(f"pattern-variant {at(span)} {".".join(path)}{names}")
+        case Pattern.Variant(path, fields, span):
+            const found: Optional[vector[Pattern]] = fields.copy()
+            if found is None:
+                out.line(f"pattern-variant {at(span)} {".".join(path)}")
+            else:
+                out.open(f"pattern-variant {at(span)} {".".join(path)} ({len(found)})")
+                for field in &found:
+                    dump_pattern(out, ast, field)
+                out.close()
         case Pattern.NoneValue(span):
             out.line(f"pattern-none {at(span)}")
         case Pattern.Or(options, span):

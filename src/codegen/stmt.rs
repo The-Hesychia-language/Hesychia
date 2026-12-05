@@ -3,7 +3,7 @@
 use super::Emitter;
 use super::expr::{c_ident, c_string};
 use super::helpers::Helper;
-use crate::ast::{BinOp, Case, Expr, ExprKind, Pattern, Stmt, StmtKind, UnOp, VarTarget};
+use crate::ast::{BinOp, Case, Expr, ExprKind, MatchBy, Pattern, Stmt, StmtKind, UnOp, VarTarget};
 use crate::types::Type;
 
 impl Emitter<'_> {
@@ -74,7 +74,7 @@ impl Emitter<'_> {
                 self.line("}");
             }
             StmtKind::For { var, iter, body } => self.emit_for(var, iter, body),
-            StmtKind::Match { subject, cases, borrowed } => self.emit_match(subject, cases, *borrowed),
+            StmtKind::Match { subject, cases, by } => self.emit_match(subject, cases, *by),
             StmtKind::Block(body) => {
                 self.line("{");
                 self.emit_body(body);
@@ -286,8 +286,9 @@ impl Emitter<'_> {
     }
 
     /// A `match` is an `if` chain on the subject, read through a pointer when it is a place.
-    fn emit_match(&mut self, subject: &Expr, cases: &[Case], borrowed: bool) {
-        self.borrowed_match.push(borrowed);
+    fn emit_match(&mut self, subject: &Expr, cases: &[Case], by: MatchBy) {
+        let borrowed = by != MatchBy::Value;
+        self.borrowed_match.push(by);
         let ty = self.types.c_type(subject.ty());
         let name = self.temp("match");
         let code = self.emit_expr(subject);
@@ -361,7 +362,7 @@ impl Emitter<'_> {
                 self.line("{");
                 self.indent += 1;
                 self.open_scope(false);
-                self.borrowed_match.push(true);
+                self.borrowed_match.push(MatchBy::Ref);
                 self.emit_bindings(&case.pattern, ty, value);
                 self.borrowed_match.pop();
                 let mut guard = guard.clone();
@@ -402,8 +403,15 @@ impl Emitter<'_> {
             Pattern::Wildcard(_) | Pattern::Bind(..) => "1".into(),
             Pattern::None(_) => format!("!{}", Self::has_value(ty, value)),
             Pattern::Literal(literal) => format!("{value} == {}", self.emit_expr(literal)),
-            Pattern::Variant { variant, .. } => {
-                format!("{value}.tag == {}", variant.expect("resolved variant"))
+            Pattern::Variant { variant, fields, .. } => {
+                let index = variant.expect("resolved variant");
+                let mut tests = vec![format!("{value}.tag == {index}")];
+                for (field, (part, field_ty)) in fields.iter().flatten().zip(self.variant_parts(ty, index, value)) {
+                    if !matches!(field, Pattern::Wildcard(_) | Pattern::Bind(..)) {
+                        tests.push(format!("({})", self.pattern_test(field, &field_ty, &part)));
+                    }
+                }
+                tests.join(" && ")
             }
             Pattern::ErrorType { index, .. } => {
                 format!("{value}.err == {}", index.expect("resolved type") + 1)
@@ -426,25 +434,36 @@ impl Emitter<'_> {
                 self.line(&format!("{c_type} {} = {part};", c_ident(name)));
                 self.take_part(&part, c_ident(name), types[*index].clone());
             }
-            Pattern::Variant { bindings: Some(names), variant: Some(index), .. } => {
-                let Type::Enum { named, .. } = ty else { unreachable!("variant patterns match enums") };
-                let fields = self.types.variant_fields(named.id, *index);
-                let variant = c_ident(&self.types.variant_name(named.id, *index));
-                for (name, (field, field_ty)) in names.iter().zip(fields) {
-                    if name != "_" {
-                        let part = format!("{value}.as.{variant}.{}", c_ident(&field));
-                        self.bind(name, &part, field_ty);
-                    }
+            Pattern::Variant { fields: Some(fields), variant: Some(index), .. } => {
+                for (field, (part, field_ty)) in fields.iter().zip(self.variant_parts(ty, *index, value)) {
+                    self.emit_bindings(field, &field_ty, &part);
                 }
             }
             _ => {}
         }
     }
 
-    /// `name = part`. A borrowed match binds what owns data by address instead.
+    /// The fields of variant `index` of the enum `ty` held in `value`: each as C, and its type.
+    fn variant_parts(&mut self, ty: &Type, index: usize, value: &str) -> Vec<(String, Type)> {
+        let Type::Enum { named, .. } = ty else { unreachable!("variant patterns match enums") };
+        let variant = c_ident(&self.types.variant_name(named.id, index));
+        self.types
+            .variant_fields(named.id, index)
+            .into_iter()
+            .map(|(field, field_ty)| (format!("{value}.as.{variant}.{}", c_ident(&field)), field_ty))
+            .collect()
+    }
+
+    /// `name = part`. A borrowed match binds what owns data by address instead, and a
+    /// `match &mut` binds everything by address, so that changes reach the subject.
     fn bind(&mut self, name: &str, part: &str, ty: Type) {
         let c_type = self.types.c_type(&ty);
-        if self.borrowed_match.last() == Some(&true) && !self.types.table.is_copy(&ty) {
+        let by_address = match self.borrowed_match.last() {
+            Some(MatchBy::MutRef) => true,
+            Some(MatchBy::Ref) => !self.types.table.is_copy(&ty),
+            _ => false,
+        };
+        if by_address {
             self.line(&format!("{c_type}* {} = &{part};", c_ident(name)));
             return;
         }

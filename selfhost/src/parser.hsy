@@ -58,11 +58,13 @@ manual fn unclosed(tokens: &vector[Token], owned error: Diagnostic) -> Diagnosti
     if not starts_line or col > indent:
         return error
     mut symbol: str = "{"
-    const kind: Optional[Sym] = tok_sym(&tokens[open[len(open) - 1]].tok)
-    if kind is not None and kind == Sym.LParen:
-        symbol = "("
-    elif kind is not None and kind == Sym.LBracket:
-        symbol = "["
+    match &tokens[open[len(open) - 1]].tok:
+        case Tok.Sym(Sym.LParen):
+            symbol = "("
+        case Tok.Sym(Sym.LBracket):
+            symbol = "["
+        case _:
+            pass
     return Diagnostic(span=opener, message=f"`{symbol}` is never closed", hint=f"it is still open on line {line}, where a new statement starts")
 
 manual fn before(span: Span, line: u32, col: u32) -> bool:
@@ -160,21 +162,23 @@ manual struct Parser:
         else:
             self.skip()
         const next: Tok = self.advance()
-        const kw: Optional[Kw] = tok_kw(&next)
-        if kw is not None and kw == Kw.Fn:
-            mut f: FnDecl = check self.parse_fn_rest(level, private, span)
-            f.decorators = decorators.copy()
-            return Item.Fn(f)
-        if kw is not None and kw == Kw.Struct:
-            mut s: StructDecl = check self.parse_struct(level, private, span)
-            s.doc = doc.copy()
-            s.decorators = decorators.copy()
-            return Item.Struct(s)
-        if kw is not None and kw == Kw.Enum:
-            mut e: EnumDecl = check self.parse_enum(level, private, span)
-            e.doc = doc.copy()
-            e.decorators = decorators.copy()
-            return Item.Enum(e)
+        match &next:
+            case Tok.Kw(Kw.Fn):
+                mut f: FnDecl = check self.parse_fn_rest(level, private, span)
+                f.decorators = decorators.copy()
+                return Item.Fn(f)
+            case Tok.Kw(Kw.Struct):
+                mut s: StructDecl = check self.parse_struct(level, private, span)
+                s.doc = doc.copy()
+                s.decorators = decorators.copy()
+                return Item.Struct(s)
+            case Tok.Kw(Kw.Enum):
+                mut e: EnumDecl = check self.parse_enum(level, private, span)
+                e.doc = doc.copy()
+                e.decorators = decorators.copy()
+                return Item.Enum(e)
+            case _:
+                pass
         raise Diagnostic(span=span, message=f"expected `fn`, `struct` or `enum`, found {self.describe(&next)}")
 
     # A function after `fn`: name, parameters, return type and body.
@@ -975,14 +979,8 @@ manual struct Parser:
         raise Diagnostic(span=span, message=f"expected a pattern, found {self.describe(&here)}")
 
     method at_literal_pattern(&self) -> bool:
-        if self.at_kw(Kw.TrueValue) or self.at_kw(Kw.FalseValue) or self.at_sym(Sym.Minus):
-            return True
         match &self.tokens[self.pos].tok:
-            case Tok.Int(_):
-                return True
-            case Tok.Float(_):
-                return True
-            case Tok.Char(_):
+            case Tok.Int(_) | Tok.Float(_) | Tok.Char(_) | Tok.Kw(Kw.TrueValue) | Tok.Kw(Kw.FalseValue) | Tok.Sym(Sym.Minus):
                 return True
             case _:
                 return False
@@ -993,21 +991,21 @@ manual struct Parser:
         mut path: vector[str] = [check self.expect_ident()]
         while self.eat_sym(Sym.Dot):
             path.push(check self.expect_ident())
-        mut bindings: Optional[vector[str]] = None
+        mut fields: Optional[vector[Pattern]] = None
         if self.eat_sym(Sym.LParen):
-            mut names: vector[str] = []
+            mut found: vector[Pattern] = []
             while not self.eat_sym(Sym.RParen):
-                names.push(check self.expect_ident())
+                found.push(check self.parse_pattern())
                 if not self.eat_sym(Sym.Comma):
                     check self.expect_sym(Sym.RParen)
                     break
-            bindings = names
-        if bindings is None and self.eat_kw(Kw.As):
+            fields = found
+        if fields is None and self.eat_kw(Kw.As):
             const name: str = check self.expect_ident()
             return Pattern.ErrorType(path, name, span)
-        if len(path) == 1 and bindings is None:
+        if len(path) == 1 and fields is None:
             return Pattern.Bind(path[0].copy(), span)
-        return Pattern.Variant(path, bindings, span)
+        return Pattern.Variant(path, fields, span)
 
     method parse_literal_pattern(&mut self) -> ExprId raises Diagnostic:
         const span: Span = self.span()
@@ -1030,10 +1028,11 @@ manual struct Parser:
             case Tok.Char(code):
                 if not negative:
                     kind = ExprKind.Char(code)
-            case Tok.Kw(kw):
-                if not negative and kw == Kw.TrueValue:
+            case Tok.Kw(Kw.TrueValue):
+                if not negative:
                     kind = ExprKind.Bool(True)
-                elif not negative and kw == Kw.FalseValue:
+            case Tok.Kw(Kw.FalseValue):
+                if not negative:
                     kind = ExprKind.Bool(False)
             case _:
                 pass
@@ -1250,24 +1249,22 @@ manual struct Parser:
                 return self.ast.add_expr(ExprKind.Char(code), span)
             case Tok.Ident(name):
                 return check self.parse_name_or_call(name.copy(), span)
-            case Tok.Kw(kw):
-                if kw == Kw.TrueValue:
-                    return self.ast.add_expr(ExprKind.Bool(True), span)
-                if kw == Kw.FalseValue:
-                    return self.ast.add_expr(ExprKind.Bool(False), span)
-                if kw == Kw.SelfValue:
-                    return self.ast.add_expr(ExprKind.Name("self"), span)
-                if kw == Kw.NoneValue:
-                    return self.ast.add_expr(ExprKind.NoneValue, span)
-                if kw == Kw.Lambda:
-                    return check self.parse_lambda(span)
-            case Tok.Sym(sym):
-                if sym == Sym.LParen:
-                    return check self.parse_parenthesized(span)
-                if sym == Sym.LBracket:
-                    return check self.parse_array_literal(span)
-                if sym == Sym.LBrace:
-                    return check self.parse_collection_literal(span)
+            case Tok.Kw(Kw.TrueValue):
+                return self.ast.add_expr(ExprKind.Bool(True), span)
+            case Tok.Kw(Kw.FalseValue):
+                return self.ast.add_expr(ExprKind.Bool(False), span)
+            case Tok.Kw(Kw.SelfValue):
+                return self.ast.add_expr(ExprKind.Name("self"), span)
+            case Tok.Kw(Kw.NoneValue):
+                return self.ast.add_expr(ExprKind.NoneValue, span)
+            case Tok.Kw(Kw.Lambda):
+                return check self.parse_lambda(span)
+            case Tok.Sym(Sym.LParen):
+                return check self.parse_parenthesized(span)
+            case Tok.Sym(Sym.LBracket):
+                return check self.parse_array_literal(span)
+            case Tok.Sym(Sym.LBrace):
+                return check self.parse_collection_literal(span)
             case _:
                 pass
         raise Diagnostic(span=span, message=f"expected an expression, found {self.describe(&tok)}")
@@ -1646,13 +1643,9 @@ manual struct Parser:
         match tok:
             case Tok.Ident(name):
                 return f"`{name}`"
-            case Tok.Int(_):
+            case Tok.Int(_) | Tok.Float(_):
                 return "a number"
-            case Tok.Float(_):
-                return "a number"
-            case Tok.Str(_):
-                return "a string"
-            case Tok.Format(_):
+            case Tok.Str(_) | Tok.Format(_):
                 return "a string"
             case Tok.Char(_):
                 return "a character"
@@ -1684,20 +1677,6 @@ manual struct Parser:
 # The decorators are `@symbol(...)` alone, which an `extern fn` takes.
 manual fn takes_symbol(decorators: &vector[Decorator]) -> bool:
     return len(decorators) == 1 and decorators[0].name == "symbol"
-
-manual fn tok_kw(tok: &Tok) -> Optional[Kw]:
-    match tok:
-        case Tok.Kw(kw):
-            return kw
-        case _:
-            return None
-
-manual fn tok_sym(tok: &Tok) -> Optional[Sym]:
-    match tok:
-        case Tok.Sym(sym):
-            return sym
-        case _:
-            return None
 
 manual fn refuse_private(private: bool, span: Span) raises Diagnostic:
     if private:

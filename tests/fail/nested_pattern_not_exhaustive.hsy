@@ -1,0 +1,19 @@
+# `Tok.Sym(Sym.A)` takes only some `Tok.Sym`.
+manual enum Sym:
+    A
+    B
+
+manual enum Tok:
+    Sym(sym: Sym)
+    Eof
+
+manual fn f(t: &Tok) -> i32:
+    match t:
+        case Tok.Sym(Sym.A):
+            return 1
+        case Tok.Eof:
+            return 2
+
+manual fn main():
+    pass
+# error: this `match` does not cover `Tok.Sym`

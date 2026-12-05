@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use super::call::order_args;
 use super::stmt::always_returns;
 use super::{Checker, expect_type};
-use crate::ast::{BinOp, Case, Expr, ExprKind, Pattern};
+use crate::ast::{BinOp, Case, Expr, ExprKind, MatchBy, Pattern};
 use crate::diag::{Diagnostic, Result, Span};
 use crate::types::{Named, Type};
 
@@ -104,34 +104,38 @@ impl Checker<'_> {
 
     /// `match x:` takes `x` apart, moving out what its bindings own. `match &x:`, or a
     /// match on a reference, only reads it: those bindings are `&` references into it.
+    /// `match &mut x:` changes it: every binding is a `&mut` reference into it.
     pub(super) fn check_match(
         &mut self,
         subject: &mut Expr,
         cases: &mut [Case],
-        borrowed: &mut bool,
+        by: &mut MatchBy,
         span: Span,
     ) -> Result<()> {
-        let explicit = matches!(subject.kind, ExprKind::AddrOf { mutable: false, .. });
-        if let ExprKind::AddrOf { inner, .. } = &mut subject.kind
-            && explicit
-        {
+        let explicit = match subject.kind {
+            ExprKind::AddrOf { mutable: false, .. } => Some(MatchBy::Ref),
+            ExprKind::AddrOf { mutable: true, .. } => Some(MatchBy::MutRef),
+            _ => None,
+        };
+        if let ExprKind::AddrOf { inner, .. } = &mut subject.kind {
             let inner = std::mem::replace(inner.as_mut(), Expr::new(ExprKind::None, span));
             *subject = inner;
         }
         let ty = self.check_expr(subject, None)?;
-        if explicit && self.place_of(subject).is_none() {
-            return Err(Diagnostic::error(
-                subject.span,
-                "only a variable, field or item can be matched by `&`",
-            ));
+        if let Some(explicit) = explicit {
+            self.check_matched_place(subject, explicit)?;
         }
         let through_ref = matches!(&subject.kind, ExprKind::Deref(r) if matches!(r.ty, Some(Type::Ref(..))));
-        *borrowed = explicit || through_ref;
+        *by = explicit.unwrap_or(if through_ref { MatchBy::Ref } else { MatchBy::Value });
         let mut bindings = cases
             .iter_mut()
             .map(|case| self.check_pattern(&mut case.pattern, &ty, true))
             .collect::<Result<Vec<_>>>()?;
-        if *borrowed {
+        if *by == MatchBy::MutRef {
+            for (_, ty, _) in bindings.iter_mut().flatten() {
+                *ty = Type::Ref(Box::new(ty.clone()), true);
+            }
+        } else if *by == MatchBy::Ref {
             for (_, ty, _) in bindings.iter_mut().flatten().filter(|(_, ty, _)| !self.tables.types.is_copy(ty)) {
                 *ty = Type::Ref(Box::new(ty.clone()), false);
             }
@@ -179,6 +183,28 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// `match &x:` needs a place to point into; `match &mut x:` one that may change.
+    fn check_matched_place(&mut self, subject: &Expr, by: MatchBy) -> Result<()> {
+        let sign = if by == MatchBy::MutRef { "&mut" } else { "&" };
+        let place = self.place_of(subject).ok_or_else(|| {
+            Diagnostic::error(subject.span, format!("only a variable, field or item can be matched by `{sign}`"))
+        })?;
+        if by == MatchBy::MutRef {
+            if !place.mutable && !self.loop_needs_mut(place.var) {
+                if let Some(refused) = self.outside_write(&place.text, subject.span) {
+                    return Err(refused);
+                }
+                return Err(Diagnostic::error(
+                    subject.span,
+                    format!("`match &mut` changes `{}`, which is not mutable", place.text),
+                )
+                .with_hint("declare the variable with `mut`"));
+            }
+            self.forget_narrowing(place.var);
+        }
+        Ok(())
+    }
+
     /// Checks a pattern against the subject type and returns the names it binds.
     pub(super) fn check_pattern(
         &mut self,
@@ -218,30 +244,27 @@ impl Checker<'_> {
                 }
                 Ok(Vec::new())
             }
-            Pattern::Variant { path, bindings, variant, .. } => {
+            Pattern::Variant { path, fields, variant, .. } => {
                 let found = self.variant_of(path, ty, span)?;
                 *variant = Some(found);
                 let Type::Enum { named, .. } = ty else { unreachable!("checked by variant_of") };
-                let fields = &self.tables.types.enums[named.id].variants[found].fields;
-                let Some(names) = bindings else { return Ok(Vec::new()) };
-                if !may_bind && !names.is_empty() {
-                    return Err(no_bind());
-                }
-                if names.len() != fields.len() {
+                let types: Vec<Type> =
+                    self.tables.types.enums[named.id].variants[found].fields.iter().map(|f| f.ty.clone()).collect();
+                let Some(fields) = fields else { return Ok(Vec::new()) };
+                if fields.len() != types.len() {
                     let message = format!(
-                        "`{}` has {} field(s), {} name(s) given",
+                        "`{}` has {} field(s), {} pattern(s) given",
                         path.join("."),
-                        fields.len(),
-                        names.len()
+                        types.len(),
+                        fields.len()
                     );
                     return Err(Diagnostic::error(span, message));
                 }
-                Ok(names
-                    .iter()
-                    .zip(fields)
-                    .filter(|(n, _)| *n != "_")
-                    .map(|(n, f)| (n.clone(), f.ty.clone(), span))
-                    .collect())
+                let mut names = Vec::new();
+                for (field, field_ty) in fields.iter_mut().zip(&types) {
+                    names.extend(self.check_pattern(field, field_ty, may_bind)?);
+                }
+                Ok(names)
             }
         }
     }
@@ -258,7 +281,7 @@ impl Checker<'_> {
         let path = match pattern {
             Pattern::Wildcard(_) => return Ok(Vec::new()),
             Pattern::Bind(name, _) => vec![name.clone()],
-            Pattern::Variant { path, bindings: None, .. } | Pattern::ErrorType { path, .. } => path.clone(),
+            Pattern::Variant { path, fields: None, .. } | Pattern::ErrorType { path, .. } => path.clone(),
             Pattern::Or(options, _) => {
                 for option in options {
                     self.check_error_pattern(option, types, false)?;
@@ -368,7 +391,14 @@ enum Covered {
 
 fn collect_covered(pattern: &Pattern, out: &mut HashSet<Covered>) {
     match pattern {
-        Pattern::Variant { variant: Some(index), .. } | Pattern::ErrorType { index: Some(index), .. } => {
+        // `Tok.Sym(Sym.LParen)` takes only some `Tok.Sym`: a variant is covered when each of its
+        // fields matches anything.
+        Pattern::Variant { variant: Some(index), fields, .. } => {
+            if fields.iter().flatten().all(|f| matches!(f, Pattern::Wildcard(_) | Pattern::Bind(..))) {
+                out.insert(Covered::Variant(*index));
+            }
+        }
+        Pattern::ErrorType { index: Some(index), .. } => {
             out.insert(Covered::Variant(*index));
         }
         Pattern::Literal(Expr { kind: ExprKind::Bool(value), .. }) => {

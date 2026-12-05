@@ -1,0 +1,54 @@
+# `match &mut x:` binds each field as a `&mut` reference: a change made through it is a change
+# to `x`, whether the field owns memory or is a number.
+from io import print
+
+manual enum Item:
+    Fn(name: str, calls: i32)
+    Extern(name: str, symbol: str)
+    Empty
+
+manual struct Module:
+    items: vector[Item]
+
+    method rename(&mut self, at: size, owned symbol: str):
+        match &mut self.items[at]:
+            case Item.Extern(_, s):
+                s = symbol
+            case _:
+                pass
+
+manual fn count(item: &mut Item):
+    match &mut item:
+        case Item.Fn(name, calls):
+            calls += 1
+            name = name + "!"
+        case _:
+            pass
+
+manual fn show(item: &Item) -> str:
+    match item:
+        case Item.Fn(name, calls):
+            return f"{name} {calls}"
+        case Item.Extern(name, symbol):
+            return f"{name}={symbol}"
+        case Item.Empty:
+            return "empty"
+
+manual fn main():
+    mut f: Item = Item.Fn("main", 0)
+    count(&mut f)
+    count(&mut f)
+    match &mut f:
+        case Item.Fn(_, calls):
+            calls *= 10
+        case _:
+            pass
+    print(show(&f))
+    mut m: Module = Module(items=[Item.Extern("sqrt", "sqrt"), Item.Empty])
+    m.rename(0, "hsy_sqrt")
+    m.rename(1, "ignored")
+    print(show(&m.items[0]))
+    print(show(&m.items[1]))
+# expect: main!! 20
+# expect: sqrt=hsy_sqrt
+# expect: empty

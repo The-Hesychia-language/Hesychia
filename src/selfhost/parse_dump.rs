@@ -440,9 +440,11 @@ fn pattern(out: &mut Out, p: &Pattern) {
         Pattern::Wildcard(span) => out.line(&format!("pattern-wildcard {}", at(*span))),
         Pattern::Bind(name, span) => out.line(&format!("pattern-bind {} {name}", at(*span))),
         Pattern::Literal(e) => out.node("pattern-literal", |out| expr(out, e)),
-        Pattern::Variant { path, bindings, span, .. } => {
-            let bindings = bindings.as_ref().map(|b| format!(" ({})", b.join(", "))).unwrap_or_default();
-            out.line(&format!("pattern-variant {} {}{bindings}", at(*span), path.join(".")));
+        Pattern::Variant { path, fields, span, .. } => {
+            let count = fields.as_ref().map(|f| format!(" ({})", f.len())).unwrap_or_default();
+            out.node(&format!("pattern-variant {} {}{count}", at(*span), path.join(".")), |out| {
+                fields.iter().flatten().for_each(|f| pattern(out, f));
+            });
         }
         Pattern::None(span) => out.line(&format!("pattern-none {}", at(*span))),
         Pattern::Or(options, span) => out.node(&format!("pattern-or {}", at(*span)), |out| {

@@ -66,7 +66,7 @@ struct Emitter<'a> {
     /// Variables to release at the end of each open block, innermost last.
     scopes: Vec<owned::Scope>,
     /// For each `match` being emitted, innermost last: whether it only borrows its subject.
-    borrowed_match: Vec<bool>,
+    borrowed_match: Vec<crate::ast::MatchBy>,
     signatures: &'a HashMap<String, Signature>,
     /// The function being emitted: its return and error types, and its level. The level decides
     /// whether `<<` is checked (`managed`, overflow stops the program) or wrapping (`manual`).

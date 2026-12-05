@@ -22,7 +22,7 @@ impl Parser {
             let body = self.parse_block()?;
             cases.push(Case { pattern, guard, body, span });
         }
-        Ok(StmtKind::Match { subject, cases, borrowed: false })
+        Ok(StmtKind::Match { subject, cases, by: crate::ast::MatchBy::Value })
     }
 
     fn parse_pattern(&mut self) -> Result<Pattern> {
@@ -59,34 +59,35 @@ impl Parser {
         }
     }
 
-    /// `name`, `Type.Variant` or `Type.Variant(a, b)`.
+    /// `name`, `Type.Variant` or `Type.Variant(a, b)`, where each field is itself a pattern:
+    /// `Tok.Sym(Sym.LParen)`, `Pair(_, 0)`.
     fn parse_path_pattern(&mut self) -> Result<Pattern> {
         let span = self.span();
         let mut path = vec![self.expect_ident()?];
         while self.eat_sym(Sym::Dot) {
             path.push(self.expect_ident()?);
         }
-        let bindings = if self.eat_sym(Sym::LParen) {
-            let mut names = Vec::new();
+        let fields = if self.eat_sym(Sym::LParen) {
+            let mut fields = Vec::new();
             while !self.eat_sym(Sym::RParen) {
-                names.push(self.expect_ident()?);
+                fields.push(self.parse_pattern()?);
                 if !self.eat_sym(Sym::Comma) {
                     self.expect_sym(Sym::RParen)?;
                     break;
                 }
             }
-            Some(names)
+            Some(fields)
         } else {
             None
         };
-        if bindings.is_none() && self.eat_kw(Kw::As) {
+        if fields.is_none() && self.eat_kw(Kw::As) {
             let name = Some(self.expect_ident()?);
             return Ok(Pattern::ErrorType { path, name, index: None, span });
         }
-        if path.len() == 1 && bindings.is_none() {
+        if path.len() == 1 && fields.is_none() {
             return Ok(Pattern::Bind(path.remove(0), span));
         }
-        Ok(Pattern::Variant { path, bindings, variant: None, span })
+        Ok(Pattern::Variant { path, fields, variant: None, span })
     }
 
     fn parse_literal_pattern(&mut self) -> Result<Expr> {

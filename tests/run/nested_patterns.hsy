@@ -1,0 +1,61 @@
+# A field of a variant pattern is itself a pattern: a name, `_`, a literal, `None` or another
+# variant. `|` joins patterns that bind nothing, `_` included.
+from io import print
+
+manual enum Sym:
+    LParen
+    RParen
+    Plus
+
+manual enum Tok:
+    Ident(name: str)
+    Int(value: i64)
+    Float(value: f64)
+    Sym(sym: Sym)
+    Pair(first: Sym, second: Optional[i64])
+    Eof
+
+manual fn describe(tok: &Tok) -> str:
+    match tok:
+        case Tok.Sym(Sym.LParen):
+            return "open"
+        case Tok.Sym(Sym.RParen) | Tok.Eof:
+            return "close"
+        case Tok.Int(0):
+            return "zero"
+        case Tok.Int(_) | Tok.Float(_):
+            return "number"
+        case Tok.Pair(Sym.Plus, None):
+            return "plus alone"
+        case Tok.Pair(first, n) if n is not None and n > 10:
+            return f"big pair {n}"
+        case Tok.Ident(name):
+            return f"name {name}"
+        case _:
+            return "other"
+
+# A moved subject: the nested binding owns what it names.
+manual fn name_of(owned tok: Tok) -> str:
+    match tok:
+        case Tok.Ident(name):
+            return name
+        case _:
+            return "?"
+
+manual fn main():
+    const toks: vector[Tok] = [Tok.Sym(Sym.LParen), Tok.Sym(Sym.RParen), Tok.Eof, Tok.Int(0), Tok.Int(7), Tok.Float(1.5), Tok.Pair(Sym.Plus, None), Tok.Pair(Sym.LParen, 20), Tok.Pair(Sym.LParen, 2), Tok.Ident("x"), Tok.Sym(Sym.Plus)]
+    for tok in &toks:
+        print(describe(tok))
+    print(name_of(Tok.Ident("owned")))
+# expect: open
+# expect: close
+# expect: close
+# expect: zero
+# expect: number
+# expect: number
+# expect: plus alone
+# expect: big pair 20
+# expect: other
+# expect: name x
+# expect: other
+# expect: owned

@@ -371,9 +371,8 @@ pub enum StmtKind {
     Match {
         subject: Expr,
         cases: Vec<Case>,
-        /// Set by the checker for `match &x:` or a reference: the subject is only read, and
-        /// bindings that own data are `&` references into it.
-        borrowed: bool,
+        /// How the cases reach the subject; set by the checker.
+        by: MatchBy,
     },
     Raise(Expr),
     /// A function defined inside another one; `c_name` is set by the checker.
@@ -417,6 +416,18 @@ pub enum StmtKind {
 
 /// `case msg = rx.receive():` or `case time.sleep(2):`. `wait` is that call; the checker
 /// makes it a `ChanReceive` or a `SelectSleep`.
+/// How a `match` reaches its subject.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchBy {
+    /// `match x:` takes `x` apart: bindings own the parts they name.
+    Value,
+    /// `match &x:`, or a match on a reference: `x` is only read, and bindings that own data
+    /// are `&` references into it.
+    Ref,
+    /// `match &mut x:`: every binding is a `&mut` reference into `x`, which changes through it.
+    MutRef,
+}
+
 #[derive(Clone)]
 pub struct SelectCase {
     pub name: Option<String>,
@@ -460,10 +471,11 @@ pub enum Pattern {
     Bind(String, Span),
     /// `1`, `-3`, `True`, `'a'`; typed by the checker.
     Literal(Expr),
-    /// `Shape.Circle(r)` or `Shape.Empty`; `variant` is set by the checker.
+    /// `Shape.Circle(r)`, `Tok.Sym(Sym.LParen)` or `Shape.Empty`: one pattern per field, which
+    /// may itself be any pattern; `variant` is set by the checker.
     Variant {
         path: Vec<String>,
-        bindings: Option<Vec<String>>,
+        fields: Option<Vec<Pattern>>,
         variant: Option<usize>,
         span: Span,
     },

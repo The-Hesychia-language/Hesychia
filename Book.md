@@ -546,12 +546,40 @@ match shape:
         return 0.0
 ```
 
+### Nested patterns
+Each field of a variant is itself a pattern: a name, `_`, a literal, `None` or another variant.
+```python
+match tok:
+    case Tok.Sym(Sym.LParen):
+        return "open"
+    case Tok.Int(0):
+        return "zero"
+    case Tok.Int(_) | Tok.Float(_):
+        return "number"
+    case Tok.Ident(name):
+        return name
+    case _:
+        return "other"
+```
+A `|` joins patterns that bind no name; `_` binds none.
+
 ### Matching by reference
 `match &x:` binds parts as references and keeps `x` whole.
 ```python
 match &shape:
     case Shape.Circle(r):
         print(f"{r}")
+    case _:
+        pass
+```
+
+### Changing through a match
+`match &mut x:` binds each part as a `&mut` reference: changing it changes `x`.
+```python
+match &mut item:
+    case Item.Fn(name, calls):
+        calls += 1
+        name = name + "!"
     case _:
         pass
 ```
