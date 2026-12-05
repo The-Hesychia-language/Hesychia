@@ -403,7 +403,7 @@ manual fn main():
 | `src/parser/` | Recursive-descent parser producing the syntax tree (`src/ast.rs`) |
 | `src/typeck/` | Name resolution, `comptime` expansion and type checking; `managed.rs` for the managed level's inference, `threads.rs` for the `thread` module, `low_level.rs` for pointers, casts, SIMD and `asm`, `comptime_fn.rs` for running `comptime fn`s |
 | `src/comptime.rs` | Compile-time evaluation |
-| `src/codegen/` | C emission: types and their drop/copy functions, ownership, runtime, checked helpers; `hoist.rs` takes out what an expression computes before a fallible call, in statements, `while` conditions and `and` / `or` |
+| `src/codegen/` | C emission: types and their drop/copy functions, ownership, the pieces of `runtime/` a program needs, checked helpers; `hoist.rs` takes out what an expression computes before a fallible call, in statements, `while` conditions and `and` / `or` |
 | `src/driver.rs` | Pipeline and C compiler invocation |
 | `src/stdlib.rs`, `stdlib/` | The standard library, in Hesychia, built into the compiler; `stdlib/offsec/` holds OffSec, its modules for security work |
 | `src/platform.rs` | Target triples and the C compiler of each target |
@@ -412,7 +412,8 @@ manual fn main():
 | `tests/run/`, `tests/fail/`, `tests/panic/` | Programs that must run, be rejected, or stop at runtime |
 | `selfhost/` | The compiler written in Hesychia, one stage at a time; today the lexer (see [Self-hosting](#self-hosting)) |
 | `src/selfhost.rs`, `src/selfhost/` | The differential test that compares each stage of `selfhost/` with this compiler, and the Rust side of its dumps |
-| `tools/unicode_case.py` | Writes `src/codegen/case.c`, the Unicode case tables, from Python's Unicode data |
+| `runtime/` | The C runtime that programs carry, in plain C: allocation, `str`, `vector` (a template the compiler fills in per item type), `shared`, channels, threads, `net`, TLS, arenas, Unicode case tables. The compiler writes out only the pieces a program uses |
+| `tools/unicode_case.py` | Writes `runtime/case.c`, the Unicode case tables, from Python's Unicode data |
 
 ## Editor
 

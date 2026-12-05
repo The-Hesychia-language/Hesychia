@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Writes src/codegen/case.c, the Unicode case tables of `str.upper` and `str.lower`.
+"""Writes runtime/case.c, the Unicode case tables of `str.upper` and `str.lower`.
 
 The tables come from Python's own Unicode data, so they follow its version:
-    python3 tools/unicode_case.py > src/codegen/case.c
+    python3 tools/unicode_case.py > runtime/case.c
 """
 import sys
 import unicodedata

@@ -384,7 +384,7 @@ impl<'a> TypeRegistry<'a> {
             out += super::runtime::STR;
         }
         if self.uses_case {
-            out += include_str!("case.c");
+            out += super::runtime::CASE;
         }
         if self.uses_arena {
             out += super::runtime::ARENA;
