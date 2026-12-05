@@ -126,22 +126,6 @@ priv manual fn decoded(text: &str, i: size) -> (u32, size):
         code = (code << 6) | (u32(text.byte(i + k)) & 63)
     return (code, n)
 
-priv manual fn encode(out: &mut vector[u8], code: u32):
-    if code < 128:
-        out.push(u8(code))
-    elif code < 2048:
-        out.push(u8(192 | (code >> 6)))
-        out.push(u8(128 | (code & 63)))
-    elif code < 65536:
-        out.push(u8(224 | (code >> 12)))
-        out.push(u8(128 | ((code >> 6) & 63)))
-        out.push(u8(128 | (code & 63)))
-    else:
-        out.push(u8(240 | (code >> 18)))
-        out.push(u8(128 | ((code >> 12) & 63)))
-        out.push(u8(128 | ((code >> 6) & 63)))
-        out.push(u8(128 | (code & 63)))
-
 # `code` in its other case, when that is one character; `code` itself otherwise.
 priv manual fn other_case(code: u32) -> u32:
     if code < 128:
@@ -151,7 +135,7 @@ priv manual fn other_case(code: u32) -> u32:
     if code >= 55296 and code < 57344:
         return code
     mut bytes: vector[u8] = []
-    encode(&mut bytes, code)
+    push_utf8(&mut bytes, code)
     const one: Optional[str] = str.from_bytes(&bytes)
     if one is None:
         return code

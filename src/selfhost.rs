@@ -439,3 +439,21 @@ pub(super) fn quoted(text: &str) -> String {
     out.push('"');
     out
 }
+
+/// `selfhost/src/stdlib.hsy` embeds the standard modules `src/stdlib.rs` takes in: the same
+/// names, in the same order, each from its file.
+#[test]
+fn selfhost_stdlib_is_the_same() {
+    let text = fs::read_to_string(root().join("selfhost/src/stdlib.hsy")).expect("stdlib.hsy");
+    let mut found = Vec::new();
+    for line in text.lines() {
+        if let Some(name) = line.trim().strip_prefix("if name == \"").and_then(|l| l.strip_suffix("\":")) {
+            found.push(name.to_string());
+        }
+        if let Some(path) = line.trim().strip_prefix("return embed(\"../../stdlib/").and_then(|l| l.strip_suffix(".hsy\")")) {
+            let name = found.last().expect("a name before its file");
+            assert_eq!(&path.replace('/', "."), name, "stdlib.hsy embeds another file for `{name}`");
+        }
+    }
+    assert_eq!(found, crate::stdlib::names(), "selfhost/src/stdlib.hsy lists other modules than src/stdlib.rs");
+}

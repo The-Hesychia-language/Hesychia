@@ -3,7 +3,7 @@
 
 from diag import Span, Diagnostic
 from ast import FormatSpec
-from text import decode, push_char, text_of, is_digit, char_text
+from text import decode, text_of, is_digit, char_text
 
 # Reads `text`; errors are reported at `at`, the `{` of the f-string.
 manual fn parse_spec(text: &str, at: Span) -> FormatSpec raises Diagnostic:
@@ -75,5 +75,5 @@ manual fn text_from(chars: &vector[u32], start: size) -> str:
 manual fn text_between(chars: &vector[u32], start: size, end: size) -> str:
     mut bytes: vector[u8] = []
     for k in range(start, end):
-        push_char(&mut bytes, chars[k])
+        push_utf8(&mut bytes, chars[k])
     return text_of(&bytes)

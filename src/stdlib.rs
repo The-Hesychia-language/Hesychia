@@ -38,6 +38,12 @@ const MODULES: &[(&str, &str)] = &[
     ("offsec.tube", include_str!("../stdlib/offsec/tube.hsy")),
 ];
 
+/// The names of the standard modules, the prelude first.
+#[cfg(test)]
+pub fn names() -> Vec<&'static str> {
+    MODULES.iter().map(|(name, _)| *name).collect()
+}
+
 /// The source of a standard module.
 pub fn source(name: &str) -> Option<&'static str> {
     MODULES.iter().find(|(module, _)| *module == name).map(|(_, source)| *source)

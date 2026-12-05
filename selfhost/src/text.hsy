@@ -26,23 +26,6 @@ manual fn decode(text: &str) -> vector[u32]:
         i += n
     return out
 
-# Adds the UTF-8 bytes of `code` to `out`.
-manual fn push_char(out: &mut vector[u8], code: u32):
-    if code < 128:
-        out.push(u8(code))
-    elif code < 2048:
-        out.push(u8(192 | (code >> 6)))
-        out.push(u8(128 | (code & 63)))
-    elif code < 65536:
-        out.push(u8(224 | (code >> 12)))
-        out.push(u8(128 | ((code >> 6) & 63)))
-        out.push(u8(128 | (code & 63)))
-    else:
-        out.push(u8(240 | (code >> 18)))
-        out.push(u8(128 | ((code >> 12) & 63)))
-        out.push(u8(128 | ((code >> 6) & 63)))
-        out.push(u8(128 | (code & 63)))
-
 # The text of bytes built from whole characters.
 manual fn text_of(bytes: &vector[u8]) -> str:
     const text: Optional[str] = str.from_bytes(bytes)
@@ -53,7 +36,7 @@ manual fn text_of(bytes: &vector[u8]) -> str:
 # The text of one character.
 manual fn char_text(code: u32) -> str:
     mut out: vector[u8] = []
-    push_char(&mut out, code)
+    push_utf8(&mut out, code)
     return text_of(&out)
 
 # Whether `code` is a Unicode scalar value, what a `char` holds.

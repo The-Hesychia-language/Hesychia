@@ -171,16 +171,31 @@ manual fn check_test(f: &FnDecl) raises Diagnostic:
     if len(f.params) > 0 or f.ret is not None or len(f.generics) > 0 or len(f.decorators) > 1:
         raise Diagnostic(span=span, message=f"a test is `fn {f.name}():`, with no parameters and no result", hint="`@test` goes alone above the function")
 
-# The folder of a path: what is before its last `/`, `/` for a file at the top, "" for none.
+# What joins the parts of a path: `\\` on Windows, `/` elsewhere, as the Rust compiler writes it.
+manual fn separator() -> str:
+    comptime if target.os == "windows":
+        return "\\"
+    else:
+        return "/"
+
+# Whether `b` ends a part of a path: `/`, and `\\` on Windows too.
+manual fn ends_part(b: u8) -> bool:
+    comptime if target.os == "windows":
+        return b == 47 or b == 92
+    else:
+        return b == 47
+
+# The folder of a path: what is before its last separator, the separator alone for a file at
+# the top, "" for none.
 manual fn parent(path: &str) -> str:
     mut last: Optional[size] = None
     for i in range(byte_len(path)):
-        if path.byte(i) == 47:
+        if ends_part(path.byte(i)):
             last = i
     if last is None:
         return ""
     if last == 0:
-        return "/"
+        return path.byte_slice(0, 1)
     return path.byte_slice(0, last)
 
 # The file of the module `parts` under `root`: `root/a/b.hsy`.
@@ -189,8 +204,8 @@ manual fn file_in(root: &str, parts: &vector[str]) -> str:
     for part in parts:
         if byte_len(path) == 0:
             path = part.copy()
-        elif path.ends_with("/"):
+        elif ends_part(path.byte(byte_len(path) - 1)):
             path = path + part
         else:
-            path = path + "/" + part
+            path = path + separator() + part
     return path + ".hsy"

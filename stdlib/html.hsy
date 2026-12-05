@@ -58,22 +58,6 @@ priv manual fn find_word(page: &vector[u8], at: size, word: &str) -> size:
         i += 1
     return len(page)
 
-priv manual fn push_utf8(out: &mut vector[u8], code: i64):
-    if code < 128:
-        out.push(u8(code))
-    elif code < 2048:
-        out.push(u8(192 + code // 64))
-        out.push(u8(128 + code % 64))
-    elif code < 65536:
-        out.push(u8(224 + code // 4096))
-        out.push(u8(128 + (code // 64) % 64))
-        out.push(u8(128 + code % 64))
-    else:
-        out.push(u8(240 + code // 262144))
-        out.push(u8(128 + (code // 4096) % 64))
-        out.push(u8(128 + (code // 64) % 64))
-        out.push(u8(128 + code % 64))
-
 # --- character references --------------------------------------------------------------------
 
 # The character a numeric reference names, from after `&#` to its `;`; -1 if it names none.
@@ -137,7 +121,7 @@ priv manual fn unescaped(page: &vector[u8], start: size, end: size) -> vector[u8
             out.push(b)
             i += 1
         else:
-            push_utf8(&mut out, code)
+            push_utf8(&mut out, u32(code))
             i = semi + 1
     return out
 

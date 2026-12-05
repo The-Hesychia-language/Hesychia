@@ -64,17 +64,15 @@ priv manual struct Tree:
         mut path: str = base.copy()
         for i in range(len(keys) - 1):
             const next: str = child(&path, &keys[i])
-            const found: Optional[Entry] = self.entries.get(&next)
-            if found is None:
-                self.add(&path, &keys[i], Entry.Table(Made.Dotted))
-            else:
-                match found:
-                    case Entry.Table(Made.Dotted):
-                        pass
-                    case Entry.Leaf(_):
-                        return f"`{shown(keys, i + 1)}` is not a table"
-                    case _:
-                        return f"`{shown(keys, i + 1)}` is a table of its own: add to it under its header"
+            match self.entries.get(&next):
+                case None:
+                    self.add(&path, &keys[i], Entry.Table(Made.Dotted))
+                case Entry.Table(Made.Dotted):
+                    pass
+                case Entry.Leaf(_):
+                    return f"`{shown(keys, i + 1)}` is not a table"
+                case _:
+                    return f"`{shown(keys, i + 1)}` is a table of its own: add to it under its header"
             path = next
         const last: str = child(&path, &keys[len(keys) - 1])
         if last in self.entries:
@@ -87,28 +85,25 @@ priv manual struct Tree:
         mut path: str = ""
         for i in range(len(keys) - 1):
             const next: str = child(&path, &keys[i])
-            const found: Optional[Entry] = self.entries.get(&next)
-            if found is None:
-                self.add(&path, &keys[i], Entry.Table(Made.Implicit))
-                path = next
-            else:
-                match found:
-                    case Entry.Table(_):
-                        path = next
-                    case Entry.Tables(count):
-                        path = f"{next}[{count - 1}]"
-                    case Entry.Leaf(_):
-                        return refusal(f"`{shown(keys, i + 1)}` is not a table")
+            match self.entries.get(&next):
+                case None:
+                    self.add(&path, &keys[i], Entry.Table(Made.Implicit))
+                    path = next
+                case Entry.Table(_):
+                    path = next
+                case Entry.Tables(count):
+                    path = f"{next}[{count - 1}]"
+                case Entry.Leaf(_):
+                    return refusal(f"`{shown(keys, i + 1)}` is not a table")
         const key: str = keys[len(keys) - 1].copy()
         const last: str = child(&path, &key)
-        const found: Optional[Entry] = self.entries.get(&last)
-        if found is None:
-            if array:
-                self.add(&path, &key, Entry.Tables(1))
-                return (self.element(&last, 0), None)
-            self.add(&path, &key, Entry.Table(Made.Header))
-            return (last, None)
-        match found:
+        match self.entries.get(&last):
+            case None:
+                if array:
+                    self.add(&path, &key, Entry.Tables(1))
+                    return (self.element(&last, 0), None)
+                self.add(&path, &key, Entry.Table(Made.Header))
+                return (last, None)
             case Entry.Tables(count):
                 if array:
                     self.entries[last.copy()] = Entry.Tables(count + 1)
@@ -141,8 +136,7 @@ priv manual struct Tree:
                     case Entry.Tables(count):
                         mut items: vector[Value] = []
                         for i in range(count):
-                            const element: str = f"{at}[{i}]"
-                            items.push(self.build(&element))
+                            items.push(self.build(&f"{at}[{i}]"))
                         fields[key.copy()] = Value.List(items)
         return Value.Table(fields)
 
@@ -156,8 +150,7 @@ priv manual fn child(path: &str, key: &str) -> str:
 
 # The first `count` keys, as written with dots.
 priv manual fn shown(keys: &vector[str], count: size) -> str:
-    const first: vector[str] = keys[0:count]
-    return ".".join(&first)
+    return ".".join(&keys[0:count])
 
 priv manual fn new_tree() -> Tree:
     return Tree(entries=dict(), children=dict())
@@ -379,22 +372,6 @@ priv manual fn read_escape(s: &mut Scanner, out: &mut vector[u8]) raises TomlErr
     else:
         raise error(s, at, "an unknown escape")
 
-priv manual fn push_utf8(out: &mut vector[u8], code: u32):
-    if code < 128:
-        out.push(u8(code))
-    elif code < 2048:
-        out.push(u8(192 | (code >> 6)))
-        out.push(u8(128 | (code & 63)))
-    elif code < 65536:
-        out.push(u8(224 | (code >> 12)))
-        out.push(u8(128 | ((code >> 6) & 63)))
-        out.push(u8(128 | (code & 63)))
-    else:
-        out.push(u8(240 | (code >> 18)))
-        out.push(u8(128 | ((code >> 12) & 63)))
-        out.push(u8(128 | ((code >> 6) & 63)))
-        out.push(u8(128 | (code & 63)))
-
 priv manual fn read_value(s: &mut Scanner, depth: size) -> Value raises TomlError:
     if depth > 256:
         raise error(s, s.mark(), "values nested too deeply")
@@ -414,8 +391,7 @@ priv manual fn read_value(s: &mut Scanner, depth: size) -> Value raises TomlErro
         return Value.Bool(True)
     if s.eat("false"):
         return Value.Bool(False)
-    const rest: str = s.rest()
-    if starts_date(&rest):
+    if starts_date(&s.rest()):
         return Value.Date(check read_date(s))
     return check read_number(s)
 
@@ -503,11 +479,6 @@ priv manual fn read_document(text: &str) -> Value raises TomlError:
 priv manual fn is_digit(b: u8) -> bool:
     return b >= 48 and b <= 57
 
-# Whether the next character is a digit.
-priv manual fn digit_next(s: &Scanner) -> bool:
-    const c: str = s.peek()
-    return byte_len(c) == 1 and is_digit(c.byte(0))
-
 priv manual fn is_hex(b: u8) -> bool:
     return is_digit(b) or (b >= 97 and b <= 102) or (b >= 65 and b <= 70)
 
@@ -538,8 +509,7 @@ priv manual fn digits(s: &mut Scanner, count: size, low: u32, high: u32, what: &
 
 priv manual fn read_date(s: &mut Scanner) -> str raises TomlError:
     mut out: str = ""
-    const ahead: str = s.rest()
-    if ahead.byte(2) != 58:
+    if s.rest().byte(2) != 58:
         out += check digits(s, 4, 0, 9999, "year")
         out += check sign(s, "-")
         out += check digits(s, 2, 1, 12, "month")
@@ -636,7 +606,7 @@ priv manual fn read_number(s: &mut Scanner) -> Value raises TomlError:
 # Digits with a `_` only between two of them; the digits alone.
 priv manual fn read_digits(s: &mut Scanner, at: size) -> str raises TomlError:
     const start: size = s.mark()
-    while s.peek() == "_" or digit_next(s):
+    while s.peek() == "_" or (byte_len(s.peek()) == 1 and is_digit(s.peek().byte(0))):
         s.next()
     const text: str = s.since(start)
     mut out: str = ""
@@ -711,9 +681,7 @@ priv manual fn fill[T](out: &mut T, value: &Value) raises TomlError:
         out = value.copy()
     elif T == str:
         match value:
-            case Value.Text(text):
-                out = text.copy()
-            case Value.Date(text):
+            case Value.Text(text) | Value.Date(text):
                 out = text.copy()
             case _:
                 raise refused("expected a text")

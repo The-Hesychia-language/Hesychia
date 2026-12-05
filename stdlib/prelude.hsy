@@ -149,7 +149,8 @@ priv manual fn decoded(text: &str, i: size) -> (u32, size):
         code = (code << 6) | (u32(text.byte(i + k)) & 63)
     return (code, n)
 
-priv manual fn encode(out: &mut vector[u8], code: u32):
+# Adds the UTF-8 bytes of the character `code` to `out`: `push_utf8(&mut bytes, 233)` adds "é".
+manual fn push_utf8(out: &mut vector[u8], code: u32):
     if code < 128:
         out.push(u8(code))
     elif code < 2048:
@@ -206,11 +207,11 @@ priv manual fn unicode_case(text: &str, upper: bool) -> str:
         else:
             const (code, n): (u32, size) = decoded(text, i)
             if not upper and code == 931 and cased_before(text, i) and not cased_after(text, i + n):
-                encode(&mut out, 962)
+                push_utf8(&mut out, 962)
             else:
                 const count: size = case_map(code, upper, ptr(&mut mapped[0]))
                 for k in range(count):
-                    encode(&mut out, mapped[k])
+                    push_utf8(&mut out, mapped[k])
             i += n
     return text_of(&out)
 

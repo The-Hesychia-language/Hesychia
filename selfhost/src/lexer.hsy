@@ -2,7 +2,7 @@
 
 from diag import Span, Diagnostic
 from token import Kw, Sym, FormatPart, Tok, Token, keywords, symbols
-from text import END, decode, push_char, text_of, char_text, is_scalar, is_digit, is_letter, is_word, digit_value, is_space, is_other_letter
+from text import END, decode, text_of, char_text, is_scalar, is_digit, is_letter, is_word, digit_value, is_space, is_other_letter
 
 manual fn lex(source: &str) -> vector[Token] raises Diagnostic:
     mut lexer: Lexer = Lexer.new(source)
@@ -131,7 +131,7 @@ manual struct Lexer:
     method lex_word(&mut self, span: Span) -> Tok raises Diagnostic:
         mut bytes: vector[u8] = []
         while is_word(self.peek()):
-            push_char(&mut bytes, self.advance())
+            push_utf8(&mut bytes, self.advance())
         const word: str = text_of(&bytes)
         if self.peek() == 34 and word == "f":
             return check self.lex_format_string(span)
@@ -178,14 +178,14 @@ manual struct Lexer:
         const digits: vector[u32] = self.take_digits(10)
         mut text: vector[u8] = []
         for d in &digits:
-            push_char(&mut text, d)
+            push_utf8(&mut text, d)
         mut is_float: bool = False
         if self.peek() == 46 and is_digit(self.peek_at(1)):
             self.advance()
             text.push(46)
             const fraction: vector[u32] = self.take_digits(10)
             for d in &fraction:
-                push_char(&mut text, d)
+                push_utf8(&mut text, d)
             is_float = True
         if self.peek() == 101 or self.peek() == 69:
             text.extend(check self.lex_exponent(span))
@@ -206,7 +206,7 @@ manual struct Lexer:
         if len(digits) == 0:
             raise Diagnostic(span=span, message="missing digits after the exponent")
         for d in &digits:
-            push_char(&mut text, d)
+            push_utf8(&mut text, d)
         return text
 
     # Reads digits of `radix`, skipping `_` separators.
@@ -228,9 +228,9 @@ manual struct Lexer:
             if c == 34:
                 break
             if c == 92:
-                push_char(&mut text, check self.lex_escape())
+                push_utf8(&mut text, check self.lex_escape())
             else:
-                push_char(&mut text, c)
+                push_utf8(&mut text, c)
                 self.advance()
         self.advance()
         return Tok.Str(text_of(&text))
@@ -245,12 +245,12 @@ manual struct Lexer:
                 raise unterminated(span)
             if c == 34:
                 return Tok.Str(text_of(&text))
-            push_char(&mut text, c)
+            push_utf8(&mut text, c)
             if c == 92:
                 const escaped: u32 = self.advance()
                 if escaped == END or escaped == 10:
                     raise unterminated(span)
-                push_char(&mut text, escaped)
+                push_utf8(&mut text, escaped)
 
     # `f"text {expr} text"`: text pieces and the source of each embedded expression.
     method lex_format_string(&mut self, span: Span) -> Tok raises Diagnostic:
@@ -264,7 +264,7 @@ manual struct Lexer:
             if c == 34:
                 break
             if c == 92:
-                push_char(&mut text, check self.lex_escape())
+                push_utf8(&mut text, check self.lex_escape())
             elif (c == 123 or c == 125) and self.peek_at(1) == c:
                 self.advance()
                 self.advance()
@@ -279,7 +279,7 @@ manual struct Lexer:
             elif c == 125:
                 raise Diagnostic(span=self.span(), message="a single `}` must be written `}}`")
             else:
-                push_char(&mut text, c)
+                push_utf8(&mut text, c)
                 self.advance()
         self.advance()
         parts.push(FormatPart.Text(text_of(&text)))
@@ -307,7 +307,7 @@ manual struct Lexer:
                     depth += 1
                 elif c == 41 or c == 93 or c == 125:
                     depth -= 1
-                push_char(&mut source, c)
+                push_utf8(&mut source, c)
 
     # Copies a string of an embedded expression, quotes included, its opening quote just read.
     method copy_string(&mut self, source: &mut vector[u8], span: Span) raises Diagnostic:
@@ -318,11 +318,11 @@ manual struct Lexer:
                 raise unterminated(span)
             if c == 34:
                 break
-            push_char(source, c)
+            push_utf8(source, c)
             if c == 92:
                 const escaped: u32 = self.advance()
                 if escaped != END:
-                    push_char(source, escaped)
+                    push_utf8(source, escaped)
         source.push(34)
 
     # The format of an embedded expression, after its `:`, up to the closing `}`.
@@ -334,7 +334,7 @@ manual struct Lexer:
                 raise Diagnostic(span=span, message="unterminated `{` in an f-string")
             if c == 125:
                 return text_of(&spec)
-            push_char(&mut spec, c)
+            push_utf8(&mut spec, c)
 
     method lex_char(&mut self, span: Span) -> Tok raises Diagnostic:
         self.advance()
@@ -494,5 +494,5 @@ manual fn doc_line(comment: &vector[u32]) -> str:
         end -= 1
     mut bytes: vector[u8] = []
     for i in range(start, end):
-        push_char(&mut bytes, comment[i])
+        push_utf8(&mut bytes, comment[i])
     return text_of(&bytes)
