@@ -1343,6 +1343,150 @@ const CHECK_FIXTURES_4: &[(&str, &str)] = &[
     ),
 ];
 
+/// The type checker's fifth step: generic functions, structs and enums.
+const CHECK_FIXTURES_5: &[(&str, &str)] = &[
+    (
+        "check/g_ok.hsy",
+        "manual fn larger[T: Order](owned a: T, owned b: T) -> T:\n    if a > b:\n        return a\n    return b\n\nmanual fn total[T: Add](owned a: T, owned b: T) -> T:\n    return a + b\n\nmanual fn first[T](owned items: vector[T]) -> Optional[T]:\n    mut v: vector[T] = items\n    return v.pop()\n\nmanual fn main():\n    _ = larger(1, 2)\n    _ = larger[i64](3, 4)\n    _ = larger(\"a\", \"b\")\n    _ = total(1.5, 2.0)\n    const v: vector[i32] = [1, 2]\n    const n: Optional[i32] = first(v)\n    _ = n\n",
+    ),
+    (
+        "check/g_list_probe.hsy",
+        "manual fn first[T](owned items: vector[T]) -> Optional[T]:\n    mut v: vector[T] = items\n    return v.pop()\n\nmanual fn main():\n    _ = first([1, 2])\n",
+    ),
+    (
+        "check/g_cannot_infer.hsy",
+        "manual fn none[T]() -> Optional[T]:\n    return None\n\nmanual fn main():\n    _ = none()\n",
+    ),
+    (
+        "check/g_default.hsy",
+        "manual fn none[T = i32]() -> Optional[T]:\n    return None\n\nmanual fn main():\n    const x: Optional[i32] = none()\n    _ = x\n",
+    ),
+    (
+        "check/g_bound_unmet.hsy",
+        "manual struct P:\n    x: i32\n\nmanual fn larger[T: Order](owned a: T, owned b: T) -> T:\n    if a > b:\n        return a\n    return b\n\nmanual fn main():\n    _ = larger(P(1), P(2))\n",
+    ),
+    (
+        "check/g_type_arg_count.hsy",
+        "manual fn id[T](owned x: T) -> T:\n    return x\n\nmanual fn main():\n    _ = id[i32, i64](1)\n",
+    ),
+    (
+        "check/g_no_bound.hsy",
+        "manual fn bigger[T](owned a: T, owned b: T) -> bool:\n    return a > b\n\nmanual fn main():\n    pass\n",
+    ),
+    (
+        "check/g_no_bound_add.hsy",
+        "manual fn sum[T](owned a: T, owned b: T) -> T:\n    return a + b\n\nmanual fn main():\n    pass\n",
+    ),
+    (
+        "check/g_no_bound_shift.hsy",
+        "manual fn shift[T: Order](owned a: T) -> T:\n    return a << 1\n\nmanual fn main():\n    pass\n",
+    ),
+    (
+        "check/g_mismatch.hsy",
+        "manual fn same[T](owned a: T, owned b: T) -> bool:\n    return True\n\nmanual fn main():\n    _ = same(1, \"a\")\n",
+    ),
+    (
+        "check/g_trait_method.hsy",
+        "trait Shape:\n    method area(&self) -> f64\n\nmanual struct Square(Shape):\n    side: f64\n\n    method area(&self) -> f64:\n        return self.side * self.side\n\nmanual fn twice[T: Shape](s: &T) -> f64:\n    return s.area() * 2.0\n\nmanual fn main():\n    const sq: Square = Square(2.0)\n    _ = twice(&sq)\n",
+    ),
+    (
+        "check/g_trait_missing.hsy",
+        "trait Shape:\n    method area(&self) -> f64\n\nmanual fn twice[T: Shape](s: &T) -> f64:\n    return s.perimeter()\n\nmanual fn main():\n    pass\n",
+    ),
+    (
+        "check/g_trait_arity.hsy",
+        "trait Shape:\n    method area(&self) -> f64\n\nmanual fn twice[T: Shape](s: &T) -> f64:\n    return s.area(1)\n\nmanual fn main():\n    pass\n",
+    ),
+    (
+        "check/g_unused_once.hsy",
+        "manual fn id[T](owned x: T) -> T:\n    const unused: i32 = 1\n    return x\n\nmanual fn main():\n    _ = id(1)\n    _ = id(\"a\")\n",
+    ),
+    (
+        "check/g_struct.hsy",
+        "manual struct Pair[T]:\n    a: T\n    b: T\n\n    method swapped(&self) -> Pair[T]:\n        return Pair(self.b.copy(), self.a.copy())\n\n    method make(owned x: T) -> Pair[T]:\n        return Pair(x.copy(), x)\n\nmanual fn main():\n    const p: Pair[i32] = Pair(1, 2)\n    const q: Pair[str] = Pair[str](\"a\", \"b\")\n    _ = p.swapped().a\n    _ = q.swapped()\n    const r: Pair[i64] = Pair.make(3)\n    const s: Pair[f64] = Pair.make(1.5)\n    _ = r\n    _ = s\n    const t: Pair[i32] = Pair(a=1, b=2)\n    _ = t.a + p.b\n",
+    ),
+    (
+        "check/g_struct_infer_fail.hsy",
+        "manual struct Box[T]:\n    v: Optional[T]\n\nmanual fn main():\n    _ = Box(None)\n",
+    ),
+    (
+        "check/g_struct_type_count.hsy",
+        "manual struct Box[T]:\n    v: T\n\nmanual fn main():\n    _ = Box[i32, str](1)\n",
+    ),
+    (
+        "check/g_struct_mismatch.hsy",
+        "manual struct Pair[T]:\n    a: T\n    b: T\n\nmanual fn main():\n    _ = Pair(1, \"a\")\n",
+    ),
+    (
+        "check/g_struct_method_fails.hsy",
+        "manual struct Box[T]:\n    v: T\n\n    method plus(&self) -> T:\n        return self.v + 1\n\nmanual fn main():\n    const b: Box[i32] = Box(1)\n    _ = b.plus()\n    const s: Box[str] = Box(\"a\")\n    _ = s.plus()\n",
+    ),
+    (
+        "check/g_method_unused_local.hsy",
+        "manual struct Box[T]:\n    v: T\n\n    method get(&self) -> i32:\n        const unused: i32 = 1\n        return 2 / 1\n\nmanual fn main():\n    const b: Box[i32] = Box(1)\n    _ = b.get()\n",
+    ),
+    (
+        "check/g_probe_moves.hsy",
+        "manual fn id[T](owned x: T) -> T:\n    return x\n\nmanual fn take(owned s: str) -> str:\n    return s\n\nmanual fn main():\n    const s: str = \"a\"\n    _ = id(take(s))\n",
+    ),
+    (
+        "check/g_probe_borrow.hsy",
+        "manual fn look[T](x: &T) -> bool:\n    return True\n\nmanual fn pick[T](x: &T, owned y: T) -> T:\n    return y\n\nmanual fn main():\n    const s: str = \"a\"\n    _ = look(&s)\n    _ = pick(&s, \"b\")\n    _ = pick(&s, 1)\n",
+    ),
+    (
+        "check/g_struct_unused_method.hsy",
+        "manual struct Box[T]:\n    v: T\n\n    method broken(&self) -> T:\n        return self.v + 1\n\nmanual fn main():\n    const s: Box[str] = Box(\"a\")\n    _ = s.v\n",
+    ),
+    (
+        "check/g_static_infer_fail.hsy",
+        "manual struct Box[T]:\n    v: Optional[T]\n\n    method empty() -> Box[T]:\n        return Box(None)\n\nmanual fn main():\n    _ = Box.empty()\n",
+    ),
+    (
+        "check/g_static_hint.hsy",
+        "manual struct Box[T]:\n    v: Optional[T]\n\n    method empty() -> Box[T]:\n        return Box(None)\n\nmanual fn main():\n    const b: Box[i32] = Box.empty()\n    _ = b\n",
+    ),
+    (
+        "check/g_static_unknown.hsy",
+        "manual struct Box[T]:\n    v: T\n\nmanual fn main():\n    _ = Box.nothing(1)\n",
+    ),
+    (
+        "check/g_enum.hsy",
+        "manual enum Either[L, R]:\n    Left(value: L)\n    Right(value: R)\n\nmanual fn describe(e: &Either[i32, str]) -> i32:\n    match e:\n        case Either.Left(n):\n            return n\n        case Either.Right(_):\n            return 0\n\nmanual fn main():\n    const a: Either[i32, str] = Either.Left(1)\n    const b: Either[i32, str] = Either.Right(\"x\")\n    _ = describe(&a) + describe(&b)\n",
+    ),
+    (
+        "check/g_enum_infer_fail.hsy",
+        "manual enum Maybe[T]:\n    Some(value: T)\n    Nothing\n\nmanual fn main():\n    _ = Maybe.Nothing\n",
+    ),
+    (
+        "check/g_enum_infer.hsy",
+        "manual enum Maybe[T]:\n    Some(value: T)\n    Nothing\n\nmanual fn main():\n    const m: Maybe[i32] = Maybe.Nothing\n    _ = m\n    _ = Maybe.Some(1.5)\n",
+    ),
+    (
+        "check/g_enum_no_variant.hsy",
+        "manual enum Maybe[T]:\n    Some(value: T)\n\nmanual fn main():\n    _ = Maybe.Other(1)\n",
+    ),
+    (
+        "check/g_nested.hsy",
+        "manual fn id[T](owned x: T) -> T:\n    return x\n\nmanual fn twice[T](owned x: T) -> (T, T):\n    return (id(x.copy()), id(x))\n\nmanual fn main():\n    _ = twice(1)\n    _ = twice(\"a\")\n",
+    ),
+    (
+        "check/g_ref_param.hsy",
+        "manual fn count[T](v: &vector[T]) -> size:\n    return len(v)\n\nmanual fn main():\n    const v: vector[str] = [\"a\"]\n    _ = count(&v)\n",
+    ),
+    (
+        "check/g_managed.hsy",
+        "managed fn larger[T: Order](owned a: T, owned b: T) -> T:\n    if a > b:\n        return a\n    return b\n\nmanaged fn main():\n    x = larger(1, 2)\n    y = larger(\"a\", \"b\")\n    _ = x\n    _ = y\n",
+    ),
+    (
+        "check/g_instance_raise.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual fn fail() raises Oops:\n    pass\n\nmanual struct Box[T]:\n    v: T\n\n    method run(&self):\n        check fail()\n\nmanual fn main():\n    const b: Box[i32] = Box(1)\n    b.run()\n",
+    ),
+    (
+        "check/g_struct_generic_fn.hsy",
+        "manual struct Box[T]:\n    v: T\n\nmanual fn unbox[T](owned b: Box[T]) -> T:\n    return b.v.copy()\n\nmanual fn main():\n    _ = unbox(Box(1))\n    _ = unbox(Box(\"a\"))\n",
+    ),
+];
+
 /// Damaged copies of each corpus file, to reach the error paths with real code around them.
 const MUTANTS: usize = 3;
 
@@ -1414,6 +1558,7 @@ fn checker_matches_rust() {
         .chain(CHECK_FIXTURES_2)
         .chain(CHECK_FIXTURES_3)
         .chain(CHECK_FIXTURES_4)
+        .chain(CHECK_FIXTURES_5)
         .map(|(path, text)| (path.to_string(), *text))
         .collect::<Vec<_>>();
     partial_differential(

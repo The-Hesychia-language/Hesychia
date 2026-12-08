@@ -10,11 +10,11 @@
 # warnings. The standard library's bodies are taken as checked.
 
 from diag import Span
-from ast import Ast, Item, FnDecl, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, UnOp, BinOp, Level, Receiver, binop_text
-from types import Value, Type, Kind, FieldDef, typed, simple, wrapping, shown, fits, int_type, scalar, bits, signed
-from tables import Tables, Symbol, Export, Located, FnSig, ParamSig, error, located, layout_query
+from ast import Ast, Item, FnDecl, TypeKind, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, UnOp, BinOp, Level, Receiver, binop_text
+from types import Value, Type, Kind, FieldDef, typed, substitute, simple, wrapping, shown, fits, int_type, scalar, bits, signed
+from tables import Tables, Symbol, Export, Located, MethodInstance, display, FnSig, ParamSig, error, located, layout_query
 from diag import Diagnostic
-from signer import resolve_mut, home
+from signer import resolve_mut, home, called, instantiate, instantiate_enum, satisfies, fn_c_name
 
 # Where the checker stops: what it meets that is not ported yet.
 manual struct Unsupported:
@@ -118,13 +118,24 @@ manual struct Checker:
     mut_loops: dict[str, bool]
     # Vectors being iterated by `for`, innermost last, and whether the loop changes them.
     iterating: vector[(size, bool)]
+    # Type parameters in scope: `Param` in a generic body, concrete in a specialization; and
+    # the traits each must implement, in a generic body.
+    type_params: vector[(str, Type)]
+    bounds: vector[(str, vector[size])]
+    # The unchecked declaration of each generic function, with its module, by index.
+    generic_decls: dict[size, (size, FnDecl)]
+    # The signature of each specialization: the generic function, its type arguments, and the
+    # specialization's index; then those waiting to be checked.
+    instances: vector[(size, vector[Type], size)]
+    waiting: vector[Instance]
 
 # Checks every body of the program. `items` are the modules' items after resolution.
 manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdlib: &vector[bool]) -> vector[Located] raises Located | Unsupported:
-    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), lent=dict[str, bool](), tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), mut_loops=dict[str, bool](), iterating=[])
+    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), lent=dict[str, bool](), tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), mut_loops=dict[str, bool](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[])
     for _ in range(len(items)):
         c.types.push(dict[size, Type]())
         c.marks.push(dict[size, Mark]())
+    collect_generics(tables, &mut c, items)
     check infer_modes(tables, &mut c, items)
     for module in range(len(items)):
         if stdlib[module]:
@@ -144,9 +155,7 @@ manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdli
                     raise Unsupported(what="module constants")
                 case _:
                     pass
-    for p in &tables.pending:
-        if not stdlib[p.module]:
-            raise Unsupported(what="methods of generic structs")
+    check check_instances(tables, &mut c)
     # Each warning once, as the Rust checker says those of generic bodies checked again.
     mut said: vector[Located] = []
     for w in &c.warnings:
@@ -166,9 +175,31 @@ manual fn check_fn(tables: &mut Tables, c: &mut Checker, f: &FnDecl) raises Loca
             index = found
         case _:
             panic("registered function")
-    if len(tables.fns[index].generics) > 0:
-        raise Unsupported(what="generic functions")
-    check check_real_body(tables, c, f, index)
+    const generics: vector[(str, vector[size])] = tables.fns[index].generics.copy()
+    if len(generics) == 0:
+        check check_real_body(tables, c, f, index)
+        return
+    if len(tables.fns[index].values) > 0:
+        raise Unsupported(what="compile-time value parameters")
+    if checked_per_call(tables, c.module, f):
+        raise Unsupported(what="generic functions checked per call")
+    # The body is checked once with its parameters as `Param`; its specializations start again
+    # from the body as written.
+    for g in &generics:
+        c.type_params.push((g[0].copy(), typed(Kind.Param, [], &g[0])))
+    c.bounds = generics
+    c.file = home(f, c.module)
+    const saved: Snapshot = snapshot(tables, c)
+    try:
+        check check_real_body(tables, c, f, index)
+    except Located as e:
+        c.type_params = []
+        c.bounds = []
+        raise e
+    c.file = home(f, c.module)
+    restore(tables, c, &saved)
+    c.type_params = []
+    c.bounds = []
 
 manual fn check_methods(tables: &mut Tables, c: &mut Checker, methods: &vector[FnDecl], name: &str) raises Located | Unsupported:
     match tables.symbol(c.module, name):
@@ -443,6 +474,11 @@ manual fn pop_scope(c: &mut Checker):
     if popped is None:
         return
     const scope: vector[(str, Var)] = popped
+    # In a body checked for given types, a `comptime if` may leave a variable to the other
+    # branches.
+    for each in &c.type_params:
+        if each[1].kind != Kind.Param:
+            return
     mut unused: vector[(str, Var)] = []
     for entry in &scope:
         if not entry[1].used and not entry[0].starts_with("_"):
@@ -897,6 +933,8 @@ manual fn resolve(tables: &mut Tables, c: &Checker, id: TypeId) -> Type raises L
     const owner: Optional[Type] = c.self_type.copy()
     if owner is not None:
         extra.push(("Self", owner))
+    for each in &c.type_params:
+        extra.push(each.copy())
     return check resolve_mut(tables, c.module, c.file, id, &extra)
 
 manual fn check_assign(tables: &mut Tables, c: &mut Checker, target: ExprId, op: Optional[BinOp], value: ExprId) raises Located | Unsupported:
@@ -1396,7 +1434,7 @@ manual fn check_expr(tables: &mut Tables, c: &mut Checker, id: ExprId, owned exp
 # The types whose checks are not ported yet: heaps, threads and what generic code meets.
 manual fn out_of_reach(ty: &Type) -> bool:
     match ty.kind:
-        case Kind.Heap | Kind.Shared | Kind.Thread | Kind.Sender | Kind.Receiver | Kind.Atomic | Kind.Mutex | Kind.Locked | Kind.Scope | Kind.Param | Kind.Fn | Kind.ArrayParam | Kind.Family | Kind.Computed | Kind.Const:
+        case Kind.Heap | Kind.Shared | Kind.Thread | Kind.Sender | Kind.Receiver | Kind.Atomic | Kind.Mutex | Kind.Locked | Kind.Scope | Kind.Fn | Kind.ArrayParam | Kind.Family | Kind.Computed | Kind.Const:
             return True
         case _:
             for item in &ty.args:
@@ -1462,7 +1500,7 @@ manual fn infer(tables: &mut Tables, c: &mut Checker, id: ExprId, owned expected
                 raise Unsupported(what="`in`")
             return check check_binary(tables, c, op, left, right, expected, span)
         case ExprKind.Call(_, _, _):
-            const ty: Type = check check_call(tables, c, id)
+            const ty: Type = check check_call(tables, c, id, expected.copy())
             check implicit_check(c, id, span)
             return ty
         case ExprKind.Check(call):
@@ -1474,9 +1512,9 @@ manual fn infer(tables: &mut Tables, c: &mut Checker, id: ExprId, owned expected
         case ExprKind.Format(parts):
             return check check_format(tables, c, &parts)
         case ExprKind.Field(_, _):
-            return check check_field(tables, c, id)
+            return check check_field(tables, c, id, expected.copy())
         case ExprKind.Method(_, _, _, _):
-            const ty: Type = check check_method(tables, c, id)
+            const ty: Type = check check_method(tables, c, id, expected.copy())
             check implicit_check(c, id, span)
             return ty
         case ExprKind.Index(_, _):
@@ -1638,7 +1676,8 @@ manual fn check_binary(tables: &mut Tables, c: &mut Checker, op: BinOp, left: Ex
     if is_comparison(op):
         const ty: Type = check check_pair(tables, c, left, right, None, False)
         if ty.kind == Kind.Param:
-            raise Unsupported(what="operators on type parameters")
+            check check_param_operator(tables, c, op, &ty.name, span)
+            return simple(Kind.Bool)
         if (ty.kind == Kind.Struct or ty.kind == Kind.Enum) and op != BinOp.Eq and op != BinOp.Ne:
             if not has_operator(tables, &ty, "compare"):
                 const written: str = shown(&ty)
@@ -1772,7 +1811,8 @@ manual fn operator_trait(op: BinOp) -> Optional[(str, str)]:
 manual fn check_arithmetic(tables: &Tables, c: &mut Checker, op: BinOp, ty: &Type, span: Span) raises Located | Unsupported:
     const symbol: str = binop_text(op)
     if ty.kind == Kind.Param:
-        raise Unsupported(what="operators on type parameters")
+        check check_param_operator(tables, c, op, &ty.name, span)
+        return
     if ty.kind == Kind.Struct:
         const pair: Optional[(str, str)] = operator_trait(op)
         if pair is None:
@@ -1958,7 +1998,7 @@ manual fn type_path(tables: &Tables, c: &Checker, id: ExprId) -> Optional[Symbol
             return None
 
 # `module.CONSTANT`, `Enum.Variant` or `value.field`.
-manual fn check_field(tables: &mut Tables, c: &mut Checker, id: ExprId) -> Type raises Located | Unsupported:
+manual fn check_field(tables: &mut Tables, c: &mut Checker, id: ExprId, owned expected: Optional[Type]) -> Type raises Located | Unsupported:
     const span: Span = expr_span(tables, c, id)
     mut base: ExprId = id
     mut name: str = ""
@@ -1985,8 +2025,8 @@ manual fn check_field(tables: &mut Tables, c: &mut Checker, id: ExprId) -> Type 
         match path:
             case Symbol.Enum(e):
                 return check check_variant(tables, c, e, &name, &[], span)
-            case Symbol.GenericEnum(_):
-                raise Unsupported(what="generic enums")
+            case Symbol.GenericEnum(template):
+                return check check_generic_variant(tables, c, template, &name, &[], span, &expected)
             case _:
                 pass
     match expr_kind(tables, c, base):
@@ -2133,7 +2173,7 @@ manual struct Pre:
     ty: Type
     borrowed: Optional[bool]
 
-manual fn check_call(tables: &mut Tables, c: &mut Checker, id: ExprId) -> Type raises Located | Unsupported:
+manual fn check_call(tables: &mut Tables, c: &mut Checker, id: ExprId, owned expected: Optional[Type]) -> Type raises Located | Unsupported:
     const span: Span = expr_span(tables, c, id)
     mut callee: str = ""
     mut type_args: vector[TypeId] = []
@@ -2190,11 +2230,14 @@ manual fn check_call(tables: &mut Tables, c: &mut Checker, id: ExprId) -> Type r
         raise error(c.file, span, f"`{callee}` does not take type arguments")
     match symbol:
         case Symbol.Fn(index):
+            check check_sys_call(c, &callee, &tables.fns[index].c_name, span)
+            if len(tables.fns[index].generics) > 0:
+                return check check_generic_call(tables, c, id, &callee, index, &type_args, &args, span)
             return check check_fn_call(tables, c, id, &callee, index, &args, span, None)
         case Symbol.Struct(s):
             return check check_construct(tables, c, s, &callee, &args, span)
-        case Symbol.GenericStruct(_):
-            raise Unsupported(what="building generic structs")
+        case Symbol.GenericStruct(template):
+            return check check_generic_construct(tables, c, template, &callee, &type_args, &args, span, &expected)
         case Symbol.ComptimeFn(_):
             raise Unsupported(what="`comptime fn` calls in code")
         case None:
@@ -2339,17 +2382,21 @@ manual fn check_conversion(tables: &mut Tables, c: &mut Checker, owned target: T
                 pass
     return target
 
+# `sys_read` and the other system calls of the standard library are `manual` code.
+manual fn check_sys_call(c: &Checker, callee: &str, c_name: &str, span: Span) raises Located:
+    if c.is_managed and callee.starts_with("sys_") and c_name.find("_sys_") is not None:
+        for m in range(len(c.stdlib)):
+            if c.stdlib[m] and c_name.starts_with(f"hsy_m{m}_"):
+                raise error(c.file, span, f"`{callee}` is for `manual` code", "move the call into a `manual` function")
+
 # Checks the arguments of a call to the function `index`. `pre` is the receiver of a method,
 # already taken.
 manual fn check_fn_call(tables: &mut Tables, c: &mut Checker, call: ExprId, callee: &str, index: size, args: &vector[ExprId], span: Span, owned pre: Optional[Pre]) -> Type raises Located | Unsupported:
     const sig: FnSig = tables.fns[index].copy()
-    # `sys_read` and the other system calls of the standard library are `manual` code.
-    if c.is_managed and callee.starts_with("sys_") and sig.c_name.find("_sys_") is not None:
-        for m in range(len(c.stdlib)):
-            if c.stdlib[m] and sig.c_name.starts_with(f"hsy_m{m}_"):
-                raise error(c.file, span, f"`{callee}` is for `manual` code", "move the call into a `manual` function")
+    check check_sys_call(c, callee, &sig.c_name, span)
     if len(sig.generics) > 0:
-        raise Unsupported(what="calls of generic functions")
+        raise Unsupported(what="generic methods")
+    called(tables, index)
     if not c.is_managed and index in tables.managed_fns:
         raise error(c.file, span, f"`manual` code cannot call `{callee}`, a `managed` function", "make the caller `managed`, or the callee `manual`")
     check note_call(c, call, callee, &sig.errors, span)
@@ -2627,7 +2674,7 @@ manual fn check_variant(tables: &mut Tables, c: &mut Checker, id: size, variant:
 # --- methods ---
 
 # `module.f(...)`, `Type.f(...)`, `x.copy()` and `x.f(...)`.
-manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId) -> Type raises Located | Unsupported:
+manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned expected: Optional[Type]) -> Type raises Located | Unsupported:
     const span: Span = expr_span(tables, c, id)
     mut receiver: ExprId = id
     mut name: str = ""
@@ -2653,8 +2700,12 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId) -> Type
                 return check check_static_call(tables, c, id, s, &name, &args, span)
             case Symbol.Enum(e):
                 return check check_variant(tables, c, e, &name, &args, span)
+            case Symbol.GenericEnum(template):
+                return check check_generic_variant(tables, c, template, &name, &args, span, &expected)
+            case Symbol.GenericStruct(template):
+                return check check_generic_static(tables, c, id, template, &name, &args, span, &expected)
             case _:
-                raise Unsupported(what="generic types")
+                panic("a type path names a type")
     mut str_static: bool = False
     match expr_kind(tables, c, receiver):
         case ExprKind.Name(type_name):
@@ -2674,6 +2725,8 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId) -> Type
     if str_static:
         raise Unsupported(what="static methods of `str`")
     const ty: Type = check check_expr(tables, c, receiver, None)
+    if ty.kind == Kind.Param:
+        return check check_param_method(tables, c, receiver, &ty.name, &name, &args, span)
     if ty.kind == Kind.Struct:
         if name == "put" and is_arena(tables, ty.id):
             raise Unsupported(what="arenas")
@@ -2695,8 +2748,9 @@ manual fn check_module_call(tables: &mut Tables, c: &mut Checker, call: ExprId, 
         case Symbol.Fn(index):
             if generic and len(tables.fns[index].generics) == 0:
                 raise error(c.file, span, "this function does not take type arguments")
-            if generic:
-                raise Unsupported(what="calls of generic functions")
+            check check_sys_call(c, name, &tables.fns[index].c_name, span)
+            if generic or len(tables.fns[index].generics) > 0:
+                return check check_generic_call(tables, c, call, name, index, type_args, args, span)
             return check check_fn_call(tables, c, call, name, index, args, span, None)
         case Symbol.Builtin(op):
             return check check_library_call(tables, c, &op, args, span)
@@ -3382,3 +3436,519 @@ manual fn caught_type(c: &Checker, path: &vector[str], reached: &vector[Type], s
             return i
     const written: str = ".".join(path)
     raise error(c.file, span, f"`{written}` is never raised in this `try`")
+
+# --- generics ---
+
+# A specialization of a generic function, waiting to be checked.
+manual struct Instance:
+    module: size
+    decl: FnDecl
+    sig: size
+    bindings: vector[(str, Type)]
+
+# Keeps an unchecked copy of each generic function, to specialize later.
+manual fn collect_generics(tables: &Tables, c: &mut Checker, items: &vector[vector[Item]]):
+    for module in range(len(items)):
+        for item in &items[module]:
+            match item:
+                case Item.Fn(f):
+                    if len(f.generics) == 0:
+                        continue
+                    match tables.symbol(module, &f.name):
+                        case Symbol.Fn(index):
+                            c.generic_decls[index] = (module, f.copy())
+                        case _:
+                            pass
+                case _:
+                    pass
+
+# Whether a generic function is checked only per call: a type computed by a `comptime fn`, or a
+# `comptime if` in its body.
+manual fn checked_per_call(tables: &Tables, module: size, f: &FnDecl) -> bool:
+    const file: size = home(f, module)
+    for p in &f.params:
+        const written: Optional[TypeId] = p.ty
+        if written is not None and type_call(tables, file, written):
+            return True
+    const ret: Optional[TypeId] = f.ret
+    if ret is not None and type_call(tables, file, ret):
+        return True
+    for id in &f.body:
+        match tables.asts[file].stmts[id.at].kind:
+            case StmtKind.ComptimeIf(_, _):
+                return True
+            case _:
+                pass
+    return False
+
+manual fn type_call(tables: &Tables, file: size, id: TypeId) -> bool:
+    match tables.asts[file].types[id.at].kind.copy():
+        case TypeKind.Call(_, _):
+            return True
+        case TypeKind.Named(_, args):
+            for a in &args:
+                if type_call(tables, file, a):
+                    return True
+            return False
+        case TypeKind.Ref(_, inner):
+            return type_call(tables, file, inner)
+        case TypeKind.Tuple(items):
+            for a in &items:
+                if type_call(tables, file, a):
+                    return True
+            return False
+        case TypeKind.Fn(params, ret):
+            for a in &params:
+                if type_call(tables, file, a):
+                    return True
+            const result: Optional[TypeId] = ret
+            return result is not None and type_call(tables, file, result)
+        case TypeKind.Size(_):
+            return False
+
+# Checks every specialization asked for, including those asked for by others.
+manual fn check_instances(tables: &mut Tables, c: &mut Checker) raises Located | Unsupported:
+    while True:
+        const instance: Optional[Instance] = c.waiting.pop()
+        if instance is not None:
+            c.module = instance.module
+            c.type_params = instance.bindings.copy()
+            c.self_type = None
+            # Some of the standard library's generic functions refuse types as they are made.
+            if c.stdlib[c.module]:
+                raise Unsupported(what="specializations of the standard library")
+            check check_copy(tables, c, &instance.decl, instance.sig)
+            c.type_params = []
+            continue
+        const made: Optional[MethodInstance] = tables.pending.pop()
+        if made is not None:
+            c.module = made.module
+            c.type_params = made.bindings.copy()
+            c.self_type = made.owner.copy()
+            check check_copy(tables, c, &made.decl, made.sig)
+            c.type_params = []
+            c.self_type = None
+            continue
+        return
+
+# Checks a body as a fresh copy: what the check changes is undone after it.
+manual fn check_copy(tables: &mut Tables, c: &mut Checker, decl: &FnDecl, sig: size) raises Located | Unsupported:
+    # The standard library's template methods are taken as checked, as its bodies are.
+    if c.stdlib[c.module]:
+        return
+    c.file = home(decl, c.module)
+    const saved: Snapshot = snapshot(tables, c)
+    check check_body(tables, c, decl, sig)
+    c.file = home(decl, c.module)
+    restore(tables, c, &saved)
+
+# Whether `ty` meets the trait `trait_id`: a type parameter by its bounds.
+manual fn meets(tables: &Tables, c: &Checker, ty: &Type, trait_id: size) -> bool:
+    if ty.kind == Kind.Param:
+        for b in &c.bounds:
+            if b[0] == ty.name:
+                for t in &b[1]:
+                    if t == trait_id:
+                        return True
+        return False
+    return satisfies(tables, ty, trait_id)
+
+manual fn builtin_trait(tables: &Tables, name: &str) -> size:
+    for i in range(len(tables.traits)):
+        if tables.traits[i].module is None and tables.traits[i].name == name:
+            return i
+    panic("built-in trait")
+
+# In a generic body, an operator on `T` needs the matching bound.
+manual fn check_param_operator(tables: &Tables, c: &Checker, op: BinOp, name: &str, span: Span) raises Located:
+    mut trait_name: str = ""
+    if op == BinOp.Eq or op == BinOp.Ne:
+        trait_name = "Equal"
+    elif op == BinOp.Lt or op == BinOp.Le or op == BinOp.Gt or op == BinOp.Ge:
+        trait_name = "Order"
+    else:
+        const pair: Optional[(str, str)] = operator_trait(op)
+        if pair is None:
+            raise error(c.file, span, f"`{binop_text(op)}` does not apply to `{name}`")
+        trait_name = pair[0].copy()
+    if meets(tables, c, &typed(Kind.Param, [], name), builtin_trait(tables, &trait_name)):
+        return
+    raise error(c.file, span, f"`{binop_text(op)}` on `{name}` needs the bound `{trait_name}`", f"write `[{name}: {trait_name}]`")
+
+# `x.m(...)` on a value of a type parameter: `m` comes from one of its bounds.
+manual fn check_param_method(tables: &mut Tables, c: &mut Checker, receiver: ExprId, param: &str, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+    mut found: Optional[(Optional[Receiver], vector[Type], Type)] = None
+    for b in &c.bounds:
+        if b[0] != param or found is not None:
+            continue
+        for t in &b[1]:
+            if found is not None:
+                break
+            for m in &tables.traits[t].methods:
+                if m.name == name:
+                    found = (m.receiver, m.params.copy(), m.ret.copy())
+                    break
+    const wanted: Optional[(Optional[Receiver], vector[Type], Type)] = found
+    if wanted is None:
+        raise error(c.file, span, f"no bound of `{param}` has a method `{name}`")
+    const this: vector[(str, Type)] = [("Self", typed(Kind.Param, [], param))]
+    if len(args) != len(wanted[1]):
+        raise error(c.file, span, f"`{name}` takes {len(wanted[1])} value(s)")
+    const kind: Optional[Receiver] = wanted[0]
+    if kind is not None and kind == Receiver.Owned:
+        check consume(tables, c, receiver)
+    elif place_of(tables, c, receiver) is None:
+        raise error(c.file, expr_span(tables, c, receiver), f"`{name}` borrows its value; store it in a variable first")
+    for i in range(len(args)):
+        check check_arg(tables, c, args[i], &substitute(&wanted[1][i], &this))
+    return substitute(&wanted[2], &this)
+
+# The struct for `template[args]`, made now if needed.
+manual fn struct_for(tables: &mut Tables, c: &Checker, template: size, args: &vector[Type], span: Span) -> size raises Located:
+    const made: Optional[size] = tables.made_id(False, template, args)
+    if made is not None:
+        return made
+    return check instantiate(tables, template, args.copy(), c.file, span)
+
+manual fn enum_for(tables: &mut Tables, c: &Checker, template: size, args: &vector[Type], span: Span) -> size raises Located:
+    const made: Optional[size] = tables.made_id(True, template, args)
+    if made is not None:
+        return made
+    return check instantiate_enum(tables, template, args.copy(), c.file, span)
+
+# `ty` with the type parameters of `bindings` replaced, making the structs it needs.
+manual fn substitute_in(tables: &mut Tables, c: &Checker, ty: &Type, bindings: &vector[(str, Type)], span: Span) -> Type raises Located | Unsupported:
+    match ty.kind:
+        case Kind.Struct:
+            const origin: Optional[(size, vector[Type])] = tables.origin(False, ty.id)
+            if origin is None:
+                return ty.copy()
+            mut args: vector[Type] = []
+            for a in &origin[1]:
+                args.push(check substitute_in(tables, c, a, bindings, span))
+            const name: str = display(&tables.struct_templates[origin[0]].decl.name, &args)
+            const id: size = check struct_for(tables, c, origin[0], &args, span)
+            return typed(Kind.Struct, [], &name, id)
+        case Kind.Enum:
+            const origin: Optional[(size, vector[Type])] = tables.origin(True, ty.id)
+            if origin is None:
+                return ty.copy()
+            mut args: vector[Type] = []
+            for a in &origin[1]:
+                args.push(check substitute_in(tables, c, a, bindings, span))
+            const id: size = check enum_for(tables, c, origin[0], &args, span)
+            return tables.enum_type(origin[0], id, &args)
+        case Kind.Computed:
+            raise Unsupported(what="types computed by a `comptime fn`")
+        case Kind.Ref | Kind.Ptr | Kind.Optional | Kind.Vector | Kind.Heap | Kind.Shared | Kind.Simd | Kind.Thread | Kind.Sender | Kind.Receiver | Kind.Atomic | Kind.Array | Kind.Tuple | Kind.Fn:
+            mut out: Type = ty.copy()
+            mut args: vector[Type] = []
+            for a in &ty.args:
+                args.push(check substitute_in(tables, c, a, bindings, span))
+            out.args = args
+            return out
+        case _:
+            return substitute(ty, bindings)
+
+# Binds the type parameters of `pattern` by matching it against `found`.
+manual fn unify(tables: &Tables, pattern: &Type, found: &Type, names: &vector[str], bound: &mut vector[Optional[Type]]):
+    if pattern.kind == Kind.Param:
+        for i in range(len(names)):
+            if names[i] == pattern.name:
+                if bound[i] is None:
+                    bound[i] = found.copy()
+                return
+        return
+    if (pattern.kind == Kind.Struct and found.kind == Kind.Struct) or (pattern.kind == Kind.Enum and found.kind == Kind.Enum):
+        # `Pair[T]` against `Pair[i32]`: the same template, so the arguments match.
+        const is_enum: bool = pattern.kind == Kind.Enum
+        const p: Optional[(size, vector[Type])] = tables.origin(is_enum, pattern.id)
+        const f: Optional[(size, vector[Type])] = tables.origin(is_enum, found.id)
+        if p is not None and f is not None and p[0] == f[0]:
+            for i in range(len(p[1])):
+                if i < len(f[1]):
+                    unify(tables, &p[1][i], &f[1][i], names, bound)
+        return
+    if pattern.kind == found.kind:
+        match pattern.kind:
+            case Kind.Ref | Kind.Ptr | Kind.Optional | Kind.Vector | Kind.Heap | Kind.Shared | Kind.Array:
+                unify(tables, &pattern.args[0], &found.args[0], names, bound)
+                return
+            case Kind.Tuple:
+                for i in range(len(pattern.args)):
+                    if i < len(found.args):
+                        unify(tables, &pattern.args[i], &found.args[i], names, bound)
+                return
+            case Kind.Fn:
+                for i in range(len(pattern.args)):
+                    if i < len(found.args):
+                        unify(tables, &pattern.args[i], &found.args[i], names, bound)
+                return
+            case _:
+                return
+    # A borrowed parameter given a plain value: `managed` borrows it for the call.
+    if pattern.kind == Kind.Ref:
+        unify(tables, &pattern.args[0], found, names, bound)
+        return
+    # `array[T, N]` against `array[i32, 4]`: `N` is 4.
+    if pattern.kind == Kind.ArrayParam and found.kind == Kind.Array:
+        unify(tables, &pattern.args[0], &found.args[0], names, bound)
+        for i in range(len(names)):
+            if names[i] == pattern.name and bound[i] is None:
+                bound[i] = typed(Kind.Const, [], "", 0, found.n)
+
+# The type an argument would have, found on a copy so the real one is checked once. None when
+# it cannot be typed alone, such as `None`.
+manual fn probe(tables: &mut Tables, c: &mut Checker, arg: ExprId, param: &Type) -> Optional[Type] raises Unsupported:
+    const saved: Snapshot = snapshot(tables, c)
+    const moved: dict[size, Span] = c.moved.copy()
+    const warnings: size = len(c.warnings)
+    mut found: Optional[Type] = None
+    try:
+        found = check probe_type(tables, c, arg, param)
+    except Located as _failed:
+        found = None
+    restore(tables, c, &saved)
+    c.moved = moved
+    while len(c.warnings) > warnings:
+        _ = c.warnings.pop()
+    return found
+
+manual fn probe_type(tables: &mut Tables, c: &mut Checker, arg: ExprId, param: &Type) -> Type raises Located | Unsupported:
+    match expr_kind(tables, c, arg):
+        case ExprKind.AddrOf(m, inner):
+            if param.kind == Kind.Ref:
+                const found: Type = check check_expr(tables, c, inner, None)
+                return typed(Kind.Ref, [found], "", 0, 0, m)
+        case _:
+            pass
+    return check check_expr(tables, c, arg, None)
+
+# A type argument written in a call: a type parameter in scope, or a type.
+manual fn resolve_arg(tables: &mut Tables, c: &Checker, id: TypeId) -> Type raises Located | Unsupported:
+    match tables.asts[c.file].types[id.at].kind.copy():
+        case TypeKind.Named(name, args):
+            if len(args) == 0:
+                for each in &c.type_params:
+                    if each[0] == name:
+                        return each[1].copy()
+                mut family: bool = False
+                match tables.symbol(c.module, &name):
+                    case Symbol.GenericStruct(_) | Symbol.GenericEnum(_):
+                        family = True
+                    case _:
+                        pass
+                for wrapper in "ptr Optional vector heap shared thread sender receiver atomic mutex".split(" "):
+                    family = family or wrapper == name
+                if family:
+                    raise Unsupported(what="type families as type arguments")
+        case _:
+            pass
+    return check resolve_mut(tables, c.module, c.file, id, &c.type_params)
+
+# The type `[T = Value]` gives a parameter of the generic function `index`, if it has one.
+manual fn generic_default(tables: &mut Tables, c: &Checker, index: size, position: size) -> Optional[Type] raises Located:
+    const entry: Optional[(size, FnDecl)] = c.generic_decls.get(&index)
+    if entry is None or position >= len(entry[1].generics):
+        return None
+    const default: Optional[TypeId] = entry[1].generics[position].default
+    if default is None:
+        return None
+    return check resolve_mut(tables, entry[0], home(&entry[1], entry[0]), default, &[])
+
+# A call to a generic function becomes a call to its specialization.
+manual fn check_generic_call(tables: &mut Tables, c: &mut Checker, call: ExprId, callee: &str, index: size, type_args: &vector[TypeId], args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+    const sig: FnSig = tables.fns[index].copy()
+    if len(sig.values) > 0:
+        raise Unsupported(what="compile-time value parameters")
+    if c.generic_decls.get(&index) is None:
+        raise Unsupported(what="generic methods")
+    mut bound: vector[Optional[Type]] = []
+    mut names: vector[str] = []
+    for g in &sig.generics:
+        bound.push(None)
+        names.push(g[0].copy())
+    if len(type_args) > 0:
+        if len(type_args) != len(sig.generics):
+            raise error(c.file, span, f"`{callee}` takes {len(sig.generics)} type argument(s)")
+        for i in range(len(type_args)):
+            bound[i] = check resolve_arg(tables, c, type_args[i])
+    const probes: vector[Optional[ExprId]] = check order_args(tables, c, callee, &sig.params, args, span)
+    for i in range(len(probes)):
+        const arg: Optional[ExprId] = probes[i]
+        if arg is not None and tables.has_param(&sig.params[i].ty):
+            const found: Optional[Type] = check probe(tables, c, arg, &sig.params[i].ty)
+            if found is not None:
+                unify(tables, &sig.params[i].ty, &found, &names, &mut bound)
+    mut bindings: vector[(str, Type)] = []
+    for position in range(len(sig.generics)):
+        const name: str = names[position].copy()
+        mut ty: Optional[Type] = bound[position].copy()
+        if ty is None:
+            ty = check generic_default(tables, c, index, position)
+        const given: Optional[Type] = ty
+        if given is None:
+            raise error(c.file, span, f"cannot infer `{name}` in this call to `{callee}`", f"write it: `{callee}[i32](...)`")
+        for t in &sig.generics[position][1]:
+            if not meets(tables, c, &given, t):
+                raise error(c.file, span, f"`{shown(&given)}` does not implement `{tables.traits[t].name}`, required by `{name}` of `{callee}`")
+        bindings.push((name, given))
+    const specialized: size = check instance(tables, c, index, &bindings, span)
+    return check check_fn_call(tables, c, call, callee, specialized, args, span, None)
+
+# The signature of the specialization of `index` for `bindings`, made on first use.
+manual fn instance(tables: &mut Tables, c: &mut Checker, index: size, bindings: &vector[(str, Type)], span: Span) -> size raises Located | Unsupported:
+    mut types: vector[Type] = []
+    mut concrete: bool = True
+    for b in bindings:
+        types.push(b[1].copy())
+        concrete = concrete and not tables.has_param(&b[1])
+    for each in &c.instances:
+        if each[0] == index and same_types(&each[1], &types):
+            return each[2]
+    const entry: Optional[(size, FnDecl)] = c.generic_decls.get(&index)
+    if entry is None:
+        raise Unsupported(what="generic methods")
+    const module: size = entry[0]
+    mut decl: FnDecl = entry[1].copy()
+    const name: str = f"{decl.name}__{len(c.instances)}"
+    const generic: FnSig = tables.fns[index].copy()
+    mut params: vector[ParamSig] = []
+    for p in &generic.params:
+        params.push(ParamSig(name=p.name.copy(), ty=check substitute_in(tables, c, &p.ty, bindings, span), default=p.default.copy()))
+    const ret: Type = check substitute_in(tables, c, &generic.ret, bindings, span)
+    mut errors: vector[Type] = []
+    for e in &generic.errors:
+        errors.push(check substitute_in(tables, c, e, bindings, span))
+    mut c_name: str = ""
+    if concrete:
+        c_name = fn_c_name(module, &name)
+    tables.fns.push(FnSig(params=params, ret=ret, errors=errors, generics=[], values=[], variadic=False, c_name=c_name, receiver=generic.receiver))
+    const sig: size = len(tables.fns) - 1
+    c.instances.push((index, types, sig))
+    if concrete:
+        decl.name = name
+        decl.generics = []
+        c.waiting.push(Instance(module=module, decl=decl, sig=sig, bindings=bindings.copy()))
+    return sig
+
+# What a template's type arguments are, from the expected type when it was made from it.
+manual fn hinted(tables: &Tables, is_enum: bool, template: size, expected: &Optional[Type]) -> Optional[vector[Type]]:
+    const given: Optional[Type] = expected.copy()
+    if given is None:
+        return None
+    if (is_enum and given.kind != Kind.Enum) or (not is_enum and given.kind != Kind.Struct):
+        return None
+    const origin: Optional[(size, vector[Type])] = tables.origin(is_enum, given.id)
+    if origin is None or origin[0] != template:
+        return None
+    return origin[1].copy()
+
+manual fn params_of(names: &vector[str]) -> vector[Type]:
+    mut out: vector[Type] = []
+    for n in names:
+        out.push(typed(Kind.Param, [], n))
+    return out
+
+# Binds `names` from the arguments given for `params`.
+manual fn bind_from(tables: &mut Tables, c: &mut Checker, shown_name: &str, params: &vector[ParamSig], args: &vector[ExprId], names: &vector[str], span: Span) -> vector[Optional[Type]] raises Located | Unsupported:
+    mut bound: vector[Optional[Type]] = []
+    for _ in names:
+        bound.push(None)
+    const probes: vector[Optional[ExprId]] = check order_args(tables, c, shown_name, params, args, span)
+    for i in range(len(probes)):
+        const arg: Optional[ExprId] = probes[i]
+        if arg is not None:
+            const found: Optional[Type] = check probe(tables, c, arg, &params[i].ty)
+            if found is not None:
+                unify(tables, &params[i].ty, &found, names, &mut bound)
+    return bound
+
+manual fn no_defaults(params: &vector[ParamSig]) -> vector[ParamSig]:
+    mut out: vector[ParamSig] = []
+    for p in params:
+        out.push(ParamSig(name=p.name.copy(), ty=p.ty.copy(), default=None))
+    return out
+
+# `Pair(1, 2)` or `Pair[i32](1, 2)`: the type arguments, read or inferred from the fields,
+# pick the struct made from the template.
+manual fn check_generic_construct(tables: &mut Tables, c: &mut Checker, template: size, callee: &str, type_args: &vector[TypeId], args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
+    const names: vector[str] = tables.struct_templates[template].params.copy()
+    mut bound: vector[Optional[Type]] = []
+    for _ in &names:
+        bound.push(None)
+    const hint: Optional[vector[Type]] = hinted(tables, False, template, expected)
+    if len(type_args) > 0:
+        if len(type_args) != len(names):
+            raise error(c.file, span, f"`{callee}` takes {len(names)} type argument(s)")
+        for i in range(len(type_args)):
+            bound[i] = check resolve(tables, c, type_args[i])
+    elif hint is not None:
+        bound = []
+        for t in &hint:
+            bound.push(t.copy())
+    else:
+        const generic: size = check struct_for(tables, c, template, &params_of(&names), span)
+        const fields: vector[ParamSig] = no_defaults(&fields_as_params(&tables.types.structs[generic].fields))
+        bound = check bind_from(tables, c, callee, &fields, args, &names, span)
+    mut types: vector[Type] = []
+    for i in range(len(names)):
+        const ty: Optional[Type] = bound[i].copy()
+        if ty is None:
+            raise error(c.file, span, f"cannot infer `{names[i]}` in `{callee}(...)`", f"write it: `{callee}[i32](...)`")
+        types.push(ty)
+    const id: size = check struct_for(tables, c, template, &types, span)
+    return check check_construct(tables, c, id, callee, args, span)
+
+# `Pair.make(1, 2)`: a static method of a generic struct, whose type arguments come from the
+# expected type or from the arguments.
+manual fn check_generic_static(tables: &mut Tables, c: &mut Checker, call: ExprId, template: size, member: &str, args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
+    const names: vector[str] = tables.struct_templates[template].params.copy()
+    const type_name: str = tables.struct_templates[template].decl.name.copy()
+    mut types: vector[Type] = []
+    const hint: Optional[vector[Type]] = hinted(tables, False, template, expected)
+    if hint is not None:
+        types = hint
+    else:
+        const generic: size = check struct_for(tables, c, template, &params_of(&names), span)
+        const index: Optional[size] = tables.methods.get(&f"{generic}.{member}")
+        if index is None:
+            raise error(c.file, span, f"`{type_name}` has no method `{member}`")
+        const params: vector[ParamSig] = no_defaults(&tables.fns[index].params)
+        const bound: vector[Optional[Type]] = check bind_from(tables, c, member, &params, args, &names, span)
+        for i in range(len(names)):
+            const ty: Optional[Type] = bound[i].copy()
+            if ty is None:
+                raise error(c.file, span, f"cannot infer `{names[i]}` in `{type_name}.{member}(...)`", f"give the variable its type: `{type_name}[i32]`")
+            types.push(ty)
+    const id: size = check struct_for(tables, c, template, &types, span)
+    return check check_static_call(tables, c, call, id, member, args, span)
+
+# `Option.Some(1)` or `Option.Nothing`: the type arguments come from the expected type, or from
+# the variant's values.
+manual fn check_generic_variant(tables: &mut Tables, c: &mut Checker, template: size, variant: &str, args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
+    const decl_name: str = tables.enum_templates[template].decl.name.copy()
+    const names: vector[str] = tables.enum_templates[template].params.copy()
+    mut types: vector[Type] = []
+    const hint: Optional[vector[Type]] = hinted(tables, True, template, expected)
+    if hint is not None:
+        types = hint
+    else:
+        const generic: size = check enum_for(tables, c, template, &params_of(&names), span)
+        mut fields: Optional[vector[FieldDef]] = None
+        for v in &tables.types.enums[generic].variants:
+            if v.name == variant:
+                fields = v.fields.copy()
+                break
+        if fields is None:
+            raise error(c.file, span, f"`{decl_name}` has no variant `{variant}`")
+        const shown_name: str = f"{decl_name}.{variant}"
+        const params: vector[ParamSig] = no_defaults(&fields_as_params(&fields))
+        const bound: vector[Optional[Type]] = check bind_from(tables, c, &shown_name, &params, args, &names, span)
+        for i in range(len(names)):
+            const ty: Optional[Type] = bound[i].copy()
+            if ty is None:
+                raise error(c.file, span, f"cannot infer `{names[i]}` in `{shown_name}`", f"give the variable its type: `{decl_name}[i32]`")
+            types.push(ty)
+    const id: size = check enum_for(tables, c, template, &types, span)
+    return check check_variant(tables, c, id, variant, args, span)
