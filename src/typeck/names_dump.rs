@@ -35,8 +35,14 @@ fn names(path: &Path) -> String {
         Err(diag) => return error(&diag, &sources),
     };
     let target = Target { platform: Platform::host(), debug: true, heap_threshold: HEAP_THRESHOLD };
-    match resolve::names(&mut program, &target) {
-        Ok(tables) => text_of(&tables, &program.modules),
+    match resolve::resolve(&mut program, &target) {
+        Ok(tables) => {
+            let main = match resolve::check_main(&tables) {
+                Ok(()) => "main ok\n".to_string(),
+                Err(diag) => format!("main {}", error(&diag, &sources)),
+            };
+            text_of(&tables, &program.modules) + &main
+        }
         Err(diag) => error(&diag, &sources),
     }
 }
@@ -113,27 +119,41 @@ fn text_of(tables: &Tables, modules: &[crate::ast::Module]) -> String {
         }
     }
     lines.push(format!("fns {}", tables.fns.len()));
+    for i in 0..tables.fns.len() {
+        fn_lines(&mut lines, tables, i);
+    }
     for (i, c) in tables.consts.iter().enumerate() {
         lines.push(format!("const {i} {} {}", c.ty, value(&c.value)));
     }
     for (i, g) in tables.globals.iter().enumerate() {
         let known = g.known.as_ref().map_or_else(|| "-".to_string(), value);
-        lines.push(format!("global {i} {} {} {known}", g.module, g.name));
+        lines.push(format!("global {i} {} {} {known} {}", g.module, g.name, g.ty));
     }
     for (i, s) in tables.types.structs.iter().enumerate() {
         let align = s.align.map_or_else(|| "-".to_string(), |a| a.to_string());
         lines.push(format!(
-            "struct {i} {} {} packed={} align={align} drop={}",
+            "struct {i} {} {} packed={} align={align} drop={} copy={}",
             s.name,
             s.module,
             flag(s.packed),
-            flag(s.declares_drop)
+            flag(s.declares_drop),
+            flag(s.copy)
         ));
+        lines.extend(s.fields.iter().map(|f| format!("  {}", field(f))));
+        lines.extend(operators(&s.operators));
+        if let Some(traits) = tables.impls.get(&i) {
+            lines.push(format!("  impls {}", sizes(traits)));
+        }
     }
     for (i, e) in tables.types.enums.iter().enumerate() {
         lines.push(format!("enum {i} {} {} plain={}", e.name, e.module, flag(e.plain)));
         for v in &e.variants {
             lines.push(format!("  variant {} {}", v.name, v.fields.len()));
+            lines.extend(v.fields.iter().map(|f| format!("    {}", field(f))));
+        }
+        lines.extend(operators(&e.operators));
+        if let Some(traits) = tables.enum_impls.get(&i) {
+            lines.push(format!("  impls {}", sizes(traits)));
         }
     }
     for (i, t) in tables.templates.list.iter().enumerate() {
@@ -145,6 +165,17 @@ fn text_of(tables: &Tables, modules: &[crate::ast::Module]) -> String {
     for (i, t) in tables.traits.iter().enumerate() {
         let module = t.module.map_or_else(|| "-".to_string(), |m| m.to_string());
         lines.push(format!("trait {i} {} {module}", t.name));
+        for m in &t.methods {
+            let default = if m.default.is_some() { " default" } else { "" };
+            lines.push(format!(
+                "  method {} {} ({}) -> {} raises ({}){default}",
+                m.name,
+                receiver(m.receiver),
+                types(&m.params),
+                m.ret,
+                types(&m.raises)
+            ));
+        }
     }
     for (i, f) in tables.comptime_fns.iter().enumerate() {
         lines.push(format!("comptime-fn {i} {} {}", f.module, f.decl.name));
@@ -162,5 +193,86 @@ fn text_of(tables: &Tables, modules: &[crate::ast::Module]) -> String {
         keys.sort();
         lines.extend(keys.into_iter().map(|(key, index)| format!("{word} {key} {index}")));
     }
+    let mut made: Vec<(bool, usize, String)> = tables
+        .templates
+        .made_list()
+        .map(|(is_enum, template, args, id)| (is_enum, id, format!("{template} ({}) {id}", types(args))))
+        .collect();
+    made.sort();
+    lines.extend(made.into_iter().map(|(is_enum, _, rest)| format!("made {} {rest}", flag(is_enum))));
+    let mut unused: Vec<usize> = tables.templates.unused.keys().copied().collect();
+    unused.sort_unstable();
+    lines.push(format!("unused {}", sizes(&unused)));
+    for p in &tables.templates.pending {
+        lines.push(format!("pending {} {} {}", p.sig, p.decl.name, p.owner));
+    }
+    let mut generic: Vec<usize> = tables.templates.generic_methods.keys().copied().collect();
+    generic.sort_unstable();
+    lines.push(format!("generic-methods {}", sizes(&generic)));
+    if let Some(handler) = tables.panic_handler {
+        lines.push(format!("panic-handler {handler}"));
+    }
     lines.join("\n") + "\n"
+}
+
+fn sizes(values: &[usize]) -> String {
+    values.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")
+}
+
+fn types(types: &[crate::types::Type]) -> String {
+    types.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+}
+
+fn receiver(receiver: Option<crate::ast::Receiver>) -> &'static str {
+    match receiver {
+        None => "-",
+        Some(crate::ast::Receiver::Plain) => "plain",
+        Some(crate::ast::Receiver::Shared) => "shared",
+        Some(crate::ast::Receiver::Mut) => "mut",
+        Some(crate::ast::Receiver::Owned) => "owned",
+    }
+}
+
+fn field(f: &crate::types::FieldDef) -> String {
+    let default = f.default.as_ref().map_or_else(|| "-".to_string(), value);
+    format!("field {} {} private={} default={default}", f.name, f.ty, flag(f.private))
+}
+
+fn operators(map: &std::collections::HashMap<String, String>) -> Vec<String> {
+    let mut keys: Vec<_> = map.iter().collect();
+    keys.sort();
+    keys.into_iter().map(|(k, v)| format!("  operator {k} {v}")).collect()
+}
+
+fn fn_lines(lines: &mut Vec<String>, tables: &Tables, i: usize) {
+    let sig = &tables.fns[i];
+    let mut flags = String::new();
+    if sig.variadic {
+        flags += " variadic";
+    }
+    if tables.managed.contains(&i) {
+        flags += " managed";
+    }
+    lines.push(format!(
+        "fn {i} {} {} -> {} raises ({}){flags}",
+        sig.c_name,
+        receiver(sig.receiver),
+        sig.ret,
+        types(&sig.raises)
+    ));
+    for p in &sig.params {
+        let default = p.default.as_ref().map_or_else(String::new, |v| format!(" = {}", value(v)));
+        lines.push(format!("  param {} {}{default}", p.name, p.ty));
+    }
+    for (name, bounds) in &sig.generics {
+        lines.push(format!("  generic {name} ({})", sizes(bounds)));
+    }
+    for (name, ty) in &sig.values {
+        lines.push(format!("  value {name} {ty}"));
+    }
+    if let Some(inferred) = tables.inferred.get(&i) {
+        for (position, ty) in inferred {
+            lines.push(format!("  inferred {position} {ty}"));
+        }
+    }
 }

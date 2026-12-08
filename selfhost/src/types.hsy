@@ -55,6 +55,20 @@ manual struct Type:
 manual fn typed(kind: Kind, owned args: vector[Type], name: &str = "", id: size = 0, n: u64 = 0, flag: bool = False) -> Type:
     return Type(kind=kind, args=args, name=name.copy(), id=id, n=n, flag=flag)
 
+# A value known at compile time.
+manual enum Value:
+    Int(value: i128)
+    Float(value: f64)
+    Bool(value: bool)
+    Char(code: u32)
+    Str(text: str)
+    # A module constant of the standard library, as a parameter's default.
+    Global(module: size, name: str)
+    # A variant without fields of an enum.
+    Variant(ty: Type, index: size)
+    TypeValue(ty: Type)
+    NoneValue
+
 manual fn simple(kind: Kind) -> Type:
     return typed(kind, [])
 
@@ -237,6 +251,9 @@ manual fn has_param(ty: &Type) -> bool:
 manual struct FieldDef:
     name: str
     ty: Type
+    private: bool
+    # The value given when the field is left out, known when compiling.
+    default: Optional[Value]
 
 manual struct StructDef:
     name: str
@@ -245,8 +262,10 @@ manual struct StructDef:
     packed: bool
     align: Optional[u64]
     declares_drop: bool
-    # Whether a `Drop` method was attached: the struct then carries a flag.
-    has_drop: bool = False
+    # Copied rather than moved: no `Drop`, and every field copied.
+    copy: bool
+    # The C names of the methods implementing built-in traits, by method: `equal`, `drop`...
+    operators: dict[str, str]
 
 manual struct VariantDef:
     name: str
@@ -257,11 +276,88 @@ manual struct EnumDef:
     module: size
     plain: bool
     variants: vector[VariantDef]
+    operators: dict[str, str]
+
+# Whether a value of `ty` is copied rather than moved, whatever the tables say.
+manual fn copy_alone(ty: &Type) -> bool:
+    match ty.kind:
+        case Kind.Int | Kind.Float | Kind.Bool | Kind.Char | Kind.Ptr | Kind.Ref | Kind.Simd | Kind.Fn:
+            return True
+        case Kind.Enum:
+            return ty.flag
+        case Kind.Tuple:
+            for item in &ty.args:
+                if not copy_alone(item):
+                    return False
+            return True
+        case Kind.Optional:
+            return copy_alone(&ty.args[0])
+        case _:
+            return False
+
+# `ty` with its type parameters replaced by their bindings.
+manual fn substitute(ty: &Type, bindings: &vector[(str, Type)]) -> Type:
+    match ty.kind:
+        case Kind.Param:
+            for b in bindings:
+                if b[0] == ty.name:
+                    return b[1].copy()
+            return ty.copy()
+        case Kind.ArrayParam:
+            for b in bindings:
+                if b[0] == ty.name and b[1].kind == Kind.Const:
+                    return typed(Kind.Array, [substitute(&ty.args[0], bindings)], n=b[1].n)
+            return typed(Kind.ArrayParam, [substitute(&ty.args[0], bindings)], &ty.name)
+        case Kind.Ref | Kind.Ptr | Kind.Optional | Kind.Vector | Kind.Heap | Kind.Shared | Kind.Simd | Kind.Thread | Kind.Sender | Kind.Receiver | Kind.Atomic | Kind.Mutex | Kind.Array | Kind.Tuple:
+            mut out: Type = ty.copy()
+            mut args: vector[Type] = []
+            for a in &ty.args:
+                args.push(substitute(a, bindings))
+            out.args = args
+            return out
+        case _:
+            return ty.copy()
 
 # The user-defined types of a program, by `Type.id`.
 manual struct TypeTable:
     structs: vector[StructDef]
     enums: vector[EnumDef]
+
+    # Whether a value of `ty` is copied rather than moved.
+    method is_copy(&self, ty: &Type) -> bool:
+        if ty.kind == Kind.Struct:
+            return self.structs[ty.id].copy
+        if ty.kind == Kind.Tuple:
+            for item in &ty.args:
+                if not self.is_copy(item):
+                    return False
+            return True
+        if ty.kind == Kind.Optional:
+            return self.is_copy(&ty.args[0])
+        return copy_alone(ty)
+
+    # Works out `copy` for every struct once their fields are known: a struct without `Drop` is
+    # copied when each of its fields is.
+    method mark_copies(&mut self):
+        for i in range(len(self.structs)):
+            self.structs[i].copy = not self.structs[i].declares_drop
+        mut changed: bool = True
+        while changed:
+            changed = False
+            for i in range(len(self.structs)):
+                if self.structs[i].copy and not self.fields_copied(i):
+                    self.structs[i].copy = False
+                    changed = True
+
+    # `copy` for one struct whose fields are all known, as a generic struct made after the others.
+    method mark_copy(&mut self, id: size):
+        self.structs[id].copy = not self.structs[id].declares_drop and self.fields_copied(id)
+
+    method fields_copied(&self, id: size) -> bool:
+        for f in &self.structs[id].fields:
+            if not self.is_copy(&f.ty):
+                return False
+        return True
 
     # Size and alignment in bytes, laid out like the C code the compiler writes.
     method layout(&self, ty: &Type) -> Optional[(u64, u64)]:
@@ -301,7 +397,7 @@ manual struct TypeTable:
                 mut fields: vector[Type] = []
                 for f in &def.fields:
                     fields.push(f.ty.copy())
-                if def.has_drop:
+                if "drop" in def.operators:
                     fields.push(simple(Kind.Bool))
                 mut found: Optional[(u64, u64)] = None
                 if def.packed:

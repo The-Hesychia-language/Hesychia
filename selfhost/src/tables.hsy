@@ -4,9 +4,9 @@
 # and `src/typeck/comptime_fn.rs`.
 
 from diag import Span, Diagnostic
-from ast import Ast, ExprId, TypeId, StmtId, ExprKind, TypeKind, StmtKind, UnOp, BinOp, FnDecl, binop_text
-from types import Type, Kind, typed, TypeTable, StructDef, EnumDef, simple, wrapping, named_type, scalar, shown, fits, wrapper_kind, item_of, has_param
-from text import decode
+from ast import Ast, ExprId, TypeId, StmtId, ExprKind, TypeKind, StmtKind, UnOp, BinOp, FnDecl, StructDecl, EnumDecl, Receiver, binop_text
+from types import Value, Type, Kind, typed, TypeTable, StructDef, EnumDef, simple, wrapping, named_type, scalar, shown, fits, wrapper_kind, item_of, has_param
+from text import decode, char_text
 
 # Statements one call may run, its inner calls included, before the compiler gives up.
 comptime STEPS: u64 = 1000000
@@ -30,20 +30,6 @@ manual enum Symbol:
     Global(index: size)
     ComptimeFn(index: size)
 
-# A value known at compile time.
-manual enum Value:
-    Int(value: i128)
-    Float(value: f64)
-    Bool(value: bool)
-    Char(code: u32)
-    Str(text: str)
-    # A module constant of the standard library, as a parameter's default.
-    Global(module: size, name: str)
-    # A variant without fields of an enum.
-    Variant(ty: Type, index: size)
-    TypeValue(ty: Type)
-    NoneValue
-
 # An error, and the module whose file it is in.
 manual struct Located:
     module: size
@@ -64,17 +50,88 @@ manual struct Global:
     name: str
     # Its value when known when compiling, as for a `comptime` text.
     known: Optional[Value]
+    ty: Type
 
 manual struct TraitDef:
     name: str
     # None for the built-in traits, known in every module.
     module: Optional[size]
+    methods: vector[TraitMethodSig]
 
-# A generic struct or enum: its name, module and how many type parameters it takes.
-manual struct Template:
+# A trait method, with `Self` written as the type parameter `Self`.
+manual struct TraitMethodSig:
     name: str
+    receiver: Optional[Receiver]
+    params: vector[Type]
+    ret: Type
+    errors: vector[Type]
+    # The default body, copied into structs that do not define the method.
+    default: Optional[FnDecl]
+
+# A generic struct, and its type parameters' names.
+manual struct StructTemplate:
+    decl: StructDecl
     module: size
-    params: size
+    params: vector[str]
+
+manual struct EnumTemplate:
+    decl: EnumDecl
+    module: size
+    params: vector[str]
+
+# The struct or enum made from a template for some type arguments.
+manual struct Made:
+    is_enum: bool
+    template: size
+    args: vector[Type]
+    id: size
+
+# A template not made yet, as a resolution found it: made, then the resolution runs again.
+manual struct Missing:
+    # The file where the type is written.
+    file: size
+    is_enum: bool
+    template: size
+    args: vector[Type]
+    span: Span
+
+# The signature of a function or method.
+manual struct FnSig:
+    params: vector[ParamSig]
+    ret: Type
+    # The error types of `raises`, in declaration order.
+    errors: vector[Type]
+    # Type parameters and the traits each must implement.
+    generics: vector[(str, vector[size])]
+    # The parameters that are compile-time values, such as `[N: size]`, with their type.
+    values: vector[(str, Type)]
+    variadic: bool
+    c_name: str
+    receiver: Optional[Receiver]
+
+manual struct ParamSig:
+    name: str
+    ty: Type
+    default: Optional[Value]
+
+manual fn placeholder() -> FnSig:
+    return FnSig(params=[], ret=simple(Kind.Void), errors=[], generics=[], values=[], variadic=False, c_name="", receiver=None)
+
+# A generic method: made for each call, with the bindings of its struct's own type
+# parameters, and the struct it belongs to.
+manual struct GenericMethod:
+    module: size
+    decl: FnDecl
+    bindings: vector[(str, Type)]
+    owner: Type
+
+# A method of a struct made from a template, waiting to have its body checked.
+manual struct MethodInstance:
+    module: size
+    decl: FnDecl
+    sig: size
+    bindings: vector[(str, Type)]
+    owner: Type
 
 manual struct ComptimeFn:
     module: size
@@ -84,6 +141,8 @@ manual struct ComptimeFn:
 # gives. `Fn` keeps its parameters in `args`, then its return type when `flag` is set; `Ref`
 # keeps `&mut` in `flag`.
 manual struct TExpr:
+    # The module whose file it is written in.
+    file: size
     form: TypeForm
     name: str
     args: vector[TExpr]
@@ -104,8 +163,8 @@ manual enum TypeForm:
 manual struct Tables:
     # The syntax trees of the modules, by module.
     asts: vector[Ast]
-    # How many function signatures there are: each function and method has one.
-    fns: size
+    # The signature of each function and method.
+    fns: vector[FnSig]
     globals: vector[Global]
     # Methods the standard library adds to a built-in type, `str.find`, with the module and the
     # function behind each.
@@ -113,8 +172,23 @@ manual struct Tables:
     consts: vector[Constant]
     types: TypeTable
     traits: vector[TraitDef]
-    struct_templates: vector[Template]
-    enum_templates: vector[Template]
+    struct_templates: vector[StructTemplate]
+    enum_templates: vector[EnumTemplate]
+    made: vector[Made]
+    # Methods of concrete structs made from templates, by signature, checked once called.
+    unused: dict[size, MethodInstance]
+    pending: vector[MethodInstance]
+    # Generic methods, by the index of their generic signature.
+    generic_methods: dict[size, GenericMethod]
+    # The `managed` functions, by signature index.
+    managed_fns: set[size]
+    # Parameters of `managed` functions whose mode is inferred, by signature index: their
+    # positions, and their type before borrowing.
+    inferred: dict[size, vector[(size, Type)]]
+    panic_handler: Optional[size]
+    # The traits each struct, and each enum, implements, by id.
+    impls: dict[size, vector[size]]
+    enum_impls: dict[size, vector[size]]
     # The methods of each struct and enum: `id.name`.
     methods: dict[str, size]
     enum_methods: dict[str, size]
@@ -149,6 +223,59 @@ manual struct Tables:
             raise Diagnostic(span=span, message=f"`{name}` is private to module `{path}`")
         return export.symbol.copy()
 
+    # The struct or enum made from a template for `args`, if it was.
+    method made_id(&self, is_enum: bool, template: size, args: &vector[Type]) -> Optional[size]:
+        for m in &self.made:
+            if m.is_enum == is_enum and m.template == template and m.args == args:
+                return m.id
+        return None
+
+    # The template and type arguments a struct or enum was made from.
+    method origin(&self, is_enum: bool, id: size) -> Optional[(size, vector[Type])]:
+        for m in &self.made:
+            if m.is_enum == is_enum and m.id == id:
+                return (m.template, m.args.copy())
+        return None
+
+    # The type of the enum made from `template` for `args`.
+    method enum_type(&self, template: size, id: size, args: &vector[Type]) -> Type:
+        const decl: EnumDecl = self.enum_templates[template].decl.copy()
+        mut plain: bool = True
+        for v in &decl.variants:
+            if len(v.fields) > 0:
+                plain = False
+        return named_type(Kind.Enum, id, &display(&decl.name, args), plain)
+
+    # Whether a type parameter appears in the type, the arguments of structs made from
+    # templates included.
+    method has_param(&self, ty: &Type) -> bool:
+        match ty.kind:
+            case Kind.Struct:
+                const origin: Optional[(size, vector[Type])] = self.origin(False, ty.id)
+                if origin is None:
+                    return False
+                for a in &origin[1]:
+                    if self.has_param(a):
+                        return True
+                return False
+            case Kind.Enum:
+                const origin: Optional[(size, vector[Type])] = self.origin(True, ty.id)
+                if origin is None:
+                    return False
+                for a in &origin[1]:
+                    if self.has_param(a):
+                        return True
+                return False
+            case Kind.Param | Kind.Computed | Kind.ArrayParam:
+                return True
+            case Kind.Ref | Kind.Ptr | Kind.Optional | Kind.Vector | Kind.Heap | Kind.Shared | Kind.Simd | Kind.Thread | Kind.Sender | Kind.Receiver | Kind.Atomic | Kind.Array | Kind.Tuple | Kind.Fn:
+                for a in &ty.args:
+                    if self.has_param(a):
+                        return True
+                return False
+            case _:
+                return False
+
     # The `comptime fn` behind `name`, as `module` sees it.
     method comptime_fn(&self, module: size, name: &str) -> Optional[size]:
         match self.symbol(module, name):
@@ -160,41 +287,41 @@ manual struct Tables:
 # --- written types ---
 
 # The tree of the written type `id` of a syntax tree.
-manual fn tree(ast: &Ast, id: TypeId) -> TExpr:
+manual fn tree(ast: &Ast, file: size, id: TypeId) -> TExpr:
     const span: Span = ast.types[id.at].span
     match &ast.types[id.at].kind:
         case TypeKind.Named(name, args):
-            return TExpr(form=TypeForm.Named, name=name.copy(), args=trees(ast, args), n=0, flag=False, span=span)
+            return TExpr(file=file, form=TypeForm.Named, name=name.copy(), args=trees(ast, file, args), n=0, flag=False, span=span)
         case TypeKind.Ref(mutable, inner):
-            return TExpr(form=TypeForm.Ref, name="", args=[tree(ast, inner)], n=0, flag=mutable, span=span)
+            return TExpr(file=file, form=TypeForm.Ref, name="", args=[tree(ast, file, inner)], n=0, flag=mutable, span=span)
         case TypeKind.Tuple(items):
-            return TExpr(form=TypeForm.Tuple, name="", args=trees(ast, items), n=0, flag=False, span=span)
+            return TExpr(file=file, form=TypeForm.Tuple, name="", args=trees(ast, file, items), n=0, flag=False, span=span)
         case TypeKind.Size(value):
-            return TExpr(form=TypeForm.Size, name="", args=[], n=value, flag=False, span=span)
+            return TExpr(file=file, form=TypeForm.Size, name="", args=[], n=value, flag=False, span=span)
         case TypeKind.Fn(params, ret):
-            mut args: vector[TExpr] = trees(ast, params)
+            mut args: vector[TExpr] = trees(ast, file, params)
             const given: Optional[TypeId] = ret
             if given is not None:
-                args.push(tree(ast, given))
-            return TExpr(form=TypeForm.Fn, name="", args=args, n=0, flag=given is not None, span=span)
+                args.push(tree(ast, file, given))
+            return TExpr(file=file, form=TypeForm.Fn, name="", args=args, n=0, flag=given is not None, span=span)
         case TypeKind.Call(name, args):
-            return TExpr(form=TypeForm.Call, name=name.copy(), args=trees(ast, args), n=0, flag=False, span=span)
+            return TExpr(file=file, form=TypeForm.Call, name=name.copy(), args=trees(ast, file, args), n=0, flag=False, span=span)
 
-manual fn trees(ast: &Ast, ids: &vector[TypeId]) -> vector[TExpr]:
+manual fn trees(ast: &Ast, file: size, ids: &vector[TypeId]) -> vector[TExpr]:
     mut out: vector[TExpr] = []
     for id in ids:
-        out.push(tree(ast, id))
+        out.push(tree(ast, file, id))
     return out
 
-manual fn named_texpr(name: &str, span: Span) -> TExpr:
-    return TExpr(form=TypeForm.Named, name=name.copy(), args=[], n=0, flag=False, span=span)
+manual fn named_texpr(file: size, name: &str, span: Span) -> TExpr:
+    return TExpr(file=file, form=TypeForm.Named, name=name.copy(), args=[], n=0, flag=False, span=span)
 
 # An expression read as a type: `R`, `dict[str, str]`, `&str`, `(i32, bool)`.
-manual fn type_expr(ast: &Ast, id: ExprId) -> Optional[TExpr]:
+manual fn type_expr(ast: &Ast, file: size, id: ExprId) -> Optional[TExpr]:
     const span: Span = ast.exprs[id.at].span
     match &ast.exprs[id.at].kind:
         case ExprKind.Name(name):
-            return named_texpr(name, span)
+            return named_texpr(file, name, span)
         case ExprKind.Index(base, index):
             mut name: str = ""
             match &ast.exprs[base.at].kind:
@@ -206,43 +333,43 @@ manual fn type_expr(ast: &Ast, id: ExprId) -> Optional[TExpr]:
             match &ast.exprs[index.at].kind:
                 case ExprKind.Tuple(items):
                     for item in items:
-                        const arg: Optional[TExpr] = type_expr(ast, item)
+                        const arg: Optional[TExpr] = type_expr(ast, file, item)
                         if arg is None:
                             return None
                         args.push(arg)
                 case _:
-                    const arg: Optional[TExpr] = type_expr(ast, index)
+                    const arg: Optional[TExpr] = type_expr(ast, file, index)
                     if arg is None:
                         return None
                     args.push(arg)
-            return TExpr(form=TypeForm.Named, name=name, args=args, n=0, flag=False, span=span)
+            return TExpr(file=file, form=TypeForm.Named, name=name, args=args, n=0, flag=False, span=span)
         case ExprKind.AddrOf(mutable, inner):
-            const arg: Optional[TExpr] = type_expr(ast, inner)
+            const arg: Optional[TExpr] = type_expr(ast, file, inner)
             if arg is None:
                 return None
-            return TExpr(form=TypeForm.Ref, name="", args=[arg], n=0, flag=mutable, span=span)
+            return TExpr(file=file, form=TypeForm.Ref, name="", args=[arg], n=0, flag=mutable, span=span)
         case ExprKind.Tuple(items):
             mut args: vector[TExpr] = []
             for item in items:
-                const arg: Optional[TExpr] = type_expr(ast, item)
+                const arg: Optional[TExpr] = type_expr(ast, file, item)
                 if arg is None:
                     return None
                 args.push(arg)
-            return TExpr(form=TypeForm.Tuple, name="", args=args, n=0, flag=False, span=span)
+            return TExpr(file=file, form=TypeForm.Tuple, name="", args=args, n=0, flag=False, span=span)
         case ExprKind.Int(value):
             if value < 0 or value > 18446744073709551615:
                 return None
-            return TExpr(form=TypeForm.Size, name="", args=[], n=u64(value), flag=False, span=span)
+            return TExpr(file=file, form=TypeForm.Size, name="", args=[], n=u64(value), flag=False, span=span)
         case ExprKind.Call(callee, type_args, args):
             if len(type_args) > 0:
                 return None
             mut items: vector[TExpr] = []
             for a in args:
-                const arg: Optional[TExpr] = type_expr(ast, a)
+                const arg: Optional[TExpr] = type_expr(ast, file, a)
                 if arg is None:
                     return None
                 items.push(arg)
-            return TExpr(form=TypeForm.Call, name=callee.copy(), args=items, n=0, flag=False, span=span)
+            return TExpr(file=file, form=TypeForm.Call, name=callee.copy(), args=items, n=0, flag=False, span=span)
         case _:
             return None
 
@@ -254,35 +381,53 @@ manual fn located(module: size, owned diagnostic: Diagnostic) -> Located:
 
 # --- the code compile-time evaluation runs in ---
 
-# What a call shares with the calls around it: the statements run so far, and where the
-# outermost call is written, where a `panic` is reported.
+# What a call shares with the calls around it: the statements run so far, where the outermost
+# call is written (a `panic` is reported there), the calls of `Computed` types made so far, and
+# the template a resolution needed and did not find.
 manual struct Run:
     steps: u64
     origin: Span
     origin_module: size
+    computed: vector[(str, vector[Value])]
+    missing: Optional[Missing]
 
-# Where compile-time code runs: a module, with type parameters in scope (`extra`), and the
-# locals of a `comptime fn` call when `in_fn` is set.
+# A run with the calls of `Computed` types `tables` knows; give them back with `finish`.
+manual fn start(tables: &mut Tables, origin: Span, origin_module: size) -> Run:
+    return Run(steps=0, origin=origin, origin_module=origin_module, computed=tables.computed.take(), missing=None)
+
+manual fn finish(tables: &mut Tables, run: &mut Run):
+    tables.computed = run.computed.take()
+
+# A run for evaluating from `tables` that cannot keep what it records: no `Computed` type is
+# made outside a signature.
+manual fn reading(tables: &Tables, origin: Span, origin_module: size) -> Run:
+    return Run(steps=0, origin=origin, origin_module=origin_module, computed=tables.computed.copy(), missing=None)
+
+# Where compile-time code runs: names are looked up in `module`, with type parameters in scope
+# (`extra`), and the code is read in `arena`, the module whose file holds it; the locals of a
+# `comptime fn` call when `in_fn` is set.
 manual struct Frame:
     module: size
+    arena: size
     extra: vector[(str, Type)]
     locals: vector[(str, Value)]
     in_fn: bool
     depth: size
 
-manual fn module_frame(module: size) -> Frame:
-    return Frame(module=module, extra=[], locals=[], in_fn=False, depth=0)
-
-# Evaluates `id`, an expression of the frame's module, outside any `comptime fn`.
+# Evaluates `id`, an expression of `module`, outside any `comptime fn`.
 manual fn evaluate(tables: &Tables, module: size, id: ExprId) -> Value raises Located:
-    mut frame: Frame = module_frame(module)
-    mut run: Run = Run(steps=0, origin=tables.asts[module].exprs[id.at].span, origin_module=module)
+    return check evaluate_in(tables, module, module, id)
+
+# Evaluates `id`, written in `arena`'s file, with the names `module` sees.
+manual fn evaluate_in(tables: &Tables, module: size, arena: size, id: ExprId) -> Value raises Located:
+    mut frame: Frame = Frame(module=module, arena=arena, extra=[], locals=[], in_fn=False, depth=0)
+    mut run: Run = reading(tables, tables.asts[arena].exprs[id.at].span, arena)
     return check eval(tables, &mut frame, &mut run, id)
 
 manual fn eval(tables: &Tables, frame: &mut Frame, run: &mut Run, id: ExprId) -> Value raises Located:
-    const module: size = frame.module
-    const span: Span = tables.asts[module].exprs[id.at].span
-    match &tables.asts[module].exprs[id.at].kind:
+    const file: size = frame.arena
+    const span: Span = tables.asts[file].exprs[id.at].span
+    match &tables.asts[file].exprs[id.at].kind:
         case ExprKind.Int(value):
             return Value.Int(value)
         case ExprKind.Float(text):
@@ -298,37 +443,37 @@ manual fn eval(tables: &Tables, frame: &mut Frame, run: &mut Run, id: ExprId) ->
         case ExprKind.Name(name):
             return check name_value(tables, frame, run, name, span)
         case ExprKind.Field(base, name):
-            match &tables.asts[module].exprs[base.at].kind:
+            match &tables.asts[file].exprs[base.at].kind:
                 case ExprKind.Name(base_name):
                     if base_name == "target":
-                        return check target_property(module, name, span)
+                        return check target_property(file, name, span)
                     return check name_value(tables, frame, run, &f"{base_name}.{name}", span)
                 case _:
-                    raise not_compile_time(module, span)
+                    raise not_compile_time(file, span)
         case ExprKind.Index(_, _):
-            const texpr: Optional[TExpr] = type_expr(&tables.asts[module], id)
+            const texpr: Optional[TExpr] = type_expr(&tables.asts[file], file, id)
             if texpr is None:
-                raise not_compile_time(module, span)
+                raise not_compile_time(file, span)
             return Value.TypeValue(check type_of(tables, frame, run, &texpr))
         case ExprKind.Unary(op, inner):
             const value: Value = check eval(tables, frame, run, inner)
-            return check unary(module, op, value, span)
+            return check unary(file, op, value, span)
         case ExprKind.Binary(op, left, right):
             const a: Value = check eval(tables, frame, run, left)
             const b: Value = check eval(tables, frame, run, right)
-            return check binary(tables, module, op, a, b, span)
+            return check binary(tables, file, op, a, b, span)
         case ExprKind.Call(callee, type_args, args):
             if len(args) == 0 and len(type_args) == 1:
-                const layout: (u64, u64) = check layout_of(tables, frame, run, &tree(&tables.asts[module], type_args[0]))
-                return check layout_query(module, callee, layout, span)
+                const layout: (u64, u64) = check layout_of(tables, frame, run, &tree(&tables.asts[file], file, type_args[0]))
+                return check layout_query(file, callee, layout, span)
             if len(type_args) == 0:
                 mut values: vector[Value] = []
                 for a in args:
                     values.push(check eval(tables, frame, run, a))
                 return check call(tables, frame, run, callee, values, span)
-            raise not_compile_time(module, span)
+            raise not_compile_time(file, span)
         case _:
-            raise not_compile_time(module, span)
+            raise not_compile_time(file, span)
 
 # The number a float literal is written as.
 manual fn float_of(text: &str) -> f64:
@@ -341,11 +486,11 @@ manual fn float_of(text: &str) -> f64:
         panic("a float is ASCII")
     return atof(plain.to_c())
 
-manual fn not_compile_time(module: size, span: Span) -> Located:
-    return error(module, span, "this expression cannot be evaluated at compile time")
+manual fn not_compile_time(file: size, span: Span) -> Located:
+    return error(file, span, "this expression cannot be evaluated at compile time")
 
 # What `target.*` reports: the machine the program is built for, here the one this compiler was.
-manual fn target_property(module: size, name: &str, span: Span) -> Value raises Located:
+manual fn target_property(file: size, name: &str, span: Span) -> Value raises Located:
     if name == "os":
         return Value.Str(target.os)
     if name == "arch":
@@ -358,15 +503,15 @@ manual fn target_property(module: size, name: &str, span: Span) -> Value raises 
         return Value.Str("little")
     if name == "debug":
         return Value.Bool(target.debug)
-    raise error(module, span, f"`target` has no property `{name}`")
+    raise error(file, span, f"`target` has no property `{name}`")
 
 # `size_of[T]()` and `align_of[T]()`, given the layout of `T`.
-manual fn layout_query(module: size, callee: &str, layout: (u64, u64), span: Span) -> Value raises Located:
+manual fn layout_query(file: size, callee: &str, layout: (u64, u64), span: Span) -> Value raises Located:
     if callee == "size_of":
         return Value.Int(i128(layout[0]))
     if callee == "align_of":
         return Value.Int(i128(layout[1]))
-    raise error(module, span, "this expression cannot be evaluated at compile time")
+    raise error(file, span, "this expression cannot be evaluated at compile time")
 
 # A name: a local of a `comptime fn`, a type parameter, a constant, a type, or `Side.Start`.
 manual fn name_value(tables: &Tables, frame: &Frame, run: &mut Run, name: &str, span: Span) -> Value raises Located:
@@ -375,16 +520,17 @@ manual fn name_value(tables: &Tables, frame: &Frame, run: &mut Run, name: &str, 
             const at: size = len(frame.locals) - 1 - i
             if frame.locals[at][0] == name:
                 return frame.locals[at][1].copy()
-    return check comptime_name(tables, frame.module, name, &frame.extra, run, span)
+    return check comptime_name(tables, frame.module, frame.arena, name, &frame.extra, run, span)
 
-# A name in compile-time code, as seen from `module` with `extra` type parameters.
-manual fn comptime_name(tables: &Tables, module: size, name: &str, extra: &vector[(str, Type)], run: &mut Run, span: Span) -> Value raises Located:
+# A name in compile-time code, as seen from `module` with `extra` type parameters; `file` is
+# where it is written.
+manual fn comptime_name(tables: &Tables, module: size, file: size, name: &str, extra: &vector[(str, Type)], run: &mut Run, span: Span) -> Value raises Located:
     for e in extra:
         if e[0] == name:
             if e[1].kind == Kind.Const:
                 return Value.Int(i128(e[1].n))
             return Value.TypeValue(e[1].copy())
-    const texpr: TExpr = named_texpr(name, span)
+    const texpr: TExpr = named_texpr(file, name, span)
     match tables.symbol(module, name):
         case Symbol.Const(i):
             return tables.consts[i].value.copy()
@@ -400,33 +546,33 @@ manual fn comptime_name(tables: &Tables, module: size, name: &str, extra: &vecto
         case _:
             const dot: Optional[size] = name.find(".")
             if dot is not None:
-                return check variant_value(tables, module, &name.byte_slice(0, dot), &name.byte_slice(dot + 1, byte_len(name)), span)
+                return check variant_value(tables, module, file, &name.byte_slice(0, dot), &name.byte_slice(dot + 1, byte_len(name)), span)
             if wrapper_kind(name) is not None:
                 return Value.TypeValue(family(name))
             try:
                 return Value.TypeValue(check resolve_in(tables, module, &texpr, extra, run))
             except Located as _unknown:
-                raise error(module, span, f"`{name}` is not a compile-time constant")
+                raise error(file, span, f"`{name}` is not a compile-time constant")
 
 manual fn family(name: &str) -> Type:
     return typed(Kind.Family, [], name)
 
 # A variant without fields, such as `Side.Start`, as a compile-time value.
-manual fn variant_value(tables: &Tables, module: size, owner: &str, variant: &str, span: Span) -> Value raises Located:
+manual fn variant_value(tables: &Tables, module: size, file: size, owner: &str, variant: &str, span: Span) -> Value raises Located:
     const whole: str = f"{owner}.{variant}"
     mut id: size = 0
     match tables.symbol(module, owner):
         case Symbol.Enum(found):
             id = found
         case _:
-            raise error(module, span, f"`{whole}` is not a compile-time constant")
+            raise error(file, span, f"`{whole}` is not a compile-time constant")
     const def: EnumDef = tables.types.enums[id].copy()
     for index in range(len(def.variants)):
         if def.variants[index].name == variant:
             if len(def.variants[index].fields) > 0:
-                raise error(module, span, f"`{whole}` has fields, it is not a compile-time constant")
+                raise error(file, span, f"`{whole}` has fields, it is not a compile-time constant")
             return Value.Variant(named_type(Kind.Enum, id, &def.name, def.plain), index)
-    raise error(module, span, f"`{owner}` has no variant `{variant}`")
+    raise error(file, span, f"`{owner}` has no variant `{variant}`")
 
 # The type an expression read as a type names: type-valued locals are type names here.
 manual fn type_of(tables: &Tables, frame: &Frame, run: &mut Run, texpr: &TExpr) -> Type raises Located:
@@ -446,10 +592,10 @@ manual fn layout_of(tables: &Tables, frame: &Frame, run: &mut Run, texpr: &TExpr
     if not tables.fields_known:
         const name: Optional[str] = fields_inside(&ty)
         if name is not None:
-            raise error(frame.module, texpr.span, f"the size of `{name}` is known once its fields are, after the module-level `comptime` code", "ask for it inside a function, where every field is known")
+            raise error(texpr.file, texpr.span, f"the size of `{name}` is known once its fields are, after the module-level `comptime` code", "ask for it inside a function, where every field is known")
     const layout: Optional[(u64, u64)] = tables.types.layout(&ty)
     if layout is None:
-        raise error(frame.module, texpr.span, "this type has no fixed size")
+        raise error(texpr.file, texpr.span, "this type has no fixed size")
     return layout
 
 # The first struct, or enum with fields, whose fields lay out `ty`.
@@ -477,18 +623,34 @@ manual fn call(tables: &Tables, frame: &Frame, run: &mut Run, callee: &str, owne
     const func: Optional[size] = tables.comptime_fn(frame.module, callee)
     if not frame.in_fn:
         if func is not None:
-            return check comptime_call(tables, func, args, frame.module, span)
-        return check builtin_call(tables, frame.module, callee, &args, span)
+            return check comptime_call(tables, run, func, args, frame.arena, span)
+        return check builtin_call(tables, frame.arena, callee, &args, span)
     if func is not None:
-        return check run_fn(tables, func, args, run, frame.depth + 1, frame.module, span)
+        return check run_fn(tables, func, args, run, frame.depth + 1, frame.arena, span)
     if callee == "panic":
         return check builtin_call(tables, run.origin_module, callee, &args, run.origin)
-    return check builtin_call(tables, frame.module, callee, &args, span)
+    return check builtin_call(tables, frame.arena, callee, &args, span)
 
-# Runs the `comptime fn` `func` on `args`, called from `module` at `span`.
-manual fn comptime_call(tables: &Tables, func: size, owned args: vector[Value], module: size, span: Span) -> Value raises Located:
-    mut run: Run = Run(steps=0, origin=span, origin_module=module)
-    return check run_fn(tables, func, args, &mut run, 0, module, span)
+# Runs the `comptime fn` `func` on `args`, called at `span` in `caller`'s file, with steps and an
+# origin of its own.
+manual fn comptime_call(tables: &Tables, run: &mut Run, func: size, owned args: vector[Value], caller: size, span: Span) -> Value raises Located:
+    const steps: u64 = run.steps
+    const origin: Span = run.origin
+    const origin_module: size = run.origin_module
+    run.steps = 0
+    run.origin = span
+    run.origin_module = caller
+    try:
+        const value: Value = check run_fn(tables, func, args, run, 0, caller, span)
+        run.steps = steps
+        run.origin = origin
+        run.origin_module = origin_module
+        return value
+    except Located as e:
+        run.steps = steps
+        run.origin = origin
+        run.origin_module = origin_module
+        raise e
 
 manual fn run_fn(tables: &Tables, func: size, owned args: vector[Value], run: &mut Run, depth: size, caller: size, span: Span) -> Value raises Located:
     const module: size = tables.comptime_fns[func].module
@@ -497,9 +659,9 @@ manual fn run_fn(tables: &Tables, func: size, owned args: vector[Value], run: &m
         raise error(run.origin_module, run.origin, "this `comptime fn` calls itself too deeply", "a recursion probably never ends")
     if len(args) != len(decl.params):
         raise error(caller, span, f"`{decl.name}` takes {len(decl.params)} argument(s)")
-    mut frame: Frame = Frame(module=module, extra=[], locals=[], in_fn=True, depth=depth)
+    mut frame: Frame = Frame(module=module, arena=module, extra=[], locals=[], in_fn=True, depth=depth)
     for i in range(len(decl.params)):
-        check check_kind(tables, &frame, run, &args[i], &tree(&tables.asts[module], decl.params[i].ty), caller, span)
+        check check_kind(tables, &frame, run, &args[i], &tree(&tables.asts[module], module, decl.params[i].ty), caller, span)
         frame.locals.push((decl.params[i].name.copy(), args[i].copy()))
     const flow: Flow = check block(tables, &mut frame, run, &decl.body)
     mut value: Value = Value.NoneValue
@@ -510,7 +672,7 @@ manual fn run_fn(tables: &Tables, func: size, owned args: vector[Value], run: &m
             raise error(module, decl.span, f"`{decl.name}` ended without returning")
     const ret: Optional[TypeId] = decl.ret
     if ret is not None:
-        check check_kind(tables, &frame, run, &value, &tree(&tables.asts[module], ret), caller, span)
+        check check_kind(tables, &frame, run, &value, &tree(&tables.asts[module], module, ret), caller, span)
     return value
 
 manual enum Flow:
@@ -535,8 +697,8 @@ manual fn stmts(tables: &Tables, frame: &mut Frame, run: &mut Run, body: &vector
     for id in body:
         run.steps += 1
         if run.steps > STEPS:
-            const span: Span = tables.asts[frame.module].stmts[id.at].span
-            raise error(frame.module, span, "this `comptime fn` runs too long", "a loop or a recursion probably never ends")
+            const span: Span = tables.asts[frame.arena].stmts[id.at].span
+            raise error(frame.arena, span, "this `comptime fn` runs too long", "a loop or a recursion probably never ends")
         const flow: Flow = check stmt(tables, frame, run, id)
         match flow:
             case Flow.Next:
@@ -546,36 +708,36 @@ manual fn stmts(tables: &Tables, frame: &mut Frame, run: &mut Run, body: &vector
     return Flow.Next
 
 manual fn stmt(tables: &Tables, frame: &mut Frame, run: &mut Run, id: StmtId) -> Flow raises Located:
-    const module: size = frame.module
-    const span: Span = tables.asts[module].stmts[id.at].span
-    match &tables.asts[module].stmts[id.at].kind:
+    const file: size = frame.arena
+    const span: Span = tables.asts[file].stmts[id.at].span
+    match &tables.asts[file].stmts[id.at].kind:
         case StmtKind.Var(_, names, tuple, ty, value):
             if tuple:
-                raise cannot_do(module, span)
+                raise cannot_do(file, span)
             const found: Value = check eval(tables, frame, run, value)
             const written: Optional[TypeId] = ty
             if written is not None:
-                check check_kind(tables, frame, run, &found, &tree(&tables.asts[module], written), module, span)
+                check check_kind(tables, frame, run, &found, &tree(&tables.asts[file], file, written), file, span)
             frame.locals.push((names[0].copy(), found))
         case StmtKind.Assign(target, op, value):
             mut name: str = ""
-            const target_span: Span = tables.asts[module].exprs[target.at].span
-            match &tables.asts[module].exprs[target.at].kind:
+            const target_span: Span = tables.asts[file].exprs[target.at].span
+            match &tables.asts[file].exprs[target.at].kind:
                 case ExprKind.Name(target_name):
                     name = target_name.copy()
                 case _:
-                    raise error(module, target_span, "a `comptime fn` only assigns to its variables")
+                    raise error(file, target_span, "a `comptime fn` only assigns to its variables")
             mut found: Value = check eval(tables, frame, run, value)
             const operator: Optional[BinOp] = op
             if operator is not None:
                 const old: Value = check name_value(tables, frame, run, &name, target_span)
-                found = check binary(tables, module, operator, old, found, span)
+                found = check binary(tables, file, operator, old, found, span)
             for i in range(len(frame.locals)):
                 const at: size = len(frame.locals) - 1 - i
                 if frame.locals[at][0] == name:
                     frame.locals[at] = (name.copy(), found)
                     return Flow.Next
-            raise error(module, target_span, f"unknown variable `{name}`", f"declare it with `mut {name} = ...`")
+            raise error(file, target_span, f"unknown variable `{name}`", f"declare it with `mut {name} = ...`")
         case StmtKind.Expr(value):
             _ = check eval(tables, frame, run, value)
         case StmtKind.If(branches, otherwise):
@@ -600,7 +762,7 @@ manual fn stmt(tables: &Tables, frame: &mut Frame, run: &mut Run, id: StmtId) ->
         case StmtKind.Return(value):
             const given: Optional[ExprId] = value
             if given is None:
-                raise cannot_do(module, span)
+                raise cannot_do(file, span)
             return Flow.Return(check eval(tables, frame, run, given))
         case StmtKind.Break:
             return Flow.Break
@@ -609,31 +771,31 @@ manual fn stmt(tables: &Tables, frame: &mut Frame, run: &mut Run, id: StmtId) ->
         case StmtKind.Pass:
             pass
         case _:
-            raise cannot_do(module, span)
+            raise cannot_do(file, span)
     return Flow.Next
 
-manual fn cannot_do(module: size, span: Span) -> Located:
-    return error(module, span, "a `comptime fn` cannot do this", "it can declare variables, assign, call `comptime fn`s, use `if`, `while`, `for` over `range` and `return`")
+manual fn cannot_do(file: size, span: Span) -> Located:
+    return error(file, span, "a `comptime fn` cannot do this", "it can declare variables, assign, call `comptime fn`s, use `if`, `while`, `for` over `range` and `return`")
 
 # `for i in range(...)`, the only loop over values a `comptime fn` has.
 manual fn for_range(tables: &Tables, frame: &mut Frame, run: &mut Run, var: &str, iter: ExprId, body: &vector[StmtId]) -> Flow raises Located:
-    const module: size = frame.module
-    const span: Span = tables.asts[module].exprs[iter.at].span
+    const file: size = frame.arena
+    const span: Span = tables.asts[file].exprs[iter.at].span
     mut args: vector[ExprId] = []
-    match &tables.asts[module].exprs[iter.at].kind:
+    match &tables.asts[file].exprs[iter.at].kind:
         case ExprKind.Call(callee, _, given):
             if callee != "range" or len(given) == 0 or len(given) > 3:
-                raise error(module, span, "a `comptime fn` loops over `range(...)` only")
+                raise error(file, span, "a `comptime fn` loops over `range(...)` only")
             args = given.copy()
         case _:
-            raise error(module, span, "a `comptime fn` loops over `range(...)` only")
+            raise error(file, span, "a `comptime fn` loops over `range(...)` only")
     mut ints: vector[i128] = []
     for a in &args:
         match check eval(tables, frame, run, a):
             case Value.Int(v):
                 ints.push(v)
             case _:
-                raise error(module, tables.asts[module].exprs[a.at].span, "`range` takes integers")
+                raise error(file, tables.asts[file].exprs[a.at].span, "`range` takes integers")
     mut start: i128 = 0
     mut end: i128 = ints[0]
     mut step: i128 = 1
@@ -643,7 +805,7 @@ manual fn for_range(tables: &Tables, frame: &mut Frame, run: &mut Run, var: &str
     if len(ints) == 3:
         step = ints[2]
     if step == 0:
-        raise error(module, span, "the step of `range` is 0")
+        raise error(file, span, "the step of `range` is 0")
     mut i: i128 = start
     while (step > 0 and i < end) or (step < 0 and i > end):
         frame.locals.push((var.copy(), Value.Int(i)))
@@ -669,7 +831,7 @@ manual fn condition(tables: &Tables, frame: &mut Frame, run: &mut Run, cond: Exp
         case Value.Bool(v):
             return v
         case _:
-            raise error(frame.module, tables.asts[frame.module].exprs[cond.at].span, "a condition is `True` or `False`")
+            raise error(frame.arena, tables.asts[frame.arena].exprs[cond.at].span, "a condition is `True` or `False`")
 
 # Checks a parameter, a variable or the result against its written type. A mismatch is reported
 # at `span`, in `at`'s file.
@@ -715,18 +877,22 @@ manual fn check_fits(value: &Value, ty: &Type, span: Span) raises Diagnostic:
         raise Diagnostic(span=span, message=f"this value does not fit in `{shown(ty)}`")
 
 # The `comptime fn`s every module has: `item(T)`, the tests `is_struct`, `is_enum`, `is_int`,
-# `is_float` and `is_optional`, and `panic`.
-manual fn builtin_call(_tables: &Tables, module: size, callee: &str, args: &vector[Value], span: Span) -> Value raises Located:
+# `is_float` and `is_optional`, and `panic`. A `dict[K, V]` or a `set[T]` holds what its last
+# type argument names.
+manual fn builtin_call(tables: &Tables, file: size, callee: &str, args: &vector[Value], span: Span) -> Value raises Located:
     if len(args) == 1:
         match &args[0]:
             case Value.TypeValue(ty):
                 if callee == "item":
-                    # Generic structs are not made yet: only the built-in types hold items here.
                     mut held: Optional[Type] = None
-                    if ty.kind != Kind.Struct:
+                    if ty.kind == Kind.Struct:
+                        const origin: Optional[(size, vector[Type])] = tables.origin(False, ty.id)
+                        if origin is not None and len(origin[1]) > 0:
+                            held = origin[1][len(origin[1]) - 1].copy()
+                    else:
                         held = item_of(ty)
                     if held is None:
-                        raise error(module, span, f"`{shown(ty)}` holds no items")
+                        raise error(file, span, f"`{shown(ty)}` holds no items")
                     return Value.TypeValue(held)
                 if callee == "is_struct":
                     return Value.Bool(ty.kind == Kind.Struct)
@@ -740,19 +906,19 @@ manual fn builtin_call(_tables: &Tables, module: size, callee: &str, args: &vect
                     return Value.Bool(ty.kind == Kind.Optional)
             case Value.Str(message):
                 if callee == "panic":
-                    raise error(module, span, message.copy())
+                    raise error(file, span, message.copy())
             case _:
                 pass
     if callee == "item":
-        raise error(module, span, "`item` takes one type")
-    raise error(module, span, f"`{callee}` cannot be called at compile time")
+        raise error(file, span, "`item` takes one type")
+    raise error(file, span, f"`{callee}` cannot be called at compile time")
 
-manual fn unary(module: size, op: UnOp, owned value: Value, span: Span) -> Value raises Located:
+manual fn unary(file: size, op: UnOp, owned value: Value, span: Span) -> Value raises Located:
     match value:
         case Value.Int(v):
             if op == UnOp.Neg:
                 if v == MIN:
-                    raise overflow(module, span)
+                    raise overflow(file, span)
                 return Value.Int(-v)
         case Value.Float(v):
             if op == UnOp.Neg:
@@ -762,16 +928,16 @@ manual fn unary(module: size, op: UnOp, owned value: Value, span: Span) -> Value
                 return Value.Bool(not v)
         case _:
             pass
-    raise error(module, span, "this operator cannot be used here at compile time")
+    raise error(file, span, "this operator cannot be used here at compile time")
 
 comptime MAX: i128 = 170141183460469231731687303715884105727
 comptime MIN: i128 = -170141183460469231731687303715884105727 - 1
 
-manual fn overflow(module: size, span: Span) -> Located:
-    return error(module, span, "this compile-time computation overflows")
+manual fn overflow(file: size, span: Span) -> Located:
+    return error(file, span, "this compile-time computation overflows")
 
-manual fn unsupported(module: size, op: BinOp, span: Span) -> Located:
-    return error(module, span, f"`{binop_text(op)}` cannot be used on these values")
+manual fn unsupported(file: size, op: BinOp, span: Span) -> Located:
+    return error(file, span, f"`{binop_text(op)}` cannot be used on these values")
 
 manual fn is_comparison(op: BinOp) -> bool:
     return op == BinOp.Eq or op == BinOp.Ne or op == BinOp.Lt or op == BinOp.Le or op == BinOp.Gt or op == BinOp.Ge
@@ -797,7 +963,7 @@ manual fn order_of[T: Order](a: &T, b: &T) -> i32:
         return 1
     return 0
 
-manual fn binary(_tables: &Tables, module: size, op: BinOp, owned left: Value, owned right: Value, span: Span) -> Value raises Located:
+manual fn binary(tables: &Tables, file: size, op: BinOp, owned left: Value, owned right: Value, span: Span) -> Value raises Located:
     match left:
         case Value.TypeValue(a):
             match right:
@@ -806,26 +972,26 @@ manual fn binary(_tables: &Tables, module: size, op: BinOp, owned left: Value, o
                     if a.kind == Kind.Family and b.kind == Kind.Family:
                         same = a.name == b.name
                     elif b.kind == Kind.Family:
-                        same = is_family(&a, &b.name)
+                        same = is_family(tables, &a, &b.name)
                     elif a.kind == Kind.Family:
-                        same = is_family(&b, &a.name)
+                        same = is_family(tables, &b, &a.name)
                     if op == BinOp.Eq:
                         return Value.Bool(same)
                     if op == BinOp.Ne:
                         return Value.Bool(not same)
-                    raise unsupported(module, op, span)
+                    raise unsupported(file, op, span)
                 case _:
                     pass
         case Value.Int(a):
             match right:
                 case Value.Int(b):
-                    return check int_binary(module, op, a, b, span)
+                    return check int_binary(file, op, a, b, span)
                 case _:
                     pass
         case Value.Float(a):
             match right:
                 case Value.Float(b):
-                    return check float_binary(module, op, a, b, span)
+                    return check float_binary(file, op, a, b, span)
                 case _:
                     pass
         case Value.Bool(a):
@@ -839,7 +1005,7 @@ manual fn binary(_tables: &Tables, module: size, op: BinOp, owned left: Value, o
                         return Value.Bool(a == b)
                     if op == BinOp.Ne:
                         return Value.Bool(a != b)
-                    raise unsupported(module, op, span)
+                    raise unsupported(file, op, span)
                 case _:
                     pass
         case Value.Variant(a, i):
@@ -850,7 +1016,7 @@ manual fn binary(_tables: &Tables, module: size, op: BinOp, owned left: Value, o
                             return Value.Bool(i == j)
                         if op == BinOp.Ne:
                             return Value.Bool(i != j)
-                        raise unsupported(module, op, span)
+                        raise unsupported(file, op, span)
                 case _:
                     pass
         case Value.Char(a):
@@ -867,51 +1033,55 @@ manual fn binary(_tables: &Tables, module: size, op: BinOp, owned left: Value, o
                         return Value.Str(a + b)
                     if is_comparison(op):
                         return Value.Bool(compare(op, order_of(&a, &b)))
-                    raise unsupported(module, op, span)
+                    raise unsupported(file, op, span)
                 case _:
                     pass
         case _:
             pass
-    raise error(module, span, f"`{binop_text(op)}` needs two values of the same kind")
+    raise error(file, span, f"`{binop_text(op)}` needs two values of the same kind")
 
-# Whether `ty` was made from the generic type `family`: `vector[i32]` from `vector`. Generic
-# structs and enums are not made yet.
-manual fn is_family(ty: &Type, family: &str) -> bool:
-    if ty.kind == Kind.Struct or ty.kind == Kind.Enum:
-        return False
+# Whether `ty` was made from the generic type `family`: `vector[i32]` from `vector`,
+# `Box[i32]` from `Box`.
+manual fn is_family(tables: &Tables, ty: &Type, family: &str) -> bool:
+    if ty.kind == Kind.Struct:
+        const origin: Optional[(size, vector[Type])] = tables.origin(False, ty.id)
+        return origin is not None and tables.struct_templates[origin[0]].decl.name == family
+    if ty.kind == Kind.Enum:
+        const origin: Optional[(size, vector[Type])] = tables.origin(True, ty.id)
+        return origin is not None and tables.enum_templates[origin[0]].decl.name == family
     const inner: Optional[Type] = item_of(ty)
     const kind: Optional[Kind] = wrapper_kind(family)
     if inner is None or kind is None:
         return False
     return wrapping(kind, inner) == ty
 
-manual fn int_binary(module: size, op: BinOp, a: i128, b: i128, span: Span) -> Value raises Located:
+manual fn int_binary(file: size, op: BinOp, a: i128, b: i128, span: Span) -> Value raises Located:
     if is_comparison(op):
         return Value.Bool(compare(op, order_of(&a, &b)))
     if op == BinOp.Add:
         if (b > 0 and a > MAX - b) or (b < 0 and a < MIN - b):
-            raise overflow(module, span)
+            raise overflow(file, span)
         return Value.Int(a + b)
     if op == BinOp.Sub:
         if (b < 0 and a > MAX + b) or (b > 0 and a < MIN + b):
-            raise overflow(module, span)
+            raise overflow(file, span)
         return Value.Int(a - b)
     if op == BinOp.Mul:
         const product: Optional[i128] = checked_mul(a, b)
         if product is None:
-            raise overflow(module, span)
+            raise overflow(file, span)
         return Value.Int(product)
     if op == BinOp.Div or op == BinOp.FloorDiv or op == BinOp.Mod:
         if b == 0:
-            raise error(module, span, "division by zero")
+            raise error(file, span, "division by zero")
         if a == MIN and b == -1:
-            raise overflow(module, span)
+            raise overflow(file, span)
         if op == BinOp.Mod:
             return Value.Int(a % b)
         return Value.Int(a // b)
     if op == BinOp.Pow:
         if b < 0 or b > 4294967295:
-            raise overflow(module, span)
+            raise overflow(file, span)
         mut result: i128 = 1
         mut base: i128 = a
         mut exp: i128 = b
@@ -920,31 +1090,31 @@ manual fn int_binary(module: size, op: BinOp, a: i128, b: i128, span: Span) -> V
             if exp % 2 == 1:
                 const next: Optional[i128] = checked_mul(result, base)
                 if next is None:
-                    raise overflow(module, span)
+                    raise overflow(file, span)
                 result = next
             exp = exp // 2
             const squared: Optional[i128] = checked_mul(base, base)
             if squared is None:
-                raise overflow(module, span)
+                raise overflow(file, span)
             base = squared
         if exp == 1:
             const last: Optional[i128] = checked_mul(result, base)
             if last is None:
-                raise overflow(module, span)
+                raise overflow(file, span)
             result = last
         return Value.Int(result)
     if op == BinOp.Shl:
         if b < 0 or b >= 128:
-            raise overflow(module, span)
+            raise overflow(file, span)
         if b == 0:
             return Value.Int(a)
         const bound: i128 = i128(1) << (127 - b)
         if a >= bound or a < -bound:
-            raise overflow(module, span)
+            raise overflow(file, span)
         return Value.Int(a << b)
     if op == BinOp.Shr:
         if b < 0 or b >= 128:
-            raise overflow(module, span)
+            raise overflow(file, span)
         return Value.Int(a >> b)
     if op == BinOp.BitAnd:
         return Value.Int(a & b)
@@ -952,7 +1122,7 @@ manual fn int_binary(module: size, op: BinOp, a: i128, b: i128, span: Span) -> V
         return Value.Int(a | b)
     if op == BinOp.BitXor:
         return Value.Int(a ^ b)
-    raise unsupported(module, op, span)
+    raise unsupported(file, op, span)
 
 manual fn checked_mul(a: i128, b: i128) -> Optional[i128]:
     if a == 0 or b == 0:
@@ -970,10 +1140,10 @@ manual fn checked_mul(a: i128, b: i128) -> Optional[i128]:
         return None
     return product
 
-manual fn float_binary(module: size, op: BinOp, a: f64, b: f64, span: Span) -> Value raises Located:
+manual fn float_binary(file: size, op: BinOp, a: f64, b: f64, span: Span) -> Value raises Located:
     if is_comparison(op):
         if a != a or b != b:
-            raise error(module, span, "comparison with NaN")
+            raise error(file, span, "comparison with NaN")
         return Value.Bool(compare(op, order_of(&a, &b)))
     if op == BinOp.Add:
         return Value.Float(a + b)
@@ -985,14 +1155,24 @@ manual fn float_binary(module: size, op: BinOp, a: f64, b: f64, span: Span) -> V
         return Value.Float(a / b)
     if op == BinOp.Pow:
         return Value.Float(a ** b)
-    raise unsupported(module, op, span)
+    raise unsupported(file, op, span)
 
 # --- types, resolved ---
 
+# `Name[A, B]`, as types made from templates are named.
+manual fn display(name: &str, args: &vector[Type]) -> str:
+    mut parts: vector[str] = []
+    for a in args:
+        parts.push(shown(a))
+    const whole: str = ", ".join(&parts)
+    return f"{name}[{whole}]"
+
 # Turns a written type into a semantic type, as seen from `module`, with extra names in scope,
-# such as type parameters.
+# such as type parameters. A generic struct or enum not made yet for its arguments is recorded
+# in `run.missing`: `resolve_mut` makes it, then resolves again.
 manual fn resolve_in(tables: &Tables, module: size, texpr: &TExpr, extra: &vector[(str, Type)], run: &mut Run) -> Type raises Located:
     const span: Span = texpr.span
+    const file: size = texpr.file
     match texpr.form:
         case TypeForm.Ref:
             return typed(Kind.Ref, [check resolve_in(tables, module, &texpr.args[0], extra, run)], flag=texpr.flag)
@@ -1011,19 +1191,19 @@ manual fn resolve_in(tables: &Tables, module: size, texpr: &TExpr, extra: &vecto
                 args.push(simple(Kind.Void))
             return typed(Kind.Fn, args)
         case TypeForm.Size:
-            raise error(module, span, "expected a type, found a number")
+            raise error(file, span, "expected a type, found a number")
         case TypeForm.Call:
             mut values: vector[Value] = []
             for a in &texpr.args:
                 values.push(check comptime_arg(tables, module, a, extra, run))
-            return check computed_type(tables, module, &texpr.name, values, span)
+            return check computed_type(tables, module, file, &texpr.name, values, span, run)
         case TypeForm.Named:
             pass
     const name: str = texpr.name.copy()
     const args: vector[TExpr] = texpr.args.copy()
     if name.find(".") is not None:
         const resolved: vector[Type] = check resolve_all(tables, module, &args, extra, run)
-        return check qualified_type(tables, module, &name, resolved, span)
+        return check qualified_type(tables, module, file, &name, resolved, span, run)
     if len(args) == 0:
         const found: Optional[Type] = scalar(&name)
         if found is not None:
@@ -1031,42 +1211,42 @@ manual fn resolve_in(tables: &Tables, module: size, texpr: &TExpr, extra: &vecto
         for e in extra:
             if e[0] == name:
                 if e[1].kind == Kind.Family:
-                    raise error(module, span, f"`{name}` is `{shown(&e[1])}`, which needs its type arguments here")
+                    raise error(file, span, f"`{name}` is `{shown(&e[1])}`, which needs its type arguments here")
                 return e[1].copy()
     match tables.symbol(module, &name):
         case Symbol.GenericStruct(template):
             const resolved: vector[Type] = check resolve_all(tables, module, &args, extra, run)
-            raise check_template(module, &tables.struct_templates[template], &resolved, span)
+            return check find(tables, False, template, resolved, file, span, run)
         case Symbol.GenericEnum(template):
             const resolved: vector[Type] = check resolve_all(tables, module, &args, extra, run)
-            raise check_template(module, &tables.enum_templates[template], &resolved, span)
+            return check find(tables, True, template, resolved, file, span, run)
         case _:
             pass
     if len(args) == 0:
         if name == "Self":
-            raise error(module, span, "`Self` is only known inside a struct or a trait")
+            raise error(file, span, "`Self` is only known inside a struct or a trait")
         if name == "str":
             return simple(Kind.Str)
         if name == "thread":
             return wrapping(Kind.Thread, simple(Kind.Void))
     if name == "array" and len(args) == 2:
         const item: Type = check resolve_in(tables, module, &args[0], extra, run)
-        return check array_type(tables, module, item, &args[1], extra, span)
+        return check array_type(tables, module, file, item, &args[1], extra, span)
     if name == "SIMD" and len(args) == 2 and args[1].form == TypeForm.Size:
         const item: Type = check resolve_in(tables, module, &args[0], extra, run)
         const lanes: u64 = args[1].n
         if not (item.kind == Kind.Int or item.kind == Kind.Float) or lanes == 0 or (lanes & (lanes - 1)) != 0:
-            raise error(module, span, "`SIMD[T, N]` takes a number type and a power of two", "for example `SIMD[f32, 4]`")
+            raise error(file, span, "`SIMD[T, N]` takes a number type and a power of two", "for example `SIMD[f32, 4]`")
         return typed(Kind.Simd, [item], n=lanes)
     const kind: Optional[Kind] = wrapper_kind(&name)
     if len(args) == 1 and kind is not None:
         const item: Type = check resolve_in(tables, module, &args[0], extra, run)
         if kind == Kind.Atomic and item.kind != Kind.Int and item.kind != Kind.Bool:
-            raise error(module, span, "`atomic[T]` holds an integer or a `bool`")
+            raise error(file, span, "`atomic[T]` holds an integer or a `bool`")
         return wrapping(kind, item)
     if len(args) == 0:
-        return check user_type(tables, module, &name, span)
-    raise error(module, span, f"unknown type `{name}`")
+        return check user_type(tables, module, file, &name, span)
+    raise error(file, span, f"unknown type `{name}`")
 
 manual fn resolve_all(tables: &Tables, module: size, texprs: &vector[TExpr], extra: &vector[(str, Type)], run: &mut Run) -> vector[Type] raises Located:
     mut out: vector[Type] = []
@@ -1074,16 +1254,27 @@ manual fn resolve_all(tables: &Tables, module: size, texprs: &vector[TExpr], ext
         out.push(check resolve_in(tables, module, t, extra, run))
     return out
 
-# A generic type used with its arguments. Its structs and enums are made later: here, with the
-# right number of arguments, it is not known yet.
-manual fn check_template(module: size, template: &Template, args: &vector[Type], span: Span) -> Located:
-    if len(args) != template.params:
-        return error(module, span, f"`{template.name}` takes {template.params} type argument(s)")
-    mut parts: vector[str] = []
-    for a in args:
-        parts.push(shown(a))
-    const whole: str = ", ".join(&parts)
-    return error(module, span, f"`{template.name}[{whole}]` is not known here yet")
+# The struct or enum made from a template for `args`. One not made yet is recorded in
+# `run.missing`, for the caller to make.
+manual fn find(tables: &Tables, is_enum: bool, template: size, owned args: vector[Type], file: size, span: Span, run: &mut Run) -> Type raises Located:
+    mut name: str = ""
+    mut count: size = 0
+    if is_enum:
+        name = tables.enum_templates[template].decl.name.copy()
+        count = len(tables.enum_templates[template].params)
+    else:
+        name = tables.struct_templates[template].decl.name.copy()
+        count = len(tables.struct_templates[template].params)
+    if len(args) != count:
+        raise error(file, span, f"`{name}` takes {count} type argument(s)")
+    const id: Optional[size] = tables.made_id(is_enum, template, &args)
+    if id is not None:
+        if is_enum:
+            return tables.enum_type(template, id, &args)
+        return named_type(Kind.Struct, id, &display(&name, &args))
+    const shown_name: str = display(&name, &args)
+    run.missing = Missing(file=file, is_enum=is_enum, template=template, args=args, span=span)
+    raise error(file, span, f"`{shown_name}` is not known here yet")
 
 # A type argument that may be a generic type without its arguments: the `dict` of `load[dict]`.
 manual fn resolve_arg(tables: &Tables, module: size, texpr: &TExpr, extra: &vector[(str, Type)], run: &mut Run) -> Type raises Located:
@@ -1108,41 +1299,56 @@ manual fn comptime_arg(tables: &Tables, module: size, texpr: &TExpr, extra: &vec
     return Value.TypeValue(check resolve_arg(tables, module, texpr, extra, run))
 
 # The type `name(args)` gives, or a `Computed` type while an argument has a type parameter.
-manual fn computed_type(tables: &Tables, module: size, name: &str, owned args: vector[Value], span: Span) -> Type raises Located:
+manual fn computed_type(tables: &Tables, module: size, file: size, name: &str, owned args: vector[Value], span: Span, run: &mut Run) -> Type raises Located:
     const func: Optional[size] = tables.comptime_fn(module, name)
     mut waiting: bool = False
     for a in &args:
         match a:
             case Value.TypeValue(ty):
-                if has_param(ty):
+                if tables.has_param(ty):
                     waiting = True
             case _:
                 pass
     if waiting and func is None:
         try:
-            match check builtin_call(tables, module, name, &args, span):
+            match check builtin_call(tables, file, name, &args, span):
                 case Value.TypeValue(ty):
                     return ty.copy()
                 case _:
                     pass
         except Located as _not_yet:
             pass
+    return check type_call(tables, module, file, name, args, span, run)
+
+# A call giving a type: run now, or kept as a `Computed` type while an argument has a type
+# parameter.
+manual fn type_call(tables: &Tables, module: size, file: size, name: &str, owned args: vector[Value], span: Span, run: &mut Run) -> Type raises Located:
+    const func: Optional[size] = tables.comptime_fn(module, name)
+    mut waiting: bool = False
+    for a in &args:
+        match a:
+            case Value.TypeValue(ty):
+                if tables.has_param(ty):
+                    waiting = True
+            case _:
+                pass
     if waiting:
         mut parts: vector[str] = []
         for a in &args:
             parts.push(value_text(a))
         const whole: str = ", ".join(&parts)
-        return typed(Kind.Computed, [], name=f"{name}({whole})")
+        run.computed.push((name.copy(), args))
+        return typed(Kind.Computed, [], &f"{name}({whole})", n=u64(len(run.computed) - 1))
     mut value: Value = Value.NoneValue
     if func is not None:
-        value = check comptime_call(tables, func, args, module, span)
+        value = check comptime_call(tables, run, func, args, file, span)
     else:
-        value = check builtin_call(tables, module, name, &args, span)
+        value = check builtin_call(tables, file, name, &args, span)
     match value:
         case Value.TypeValue(ty):
             return ty.copy()
         case _:
-            raise error(module, span, f"`{name}` gives a value, not a type")
+            raise error(file, span, f"`{name}` gives a value, not a type")
 
 # A value as a `Computed` type names it.
 manual fn value_text(value: &Value) -> str:
@@ -1151,32 +1357,36 @@ manual fn value_text(value: &Value) -> str:
             return shown(ty)
         case Value.Int(v):
             return f"{v}"
+        case Value.Float(v):
+            return f"{v}"
         case Value.Bool(v):
             if v:
                 return "True"
             return "False"
+        case Value.Char(code):
+            return char_text(code).quoted()
+        case Value.Str(text):
+            return text.quoted()
         case Value.Global(_, name):
             return name.copy()
         case Value.Variant(ty, _):
             return shown(ty)
         case Value.NoneValue:
             return "None"
-        case _:
-            return "?"
 
 # `array[T, 4]`, `array[T, N]` with `N` a compile-time parameter, or with a `comptime` constant.
-manual fn array_type(tables: &Tables, module: size, owned item: Type, size_expr: &TExpr, extra: &vector[(str, Type)], span: Span) -> Type raises Located:
+manual fn array_type(tables: &Tables, module: size, file: size, owned item: Type, size_expr: &TExpr, extra: &vector[(str, Type)], span: Span) -> Type raises Located:
     if size_expr.form == TypeForm.Size:
         return typed(Kind.Array, [item], n=size_expr.n)
     if size_expr.form != TypeForm.Named or len(size_expr.args) > 0:
-        raise error(module, span, "the size of an array is a number or a compile-time name")
+        raise error(file, span, "the size of an array is a number or a compile-time name")
     const length: str = size_expr.name.copy()
     for e in extra:
         if e[0] == length:
             if e[1].kind == Kind.Const:
                 return typed(Kind.Array, [item], n=e[1].n)
             if e[1].kind == Kind.Param:
-                return typed(Kind.ArrayParam, [item], name=&length)
+                return typed(Kind.ArrayParam, [item], &length)
             break
     match tables.symbol(module, &length):
         case Symbol.Const(i):
@@ -1186,12 +1396,12 @@ manual fn array_type(tables: &Tables, module: size, owned item: Type, size_expr:
                         return typed(Kind.Array, [item], n=u64(value))
                 case _:
                     pass
-            raise error(module, span, f"`{length}` is not a valid size")
+            raise error(file, span, f"`{length}` is not a valid size")
         case _:
-            raise error(module, span, f"unknown size `{length}`")
+            raise error(file, span, f"unknown size `{length}`")
 
 # `fs.Stat`: a type that another module exports, reached through that module.
-manual fn qualified_type(tables: &Tables, module: size, name: &str, owned args: vector[Type], span: Span) -> Type raises Located:
+manual fn qualified_type(tables: &Tables, module: size, file: size, name: &str, owned args: vector[Type], span: Span, run: &mut Run) -> Type raises Located:
     const parts: vector[str] = name.split(".")
     const first: str = parts[0].copy()
     const item: str = parts[len(parts) - 1].copy()
@@ -1200,7 +1410,8 @@ manual fn qualified_type(tables: &Tables, module: size, name: &str, owned args: 
         case Symbol.Module(found):
             source = found
         case _:
-            raise error(module, span, f"`{first}` is not a module", f"import it with `import {first}`")
+            raise error(file, span, f"`{first}` is not a module", f"import it with `import {first}`")
+    mut symbol: Symbol = Symbol.Module(0)
     try:
         for i in range(1, len(parts) - 1):
             match check tables.export(source, &parts[i], span):
@@ -1208,30 +1419,30 @@ manual fn qualified_type(tables: &Tables, module: size, name: &str, owned args: 
                     source = next
                 case _:
                     raise Diagnostic(span=span, message=f"`{parts[i]}` is not a module")
-        const symbol: Symbol = check tables.export(source, &item, span)
-        match symbol:
-            case Symbol.Struct(id):
-                if len(args) == 0:
-                    return named_type(Kind.Struct, id, &item)
-                raise Diagnostic(span=span, message=f"`{name}` takes no type arguments")
-            case Symbol.Enum(id):
-                if len(args) == 0:
-                    return named_type(Kind.Enum, id, &item, tables.types.enums[id].plain)
-                raise Diagnostic(span=span, message=f"`{name}` takes no type arguments")
-            case Symbol.GenericStruct(template):
-                raise check_template(module, &tables.struct_templates[template], &args, span).diagnostic
-            case Symbol.GenericEnum(template):
-                raise check_template(module, &tables.enum_templates[template], &args, span).diagnostic
-            case _:
-                raise Diagnostic(span=span, message=f"`{name}` is not a type")
+        symbol = check tables.export(source, &item, span)
     except Diagnostic as e:
-        raise located(module, e)
+        raise located(file, e)
+    match symbol:
+        case Symbol.Struct(id):
+            if len(args) == 0:
+                return named_type(Kind.Struct, id, &item)
+            raise error(file, span, f"`{name}` takes no type arguments")
+        case Symbol.Enum(id):
+            if len(args) == 0:
+                return named_type(Kind.Enum, id, &item, tables.types.enums[id].plain)
+            raise error(file, span, f"`{name}` takes no type arguments")
+        case Symbol.GenericStruct(template):
+            return check find(tables, False, template, args, file, span, run)
+        case Symbol.GenericEnum(template):
+            return check find(tables, True, template, args, file, span, run)
+        case _:
+            raise error(file, span, f"`{name}` is not a type")
 
-manual fn user_type(tables: &Tables, module: size, name: &str, span: Span) -> Type raises Located:
+manual fn user_type(tables: &Tables, module: size, file: size, name: &str, span: Span) -> Type raises Located:
     match tables.symbol(module, name):
         case Symbol.Struct(id):
             return named_type(Kind.Struct, id, name)
         case Symbol.Enum(id):
             return named_type(Kind.Enum, id, name, tables.types.enums[id].plain)
         case _:
-            raise error(module, span, f"unknown type `{name}`")
+            raise error(file, span, f"unknown type `{name}`")

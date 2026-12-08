@@ -67,6 +67,7 @@ manual struct ItemBranch:
     cond: ExprId
     items: vector[Item]
 
+@derive(Equal)
 manual enum Receiver:
     # `self` in a `managed` struct.
     Plain
@@ -88,6 +89,9 @@ manual struct FnDecl:
     body: vector[StmtId]
     decorators: vector[Decorator]
     span: Span
+    # The module whose syntax tree holds this declaration's nodes, when it was copied into
+    # another one: a trait's default method in a struct.
+    home: Optional[size] = None
 
 manual struct Decorator:
     name: str

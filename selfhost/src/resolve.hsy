@@ -6,10 +6,10 @@ from diag import Span, Diagnostic
 from ast import Ast, ParsedFile, Item, ItemBranch, FnDecl, StructDecl, EnumDecl, ExtendDecl, ComptimeConst, ComptimeAssert, GlobalDecl, Param, TypeExpr, TypeKind, TypeId, ExprId, Expr, ExprKind, Level, Receiver, Import, GenericParam
 from loader import Module
 from stdlib import PRELUDE
-from types import Type, Kind, TypeTable, StructDef, EnumDef, VariantDef, FieldDef, simple, scalar, shown
-from tables import Tables, Symbol, Value, Located, Export, Constant, Global, TraitDef, Template, ComptimeFn, TExpr, TypeForm, error, located, evaluate, tree, check_fits
+from types import Type, Kind, TypeTable, StructDef, EnumDef, VariantDef, FieldDef, simple, scalar, shown, typed, wrapping, int_type
+from types import Value
+from tables import Tables, Symbol, Located, Export, Constant, Global, TraitDef, StructTemplate, EnumTemplate, ComptimeFn, TExpr, TypeForm, FnSig, TraitMethodSig, error, located, evaluate, tree, check_fits, placeholder, MethodInstance, GenericMethod
 
-comptime BUILTIN_TRAITS: str = "Equal Add Sub Mul Div Mod Drop Index IndexSet Contains Slice Show Order Len Hash"
 
 # The program's tables once every module's names are known and its namespace built; the items of
 # each module are left with their `comptime` items expanded, in `items`.
@@ -18,9 +18,8 @@ manual struct Named:
     items: vector[vector[Item]]
 
 manual fn names(modules: &mut vector[Module]) -> Named raises Located:
-    mut tables: Tables = Tables(asts=[], fns=0, globals=[], extensions=dict[str, (size, str)](), consts=[], types=TypeTable(structs=[], enums=[]), traits=[], struct_templates=[], enum_templates=[], methods=dict[str, size](), enum_methods=dict[str, size](), exports=[], namespaces=[], module_paths=[], comptime_fns=[], computed=[], fields_known=False)
-    for name in BUILTIN_TRAITS.split(" "):
-        tables.traits.push(TraitDef(name=name, module=None))
+    mut tables: Tables = Tables(asts=[], fns=[], globals=[], extensions=dict[str, (size, str)](), consts=[], types=TypeTable(structs=[], enums=[]), traits=[], struct_templates=[], enum_templates=[], made=[], unused=dict[size, MethodInstance](), pending=[], generic_methods=dict[size, GenericMethod](), managed_fns=set[size](), inferred=dict[size, vector[(size, Type)]](), panic_handler=None, impls=dict[size, vector[size]](), enum_impls=dict[size, vector[size]](), methods=dict[str, size](), enum_methods=dict[str, size](), exports=[], namespaces=[], module_paths=[], comptime_fns=[], computed=[], fields_known=False)
+    tables.traits = builtin_traits()
     for m in modules:
         tables.asts.push(Ast(exprs=m.file.ast.exprs.take(), stmts=m.file.ast.stmts.take(), types=m.file.ast.types.take()))
     mut all_items: vector[vector[Item]] = []
@@ -129,11 +128,11 @@ manual fn register(tables: &mut Tables, module: size, item: &Item) raises Locate
         case Item.Struct(s):
             check register_struct(tables, module, s)
         case Item.Trait(t):
-            tables.traits.push(TraitDef(name=t.name.copy(), module=module))
+            tables.traits.push(TraitDef(name=t.name.copy(), module=module, methods=[]))
             check export(tables, module, &t.name, Symbol.Trait(len(tables.traits) - 1), t.private, t.span)
         case Item.Enum(e):
             if len(e.generics) > 0:
-                tables.enum_templates.push(Template(name=e.name.copy(), module=module, params=len(e.generics)))
+                tables.enum_templates.push(EnumTemplate(decl=e.copy(), module=module, params=param_names(&e.generics)))
                 check export(tables, module, &e.name, Symbol.GenericEnum(len(tables.enum_templates) - 1), e.private, e.span)
                 return
             mut plain: bool = True
@@ -144,9 +143,9 @@ manual fn register(tables: &mut Tables, module: size, item: &Item) raises Locate
                 # The names are known from here on; the fields' types come with the other types.
                 mut fields: vector[FieldDef] = []
                 for _ in range(len(v.fields)):
-                    fields.push(FieldDef(name="", ty=simple(Kind.Void)))
+                    fields.push(FieldDef(name="", ty=simple(Kind.Void), private=False, default=None))
                 variants.push(VariantDef(name=v.name.copy(), fields=fields))
-            tables.types.enums.push(EnumDef(name=e.name.copy(), module=module, plain=plain, variants=variants))
+            tables.types.enums.push(EnumDef(name=e.name.copy(), module=module, plain=plain, variants=variants, operators=dict[str, str]()))
             const id: size = len(tables.types.enums) - 1
             for meth in &e.methods:
                 const index: size = placeholder_fn(tables)
@@ -156,14 +155,14 @@ manual fn register(tables: &mut Tables, module: size, item: &Item) raises Locate
                 tables.enum_methods[key] = index
             check export(tables, module, &e.name, Symbol.Enum(id), e.private, e.span)
         case Item.Global(g):
-            tables.globals.push(Global(module=module, name=g.name.copy(), known=None))
+            tables.globals.push(Global(module=module, name=g.name.copy(), known=None, ty=simple(Kind.Void)))
             check export(tables, module, &g.name, Symbol.Global(len(tables.globals) - 1), g.private, g.span)
         case _:
             panic("handled by flatten")
 
 manual fn register_struct(tables: &mut Tables, module: size, s: &StructDecl) raises Located:
     if len(s.generics) > 0:
-        tables.struct_templates.push(Template(name=s.name.copy(), module=module, params=len(s.generics)))
+        tables.struct_templates.push(StructTemplate(decl=s.copy(), module=module, params=param_names(&s.generics)))
         check export(tables, module, &s.name, Symbol.GenericStruct(len(tables.struct_templates) - 1), s.private, s.span)
         return
     const layout: (bool, Optional[u64]) = check struct_layout(tables, module, s)
@@ -171,7 +170,7 @@ manual fn register_struct(tables: &mut Tables, module: size, s: &StructDecl) rai
     for t in &s.traits:
         if t[0] == "Drop":
             drop = True
-    tables.types.structs.push(StructDef(name=s.name.copy(), module=module, fields=[], packed=layout[0], align=layout[1], declares_drop=drop))
+    tables.types.structs.push(StructDef(name=s.name.copy(), module=module, fields=[], packed=layout[0], align=layout[1], declares_drop=drop, copy=False, operators=dict[str, str]()))
     const id: size = len(tables.types.structs) - 1
     for meth in &s.methods:
         const index: size = placeholder_fn(tables)
@@ -208,8 +207,42 @@ manual fn struct_layout(tables: &Tables, module: size, s: &StructDecl) -> (bool,
 
 # Reserves a signature slot, filled in when signatures are resolved.
 manual fn placeholder_fn(tables: &mut Tables) -> size:
-    tables.fns += 1
-    return tables.fns - 1
+    tables.fns.push(placeholder())
+    return len(tables.fns) - 1
+
+manual fn param_names(generics: &vector[GenericParam]) -> vector[str]:
+    mut names: vector[str] = []
+    for g in generics:
+        names.push(g.name.copy())
+    return names
+
+# `Equal` replaces the generated `==`; the arithmetic traits enable `+`, `-`, `*`, `/`, `%`;
+# `Drop` runs code before a value is released. `Self` is the type parameter `Self`, and `_`
+# stands for any type: the struct's method decides.
+manual fn builtin_traits() -> vector[TraitDef]:
+    const this: Type = typed(Kind.Param, [], "Self")
+    const other: vector[Type] = [typed(Kind.Ref, [this.copy()])]
+    const any: Type = typed(Kind.Param, [], "_")
+    const any_ref: Type = typed(Kind.Ref, [any.copy()])
+    const size_type: Type = int_type("size")
+    mut out: vector[TraitDef] = []
+    out.push(builtin("Equal", "equal", Receiver.Shared, other.copy(), simple(Kind.Bool)))
+    for pair in [("Add", "add"), ("Sub", "sub"), ("Mul", "mul"), ("Div", "div"), ("Mod", "mod")]:
+        out.push(builtin(&pair[0], &pair[1], Receiver.Shared, other.copy(), this.copy()))
+    out.push(builtin("Drop", "drop", Receiver.Mut, [], simple(Kind.Void)))
+    out.push(builtin("Index", "index", Receiver.Shared, [any_ref.copy()], wrapping(Kind.Ptr, any.copy())))
+    out.push(builtin("IndexSet", "set_index", Receiver.Mut, [any.copy(), any.copy()], simple(Kind.Void)))
+    out.push(builtin("Contains", "contains", Receiver.Shared, [any_ref.copy()], simple(Kind.Bool)))
+    out.push(builtin("Slice", "slice", Receiver.Shared, [size_type.copy(), size_type.copy()], this.copy()))
+    out.push(builtin("Show", "show", Receiver.Shared, [], simple(Kind.Str)))
+    out.push(builtin("Order", "compare", Receiver.Shared, other.copy(), int_type("i32")))
+    out.push(builtin("Len", "len", Receiver.Shared, [], size_type.copy()))
+    out.push(builtin("Hash", "hash", Receiver.Shared, [], int_type("u64")))
+    return out
+
+manual fn builtin(name: &str, method_name: &str, receiver: Receiver, owned params: vector[Type], owned ret: Type) -> TraitDef:
+    const sig: TraitMethodSig = TraitMethodSig(name=method_name.copy(), receiver=receiver, params=params, ret=ret, errors=[], default=None)
+    return TraitDef(name=name.copy(), module=None, methods=[sig])
 
 manual fn export(tables: &mut Tables, module: size, name: &str, owned symbol: Symbol, private: bool, span: Span) raises Located:
     if name in tables.exports[module]:
@@ -269,7 +302,7 @@ manual fn evaluate_const(tables: &Tables, module: size, c: &ComptimeConst) -> Co
     const given: Optional[TypeId] = c.ty
     if given is None:
         raise error(module, c.span, f"`{c.name}` needs an explicit type", f"write `comptime {c.name}: i32 = ...`")
-    const texpr: TExpr = tree(&tables.asts[module], given)
+    const texpr: TExpr = tree(&tables.asts[module], module, given)
     mut ty: Optional[Type] = None
     if texpr.form == TypeForm.Named and len(texpr.args) == 0:
         ty = scalar(&texpr.name)

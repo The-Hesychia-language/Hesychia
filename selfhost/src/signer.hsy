@@ -1,0 +1,946 @@
+# The resolver's third phase: trait signatures, the traits each type names and their default
+# methods, the fields of structs and enums, every signature, and the structs and enums made
+# from generic ones as signatures use them. The port of the rest of `src/typeck/resolve.rs`,
+# of `src/typeck/traits.rs` and of `src/typeck/templates.rs`.
+
+from diag import Span, Diagnostic
+from ast import Ast, Item, FnDecl, StructDecl, EnumDecl, TraitDecl, TraitMethod, FieldDecl, Param, GenericParam, TypeId, ExprId, Level, Receiver, ExternFn
+from types import Value, Type, Kind, FieldDef, StructDef, EnumDef, VariantDef, TypeTable, typed, simple, wrapping, named_type, scalar, shown, substitute, int_type
+from tables import Tables, Symbol, Export, Located, FnSig, ParamSig, TraitDef, TraitMethodSig, Made, Missing, MethodInstance, GenericMethod, TExpr, Run, error, located, tree, resolve_in, start, finish, reading, evaluate_in, check_fits, placeholder, display
+
+# The module whose syntax tree holds `decl`: its own, or the one it was copied from.
+manual fn home(decl: &FnDecl, module: size) -> size:
+    const given: Optional[size] = decl.home
+    if given is None:
+        return module
+    return given
+
+manual fn fn_c_name(module: size, name: &str) -> str:
+    return f"hsy_m{module}_{name}"
+
+manual fn method_c_name(module: size, owner: &str, name: &str) -> str:
+    return f"hsy_m{module}_{owner}_{name}"
+
+# Resolves the written type `id` of `file`, as `module` sees it, making the structs and enums
+# it needs from their templates.
+manual fn resolve_mut(tables: &mut Tables, module: size, file: size, id: TypeId, extra: &vector[(str, Type)]) -> Type raises Located:
+    const texpr: TExpr = tree(&tables.asts[file], file, id)
+    return check resolve_tree(tables, module, &texpr, extra)
+
+manual fn resolve_tree(tables: &mut Tables, module: size, texpr: &TExpr, extra: &vector[(str, Type)]) -> Type raises Located:
+    while True:
+        mut run: Run = start(tables, texpr.span, texpr.file)
+        mut failure: Optional[Located] = None
+        try:
+            const ty: Type = check resolve_in(tables, module, texpr, extra, &mut run)
+            finish(tables, &mut run)
+            return ty
+        except Located as e:
+            failure = e
+        finish(tables, &mut run)
+        const missing: Optional[Missing] = run.missing.copy()
+        if missing is None:
+            if failure is not None:
+                raise failure
+            panic("a failure")
+        check make(tables, &missing)
+    panic("returns from the loop")
+
+manual fn make(tables: &mut Tables, missing: &Missing) raises Located:
+    if missing.is_enum:
+        _ = check instantiate_enum(tables, missing.template, missing.args.copy(), missing.file, missing.span)
+    else:
+        _ = check instantiate(tables, missing.template, missing.args.copy(), missing.file, missing.span)
+
+# --- templates ---
+
+# Makes `template[args]`: a struct with its fields and method signatures. Methods of concrete
+# structs wait to have their bodies checked until something calls them.
+manual fn instantiate(tables: &mut Tables, template: size, owned args: vector[Type], file: size, span: Span) -> size raises Located:
+    const decl: StructDecl = tables.struct_templates[template].decl.copy()
+    const module: size = tables.struct_templates[template].module
+    const params: vector[str] = tables.struct_templates[template].params.copy()
+    const name: str = display(&decl.name, &args)
+    mut drop: bool = False
+    for t in &decl.traits:
+        if t[0] == "Drop":
+            drop = True
+    tables.types.structs.push(StructDef(name=name.copy(), module=module, fields=[], packed=False, align=None, declares_drop=drop, copy=False, operators=dict[str, str]()))
+    const id: size = len(tables.types.structs) - 1
+    tables.made.push(Made(is_enum=False, template=template, args=args.copy(), id=id))
+    const owner: Type = named_type(Kind.Struct, id, &name)
+    mut bindings: vector[(str, Type)] = []
+    for i in range(len(params)):
+        bindings.push((params[i].copy(), args[i].copy()))
+    mut extra: vector[(str, Type)] = bindings.copy()
+    extra.push(("Self", owner.copy()))
+    mut fields: vector[FieldDef] = []
+    for field in &decl.fields:
+        const ty: Type = check resolve_mut(tables, module, module, field.ty, &extra)
+        if ty.kind == Kind.Ref:
+            raise error(module, field.span, "a field cannot hold a reference")
+        fields.push(FieldDef(name=field.name.copy(), ty=ty, private=field.private, default=None))
+    tables.types.structs[id].fields = fields
+    tables.types.mark_copy(id)
+    mut concrete: bool = True
+    for a in &args:
+        if tables.has_param(a):
+            concrete = False
+    if concrete:
+        check check_bounds(tables, &decl.generics, &decl.name, module, &args, file, span)
+    const traits: vector[size] = check trait_ids(tables, &decl.traits, module)
+    mut methods: vector[FnDecl] = decl.methods.copy()
+    for trait_id in &traits:
+        for m in &tables.traits[trait_id].methods:
+            const default: Optional[FnDecl] = m.default.copy()
+            if default is not None and not has_method(&methods, &m.name):
+                methods.push(default)
+    const c_owner: str = f"{decl.name}__{id}"
+    for m in &methods:
+        const c_name: str = method_c_name(module, &c_owner, &m.name)
+        const sig: FnSig = check method_signature(tables, module, m, &extra, &owner, c_name)
+        tables.fns.push(sig)
+        const index: size = len(tables.fns) - 1
+        tables.methods[f"{id}.{m.name}"] = index
+        if len(m.generics) > 0:
+            tables.generic_methods[index] = GenericMethod(module=module, decl=m.copy(), bindings=bindings.copy(), owner=owner.copy())
+        elif concrete:
+            mut made: FnDecl = m.copy()
+            made.name = f"{c_owner}_{m.name}"
+            tables.unused[index] = MethodInstance(module=module, decl=made, sig=index, bindings=bindings.copy(), owner=owner.copy())
+    check impl_traits(tables, id, &owner, traits, module, &c_owner, file, span)
+    return id
+
+manual fn has_method(methods: &vector[FnDecl], name: &str) -> bool:
+    for m in methods:
+        if m.name == name:
+            return True
+    return False
+
+# The traits named in `struct Name[T](A, B)`, or bounding a type parameter.
+manual fn trait_ids(tables: &Tables, traits: &vector[(str, Span)], module: size, file: size = 4294967295) -> vector[size] raises Located:
+    mut at: size = module
+    if file != 4294967295:
+        at = file
+    mut ids: vector[size] = []
+    for t in traits:
+        match tables.symbol(module, &t[0]):
+            case Symbol.Trait(id):
+                ids.push(id)
+            case _:
+                raise error(at, t[1], f"unknown trait `{t[0]}`")
+    return ids
+
+# Each type argument must implement the traits its parameter is bounded by.
+manual fn check_bounds(tables: &Tables, generics: &vector[GenericParam], owner: &str, module: size, args: &vector[Type], file: size, span: Span) raises Located:
+    for i in range(len(generics)):
+        if i >= len(args):
+            break
+        for trait_id in check trait_ids(tables, &generics[i].bounds, module):
+            if not satisfies(tables, &args[i], trait_id):
+                raise error(file, span, f"`{shown(&args[i])}` does not implement `{tables.traits[trait_id].name}`, required by `{generics[i].name}` of `{owner}`")
+
+# Whether a concrete type meets a trait, as a type argument.
+manual fn satisfies(tables: &Tables, ty: &Type, trait_id: size) -> bool:
+    if ty.kind == Kind.Struct:
+        const traits: Optional[vector[size]] = tables.impls.get(&ty.id)
+        if traits is not None and contains(&traits, trait_id):
+            return True
+    if ty.kind == Kind.Enum:
+        const traits: Optional[vector[size]] = tables.enum_impls.get(&ty.id)
+        if traits is not None and contains(&traits, trait_id):
+            return True
+    if tables.traits[trait_id].module is not None:
+        return False
+    const name: str = tables.traits[trait_id].name.copy()
+    const numeric: bool = ty.kind == Kind.Int or ty.kind == Kind.Float
+    if name == "Equal":
+        return ty.kind != Kind.Ref and ty.kind != Kind.Void
+    if name == "Add":
+        return numeric or ty.kind == Kind.Str
+    if name == "Sub" or name == "Mul" or name == "Div":
+        return numeric
+    if name == "Mod":
+        return ty.kind == Kind.Int
+    if name == "Order":
+        return numeric or ty.kind == Kind.Char or ty.kind == Kind.Str
+    if name == "Hash":
+        return ty.kind == Kind.Int or ty.kind == Kind.Bool or ty.kind == Kind.Char or ty.kind == Kind.Str
+    return False
+
+manual fn contains(ids: &vector[size], id: size) -> bool:
+    for each in ids:
+        if each == id:
+            return True
+    return False
+
+# Records the traits of a struct made from a template and checks its methods against them.
+# Methods of built-in traits run without an explicit call, so they are needed now.
+manual fn impl_traits(tables: &mut Tables, id: size, owner: &Type, owned traits: vector[size], module: size, c_owner: &str, file: size, span: Span) raises Located:
+    const concrete: bool = not tables.has_param(owner)
+    for trait_id in &traits:
+        const def: TraitDef = tables.traits[trait_id].copy()
+        for m in &def.methods:
+            const index: Optional[size] = tables.methods.get(&f"{id}.{m.name}")
+            if index is None:
+                raise error(file, span, f"`{shown(owner)}` implements `{def.name}` but has no method `{m.name}`", f"define `{shown_method(m, owner)}`")
+            if not matches(&tables.fns[index], m, owner):
+                raise error(file, span, f"`{shown(owner)}.{m.name}` does not match the trait `{def.name}`", f"expected `{shown_method(m, owner)}`")
+        if def.module is None:
+            for m in &def.methods:
+                const index: size = tables.methods[f"{id}.{m.name}"]
+                if concrete:
+                    called(tables, index)
+                tables.types.structs[id].operators[m.name.copy()] = method_c_name(module, c_owner, &m.name)
+    tables.impls[id] = traits
+
+# A call to `sig`: if it is a method made from a template, its body is now needed.
+manual fn called(tables: &mut Tables, sig: size):
+    const instance: Optional[MethodInstance] = tables.unused.remove(&sig)
+    if instance is not None:
+        tables.pending.push(instance)
+
+# Makes `template[args]` for an enum: its variants with their fields' types.
+manual fn instantiate_enum(tables: &mut Tables, template: size, owned args: vector[Type], file: size, span: Span) -> size raises Located:
+    const decl: EnumDecl = tables.enum_templates[template].decl.copy()
+    const module: size = tables.enum_templates[template].module
+    const params: vector[str] = tables.enum_templates[template].params.copy()
+    mut plain: bool = True
+    for v in &decl.variants:
+        if len(v.fields) > 0:
+            plain = False
+    tables.types.enums.push(EnumDef(name=display(&decl.name, &args), module=module, plain=plain, variants=[], operators=dict[str, str]()))
+    const id: size = len(tables.types.enums) - 1
+    tables.made.push(Made(is_enum=True, template=template, args=args.copy(), id=id))
+    mut extra: vector[(str, Type)] = []
+    for i in range(len(params)):
+        extra.push((params[i].copy(), args[i].copy()))
+    extra.push(("Self", tables.enum_type(template, id, &args)))
+    mut variants: vector[VariantDef] = []
+    for v in &decl.variants:
+        mut fields: vector[FieldDef] = []
+        for field in &v.fields:
+            const ty: Type = check resolve_mut(tables, module, module, field.ty, &extra)
+            if ty.kind == Kind.Ref:
+                raise error(module, field.span, "a field cannot hold a reference")
+            fields.push(FieldDef(name=field.name.copy(), ty=ty, private=False, default=None))
+        variants.push(VariantDef(name=v.name.copy(), fields=fields))
+    tables.types.enums[id].variants = variants
+    mut concrete: bool = True
+    for a in &args:
+        if tables.has_param(a):
+            concrete = False
+    if concrete:
+        check check_bounds(tables, &decl.generics, &decl.name, module, &args, file, span)
+    return id
+
+# The signature of a method of a struct made from a template.
+manual fn method_signature(tables: &mut Tables, module: size, m: &FnDecl, given: &vector[(str, Type)], owner: &Type, owned c_name: str) -> FnSig raises Located:
+    const file: size = home(m, module)
+    mut generics: vector[(str, vector[size])] = []
+    mut extra: vector[(str, Type)] = given.copy()
+    for param in &m.generics:
+        generics.push((param.name.copy(), check trait_ids(tables, &param.bounds, module, file)))
+        extra.push((param.name.copy(), typed(Kind.Param, [], &param.name)))
+    mut params: vector[ParamSig] = []
+    const receiver: Optional[Receiver] = m.receiver
+    if receiver is not None:
+        mut ty: Type = owner.copy()
+        match receiver:
+            case Receiver.Shared:
+                ty = typed(Kind.Ref, [owner.copy()])
+            case Receiver.Mut:
+                ty = typed(Kind.Ref, [owner.copy()], flag=True)
+            case Receiver.Owned:
+                pass
+            case Receiver.Plain:
+                raise error(file, m.span, "a `manual` method takes `&self`, `&mut self` or `owned self`")
+        params.push(ParamSig(name="self", ty=ty, default=None))
+    for p in &m.params:
+        const ty: Type = check resolve_mut(tables, module, file, p.ty, &extra)
+        check check_binding_mode(&tables.types, file, p, &ty)
+        if p.default is not None:
+            raise error(file, p.span, "methods of generic structs take no default values yet")
+        params.push(ParamSig(name=p.name.copy(), ty=ty, default=None))
+    mut ret: Type = simple(Kind.Void)
+    const written: Optional[TypeId] = m.ret
+    if written is not None:
+        ret = check resolve_mut(tables, module, file, written, &extra)
+    if ret.kind == Kind.Ref:
+        raise error(file, m.span, "functions cannot return references")
+    mut errors: vector[Type] = []
+    for t in &m.errors:
+        errors.push(check resolve_mut(tables, module, file, t, &extra))
+    return FnSig(params=params, ret=ret, errors=errors, generics=generics, values=[], variadic=False, c_name=c_name, receiver=m.receiver)
+
+# A parameter of `manual` code is copied, or written `&`, `&mut` or `owned`.
+manual fn check_binding_mode(types: &TypeTable, file: size, p: &Param, ty: &Type) raises Located:
+    if not types.is_copy(ty) and not p.is_owned:
+        const written: str = shown(ty)
+        raise error(file, p.span, f"`{p.name}` must be borrowed or owned", f"write `{p.name}: &{written}`, `{p.name}: &mut {written}` or `owned {p.name}: {written}`")
+
+# --- traits ---
+
+# Resolves the method signatures of every user trait.
+manual fn sign_traits(tables: &mut Tables, items: &vector[vector[Item]]) raises Located:
+    const extra: vector[(str, Type)] = [("Self", typed(Kind.Param, [], "Self"))]
+    for module in range(len(items)):
+        for item in &items[module]:
+            match item:
+                case Item.Trait(decl):
+                    mut id: size = 0
+                    match tables.symbol(module, &decl.name):
+                        case Symbol.Trait(found):
+                            id = found
+                        case _:
+                            panic("registered trait")
+                    mut methods: vector[TraitMethodSig] = []
+                    for tm in &decl.methods:
+                        const m: FnDecl = tm.decl.copy()
+                        mut params: vector[Type] = []
+                        for p in &m.params:
+                            params.push(check resolve_read(tables, module, p.ty, &extra))
+                        mut ret: Type = simple(Kind.Void)
+                        const written: Optional[TypeId] = m.ret
+                        if written is not None:
+                            ret = check resolve_read(tables, module, written, &extra)
+                        mut errors: vector[Type] = []
+                        for t in &m.errors:
+                            errors.push(check resolve_read(tables, module, t, &extra))
+                        const receiver: Optional[Receiver] = m.receiver
+                        if receiver is not None and receiver == Receiver.Plain:
+                            raise error(module, m.span, "a trait method takes `&self`, `&mut self` or `owned self`")
+                        mut default: Optional[FnDecl] = None
+                        if tm.default:
+                            mut copied: FnDecl = m.copy()
+                            copied.home = module
+                            default = copied
+                        methods.push(TraitMethodSig(name=m.name.copy(), receiver=m.receiver, params=params, ret=ret, errors=errors, default=default))
+                    tables.traits[id].methods = methods
+                case _:
+                    pass
+
+# Resolves a written type without making any struct: one not made yet is an error.
+manual fn resolve_read(tables: &Tables, module: size, id: TypeId, extra: &vector[(str, Type)]) -> Type raises Located:
+    const texpr: TExpr = tree(&tables.asts[module], module, id)
+    mut run: Run = reading(tables, texpr.span, module)
+    return check resolve_in(tables, module, &texpr, extra, &mut run)
+
+# Records which traits each struct and enum names, and copies in the default methods it lacks.
+manual fn attach_traits(tables: &mut Tables, items: &mut vector[vector[Item]]) raises Located:
+    for module in range(len(items)):
+        for i in range(len(items[module])):
+            match &mut items[module][i]:
+                case Item.Struct(s):
+                    if len(s.generics) == 0:
+                        mut id: size = 0
+                        match tables.symbol(module, &s.name):
+                            case Symbol.Struct(found):
+                                id = found
+                            case _:
+                                panic("registered struct")
+                        const declared: vector[(str, Span)] = s.traits.copy()
+                        const traits: vector[size] = check attach(tables, module, &declared, &mut s.methods, id, False)
+                        tables.impls[id] = traits
+                case Item.Enum(e):
+                    if len(e.generics) == 0:
+                        mut id: size = 0
+                        match tables.symbol(module, &e.name):
+                            case Symbol.Enum(found):
+                                id = found
+                            case _:
+                                panic("registered enum")
+                        const declared: vector[(str, Span)] = e.traits.copy()
+                        const traits: vector[size] = check attach(tables, module, &declared, &mut e.methods, id, True)
+                        tables.enum_impls[id] = traits
+                case _:
+                    pass
+
+manual fn attach(tables: &mut Tables, module: size, declared: &vector[(str, Span)], methods: &mut vector[FnDecl], id: size, is_enum: bool) -> vector[size] raises Located:
+    mut traits: vector[size] = []
+    for d in declared:
+        mut trait_id: size = 0
+        match tables.symbol(module, &d[0]):
+            case Symbol.Trait(found):
+                trait_id = found
+            case _:
+                raise error(module, d[1], f"unknown trait `{d[0]}`")
+        if contains(&traits, trait_id):
+            raise error(module, d[1], f"`{d[0]}` is named twice")
+        traits.push(trait_id)
+        const trait_methods: vector[TraitMethodSig] = tables.traits[trait_id].methods.copy()
+        for m in &trait_methods:
+            const default: Optional[FnDecl] = m.default.copy()
+            if default is None or has_method(methods, &m.name):
+                continue
+            methods.push(default)
+            tables.fns.push(placeholder())
+            const slot: size = len(tables.fns) - 1
+            if is_enum:
+                tables.enum_methods[f"{id}.{m.name}"] = slot
+            else:
+                tables.methods[f"{id}.{m.name}"] = slot
+    return traits
+
+# Every method a type's traits ask for exists with the same signature.
+manual fn check_impls(tables: &mut Tables, items: &vector[vector[Item]]) raises Located:
+    for module in range(len(items)):
+        for item in &items[module]:
+            match item:
+                case Item.Struct(s):
+                    if len(s.generics) == 0:
+                        match tables.symbol(module, &s.name):
+                            case Symbol.Struct(id):
+                                check check_type(tables, module, &s.name, &s.methods, s.span, id, False)
+                            case _:
+                                panic("registered struct")
+                case Item.Enum(e):
+                    if len(e.generics) == 0:
+                        match tables.symbol(module, &e.name):
+                            case Symbol.Enum(id):
+                                check check_type(tables, module, &e.name, &e.methods, e.span, id, True)
+                            case _:
+                                panic("registered enum")
+                case _:
+                    pass
+
+manual fn check_type(tables: &mut Tables, module: size, type_name: &str, decl_methods: &vector[FnDecl], decl_span: Span, id: size, is_enum: bool) raises Located:
+    mut owner: Type = named_type(Kind.Struct, id, type_name)
+    mut traits: vector[size] = []
+    if is_enum:
+        owner = named_type(Kind.Enum, id, type_name, tables.types.enums[id].plain)
+        traits = tables.enum_impls[id].copy()
+    else:
+        traits = tables.impls[id].copy()
+    for trait_id in &traits:
+        const def: TraitDef = tables.traits[trait_id].copy()
+        for m in &def.methods:
+            mut slot: Optional[size] = None
+            if is_enum:
+                slot = tables.enum_methods.get(&f"{id}.{m.name}")
+            else:
+                slot = tables.methods.get(&f"{id}.{m.name}")
+            if slot is None:
+                raise error(module, decl_span, f"`{type_name}` implements `{def.name}` but has no method `{m.name}`", f"define `{shown_method(m, &owner)}`")
+            if not matches(&tables.fns[slot], m, &owner):
+                mut file: size = module
+                mut span: Span = decl_span
+                for each in decl_methods:
+                    if each.name == m.name:
+                        file = home(each, module)
+                        span = each.span
+                        break
+                raise error(file, span, f"`{type_name}.{m.name}` does not match the trait `{def.name}`", f"expected `{shown_method(m, &owner)}`")
+        if def.module is None:
+            for m in &def.methods:
+                const c_name: str = method_c_name(module, type_name, &m.name)
+                if is_enum:
+                    tables.types.enums[id].operators[m.name.copy()] = c_name
+                else:
+                    tables.types.structs[id].operators[m.name.copy()] = c_name
+
+# Whether a method's signature is the one the trait asks for, `_` matching any type.
+manual fn matches(sig: &FnSig, m: &TraitMethodSig, owner: &Type) -> bool:
+    if not same_receiver(sig.receiver, m.receiver):
+        return False
+    mut skip: size = 0
+    if sig.receiver is not None:
+        skip = 1
+    if len(sig.params) != skip + len(m.params):
+        return False
+    for i in range(len(m.params)):
+        if not type_fits(&sig.params[skip + i].ty, &replace_self(&m.params[i], owner)):
+            return False
+    if not type_fits(&sig.ret, &replace_self(&m.ret, owner)):
+        return False
+    if len(sig.errors) != len(m.errors):
+        return False
+    for i in range(len(m.errors)):
+        if sig.errors[i] != replace_self(&m.errors[i], owner):
+            return False
+    return True
+
+manual fn same_receiver(a: Optional[Receiver], b: Optional[Receiver]) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    return a == b
+
+# `found` has the shape `wanted`, where `_` matches any type.
+manual fn type_fits(found: &Type, wanted: &Type) -> bool:
+    if wanted.kind == Kind.Param and wanted.name == "_":
+        return True
+    if found.kind == Kind.Ref and wanted.kind == Kind.Ref:
+        return found.flag == wanted.flag and type_fits(&found.args[0], &wanted.args[0])
+    if found.kind == Kind.Ptr and wanted.kind == Kind.Ptr:
+        return type_fits(&found.args[0], &wanted.args[0])
+    return found == wanted
+
+# `Self` written as the implementing type.
+manual fn replace_self(ty: &Type, owner: &Type) -> Type:
+    return substitute(ty, &[("Self", owner.copy())])
+
+# The method as the type should write it.
+manual fn shown_method(m: &TraitMethodSig, owner: &Type) -> str:
+    mut parts: vector[str] = []
+    const receiver: Optional[Receiver] = m.receiver
+    if receiver is not None:
+        match receiver:
+            case Receiver.Shared:
+                parts.push("&self")
+            case Receiver.Mut:
+                parts.push("&mut self")
+            case Receiver.Owned:
+                parts.push("owned self")
+            case Receiver.Plain:
+                pass
+    for i in range(len(m.params)):
+        parts.push(f"p{i}: {shown(&replace_self(&m.params[i], owner))}")
+    const ret: Type = replace_self(&m.ret, owner)
+    mut tail: str = ""
+    if ret.kind != Kind.Void:
+        tail = f" -> {shown(&ret)}"
+    const whole: str = ", ".join(&parts)
+    return f"method {m.name}({whole}){tail}"
+
+# --- signatures ---
+
+# What signing a module knows: the struct being signed, for `Self`, and the type parameters of
+# the function being signed.
+manual struct Signer:
+    module: size
+    self_type: Optional[Type]
+    type_params: vector[(str, Type)]
+
+# The fields of every struct and enum, then every signature; then each type's traits are
+# checked, and no struct may hold itself.
+manual fn sign_all(tables: &mut Tables, items: &mut vector[vector[Item]]) raises Located:
+    check sign_traits(tables, items)
+    check attach_traits(tables, items)
+    mut externs: dict[str, size] = dict[str, size]()
+    for module in range(len(items)):
+        mut signer: Signer = Signer(module=module, self_type=None, type_params=[])
+        for item in &items[module]:
+            match item:
+                case Item.Struct(s):
+                    check sign_struct_fields(tables, &mut signer, s)
+                case Item.Enum(e):
+                    check sign_enum_variants(tables, &mut signer, e)
+                case _:
+                    pass
+    tables.types.mark_copies()
+    tables.fields_known = True
+    for module in range(len(items)):
+        mut signer: Signer = Signer(module=module, self_type=None, type_params=[])
+        for item in &items[module]:
+            check sign_item(tables, &mut signer, &mut externs, item)
+    check check_impls(tables, items)
+    check check_recursion(tables, items)
+
+manual fn sign_item(tables: &mut Tables, signer: &mut Signer, externs: &mut dict[str, size], item: &Item) raises Located:
+    const module: size = signer.module
+    match item:
+        case Item.Fn(f):
+            if len(f.captures) > 0:
+                raise error(module, f.captures[0].span, "only a function defined inside another one can capture")
+            const index: size = fn_index(tables, module, &f.name)
+            const generic: (vector[(str, vector[size])], vector[(str, Type)]) = check generic_params(tables, module, f)
+            if f.level == Level.Managed:
+                tables.managed_fns.add(index)
+            signer.type_params = []
+            for g in &generic[0]:
+                signer.type_params.push((g[0].copy(), typed(Kind.Param, [], &g[0])))
+            mut sig: FnSig = placeholder()
+            try:
+                sig = check signature(tables, signer, f, fn_c_name(module, &f.name), None)
+            except Located as e:
+                signer.type_params = []
+                raise e
+            signer.type_params = []
+            sig.generics = generic[0].copy()
+            sig.values = generic[1].copy()
+            check fn_decorators(tables, module, f, index, &sig)
+            if f.level == Level.Managed:
+                borrow_by_default(tables, index, &mut sig, f)
+            tables.fns[index] = sig
+        case Item.Extern(e):
+            const index: size = fn_index(tables, module, &e.name)
+            const params: vector[ParamSig] = check params_of(tables, signer, &e.params, Level.Manual, module)
+            const ret: Type = check return_type(tables, signer, e.ret, module)
+            const sig: FnSig = FnSig(params=params, ret=ret, errors=[], generics=[], values=[], variadic=e.variadic, c_name=f"hsy_extern_{e.name}", receiver=None)
+            check check_extern(tables, externs, module, &e.name, index, &sig, e.span)
+            tables.fns[index] = sig
+        case Item.Struct(s):
+            match tables.exports[module][s.name].symbol:
+                case Symbol.Struct(id):
+                    const owner: Type = named_type(Kind.Struct, id, &s.name)
+                    signer.self_type = owner.copy()
+                    check sign_methods(tables, signer, &s.methods, &s.name, &owner, id, False)
+                    signer.self_type = None
+                case _:
+                    pass
+        case Item.Enum(e):
+            match tables.exports[module][e.name].symbol:
+                case Symbol.Enum(id):
+                    mut plain: bool = True
+                    for v in &e.variants:
+                        if len(v.fields) > 0:
+                            plain = False
+                    const owner: Type = named_type(Kind.Enum, id, &e.name, plain)
+                    signer.self_type = owner.copy()
+                    check sign_methods(tables, signer, &e.methods, &e.name, &owner, id, True)
+                    signer.self_type = None
+                case _:
+                    pass
+        case Item.Global(g):
+            const ty: Type = check signer_type(tables, signer, g.ty, module)
+            match tables.symbol(module, &g.name):
+                case Symbol.Global(index):
+                    tables.globals[index].ty = ty
+                case _:
+                    panic("registered global")
+        case _:
+            pass
+
+manual fn fn_index(tables: &Tables, module: size, name: &str) -> size:
+    match tables.exports[module][name].symbol:
+        case Symbol.Fn(index):
+            return index
+        case _:
+            panic("registered as a function")
+
+# A type written in `file`, with `Self` and the type parameters in scope.
+manual fn signer_type(tables: &mut Tables, signer: &Signer, id: TypeId, file: size) -> Type raises Located:
+    mut extra: vector[(str, Type)] = []
+    const owner: Optional[Type] = signer.self_type.copy()
+    if owner is not None:
+        extra.push(("Self", owner))
+    for p in &signer.type_params:
+        extra.push(p.copy())
+    return check resolve_mut(tables, signer.module, file, id, &extra)
+
+manual fn sign_struct_fields(tables: &mut Tables, signer: &mut Signer, s: &StructDecl) raises Located:
+    const module: size = signer.module
+    mut id: size = 0
+    match tables.exports[module][s.name].symbol:
+        case Symbol.Struct(found):
+            id = found
+        case _:
+            return
+    signer.self_type = named_type(Kind.Struct, id, &s.name)
+    mut fields: vector[FieldDef] = []
+    for field in &s.fields:
+        for f in &fields:
+            if f.name == field.name:
+                raise error(module, field.span, f"field `{field.name}` is defined twice")
+        mut ty: Type = check field_type(tables, signer, field.ty)
+        if s.level == Level.Managed:
+            ty = boxed_self(ty, id)
+        const default: Optional[Value] = check field_default(tables, module, field, &ty)
+        fields.push(FieldDef(name=field.name.copy(), ty=ty, private=field.private, default=default))
+    tables.types.structs[id].fields = fields
+    signer.self_type = None
+
+manual fn sign_enum_variants(tables: &mut Tables, signer: &mut Signer, e: &EnumDecl) raises Located:
+    const module: size = signer.module
+    mut id: size = 0
+    match tables.exports[module][e.name].symbol:
+        case Symbol.Enum(found):
+            id = found
+        case _:
+            return
+    mut variants: vector[VariantDef] = []
+    for v in &e.variants:
+        if e.level == Level.Managed and len(v.fields) > 0:
+            raise error(module, v.span, "`managed` enums cannot carry data", "declare a `manual enum` for variants with fields")
+        mut fields: vector[FieldDef] = []
+        for f in &v.fields:
+            const ty: Type = check field_type(tables, signer, f.ty)
+            const default: Optional[Value] = check field_default(tables, module, f, &ty)
+            fields.push(FieldDef(name=f.name.copy(), ty=ty, private=False, default=default))
+        variants.push(VariantDef(name=v.name.copy(), fields=fields))
+    tables.types.enums[id].variants = variants
+
+manual fn field_type(tables: &mut Tables, signer: &Signer, id: TypeId) -> Type raises Located:
+    const module: size = signer.module
+    const ty: Type = check signer_type(tables, signer, id, module)
+    if ty.kind == Kind.Ref:
+        raise error(module, tables.asts[module].types[id.at].span, "a field cannot hold a reference", "store the value itself, or an index into a collection")
+    return ty
+
+# `count: i64 = 10`: the value of a field that is not given, known when compiling.
+manual fn field_default(tables: &Tables, module: size, field: &FieldDecl, ty: &Type) -> Optional[Value] raises Located:
+    const given: Optional[ExprId] = field.default
+    if given is None:
+        return None
+    const value: Value = check evaluate_in(tables, module, module, given)
+    try:
+        check check_fits(&value, ty, tables.asts[module].exprs[given.at].span)
+    except Diagnostic as e:
+        raise located(module, e)
+    return value
+
+# A managed struct holding itself holds it on the heap.
+manual fn boxed_self(owned ty: Type, id: size) -> Type:
+    if ty.kind == Kind.Struct and ty.id == id:
+        return wrapping(Kind.Heap, ty)
+    if ty.kind == Kind.Optional or ty.kind == Kind.Array or ty.kind == Kind.Tuple:
+        mut out: Type = ty.copy()
+        mut args: vector[Type] = []
+        for a in &ty.args:
+            args.push(boxed_self(a.copy(), id))
+        out.args = args
+        return out
+    return ty
+
+# Signs the methods of a struct or enum; `is_enum` picks the table of reserved slots.
+manual fn sign_methods(tables: &mut Tables, signer: &mut Signer, methods: &vector[FnDecl], name: &str, owner: &Type, id: size, is_enum: bool) raises Located:
+    const module: size = signer.module
+    for m in methods:
+        mut index: size = 0
+        if is_enum:
+            index = tables.enum_methods[f"{id}.{m.name}"]
+        else:
+            index = tables.methods[f"{id}.{m.name}"]
+        const c_name: str = method_c_name(module, name, &m.name)
+        const generic: (vector[(str, vector[size])], vector[(str, Type)]) = check generic_params(tables, module, m)
+        signer.type_params = []
+        for g in &generic[0]:
+            signer.type_params.push((g[0].copy(), typed(Kind.Param, [], &g[0])))
+        mut sig: FnSig = placeholder()
+        mut failure: Optional[Located] = None
+        try:
+            sig = check signature(tables, signer, m, c_name, owner.copy())
+        except Located as e:
+            failure = e
+        signer.type_params = []
+        if len(generic[0]) > 0:
+            tables.generic_methods[index] = GenericMethod(module=module, decl=m.copy(), bindings=[], owner=owner.copy())
+        if failure is not None:
+            raise failure
+        sig.generics = generic[0].copy()
+        if m.level == Level.Managed:
+            tables.managed_fns.add(index)
+            borrow_by_default(tables, index, &mut sig, m)
+        tables.fns[index] = sig
+
+# The signature of a function or method; `owner` is the type of a method.
+manual fn signature(tables: &mut Tables, signer: &Signer, f: &FnDecl, owned c_name: str, owned owner: Optional[Type]) -> FnSig raises Located:
+    const file: size = home(f, signer.module)
+    mut params: vector[ParamSig] = []
+    const receiver: Optional[Receiver] = f.receiver
+    if receiver is not None and owner is not None:
+        mut ty: Type = owner.copy()
+        match receiver:
+            case Receiver.Shared:
+                ty = typed(Kind.Ref, [owner.copy()])
+            case Receiver.Mut:
+                ty = typed(Kind.Ref, [owner.copy()], flag=True)
+            case Receiver.Owned:
+                pass
+            case Receiver.Plain:
+                if f.level == Level.Managed:
+                    ty = typed(Kind.Ref, [owner.copy()])
+                else:
+                    raise error(file, f.span, "a `manual` method takes `&self`, `&mut self` or `owned self`")
+        params.push(ParamSig(name="self", ty=ty, default=None))
+    for p in check params_of(tables, signer, &f.params, f.level, file):
+        params.push(p.copy())
+    const ret: Type = check return_type(tables, signer, f.ret, file)
+    const errors: vector[Type] = check error_types(tables, signer, &f.errors, file)
+    return FnSig(params=params, ret=ret, errors=errors, generics=[], values=[], variadic=False, c_name=c_name, receiver=f.receiver)
+
+# The parameters in `[...]`: type parameters with their bounds, and among them the compile-time
+# values, such as `[N: size]`, with their integer type.
+manual fn generic_params(tables: &Tables, module: size, f: &FnDecl) -> (vector[(str, vector[size])], vector[(str, Type)]) raises Located:
+    const file: size = home(f, module)
+    mut generics: vector[(str, vector[size])] = []
+    mut values: vector[(str, Type)] = []
+    for param in &f.generics:
+        for g in &generics:
+            if g[0] == param.name:
+                raise error(file, param.span, f"`{param.name}` is declared twice")
+        mut bounds: vector[size] = []
+        for b in &param.bounds:
+            mut found: bool = False
+            match tables.symbol(module, &b[0]):
+                case Symbol.Trait(id):
+                    bounds.push(id)
+                    found = True
+                case _:
+                    pass
+            if found:
+                continue
+            const ty: Optional[Type] = scalar(&b[0])
+            if ty is None:
+                raise error(file, b[1], f"unknown trait `{b[0]}`")
+            if ty.kind == Kind.Int and len(param.bounds) == 1:
+                values.push((param.name.copy(), ty))
+            else:
+                raise error(file, b[1], "a compile-time parameter is an integer: `[N: size]`")
+        generics.push((param.name.copy(), bounds))
+    return (generics, values)
+
+# The types of `raises`: structs or enums, each named once.
+manual fn error_types(tables: &mut Tables, signer: &Signer, texprs: &vector[TypeId], file: size) -> vector[Type] raises Located:
+    mut types: vector[Type] = []
+    for id in texprs:
+        const ty: Type = check signer_type(tables, signer, id, file)
+        const span: Span = tables.asts[file].types[id.at].span
+        if ty.kind != Kind.Struct and ty.kind != Kind.Enum:
+            raise error(file, span, f"`{shown(&ty)}` cannot be raised; errors are structs or enums")
+        for t in &types:
+            if t == ty:
+                raise error(file, span, f"`{shown(&ty)}` is listed twice")
+        types.push(ty)
+    return types
+
+# `@panic_handler`: one `manual fn name(message: &str)`, called before the program stops on a
+# fault or a `panic`.
+manual fn fn_decorators(tables: &mut Tables, module: size, f: &FnDecl, index: size, sig: &FnSig) raises Located:
+    for d in &f.decorators:
+        if d.name == "test":
+            continue
+        if d.name != "panic_handler":
+            raise error(module, d.span, f"unknown decorator `@{d.name}` on a function", "functions take `@panic_handler` and `@test`")
+        mut fits: bool = f.level == Level.Manual and len(sig.generics) == 0 and len(sig.params) == 1 and sig.ret.kind == Kind.Void and len(sig.errors) == 0 and len(d.args) == 0
+        if fits:
+            const p: Type = sig.params[0].ty.copy()
+            fits = p.kind == Kind.Ref and not p.flag and p.args[0].kind == Kind.Str
+        if not fits:
+            raise error(module, d.span, "a panic handler is `manual fn name(message: &str)`", "it takes the message, returns nothing and raises nothing")
+        if tables.panic_handler is not None:
+            raise error(module, d.span, "only one function can be the `@panic_handler`")
+        tables.panic_handler = index
+
+# A `managed` parameter written without a mode starts as `&`; the body may make it `&mut` or
+# `owned`.
+manual fn borrow_by_default(tables: &mut Tables, index: size, sig: &mut FnSig, f: &FnDecl):
+    const offset: size = len(sig.params) - len(f.params)
+    mut inferred: vector[(size, Type)] = []
+    const receiver: Optional[Receiver] = f.receiver
+    if receiver is not None and receiver == Receiver.Plain and sig.params[0].ty.kind == Kind.Ref:
+        inferred.push((0, sig.params[0].ty.args[0].copy()))
+    for i in range(len(f.params)):
+        const ty: Type = sig.params[offset + i].ty.copy()
+        if f.params[i].is_owned or tables.types.is_copy(&ty) or ty.kind == Kind.Ref:
+            continue
+        inferred.push((offset + i, ty.copy()))
+        sig.params[offset + i].ty = typed(Kind.Ref, [ty])
+    if len(inferred) > 0:
+        tables.inferred[index] = inferred
+
+manual fn params_of(tables: &mut Tables, signer: &Signer, params: &vector[Param], level: Level, file: size) -> vector[ParamSig] raises Located:
+    mut out: vector[ParamSig] = []
+    for p in params:
+        const ty: Type = check signer_type(tables, signer, p.ty, file)
+        if level == Level.Manual:
+            check check_binding_mode(&tables.types, file, p, &ty)
+        mut default: Optional[Value] = None
+        const given: Optional[ExprId] = p.default
+        if given is not None:
+            const value: Value = check evaluate_in(tables, signer.module, file, given)
+            mut global: bool = False
+            match &value:
+                case Value.Global(_, _):
+                    global = True
+                case _:
+                    pass
+            # For a type parameter, the call checks the value once the type is known, and so for
+            # a module constant.
+            if ty.kind != Kind.Param and not global:
+                try:
+                    check check_fits(&value, &ty, tables.asts[file].exprs[given.at].span)
+                except Diagnostic as e:
+                    raise located(file, e)
+            default = value
+        out.push(ParamSig(name=p.name.copy(), ty=ty, default=default))
+    return out
+
+manual fn return_type(tables: &mut Tables, signer: &Signer, texpr: Optional[TypeId], file: size) -> Type raises Located:
+    const given: Optional[TypeId] = texpr
+    if given is None:
+        return simple(Kind.Void)
+    const ty: Type = check signer_type(tables, signer, given, file)
+    if ty.kind == Kind.Ref:
+        raise error(file, tables.asts[file].types[given.at].span, "functions cannot return references", "return the value itself")
+    return ty
+
+manual fn check_extern(tables: &Tables, externs: &mut dict[str, size], module: size, name: &str, index: size, sig: &FnSig, span: Span) raises Located:
+    const previous: Optional[size] = externs.get(name)
+    if previous is not None:
+        const other: FnSig = tables.fns[previous].copy()
+        mut same: bool = len(other.params) == len(sig.params)
+        if same:
+            for i in range(len(sig.params)):
+                if other.params[i].ty != sig.params[i].ty:
+                    same = False
+        if not same or other.ret != sig.ret or other.variadic != sig.variadic:
+            raise error(module, span, f"`{name}` is declared with another signature elsewhere")
+    externs[name.copy()] = index
+
+# --- the checks after signing ---
+
+# A struct cannot contain itself by value: its size would be infinite.
+manual fn check_recursion(tables: &Tables, items: &vector[vector[Item]]) raises Located:
+    for id in range(len(tables.types.structs)):
+        const def: StructDef = tables.types.structs[id].copy()
+        mut seen: vector[size] = []
+        if contains_struct(&tables.types, &named_type(Kind.Struct, id, &def.name), id, True, &mut seen):
+            mut file: size = 0
+            mut span: Span = Span(line=1, col=1)
+            for item in &items[def.module]:
+                match item:
+                    case Item.Struct(s):
+                        if s.name == def.name:
+                            file = def.module
+                            span = s.span
+                            break
+                    case _:
+                        pass
+            raise error(file, span, f"`{def.name}` contains itself", "store the inner value on the heap with `heap[T]`")
+
+# Whether `ty` holds `target` by value. `seen` keeps the structs already looked into.
+manual fn contains_struct(types: &TypeTable, ty: &Type, target: size, top: bool, seen: &mut vector[size]) -> bool:
+    match ty.kind:
+        case Kind.Struct:
+            if ty.id == target and not top:
+                return True
+            if contains(seen, ty.id):
+                return False
+            seen.push(ty.id)
+            for f in &types.structs[ty.id].fields:
+                if contains_struct(types, &f.ty, target, False, seen):
+                    return True
+            return False
+        case Kind.Tuple | Kind.Array | Kind.Optional:
+            for a in &ty.args:
+                if contains_struct(types, a, target, False, seen):
+                    return True
+            return False
+        case Kind.Enum:
+            for v in &types.enums[ty.id].variants:
+                for f in &v.fields:
+                    if contains_struct(types, &f.ty, target, False, seen):
+                        return True
+            return False
+        case _:
+            return False
+
+# `main` is a function with no parameters, returning nothing or an `i32`; only a `managed` one
+# raises.
+manual fn check_main(tables: &Tables) raises Located:
+    const main: Optional[Export] = tables.exports[0].get("main")
+    if main is None:
+        raise error(0, Span(line=1, col=1), "the program has no `main` function")
+    mut index: size = 0
+    match &main.symbol:
+        case Symbol.Fn(found):
+            index = found
+        case _:
+            raise error(0, main.span, "`main` must be a function")
+    const sig: FnSig = tables.fns[index].copy()
+    const ret_ok: bool = sig.ret.kind == Kind.Void or (sig.ret.kind == Kind.Int and sig.ret.name == "i32")
+    if len(sig.params) > 0 or not ret_ok:
+        raise error(0, main.span, "`main` takes no parameters and returns nothing or `i32`")
+    if len(sig.errors) > 0 and index not in tables.managed_fns:
+        raise error(0, main.span, "`main` cannot raise", "catch its errors with `try` / `except`")

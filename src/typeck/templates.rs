@@ -70,6 +70,13 @@ pub(super) struct Templates {
 }
 
 impl Templates {
+    /// Each struct or enum made from a template: whether it is an enum, the template, its
+    /// arguments and its id.
+    #[cfg(test)]
+    pub fn made_list(&self) -> impl Iterator<Item = (bool, usize, &Vec<Type>, usize)> {
+        self.made.iter().map(|((kind, template, args), id)| (*kind == Kind::Enum, *template, args, *id))
+    }
+
     /// Whether `ty` was made from `template`, as `dict[str, i32]` from `dict`.
     pub fn is_instance(&self, kind: Kind, template: usize, ty: &Type) -> bool {
         let (Kind::Struct, Type::Struct(named)) = (kind, ty) else { return false };

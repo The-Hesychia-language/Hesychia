@@ -415,6 +415,15 @@ fn fields_inside(ty: &Type) -> Option<&str> {
 
 /// Runs the three resolution phases and checks `main`.
 pub(super) fn build(program: &mut Program, target: &Target) -> Result<Tables> {
+    let tables = resolve(program, target)?;
+    if !super::refs::active() {
+        check_main(&tables)?;
+    }
+    Ok(tables)
+}
+
+/// The three resolution phases: names, then traits, fields and signatures.
+pub(super) fn resolve(program: &mut Program, target: &Target) -> Result<Tables> {
     let mut tables = names(program, target)?;
     super::traits::sign_traits(&mut tables, program)?;
     super::traits::attach_traits(&mut tables, program)?;
@@ -439,9 +448,6 @@ pub(super) fn build(program: &mut Program, target: &Target) -> Result<Tables> {
     }
     super::traits::check_impls(&mut tables, program)?;
     check_recursion(&tables.types, program)?;
-    if !super::refs::active() {
-        check_main(&tables)?;
-    }
     Ok(tables)
 }
 
@@ -1446,7 +1452,7 @@ fn bind(namespace: &mut HashMap<String, Symbol>, name: String, symbol: Symbol, s
     Ok(())
 }
 
-fn check_main(tables: &Tables) -> Result<()> {
+pub(super) fn check_main(tables: &Tables) -> Result<()> {
     let Some(main) = tables.exports[0].get("main") else {
         return Err(Diagnostic::error(Span::new(0, 1, 1), "the program has no `main` function"));
     };

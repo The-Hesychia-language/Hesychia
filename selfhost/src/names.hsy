@@ -1,6 +1,6 @@
-# `names <file.hsy>`: loads the program whose main file it is, then resolves its top-level names:
-# prints each module's names and what it sees, and the tables of constants, types, traits and
-# `comptime fn`s; or the error that stops it. The Rust compiler's test `selfhost` prints its own
+# `names <file.hsy>`: loads the program whose main file it is, then resolves its top-level names
+# and signatures: prints each module's names and what it sees, the tables of constants, types,
+# traits, signatures and `comptime fn`s, and whether `main` is right; or the error that stops it. The Rust compiler's test `selfhost` prints its own
 # the same way and compares.
 
 from io import print, IoError
@@ -11,8 +11,11 @@ from loader import shown as module_path
 from project import single_file
 from diag import Diagnostic
 from types import Type, shown
-from tables import Tables, Symbol, Value, Export, Located
+from types import Value, FieldDef
+from tables import Tables, Symbol, Export, Located, FnSig
 from resolve import Named, names
+from signer import sign_all, check_main
+from ast import Receiver, Item
 
 manual fn main():
     const words: vector[str] = os.args()
@@ -44,8 +47,16 @@ manual fn names_text(path: &str, owned text: str) -> str:
     except LoadError as e:
         return error_text(&e.path, &e.diagnostic)
     try:
-        const named: Named = check names(&mut program.modules)
-        return tables_text(&named.tables, &program.modules)
+        mut named: Named = check names(&mut program.modules)
+        mut items: vector[vector[Item]] = named.items.take()
+        check sign_all(&mut named.tables, &mut items)
+        mut out: str = tables_text(&named.tables, &program.modules)
+        try:
+            check check_main(&named.tables)
+            out = out + "main ok\n"
+        except Located as e:
+            out = out + "main " + error_text(&module_path(&program.modules[e.module]), &e.diagnostic)
+        return out
     except Located as e:
         return error_text(&module_path(&program.modules[e.module]), &e.diagnostic)
 
@@ -108,6 +119,62 @@ manual fn sorted(owned names: vector[str]) -> vector[str]:
     out.sort()
     return out
 
+manual fn sizes(values: &vector[size]) -> str:
+    mut parts: vector[str] = []
+    for v in values:
+        parts.push(f"{v}")
+    return " ".join(&parts)
+
+manual fn types_text(types: &vector[Type]) -> str:
+    mut parts: vector[str] = []
+    for t in types:
+        parts.push(shown(t))
+    return ", ".join(&parts)
+
+manual fn receiver_text(receiver: Optional[Receiver]) -> str:
+    const given: Optional[Receiver] = receiver
+    if given is None:
+        return "-"
+    match given:
+        case Receiver.Plain:
+            return "plain"
+        case Receiver.Shared:
+            return "shared"
+        case Receiver.Mut:
+            return "mut"
+        case Receiver.Owned:
+            return "owned"
+
+manual fn field_text(f: &FieldDef) -> str:
+    mut default: str = "-"
+    const value: Optional[Value] = f.default.copy()
+    if value is not None:
+        default = value_text(&value)
+    return f"field {f.name} {shown(&f.ty)} private={f.private} default={default}"
+
+manual fn fn_lines(lines: &mut vector[str], tables: &Tables, i: size):
+    const sig: FnSig = tables.fns[i].copy()
+    mut flags: str = ""
+    if sig.variadic:
+        flags = flags + " variadic"
+    if i in tables.managed_fns:
+        flags = flags + " managed"
+    lines.push(f"fn {i} {sig.c_name} {receiver_text(sig.receiver)} -> {shown(&sig.ret)} raises ({types_text(&sig.errors)}){flags}")
+    for p in &sig.params:
+        mut default: str = ""
+        const value: Optional[Value] = p.default.copy()
+        if value is not None:
+            default = " = " + value_text(&value)
+        lines.push(f"  param {p.name} {shown(&p.ty)}{default}")
+    for g in &sig.generics:
+        lines.push(f"  generic {g[0]} ({sizes(&g[1])})")
+    for v in &sig.values:
+        lines.push(f"  value {v[0]} {shown(&v[1])}")
+    const inferred: Optional[vector[(size, Type)]] = tables.inferred.get(&i)
+    if inferred is not None:
+        for each in &inferred:
+            lines.push(f"  inferred {each[0]} {shown(&each[1])}")
+
 manual fn tables_text(tables: &Tables, modules: &vector[Module]) -> str:
     mut lines: vector[str] = []
     for i in range(len(modules)):
@@ -126,7 +193,9 @@ manual fn tables_text(tables: &Tables, modules: &vector[Module]) -> str:
         if i == 0:
             for line in &seen:
                 lines.push("    " + line)
-    lines.push(f"fns {tables.fns}")
+    lines.push(f"fns {len(tables.fns)}")
+    for i in range(len(tables.fns)):
+        fn_lines(&mut lines, tables, i)
     for i in range(len(tables.consts)):
         lines.push(f"const {i} {shown(&tables.consts[i].ty)} {value_text(&tables.consts[i].value)}")
     for i in range(len(tables.globals)):
@@ -134,27 +203,46 @@ manual fn tables_text(tables: &Tables, modules: &vector[Module]) -> str:
         const value: Optional[Value] = tables.globals[i].known.copy()
         if value is not None:
             known = value_text(&value)
-        lines.push(f"global {i} {tables.globals[i].module} {tables.globals[i].name} {known}")
+        lines.push(f"global {i} {tables.globals[i].module} {tables.globals[i].name} {known} {shown(&tables.globals[i].ty)}")
     for i in range(len(tables.types.structs)):
         mut align: str = "-"
         const given: Optional[u64] = tables.types.structs[i].align
         if given is not None:
             align = f"{given}"
-        lines.push(f"struct {i} {tables.types.structs[i].name} {tables.types.structs[i].module} packed={tables.types.structs[i].packed} align={align} drop={tables.types.structs[i].declares_drop}")
+        lines.push(f"struct {i} {tables.types.structs[i].name} {tables.types.structs[i].module} packed={tables.types.structs[i].packed} align={align} drop={tables.types.structs[i].declares_drop} copy={tables.types.structs[i].copy}")
+        for f in &tables.types.structs[i].fields:
+            lines.push("  " + field_text(f))
+        for key in sorted(tables.types.structs[i].operators.keys()):
+            lines.push(f"  operator {key} {tables.types.structs[i].operators[key]}")
+        const traits: Optional[vector[size]] = tables.impls.get(&i)
+        if traits is not None:
+            lines.push(f"  impls {sizes(&traits)}")
     for i in range(len(tables.types.enums)):
         lines.push(f"enum {i} {tables.types.enums[i].name} {tables.types.enums[i].module} plain={tables.types.enums[i].plain}")
         for v in &tables.types.enums[i].variants:
             lines.push(f"  variant {v.name} {len(v.fields)}")
+            for f in &v.fields:
+                lines.push("    " + field_text(f))
+        for key in sorted(tables.types.enums[i].operators.keys()):
+            lines.push(f"  operator {key} {tables.types.enums[i].operators[key]}")
+        const traits: Optional[vector[size]] = tables.enum_impls.get(&i)
+        if traits is not None:
+            lines.push(f"  impls {sizes(&traits)}")
     for i in range(len(tables.struct_templates)):
-        lines.push(f"template-struct {i} {tables.struct_templates[i].name} {tables.struct_templates[i].module} {tables.struct_templates[i].params}")
+        lines.push(f"template-struct {i} {tables.struct_templates[i].decl.name} {tables.struct_templates[i].module} {len(tables.struct_templates[i].params)}")
     for i in range(len(tables.enum_templates)):
-        lines.push(f"template-enum {i} {tables.enum_templates[i].name} {tables.enum_templates[i].module} {tables.enum_templates[i].params}")
+        lines.push(f"template-enum {i} {tables.enum_templates[i].decl.name} {tables.enum_templates[i].module} {len(tables.enum_templates[i].params)}")
     for i in range(len(tables.traits)):
         mut module: str = "-"
         const given: Optional[size] = tables.traits[i].module
         if given is not None:
             module = f"{given}"
         lines.push(f"trait {i} {tables.traits[i].name} {module}")
+        for m in &tables.traits[i].methods:
+            mut default: str = ""
+            if m.default is not None:
+                default = " default"
+            lines.push(f"  method {m.name} {receiver_text(m.receiver)} ({types_text(&m.params)}) -> {shown(&m.ret)} raises ({types_text(&m.errors)}){default}")
     for i in range(len(tables.comptime_fns)):
         lines.push(f"comptime-fn {i} {tables.comptime_fns[i].module} {tables.comptime_fns[i].decl.name}")
     for key in sorted(tables.extensions.keys()):
@@ -163,4 +251,19 @@ manual fn tables_text(tables: &Tables, modules: &vector[Module]) -> str:
         lines.push(f"method {key} {tables.methods[key]}")
     for key in sorted(tables.enum_methods.keys()):
         lines.push(f"enum-method {key} {tables.enum_methods[key]}")
+    for kind in [False, True]:
+        for m in &tables.made:
+            if m.is_enum == kind:
+                lines.push(f"made {m.is_enum} {m.template} ({types_text(&m.args)}) {m.id}")
+    mut unused: vector[size] = tables.unused.keys()
+    unused.sort()
+    lines.push(f"unused {sizes(&unused)}")
+    for p in &tables.pending:
+        lines.push(f"pending {p.sig} {p.decl.name} {shown(&p.owner)}")
+    mut generic: vector[size] = tables.generic_methods.keys()
+    generic.sort()
+    lines.push(f"generic-methods {sizes(&generic)}")
+    const handler: Optional[size] = tables.panic_handler
+    if handler is not None:
+        lines.push(f"panic-handler {handler}")
     return "\n".join(&lines) + "\n"
