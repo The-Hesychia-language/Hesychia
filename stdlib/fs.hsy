@@ -230,11 +230,12 @@ manual fn list_dir(path: &str) -> vector[str] raises IoError:
     c_closedir(folder)
     return paths
 
-priv manual fn create_dir(path: &str, mode: u32) -> i32:
+# Windows has no permissions to give: `_mode` is read on the other systems only.
+priv manual fn create_dir(path: &str, _mode: u32) -> i32:
     comptime if target.os == "windows":
         return win_mkdir(path.to_c())
     else:
-        return c_mkdir(path.to_c(), mode)
+        return c_mkdir(path.to_c(), _mode)
 
 # Creates the folder `path`. With `parents=True`, as `mkdir -p`: the folders missing along
 # the path are created too, and a folder already there is not an error. `mode` gives the
