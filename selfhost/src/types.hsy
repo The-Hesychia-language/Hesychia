@@ -336,6 +336,113 @@ manual struct TypeTable:
             return self.is_copy(&ty.args[0])
         return copy_alone(ty)
 
+    # Whether a `ty` owns a resource that is never copied: a `Drop` type, or a thread's handle.
+    method has_drop_impl(&self, ty: &Type) -> bool:
+        mut seen: vector[Type] = []
+        return self.has_drop_seen(ty, &mut seen)
+
+    # `seen` holds the user types on the way, so that a recursive type ends.
+    method has_drop_seen(&self, ty: &Type, seen: &mut vector[Type]) -> bool:
+        if ty.kind == Kind.Struct or ty.kind == Kind.Enum:
+            for each in seen:
+                if each == ty:
+                    return False
+            seen.push(ty.copy())
+        match ty.kind:
+            case Kind.Thread | Kind.Sender | Kind.Receiver | Kind.Atomic | Kind.Scope | Kind.Mutex | Kind.Locked:
+                return True
+            case Kind.Struct:
+                if "drop" in self.structs[ty.id].operators:
+                    return True
+                for f in &self.structs[ty.id].fields:
+                    if self.has_drop_seen(&f.ty, seen):
+                        return True
+                return False
+            case Kind.Enum:
+                for v in &self.enums[ty.id].variants:
+                    for f in &v.fields:
+                        if self.has_drop_seen(&f.ty, seen):
+                            return True
+                return False
+            case Kind.Tuple | Kind.Errors:
+                for item in &ty.args:
+                    if self.has_drop_seen(item, seen):
+                        return True
+                return False
+            case Kind.Array | Kind.Optional | Kind.Vector | Kind.Heap:
+                return self.has_drop_seen(&ty.args[0], seen)
+            case _:
+                return False
+
+    # Whether values of `ty` own resources that must be released when they go away.
+    method needs_drop(&self, ty: &Type) -> bool:
+        match ty.kind:
+            case Kind.Str | Kind.Vector | Kind.Heap | Kind.Shared | Kind.Thread | Kind.Sender | Kind.Receiver | Kind.Scope | Kind.Mutex | Kind.Locked:
+                return True
+            case Kind.Struct:
+                if "drop" in self.structs[ty.id].operators:
+                    return True
+                for f in &self.structs[ty.id].fields:
+                    if self.needs_drop(&f.ty):
+                        return True
+                return False
+            case Kind.Enum:
+                for v in &self.enums[ty.id].variants:
+                    for f in &v.fields:
+                        if self.needs_drop(&f.ty):
+                            return True
+                return False
+            case Kind.Tuple | Kind.Errors:
+                for item in &ty.args:
+                    if self.needs_drop(item):
+                        return True
+                return False
+            case Kind.Array | Kind.Optional:
+                return self.needs_drop(&ty.args[0])
+            case _:
+                return False
+
+    # Whether an f-string can write a `ty`.
+    method writable(&self, ty: &Type) -> bool:
+        mut seen: vector[(bool, size)] = []
+        return self.writable_seen(ty, &mut seen)
+
+    # `seen` holds the structs and enums already being asked about, which may hold themselves.
+    method writable_seen(&self, ty: &Type, seen: &mut vector[(bool, size)]) -> bool:
+        match ty.kind:
+            case Kind.Int | Kind.Float | Kind.Bool | Kind.Char | Kind.Str:
+                return True
+            case Kind.Struct:
+                for each in seen:
+                    if not each[0] and each[1] == ty.id:
+                        return True
+                seen.push((False, ty.id))
+                if "show" in self.structs[ty.id].operators:
+                    return True
+                for f in &self.structs[ty.id].fields:
+                    if not self.writable_seen(&f.ty, seen):
+                        return False
+                return True
+            case Kind.Enum:
+                for each in seen:
+                    if each[0] and each[1] == ty.id:
+                        return True
+                seen.push((True, ty.id))
+                for v in &self.enums[ty.id].variants:
+                    for f in &v.fields:
+                        if not self.writable_seen(&f.ty, seen):
+                            return False
+                return True
+            case Kind.Tuple:
+                for item in &ty.args:
+                    if not self.writable_seen(item, seen):
+                        return False
+                return True
+            case Kind.Optional | Kind.Vector | Kind.Array | Kind.Heap | Kind.Shared:
+                return self.writable_seen(&ty.args[0], seen)
+            case _:
+                return False
+
     # Works out `copy` for every struct once their fields are known: a struct without `Drop` is
     # copied when each of its fields is.
     method mark_copies(&mut self):

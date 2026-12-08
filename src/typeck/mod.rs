@@ -527,7 +527,8 @@ impl<'a> Checker<'a> {
         }
         let mut unused: Vec<_> =
             scope.into_iter().filter(|(name, var)| !var.used.get() && !name.starts_with('_')).collect();
-        unused.sort_by_key(|(_, var)| (var.span.line, var.span.col));
+        // By position, then in declaration order: parameters share their function's position.
+        unused.sort_by_key(|(_, var)| (var.span.line, var.span.col, var.id));
         for (name, var) in unused {
             self.warnings.push(
                 Diagnostic::warning(var.span, format!("unused variable `{name}`"))
