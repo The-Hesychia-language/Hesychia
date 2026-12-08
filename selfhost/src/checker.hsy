@@ -10,11 +10,11 @@
 # warnings. The standard library's bodies are taken as checked.
 
 from diag import Span
-from ast import Ast, Item, FnDecl, TypeKind, GlobalDecl, FormatSpec, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, UnOp, BinOp, Level, Receiver, binop_text
+from ast import Ast, Item, FnDecl, TypeKind, GlobalDecl, FormatSpec, ComptimeConst, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, UnOp, BinOp, Level, Receiver, binop_text
 from types import Value, Type, Kind, FieldDef, typed, substitute, simple, wrapping, shown, fits, int_type, scalar, bits, signed
-from tables import Tables, Symbol, Export, Located, MethodInstance, GenericMethod, display, FnSig, ParamSig, error, located, layout_query
+from tables import Tables, Symbol, Export, Located, Constant, Frame, Run, Missing, TExpr, TypeForm, eval, start, finish, tree, check_fits, MethodInstance, GenericMethod, display, FnSig, ParamSig, error, located, layout_query
 from diag import Diagnostic
-from signer import resolve_mut, home, called, instantiate, instantiate_enum, satisfies, fn_c_name
+from signer import resolve_mut, home, make, called, instantiate, instantiate_enum, satisfies, fn_c_name
 
 # Where the checker stops: what it meets that is not ported yet.
 manual struct Unsupported:
@@ -30,6 +30,8 @@ manual struct Var:
     span: Span
     # A `managed` variable declared without a type: where, as `line:col`.
     inferred: Optional[str] = None
+    # The value of a `comptime` constant of the body.
+    constant: Optional[Value] = None
 
 # A rewrite the Rust checker makes in place, recorded beside the node it applies to: a
 # reference read as its target, an `Optional` known to hold a value read as that value.
@@ -48,6 +50,8 @@ manual enum Mark:
     Converted
     # A module constant read in place, by its index.
     Global(index: size)
+    # A `comptime` constant of the body, read as its value.
+    Constant
     # `c[k]` on a struct with `Index`, `c.index(&k)[0]`: the node of `c`, and whether the
     # call borrows it, which makes the item a part of `c`.
     StructIndex(receiver: size, lent: bool)
@@ -108,6 +112,8 @@ manual struct Checker:
     probe_errors: dict[size, Located]
     # Arguments `managed` borrows by itself, as `file:node`, with `&mut` when True.
     lent: dict[str, bool]
+    # The branch each `comptime if` of the body kept, as `file:statement`.
+    expanded: dict[str, vector[StmtId]]
     # Error types reaching each open `try`, innermost last.
     tries: vector[vector[Type]]
     # The function's `raises` grows with what it lets escape (`managed`).
@@ -136,7 +142,7 @@ manual struct Checker:
 
 # Checks every body of the program. `items` are the modules' items after resolution.
 manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdlib: &vector[bool]) -> vector[Located] raises Located | Unsupported:
-    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), lent=dict[str, bool](), tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), mut_loops=dict[str, bool](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[])
+    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), mut_loops=dict[str, bool](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[])
     for _ in range(len(items)):
         c.types.push(dict[size, Type]())
         c.marks.push(dict[size, Mark]())
@@ -199,8 +205,11 @@ manual fn check_fn(tables: &mut Tables, c: &mut Checker, f: &FnDecl) raises Loca
         return
     if len(tables.fns[index].values) > 0:
         raise Unsupported(what="compile-time value parameters")
-    if checked_per_call(tables, c.module, f):
-        raise Unsupported(what="generic functions checked per call")
+    const deferred: i32 = checked_per_call(tables, c.module, f, &generics)
+    if deferred == 1:
+        raise Unsupported(what="types computed by a `comptime fn`")
+    if deferred == 2:
+        return
     # The body is checked once with its parameters as `Param`; its specializations start again
     # from the body as written.
     for g in &generics:
@@ -240,8 +249,11 @@ manual fn check_methods(tables: &mut Tables, c: &mut Checker, methods: &vector[F
         if len(generics) == 0:
             check check_real_body(tables, c, m, index)
             continue
-        if checked_per_call(tables, c.module, m):
-            raise Unsupported(what="generic methods checked per call")
+        const deferred: i32 = checked_per_call(tables, c.module, m, &generics)
+        if deferred == 1:
+            raise Unsupported(what="types computed by a `comptime fn`")
+        if deferred == 2:
+            continue
         for g in &generics:
             c.type_params.push((g[0].copy(), typed(Kind.Param, [], &g[0])))
         c.bounds = generics
@@ -277,14 +289,16 @@ manual struct Snapshot:
     exprs: vector[Expr]
     types: dict[size, Type]
     marks: dict[size, Mark]
+    expanded: dict[str, vector[StmtId]]
 
 manual fn snapshot(tables: &Tables, c: &Checker) -> Snapshot:
-    return Snapshot(exprs=tables.asts[c.file].exprs.copy(), types=c.types[c.file].copy(), marks=c.marks[c.file].copy())
+    return Snapshot(exprs=tables.asts[c.file].exprs.copy(), types=c.types[c.file].copy(), marks=c.marks[c.file].copy(), expanded=c.expanded.copy())
 
 manual fn restore(tables: &mut Tables, c: &mut Checker, saved: &Snapshot):
     tables.asts[c.file].exprs = saved.exprs.copy()
     c.types[c.file] = saved.types.copy()
     c.marks[c.file] = saved.marks.copy()
+    c.expanded = saved.expanded.copy()
 
 # Checks a body; a `managed` body is checked again while its variables get wider.
 manual fn check_body(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: size) raises Located | Unsupported:
@@ -648,8 +662,44 @@ manual fn check_stmt(tables: &mut Tables, c: &mut Checker, id: StmtId) raises Lo
             check check_try(tables, c, &body, &handlers, span)
         case StmtKind.Pass:
             pass
-        case StmtKind.Comptime(_) | StmtKind.ComptimeIf(_, _) | StmtKind.ComptimeFor(_, _, _) | StmtKind.ComptimeAssert(_):
-            raise Unsupported(what="`comptime` statements")
+        case StmtKind.Comptime(decl):
+            const constant: Constant = check local_constant(tables, c, &decl)
+            mut var: Var = new_var(c, constant.ty.copy(), False, decl.span)
+            var.constant = constant.value.copy()
+            check declare(c, &decl.name, var)
+        case StmtKind.ComptimeAssert(decl):
+            match check eval_here(tables, c, decl.cond, False):
+                case Value.Bool(holds):
+                    if not holds:
+                        mut message: str = "compile-time assertion failed"
+                        const given: Optional[str] = decl.message.copy()
+                        if given is not None:
+                            message = given
+                        raise error(c.file, decl.span, message)
+                case _:
+                    raise error(c.file, expr_span(tables, c, decl.cond), "`comptime assert` needs a `bool` condition")
+        case StmtKind.ComptimeIf(branches, otherwise):
+            # The branch whose condition holds replaces the `comptime if`; the others are never
+            # checked.
+            mut body: vector[StmtId] = []
+            mut chosen: bool = False
+            for branch in &branches:
+                match check eval_here(tables, c, branch.cond, True):
+                    case Value.Bool(holds):
+                        if holds:
+                            body = branch.body.copy()
+                            chosen = True
+                            break
+                    case _:
+                        raise error(c.file, expr_span(tables, c, branch.cond), "a `comptime if` condition must be a `bool`")
+            if not chosen:
+                const rest: Optional[vector[StmtId]] = otherwise.copy()
+                if rest is not None:
+                    body = rest
+            check check_block(tables, c, &body)
+            c.expanded[f"{c.file}:{id.at}"] = body
+        case StmtKind.ComptimeFor(_, _, _):
+            raise Unsupported(what="`comptime for`")
         case StmtKind.Fn(_):
             raise Unsupported(what="nested functions")
         case StmtKind.With(_, _, _):
@@ -1312,6 +1362,10 @@ manual fn always_returns(tables: &Tables, c: &Checker, stmts: &vector[StmtId]) -
     const file: size = c.file
     if len(stmts) == 0:
         return False
+    # A `comptime if` already checked is the branch it kept.
+    const kept: Optional[vector[StmtId]] = c.expanded.get(&f"{file}:{stmts[len(stmts) - 1].at}")
+    if kept is not None:
+        return always_returns(tables, c, &kept)
     const last: StmtKind = tables.asts[file].stmts[stmts[len(stmts) - 1].at].kind.copy()
     match last:
         case StmtKind.Return(_) | StmtKind.Raise(_):
@@ -1362,6 +1416,9 @@ manual fn leaves_block(tables: &Tables, c: &Checker, stmts: &vector[StmtId]) -> 
     const file: size = c.file
     if len(stmts) == 0:
         return False
+    const kept: Optional[vector[StmtId]] = c.expanded.get(&f"{file}:{stmts[len(stmts) - 1].at}")
+    if kept is not None:
+        return leaves_block(tables, c, &kept)
     const last: StmtKind = tables.asts[file].stmts[stmts[len(stmts) - 1].at].kind.copy()
     match last:
         case StmtKind.Break | StmtKind.Continue:
@@ -1397,6 +1454,11 @@ manual fn jumps(tables: &Tables, c: &Checker, stmts: &vector[StmtId]) -> (bool, 
     mut found: (bool, bool) = (False, False)
     for id in stmts:
         mut inner: vector[vector[StmtId]] = []
+        const kept: Optional[vector[StmtId]] = c.expanded.get(&f"{file}:{id.at}")
+        if kept is not None:
+            const deeper: (bool, bool) = jumps(tables, c, &kept)
+            found = (found[0] or deeper[0], found[1] or deeper[1])
+            continue
         match tables.asts[file].stmts[id.at].kind.copy():
             case StmtKind.If(branches, otherwise):
                 for b in &branches:
@@ -1615,6 +1677,12 @@ manual fn check_name(tables: &mut Tables, c: &mut Checker, id: ExprId, name: &st
     const var: Optional[Var] = local(c, name)
     if var is not None:
         mark_used(c, name)
+        const constant: Optional[Value] = var.constant.copy()
+        if constant is not None:
+            check use_constant(tables, c, id, &constant)
+            if c.marks[c.file].get(&id.at) is None:
+                c.marks[c.file][id.at] = Mark.Constant
+            return var.ty.copy()
         check check_not_moved(tables, c, var.id, name, span)
         if var.ty.kind == Kind.Optional and is_narrowed(c, var.id, name):
             c.marks[c.file][id.at] = Mark.Unwrap
@@ -1919,7 +1987,7 @@ comptime GLOBAL: size = 18446744073709551615
 # The place a checked expression names, if any.
 manual fn place_of(tables: &Tables, c: &Checker, id: ExprId) -> Optional[Place]:
     const moved: Optional[Mark] = c.marks[c.file].get(&id.at)
-    if moved is not None and (moved == Mark.Moved or moved == Mark.Copied or moved == Mark.Converted):
+    if moved is not None and (moved == Mark.Moved or moved == Mark.Copied or moved == Mark.Converted or moved == Mark.Constant):
         return None
     if moved is not None:
         match moved:
@@ -3773,24 +3841,131 @@ manual fn collect_generics(tables: &Tables, c: &mut Checker, items: &vector[vect
                 case _:
                     pass
 
-# Whether a generic function is checked only per call: a type computed by a `comptime fn`, or a
-# `comptime if` in its body.
-manual fn checked_per_call(tables: &Tables, module: size, f: &FnDecl) -> bool:
+# Whether a generic function is checked only per call, not once for all: a type computed by a
+# `comptime fn` in its signature (1), or a `comptime if` naming one of its type parameters (2);
+# 0 when neither.
+manual fn checked_per_call(tables: &Tables, module: size, f: &FnDecl, generics: &vector[(str, vector[size])]) -> i32:
     const file: size = home(f, module)
     for p in &f.params:
         const written: Optional[TypeId] = p.ty
         if written is not None and type_call(tables, file, written):
-            return True
+            return 1
     const ret: Optional[TypeId] = f.ret
     if ret is not None and type_call(tables, file, ret):
-        return True
-    for id in &f.body:
-        match tables.asts[file].stmts[id.at].kind:
-            case StmtKind.ComptimeIf(_, _):
-                return True
+        return 1
+    if depends_on_params(tables, file, &f.body, generics):
+        return 2
+    return 0
+
+manual fn depends_on_params(tables: &Tables, file: size, body: &vector[StmtId], params: &vector[(str, vector[size])]) -> bool:
+    for id in body:
+        match tables.asts[file].stmts[id.at].kind.copy():
+            case StmtKind.ComptimeIf(branches, otherwise):
+                for b in &branches:
+                    if names_any(tables, file, b.cond, params) or depends_on_params(tables, file, &b.body, params):
+                        return True
+                const rest: Optional[vector[StmtId]] = otherwise.copy()
+                if rest is not None and depends_on_params(tables, file, &rest, params):
+                    return True
+            case StmtKind.If(branches, otherwise):
+                for b in &branches:
+                    if depends_on_params(tables, file, &b.body, params):
+                        return True
+                const rest: Optional[vector[StmtId]] = otherwise.copy()
+                if rest is not None and depends_on_params(tables, file, &rest, params):
+                    return True
+            case StmtKind.ComptimeFor(_, source, inner):
+                if names_any(tables, file, source, params) or depends_on_params(tables, file, &inner, params):
+                    return True
+            case StmtKind.While(_, inner):
+                if depends_on_params(tables, file, &inner, params):
+                    return True
+            case StmtKind.For(_, _, inner):
+                if depends_on_params(tables, file, &inner, params):
+                    return True
+            case StmtKind.With(_, _, inner):
+                if depends_on_params(tables, file, &inner, params):
+                    return True
+            case StmtKind.Try(inner, handlers):
+                if depends_on_params(tables, file, &inner, params):
+                    return True
+                for h in &handlers:
+                    if depends_on_params(tables, file, &h.body, params):
+                        return True
+            case StmtKind.Match(_, cases):
+                for case_ in &cases:
+                    if depends_on_params(tables, file, &case_.body, params):
+                        return True
             case _:
                 pass
     return False
+
+manual fn names_any(tables: &Tables, file: size, id: ExprId, params: &vector[(str, vector[size])]) -> bool:
+    for p in params:
+        if names(tables, file, id, &p[0]):
+            return True
+    return False
+
+# Whether an expression mentions the name `name`.
+manual fn names(tables: &Tables, file: size, id: ExprId, name: &str) -> bool:
+    match tables.asts[file].exprs[id.at].kind.copy():
+        case ExprKind.Name(n):
+            return n == name
+        case ExprKind.Unary(_, e):
+            return names(tables, file, e, name)
+        case ExprKind.AddrOf(_, e):
+            return names(tables, file, e, name)
+        case ExprKind.Field(e, _):
+            return names(tables, file, e, name)
+        case ExprKind.Binary(_, a, b):
+            return names(tables, file, a, name) or names(tables, file, b, name)
+        case ExprKind.Index(a, b):
+            return names(tables, file, a, name) or names(tables, file, b, name)
+        case ExprKind.Call(_, type_args, args):
+            for a in &args:
+                if names(tables, file, a, name):
+                    return True
+            for t in &type_args:
+                if type_names(tables, file, t, name):
+                    return True
+            return False
+        case ExprKind.Tuple(items):
+            for e in &items:
+                if names(tables, file, e, name):
+                    return True
+            return False
+        case _:
+            return False
+
+manual fn type_names(tables: &Tables, file: size, id: TypeId, name: &str) -> bool:
+    match tables.asts[file].types[id.at].kind.copy():
+        case TypeKind.Named(n, args):
+            if n == name:
+                return True
+            for a in &args:
+                if type_names(tables, file, a, name):
+                    return True
+            return False
+        case TypeKind.Ref(_, inner):
+            return type_names(tables, file, inner, name)
+        case TypeKind.Tuple(items):
+            for a in &items:
+                if type_names(tables, file, a, name):
+                    return True
+            return False
+        case TypeKind.Fn(params, ret):
+            for a in &params:
+                if type_names(tables, file, a, name):
+                    return True
+            const result: Optional[TypeId] = ret
+            return result is not None and type_names(tables, file, result, name)
+        case TypeKind.Call(_, args):
+            for a in &args:
+                if type_names(tables, file, a, name):
+                    return True
+            return False
+        case TypeKind.Size(_):
+            return False
 
 manual fn type_call(tables: &Tables, file: size, id: TypeId) -> bool:
     match tables.asts[file].types[id.at].kind.copy():
@@ -4352,3 +4527,83 @@ manual fn check_formatted(tables: &mut Tables, c: &mut Checker, call: ExprId, va
         letter_code = kind
     const args: vector[ExprId] = [as_key(tables, c, value), add_expr(tables, c, ExprKind.Char(spec.fill), span), add_expr(tables, c, ExprKind.Char(align), span), add_expr(tables, c, ExprKind.Bool(spec.plus), span), add_expr(tables, c, ExprKind.Bool(spec.zero), span), add_expr(tables, c, ExprKind.Int(i128(spec.width)), span), add_expr(tables, c, ExprKind.Bool(spec.comma), span), add_expr(tables, c, ExprKind.Int(precision), span), add_expr(tables, c, ExprKind.Char(letter_code), span)]
     return check check_generic_call(tables, c, call, "formatted", index, &[], &args, span, None)
+
+# --- `comptime` in bodies ---
+
+# Evaluates a compile-time expression of the body: its `comptime` constants and the type
+# parameters in scope are known. `making` makes the generic types it names as it goes. The
+# variables it names count as read.
+manual fn eval_here(tables: &mut Tables, c: &mut Checker, id: ExprId, making: bool) -> Value raises Located:
+    mut locals: vector[(str, Value)] = []
+    for scope in &c.scopes:
+        for entry in scope:
+            # The innermost variable of a name decides: a plain one hides an outer constant.
+            mut hidden: bool = False
+            const found: Optional[(size, size)] = find(c, &entry[0])
+            if found is not None:
+                hidden = c.scopes[found[0]][found[1]][1].id != entry[1].id
+            const value: Optional[Value] = entry[1].constant.copy()
+            if not hidden and value is not None:
+                locals.push((entry[0].copy(), value))
+    const span: Span = expr_span(tables, c, id)
+    mark_names(tables, c, id)
+    while True:
+        mut frame: Frame = Frame(module=c.module, arena=c.file, extra=c.type_params.copy(), locals=locals.copy(), in_fn=False, depth=0)
+        mut run: Run = start(tables, span, c.file)
+        mut failure: Optional[Located] = None
+        try:
+            const value: Value = check eval(tables, &mut frame, &mut run, id)
+            finish(tables, &mut run)
+            return value
+        except Located as e:
+            failure = e
+        finish(tables, &mut run)
+        const missing: Optional[Missing] = run.missing.copy()
+        const stopped: Optional[Located] = failure
+        if missing is None or not making:
+            if stopped is not None:
+                raise stopped
+            panic("a failure")
+        check make(tables, &missing)
+    panic("returns from the loop")
+
+# The variables a compile-time expression names are read.
+manual fn mark_names(tables: &Tables, c: &mut Checker, id: ExprId):
+    match expr_kind(tables, c, id):
+        case ExprKind.Name(name):
+            mark_used(c, &name)
+        case ExprKind.Unary(_, operand):
+            mark_names(tables, c, operand)
+        case ExprKind.Binary(_, left, right):
+            mark_names(tables, c, left)
+            mark_names(tables, c, right)
+        case ExprKind.Call(_, _, args):
+            for a in &args:
+                mark_names(tables, c, a)
+        case _:
+            pass
+
+# A `comptime` constant of the body, checked against its declared type.
+manual fn local_constant(tables: &mut Tables, c: &mut Checker, decl: &ComptimeConst) -> Constant raises Located:
+    const given: Optional[TypeId] = decl.ty
+    if given is None:
+        raise error(c.file, decl.span, f"`{decl.name}` needs an explicit type", f"write `comptime {decl.name}: i32 = ...`")
+    const texpr: TExpr = tree(&tables.asts[c.file], c.file, given)
+    mut ty: Optional[Type] = None
+    if texpr.form == TypeForm.Named and len(texpr.args) == 0:
+        ty = scalar(&texpr.name)
+    if ty is None:
+        # Or an enum, for a variant without fields: `comptime MODE: Mode = Mode.Safe`.
+        match check eval_here(tables, c, decl.value, False):
+            case Value.Variant(of, index):
+                if texpr.form == TypeForm.Named and len(texpr.args) == 0 and shown(&of) == texpr.name:
+                    return Constant(ty=of.copy(), value=Value.Variant(of.copy(), index))
+            case _:
+                pass
+        raise error(c.file, texpr.span, "a `comptime` constant has a scalar type, or is a variant without fields of its enum")
+    const value: Value = check eval_here(tables, c, decl.value, False)
+    try:
+        check check_fits(&value, &ty, expr_span(tables, c, decl.value))
+    except Diagnostic as e:
+        raise located(c.file, e)
+    return Constant(ty=ty, value=value)

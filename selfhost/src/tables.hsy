@@ -515,7 +515,8 @@ manual fn layout_query(file: size, callee: &str, layout: (u64, u64), span: Span)
 
 # A name: a local of a `comptime fn`, a type parameter, a constant, a type, or `Side.Start`.
 manual fn name_value(tables: &Tables, frame: &Frame, run: &mut Run, name: &str, span: Span) -> Value raises Located:
-    if frame.in_fn:
+    # The locals of a `comptime fn` call, or the constants of a function's body.
+    if True:
         for i in range(len(frame.locals)):
             const at: size = len(frame.locals) - 1 - i
             if frame.locals[at][0] == name:

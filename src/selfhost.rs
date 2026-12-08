@@ -1639,6 +1639,69 @@ const CHECK_FIXTURES_6: &[(&str, &str)] = &[
     ),
 ];
 
+/// The type checker's seventh step: `comptime` constants, `comptime if` and `comptime assert` in
+/// bodies.
+const CHECK_FIXTURES_7: &[(&str, &str)] = &[
+    (
+        "check/f_formats.hsy",
+        "manual fn main():\n    const x: f64 = 3.14159\n    const n: i64 = 1234567\n    const s: str = \"hi\"\n    _ = f\"{x:>8.2f} {n:,} {n:08d} {n:x} {s:<5} {x:+.1e} {n:,d}\"\n",
+    ),
+    (
+        "check/k_const.hsy",
+        "manual fn main():\n    comptime LIMIT: i32 = 4\n    comptime ON: bool = LIMIT > 2\n    const n: i32 = LIMIT * 2\n    if ON:\n        _ = n\n",
+    ),
+    ("check/k_const_unused.hsy", "manual fn main():\n    comptime LIMIT: i32 = 4\n"),
+    ("check/k_const_type.hsy", "manual fn main():\n    comptime LIMIT = 4\n"),
+    ("check/k_const_fits.hsy", "manual fn main():\n    comptime SMALL: u8 = 300\n"),
+    (
+        "check/k_const_struct.hsy",
+        "manual struct P:\n    x: i32\n\nmanual fn main():\n    comptime ORIGIN: P = 1\n",
+    ),
+    (
+        "check/k_const_enum.hsy",
+        "manual enum Mode:\n    Fast\n    Safe\n\nmanual fn main():\n    comptime MODE: Mode = Mode.Safe\n    const m: Mode = MODE\n    _ = m\n",
+    ),
+    (
+        "check/k_const_not_compile.hsy",
+        "manual fn main():\n    const n: i32 = 3\n    comptime LIMIT: i32 = n + 1\n",
+    ),
+    (
+        "check/k_const_lent.hsy",
+        "manual enum Mode:\n    Fast\n    Safe\n\nmanual fn flip(m: &mut Mode):\n    m = Mode.Fast\n\nmanual fn main():\n    comptime MODE: Mode = Mode.Safe\n    flip(&mut MODE)\n",
+    ),
+    (
+        "check/k_assert.hsy",
+        "manual fn main():\n    comptime LIMIT: i32 = 4\n    comptime assert(LIMIT > 2, \"too small\")\n    comptime assert(LIMIT < 2, \"too big\")\n",
+    ),
+    ("check/k_assert_plain.hsy", "manual fn main():\n    comptime assert(1 > 2)\n"),
+    ("check/k_assert_not_bool.hsy", "manual fn main():\n    comptime assert(3)\n"),
+    (
+        "check/k_if.hsy",
+        "from io import print\n\nmanual fn main():\n    comptime if target.os == \"linux\":\n        print(\"linux\")\n    elif target.os == \"macos\":\n        print(\"mac\")\n    else:\n        print(\"other\")\n    comptime if False:\n        nothing_here()\n",
+    ),
+    (
+        "check/k_if_returns.hsy",
+        "manual fn f() -> i32:\n    comptime if True:\n        return 1\n    else:\n        return 2\n\nmanual fn g() -> i32:\n    comptime if False:\n        return 1\n\nmanual fn main():\n    _ = f()\n    _ = g()\n",
+    ),
+    ("check/k_if_not_bool.hsy", "manual fn main():\n    comptime if 3:\n        pass\n"),
+    (
+        "check/k_if_moves.hsy",
+        "manual fn keep(owned s: str):\n    pass\n\nmanual fn main():\n    const s: str = \"a\"\n    comptime if True:\n        keep(s)\n    keep(s)\n",
+    ),
+    (
+        "check/k_if_generic.hsy",
+        "manual fn size_name[T]() -> str:\n    comptime if size_of[T]() == 8:\n        return \"eight\"\n    else:\n        return \"other\"\n\nmanual fn main():\n    _ = size_name[i64]()\n    _ = size_name[u8]()\n",
+    ),
+    (
+        "check/k_if_loop.hsy",
+        "manual fn main():\n    mut n: i32 = 0\n    while True:\n        comptime if True:\n            break\n        n += 1\n",
+    ),
+    (
+        "check/k_shadow_const.hsy",
+        "manual fn main():\n    comptime LIMIT: i32 = 4\n    if True:\n        const LIMIT: i32 = 1\n        comptime assert(LIMIT == 4)\n",
+    ),
+];
+
 /// Damaged copies of each corpus file, to reach the error paths with real code around them.
 const MUTANTS: usize = 3;
 
@@ -1712,6 +1775,7 @@ fn checker_matches_rust() {
         .chain(CHECK_FIXTURES_4)
         .chain(CHECK_FIXTURES_5)
         .chain(CHECK_FIXTURES_6)
+        .chain(CHECK_FIXTURES_7)
         .map(|(path, text)| (path.to_string(), *text))
         .collect::<Vec<_>>();
     partial_differential(
