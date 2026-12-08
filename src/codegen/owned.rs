@@ -24,10 +24,15 @@ impl Emitter<'_> {
         }
     }
 
-    /// Records a variable to drop when its block ends, if it owns anything.
+    /// Records a variable to drop when its block ends, if it owns anything. It is dropped
+    /// through a pointer taken now: an inner block may declare a variable of the same name,
+    /// which would hide it from a `return` or `raise` there.
     pub(super) fn own(&mut self, c_name: String, ty: Type) {
         if self.types.table.needs_drop(&ty) {
-            self.scopes.last_mut().expect("a scope is open").vars.push((c_name, ty));
+            let alias = self.temp("owned");
+            let c_type = self.types.c_type(&ty);
+            self.line(&format!("HSY_UNUSED {c_type}* {alias} = &{c_name};"));
+            self.scopes.last_mut().expect("a scope is open").vars.push((format!("(*{alias})"), ty));
         }
     }
 

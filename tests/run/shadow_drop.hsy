@@ -1,0 +1,27 @@
+# A variable of an inner block may share its name with one of an outer block: a `raise` or
+# `return` from the inner block still releases the outer one.
+from io import print
+
+manual struct Oops:
+    code: i32
+
+manual fn f(n: i32) -> size raises Oops:
+    const name: vector[str] = ["a", "b"]
+    if n > 0:
+        const name: str = "an inner text, long enough to live on the heap"
+        if n > 1:
+            raise Oops(n)
+        return byte_len(name)
+    return len(name)
+
+manual fn main():
+    mut out: str = ""
+    for i in range(3):
+        try:
+            const n: size = check f(i)
+            out = out + f"{n} "
+        except Oops as e:
+            out = out + f"raised {e.code}"
+    print(out)
+
+# expect: 2 46 raised 2
