@@ -1189,6 +1189,160 @@ const CHECK_FIXTURES_3: &[(&str, &str)] = &[
     ),
 ];
 
+/// The type checker's fourth step: errors and loops over vectors.
+const CHECK_FIXTURES_4: &[(&str, &str)] = &[
+    (
+        "check/e_ok.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f(n: i32) -> i32 raises Oops:\n    if n < 0:\n        raise Oops(n)\n    return n\n\nmanual fn g(n: i32) -> i32 raises Oops | Bad:\n    if n == 0:\n        raise Bad.Empty\n    return check f(n)\n\nmanual fn main():\n    try:\n        _ = check g(1)\n    except Oops as e:\n        _ = e.code\n    except Bad.Empty:\n        pass\n    except Bad.Wrong(at):\n        _ = at\n",
+    ),
+    (
+        "check/e_unchecked.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f() raises Oops:\n    pass\n\nmanual fn main():\n    f()\n",
+    ),
+    ("check/e_check_plain.hsy", "manual fn f():\n    pass\n\nmanual fn main():\n    check f()\n"),
+    ("check/e_check_value.hsy", "manual fn main():\n    _ = check 3\n"),
+    (
+        "check/e_undeclared.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f() raises Oops:\n    pass\n\nmanual fn g():\n    check f()\n\nmanual fn main():\n    pass\n",
+    ),
+    (
+        "check/e_raise_undeclared.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn g():\n    raise Oops(1)\n\nmanual fn main():\n    pass\n",
+    ),
+    ("check/e_raise_int.hsy", "manual fn g():\n    raise 3\n\nmanual fn main():\n    pass\n"),
+    ("check/e_try_nothing.hsy", "manual fn main():\n    try:\n        pass\n    except e:\n        pass\n"),
+    (
+        "check/e_uncaught.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f() raises Oops | Bad:\n    pass\n\nmanual fn main():\n    try:\n        check f()\n    except Oops as e:\n        pass\n",
+    ),
+    (
+        "check/e_never_raised.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f() raises Oops:\n    pass\n\nmanual fn main():\n    try:\n        check f()\n    except Bad as e:\n        pass\n",
+    ),
+    (
+        "check/e_twice.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f() raises Oops:\n    pass\n\nmanual fn main():\n    try:\n        check f()\n    except Oops as e:\n        pass\n    except Oops as d:\n        pass\n",
+    ),
+    (
+        "check/e_all_one.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f() raises Oops:\n    pass\n\nmanual fn main():\n    try:\n        check f()\n    except e:\n        _ = e.code\n",
+    ),
+    (
+        "check/e_all_several.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f() raises Oops | Bad:\n    pass\n\nmanual fn g() raises Oops | Bad:\n    try:\n        check f()\n    except e:\n        raise e\n\nmanual fn main():\n    pass\n",
+    ),
+    (
+        "check/e_all_type_name.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f() raises Oops:\n    pass\n\nmanual fn main():\n    try:\n        check f()\n    except Oops:\n        pass\n",
+    ),
+    (
+        "check/e_all_caught.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f() raises Oops:\n    pass\n\nmanual fn main():\n    try:\n        check f()\n    except Oops as e:\n        pass\n    except rest:\n        pass\n",
+    ),
+    (
+        "check/e_variants_cover.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f() raises Bad:\n    pass\n\nmanual fn main():\n    try:\n        check f()\n    except Bad.Empty:\n        pass\n    except Bad.Wrong(at):\n        _ = at\n    except Bad as b:\n        pass\n",
+    ),
+    (
+        "check/e_variant_partial.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f() raises Bad:\n    pass\n\nmanual fn main():\n    try:\n        check f()\n    except Bad.Empty:\n        pass\n",
+    ),
+    (
+        "check/e_copy_errors.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f() raises Oops | Bad:\n    pass\n\nmanual fn g() raises Oops | Bad:\n    try:\n        check f()\n    except e:\n        const d: Oops = e.copy()\n\nmanual fn main():\n    pass\n",
+    ),
+    (
+        "check/e_nested_check.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f() -> i32 raises Oops:\n    return 1\n\nmanual fn g(n: i32) -> i32 raises Oops:\n    return n\n\nmanual fn h() -> i32 raises Oops:\n    return check g(check f())\n\nmanual fn main():\n    pass\n",
+    ),
+    (
+        "check/e_try_moves.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f(owned s: str) raises Oops:\n    pass\n\nmanual fn main():\n    const s: str = \"a\"\n    try:\n        check f(s)\n    except Oops as e:\n        pass\n    _ = s\n",
+    ),
+    (
+        "check/e_try_returns.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f() -> i32 raises Oops:\n    return 1\n\nmanual fn g() -> i32:\n    try:\n        return check f()\n    except Oops as e:\n        return 0\n\nmanual fn main():\n    _ = g()\n",
+    ),
+    (
+        "check/e_method_raises.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual struct P:\n    n: i32\n\n    method get(&self) -> i32 raises Oops:\n        return self.n\n\nmanual fn main():\n    const p: P = P(1)\n    _ = p.get()\n",
+    ),
+    (
+        "check/m_implicit.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f(n: i32) -> i32 raises Oops:\n    return n\n\nmanaged fn g() -> i32:\n    return f(1)\n\nmanaged fn main():\n    try:\n        _ = g()\n    except Oops as e:\n        pass\n",
+    ),
+    (
+        "check/m_implicit_uncaught.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f(n: i32) -> i32 raises Oops:\n    return n\n\nmanaged fn g() -> i32:\n    return f(1)\n\nmanual fn main():\n    _ = g()\n",
+    ),
+    (
+        "check/m_raise_infer.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanaged fn g(n: i32):\n    if n > 1:\n        raise Oops(n)\n\nmanaged fn main():\n    g(1)\n",
+    ),
+    (
+        "check/m_check_explicit.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual enum Bad:\n    Empty\n    Wrong(at: i32)\n\nmanual fn f() raises Oops:\n    pass\n\nmanaged fn main():\n    check f()\n",
+    ),
+    (
+        "check/l_ref.hsy",
+        "manual fn total(v: &vector[i32]) -> i32:\n    mut t: i32 = 0\n    for x in v:\n        t += x\n    for y in &v:\n        t += y\n    return t\n\nmanual fn main():\n    mut v: vector[i32] = [1, 2]\n    for x in &v:\n        _ = x\n    for x in &mut v:\n        x += 1\n    _ = total(&v)\n    for x in v:\n        _ = x\n",
+    ),
+    (
+        "check/l_ref_mut_param.hsy",
+        "manual fn bump(v: &mut vector[i32]):\n    for x in v:\n        x += 1\n\nmanual fn main():\n    mut v: vector[i32] = [1]\n    bump(&mut v)\n",
+    ),
+    (
+        "check/e_handler_returns.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual fn f() raises Oops:\n    pass\n\nmanual fn take(owned s: str):\n    pass\n\nmanual fn main():\n    const s: str = \"a\"\n    try:\n        check f()\n    except Oops as e:\n        take(s)\n        return\n    take(s)\n",
+    ),
+    (
+        "check/l_strings.hsy",
+        "manual fn main():\n    const words: vector[str] = [\"a\", \"b\"]\n    for w in &words:\n        _ = w\n    for w in [\"c\", \"d\"]:\n        _ = w\n",
+    ),
+    (
+        "check/l_change.hsy",
+        "manual fn main():\n    mut v: vector[i32] = [1]\n    for x in &v:\n        v.push(x)\n",
+    ),
+    (
+        "check/l_change_mut.hsy",
+        "manual fn main():\n    mut v: vector[i32] = [1]\n    for x in &mut v:\n        v.clear()\n",
+    ),
+    (
+        "check/l_mut_const.hsy",
+        "manual fn main():\n    const v: vector[i32] = [1]\n    for x in &mut v:\n        x += 1\n",
+    ),
+    ("check/l_not_vector.hsy", "manual fn main():\n    const n: i32 = 3\n    for x in &n:\n        _ = x\n"),
+    (
+        "check/l_owned_not_vector.hsy",
+        "manual fn main():\n    const s: str = \"ab\"\n    for x in s:\n        _ = x\n",
+    ),
+    (
+        "check/l_moved.hsy",
+        "manual fn main():\n    const v: vector[str] = [\"a\"]\n    for x in v:\n        _ = x\n    _ = v\n",
+    ),
+    (
+        "check/l_temp.hsy",
+        "manual fn make() -> vector[i32]:\n    return [1]\n\nmanual fn main():\n    for x in make():\n        _ = x\n    for y in &make():\n        _ = y\n",
+    ),
+    (
+        "check/l_field.hsy",
+        "manual struct Bag:\n    items: vector[i32]\n\nmanual fn main():\n    mut b: Bag = Bag([1])\n    for x in &b.items:\n        _ = x\n    for x in &mut b.items:\n        x = 0\n",
+    ),
+    (
+        "check/m_loops.hsy",
+        "from io import print\n\nmanaged fn main():\n    v = [1, 2, 3]\n    total = 0\n    for x in v:\n        total += x\n    for x in v:\n        x += 1\n    words = [\"a\"]\n    for w in words:\n        print(w)\n    print(f\"{total}\")\n",
+    ),
+    ("check/m_loop_change.hsy", "managed fn main():\n    v = [1, 2]\n    for x in v:\n        v.push(x)\n"),
+    (
+        "check/m_loop_change_mut.hsy",
+        "managed fn main():\n    v = [1, 2]\n    for x in v:\n        x += 1\n        v.push(x)\n",
+    ),
+    (
+        "check/m_loop_param.hsy",
+        "managed fn bump(v: vector[i32]):\n    for x in v:\n        x += 1\n\nmanaged fn main():\n    v = [1]\n    bump(v)\n",
+    ),
+];
+
 /// Damaged copies of each corpus file, to reach the error paths with real code around them.
 const MUTANTS: usize = 3;
 
@@ -1259,6 +1413,7 @@ fn checker_matches_rust() {
         .iter()
         .chain(CHECK_FIXTURES_2)
         .chain(CHECK_FIXTURES_3)
+        .chain(CHECK_FIXTURES_4)
         .map(|(path, text)| (path.to_string(), *text))
         .collect::<Vec<_>>();
     partial_differential(

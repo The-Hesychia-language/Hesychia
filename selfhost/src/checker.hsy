@@ -10,7 +10,7 @@
 # warnings. The standard library's bodies are taken as checked.
 
 from diag import Span
-from ast import Ast, Item, FnDecl, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, UnOp, BinOp, Level, Receiver, binop_text
+from ast import Ast, Item, FnDecl, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, UnOp, BinOp, Level, Receiver, binop_text
 from types import Value, Type, Kind, FieldDef, typed, simple, wrapping, shown, fits, int_type, scalar, bits, signed
 from tables import Tables, Symbol, Export, Located, FnSig, ParamSig, error, located, layout_query
 from diag import Diagnostic
@@ -103,10 +103,25 @@ manual struct Checker:
     probe_errors: dict[size, Located]
     # Arguments `managed` borrows by itself, as `file:node`, with `&mut` when True.
     lent: dict[str, bool]
+    # Error types reaching each open `try`, innermost last.
+    tries: vector[vector[Type]]
+    # The function's `raises` grows with what it lets escape (`managed`).
+    infer_raises: bool
+    # The call the `check` being checked applies to, and the errors found there.
+    checking: Optional[size]
+    checked_raises: Optional[vector[Type]]
+    # `managed` calls to fallible functions, which get an implicit `check`, by node.
+    unchecked: vector[(size, vector[Type])]
+    # `managed` loop variables, by variable, with their loop's position; the loops whose body
+    # changes the items, which iterate with `&mut`.
+    loop_vars: dict[size, str]
+    mut_loops: dict[str, bool]
+    # Vectors being iterated by `for`, innermost last, and whether the loop changes them.
+    iterating: vector[(size, bool)]
 
 # Checks every body of the program. `items` are the modules' items after resolution.
 manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdlib: &vector[bool]) -> vector[Located] raises Located | Unsupported:
-    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), lent=dict[str, bool]())
+    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), lent=dict[str, bool](), tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), mut_loops=dict[str, bool](), iterating=[])
     for _ in range(len(items)):
         c.types.push(dict[size, Type]())
         c.marks.push(dict[size, Mark]())
@@ -210,6 +225,8 @@ manual fn check_body(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: si
     c.file = home(f, c.module)
     c.widened = dict[str, Type]()
     c.copies = dict[str, bool]()
+    c.mut_loops = dict[str, bool]()
+    c.infer_raises = c.is_managed
     const original: Snapshot = snapshot(tables, c)
     const warnings: size = len(c.warnings)
     # Each check can only widen what the last one learned; past this many, it learns no more.
@@ -230,6 +247,8 @@ manual fn check_body(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: si
                 _ = c.warnings.pop()
             continue
         break
+    if c.infer_raises:
+        tables.fns[index].errors = c.errors.copy()
 
 manual fn check_body_once(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: size) raises Located | Unsupported:
     const sig: FnSig = tables.fns[index].copy()
@@ -322,6 +341,7 @@ manual fn probe_fn(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: size
     c.file = home(f, c.module)
     const saved: Snapshot = snapshot(tables, c)
     c.probe_params = params.copy()
+    const before: vector[Type] = tables.fns[index].errors.copy()
     mut failed: Optional[Located] = None
     try:
         check check_body(tables, c, f, index)
@@ -342,7 +362,7 @@ manual fn probe_fn(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: size
         c.probe_errors[index] = stopped
         return False
     _ = c.probe_errors.remove(&index)
-    mut changed: bool = False
+    mut changed: bool = not same_types(&tables.fns[index].errors, &before)
     for var in vars.keys():
         const watched: (size, i32, Optional[Span]) = vars[var].copy()
         const position: size = watched[0]
@@ -371,6 +391,14 @@ manual fn probe_fn(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: size
                 tables.fns[index].params[position].ty = base
             changed = True
     return changed
+
+manual fn same_types(a: &vector[Type], b: &vector[Type]) -> bool:
+    if len(a) != len(b):
+        return False
+    for i in range(len(a)):
+        if a[i] != b[i]:
+            return False
+    return True
 
 # How a parameter type takes its value: 0 by `&`, 1 by `&mut`, 2 owned.
 manual fn mode_of(ty: &Type) -> i32:
@@ -541,10 +569,24 @@ manual fn check_stmt(tables: &mut Tables, c: &mut Checker, id: StmtId) raises Lo
                 raise error(c.file, span, "`break` and `continue` can only be used inside a loop")
         case StmtKind.Match(subject, cases):
             check check_match(tables, c, subject, &cases, span)
+        case StmtKind.Raise(value):
+            check check_raise(tables, c, value, span)
+        case StmtKind.Try(body, handlers):
+            check check_try(tables, c, &body, &handlers, span)
         case StmtKind.Pass:
             pass
+        case StmtKind.Comptime(_) | StmtKind.ComptimeIf(_, _) | StmtKind.ComptimeFor(_, _, _) | StmtKind.ComptimeAssert(_):
+            raise Unsupported(what="`comptime` statements")
+        case StmtKind.Fn(_):
+            raise Unsupported(what="nested functions")
+        case StmtKind.With(_, _, _):
+            raise Unsupported(what="`with`")
+        case StmtKind.Asm(_, _):
+            raise Unsupported(what="`asm`")
+        case StmtKind.ParallelFor(_, _, _):
+            raise Unsupported(what="`parallel for`")
         case _:
-            raise Unsupported(what="this statement")
+            raise Unsupported(what="`select`")
 
 # `c[k] = v` on a struct with `SetIndex` is a call; the Rust checker learns the type of `c`
 # from a copy of it, which leaves the expression as it was.
@@ -808,6 +850,9 @@ manual fn forget_narrowing(c: &mut Checker, var: size):
             kept.push(each.copy())
     c.narrowed = kept
     note_use(c, var, 1, None)
+    for i in range(len(c.iterating)):
+        if c.iterating[i][0] == var:
+            c.iterating[i] = (var, True)
     const at: Optional[Span] = c.copied.remove(&var)
     if at is not None:
         c.warnings.push(error(c.file, at, "this copy does not see the changes made afterwards to the original", "to keep one value with several owners, create it with `shared(...)`"))
@@ -929,14 +974,14 @@ manual fn assign_to_variable(tables: &mut Tables, c: &mut Checker, target: ExprI
         mark_used(c, name)
         check check_not_moved(tables, c, var.id, name, span)
     if var.ty.kind == Kind.Ref:
-        if not var.ty.flag:
+        if not var.ty.flag and not loop_needs_mut(c, var.id):
             raise error(c.file, span, f"cannot write through `{name}`, a `&` reference", "take the parameter as `&mut`")
         mark_used(c, name)
         c.marks[c.file][target.at] = Mark.Deref
         const inner: Type = var.ty.args[0].copy()
         set_type(c, target, &inner)
         return inner
-    if not var.mutable:
+    if not var.mutable and not loop_needs_mut(c, var.id):
         raise error(c.file, span, f"cannot assign twice to `{name}`", f"declare it with `mut {name}` to make it changeable")
     _ = c.moved.remove(&var.id)
     # A new value: the copies of the old one are not meant to follow it.
@@ -964,25 +1009,133 @@ manual fn check_value(tables: &mut Tables, c: &mut Checker, value: ExprId, ty: &
     check consume(tables, c, value)
 
 manual fn check_for(tables: &mut Tables, c: &mut Checker, var: &str, iter: ExprId, body: &vector[StmtId], span: Span) raises Located | Unsupported:
-    mut element: Type = simple(Kind.Void)
-    match expr_kind(tables, c, iter):
-        case ExprKind.Call(callee, _, _):
-            if callee != "range":
-                raise Unsupported(what="loops over values")
-            element = check check_range(tables, c, iter)
-        case _:
-            raise Unsupported(what="loops over values")
+    const taken: (Type, Optional[size]) = check check_iterable(tables, c, iter, span)
+    const iterated: Optional[size] = taken[1]
     push_scope(c)
-    mut decl: Var = new_var(c, element, False, span)
+    mut decl: Var = new_var(c, taken[0].copy(), False, span)
     # Each iteration has its own item, which the body may move.
     decl.depth += 1
+    if c.is_managed and iterated is not None:
+        c.loop_vars[decl.id] = f"{span.line}:{span.col}"
+    if iterated is not None:
+        c.iterating.push((iterated, False))
+    mut failed: Optional[Located] = None
     try:
         check declare(c, var, decl)
         check check_loop_body(tables, c, None, body)
     except Located as e:
+        failed = e
+    except Unsupported as u:
         pop_scope(c)
-        raise e
+        raise u
+    mut changed: bool = False
+    if iterated is not None:
+        const last: Optional[(size, bool)] = c.iterating.pop()
+        changed = last is not None and last[1]
     pop_scope(c)
+    const stopped: Optional[Located] = failed
+    if stopped is not None:
+        raise stopped
+    const iter_ty: Type = type_of(c, iter)
+    if changed and iter_ty.kind == Kind.Ref and iter_ty.flag:
+        raise error(c.file, expr_span(tables, c, iter), "this loop changes the vector whose items it changes", "use a `range` loop and `v[i]`")
+    if changed:
+        if not c.is_managed:
+            raise error(c.file, expr_span(tables, c, iter), "this loop changes the vector it iterates", "copy it into a variable first, or use a `range` loop")
+        # `managed` iterates on a copy taken first.
+
+# What `for` iterates, and how: a `range`; `&v`, items read; `&mut v`, items changed through
+# `&mut`; or, in `manual`, `v` itself, its items moved into the loop. `managed` borrows by
+# itself, with `&mut` when the body changes the items. Returns the type of each item, and the
+# variable of a borrowed vector.
+manual fn check_iterable(tables: &mut Tables, c: &mut Checker, iter: ExprId, at: Span) -> (Type, Optional[size]) raises Located | Unsupported:
+    const span: Span = expr_span(tables, c, iter)
+    match expr_kind(tables, c, iter):
+        case ExprKind.Call(callee, _, _):
+            if callee == "range":
+                const element: Type = check check_range(tables, c, iter)
+                const none: Optional[size] = None
+                return (element, none)
+        case ExprKind.List(items):
+            # `for w in ["a", "b"]`: the loop owns a vector of the items.
+            const found: Type = check check_array_as(tables, c, &items, &None, span, True)
+            set_type(c, iter, &found)
+            return check iterate_owned(tables, c, iter, &found)
+        case _:
+            pass
+    mut vector: Type = simple(Kind.Void)
+    mut mutable: bool = False
+    # Whether the items are lent by a borrow, written or made by `managed`.
+    mut borrowed: bool = False
+    mut root: ExprId = iter
+    match expr_kind(tables, c, iter):
+        case ExprKind.AddrOf(m, inner):
+            vector = check check_expr(tables, c, inner, None)
+            set_type(c, iter, &typed(Kind.Ref, [vector.copy()], "", 0, 0, m))
+            mutable = m
+            borrowed = True
+            root = inner
+        case _:
+            vector = check check_expr(tables, c, iter, None)
+            const mark: Optional[Mark] = c.marks[c.file].get(&iter.at)
+            mut through_ref: bool = False
+            match expr_kind(tables, c, iter):
+                case ExprKind.Name(name):
+                    through_ref = mark is not None and mark == Mark.Deref
+                    if through_ref:
+                        # A reference held by a variable is iterated as it is.
+                        const held: Optional[Var] = local(c, &name)
+                        if held is not None:
+                            _ = c.marks[c.file].remove(&iter.at)
+                            set_type(c, iter, &held.ty)
+                            mutable = held.ty.flag
+                case _:
+                    pass
+            if not through_ref:
+                if place_of(tables, c, iter) is None:
+                    # A temporary, `for w in s.split()`: the loop owns it and its items.
+                    return check iterate_owned(tables, c, iter, &vector)
+                if not c.is_managed:
+                    return check iterate_owned(tables, c, iter, &vector)
+                mutable = f"{at.line}:{at.col}" in c.mut_loops
+                borrowed = True
+                set_type(c, iter, &typed(Kind.Ref, [vector.copy()], "", 0, 0, mutable))
+    if vector.kind != Kind.Vector:
+        raise error(c.file, span, "only `range(...)` can be iterated for now")
+    const place: Optional[Place] = place_of(tables, c, root)
+    if place is None:
+        raise error(c.file, span, "only a vector in a variable, field or item can be iterated")
+    if mutable and borrowed:
+        if not place.mutable:
+            raise error(c.file, span, f"cannot change the items of `{place.text}`", "its variable must be `mut`, or reached through `&mut`")
+        forget_narrowing(c, place.var)
+    const item: Type = vector.args[0].copy()
+    const var: Optional[size] = place.var
+    if mutable:
+        return (typed(Kind.Ref, [item], "", 0, 0, True), var)
+    if tables.types.is_copy(&item):
+        return (item, var)
+    return (typed(Kind.Ref, [item], "", 0, 0, False), var)
+
+# `for x in v` in `manual`: `v` is moved into the loop, and each item into `x`.
+manual fn iterate_owned(tables: &mut Tables, c: &mut Checker, iter: ExprId, found: &Type) -> (Type, Optional[size]) raises Located | Unsupported:
+    if found.kind != Kind.Vector:
+        raise error(c.file, expr_span(tables, c, iter), "only `range(...)` can be iterated for now", "iterate a vector, or a `range`")
+    check consume(tables, c, iter)
+    const none: Optional[size] = None
+    return (found.args[0].copy(), none)
+
+# `managed`: a loop variable is changed, so its loop iterates with `&mut`, which the next check
+# of the function does.
+manual fn loop_needs_mut(c: &mut Checker, var: size) -> bool:
+    if not c.is_managed:
+        return False
+    const key: Optional[str] = c.loop_vars.get(&var)
+    if key is None:
+        return False
+    c.mut_loops[key] = True
+    c.recheck = True
+    return True
 
 # `range(n)`, `range(a, b)` or `range(a, b, step)`: integers of one type, literals adopting it.
 manual fn check_range(tables: &mut Tables, c: &mut Checker, iter: ExprId) -> Type raises Located | Unsupported:
@@ -1243,7 +1396,7 @@ manual fn check_expr(tables: &mut Tables, c: &mut Checker, id: ExprId, owned exp
 # The types whose checks are not ported yet: heaps, threads and what generic code meets.
 manual fn out_of_reach(ty: &Type) -> bool:
     match ty.kind:
-        case Kind.Heap | Kind.Shared | Kind.Thread | Kind.Sender | Kind.Receiver | Kind.Atomic | Kind.Mutex | Kind.Locked | Kind.Scope | Kind.Param | Kind.Errors | Kind.Fn | Kind.ArrayParam | Kind.Family | Kind.Computed | Kind.Const:
+        case Kind.Heap | Kind.Shared | Kind.Thread | Kind.Sender | Kind.Receiver | Kind.Atomic | Kind.Mutex | Kind.Locked | Kind.Scope | Kind.Param | Kind.Fn | Kind.ArrayParam | Kind.Family | Kind.Computed | Kind.Const:
             return True
         case _:
             for item in &ty.args:
@@ -1309,7 +1462,11 @@ manual fn infer(tables: &mut Tables, c: &mut Checker, id: ExprId, owned expected
                 raise Unsupported(what="`in`")
             return check check_binary(tables, c, op, left, right, expected, span)
         case ExprKind.Call(_, _, _):
-            return check check_call(tables, c, id)
+            const ty: Type = check check_call(tables, c, id)
+            check implicit_check(c, id, span)
+            return ty
+        case ExprKind.Check(call):
+            return check check_check(tables, c, call, span)
         case ExprKind.Tuple(items):
             return check check_tuple(tables, c, &items, &expected)
         case ExprKind.List(items):
@@ -1319,7 +1476,9 @@ manual fn infer(tables: &mut Tables, c: &mut Checker, id: ExprId, owned expected
         case ExprKind.Field(_, _):
             return check check_field(tables, c, id)
         case ExprKind.Method(_, _, _, _):
-            return check check_method(tables, c, id)
+            const ty: Type = check check_method(tables, c, id)
+            check implicit_check(c, id, span)
+            return ty
         case ExprKind.Index(_, _):
             return check check_index(tables, c, id)
         case ExprKind.NoneValue:
@@ -1330,8 +1489,16 @@ manual fn infer(tables: &mut Tables, c: &mut Checker, id: ExprId, owned expected
             raise error(c.file, span, f"`{name}=` can only name an argument of a call")
         case ExprKind.AddrOf(_, _):
             raise error(c.file, span, "a reference can only be passed directly to a function", "references cannot be stored in variables")
+        case ExprKind.Slice(_, _, _):
+            raise Unsupported(what="slices")
+        case ExprKind.Comprehension(_, _, _, _, _):
+            raise Unsupported(what="comprehensions")
+        case ExprKind.Collection(_, _):
+            raise Unsupported(what="`dict` and `set` literals")
+        case ExprKind.Formatted(_, _):
+            raise Unsupported(what="formats after `:`")
         case _:
-            raise Unsupported(what="this expression")
+            raise Unsupported(what="lambdas")
 
 manual fn int_literal(c: &Checker, value: i128, expected: &Optional[Type], span: Span) -> Type raises Located:
     mut name: str = "i32"
@@ -1906,7 +2073,7 @@ manual fn assign_to_part(tables: &mut Tables, c: &mut Checker, target: ExprId) -
     const span: Span = expr_span(tables, c, target)
     if place is None:
         raise error(c.file, span, "only variables, fields and items can be assigned")
-    if not place.mutable:
+    if not place.mutable and not loop_needs_mut(c, place.var):
         raise error(c.file, span, f"cannot assign to `{place.text}`", "its variable must be `mut`, or reached through `&mut`")
     forget_narrowing(c, place.var)
     return ty
@@ -1914,8 +2081,11 @@ manual fn assign_to_part(tables: &mut Tables, c: &mut Checker, target: ExprId) -
 # `[a, b, c]`: all items share the first one's type, or the expected one's; a vector when one
 # is expected, an array otherwise.
 manual fn check_array(tables: &mut Tables, c: &mut Checker, items: &vector[ExprId], expected: &Optional[Type], span: Span) -> Type raises Located | Unsupported:
+    return check check_array_as(tables, c, items, expected, span, False)
+
+manual fn check_array_as(tables: &mut Tables, c: &mut Checker, items: &vector[ExprId], expected: &Optional[Type], span: Span, vector: bool) -> Type raises Located | Unsupported:
     mut item_ty: Optional[Type] = None
-    mut is_vector: bool = False
+    mut is_vector: bool = vector
     const given: Optional[Type] = expected.copy()
     if given is not None:
         if given.kind == Kind.Array:
@@ -2020,7 +2190,7 @@ manual fn check_call(tables: &mut Tables, c: &mut Checker, id: ExprId) -> Type r
         raise error(c.file, span, f"`{callee}` does not take type arguments")
     match symbol:
         case Symbol.Fn(index):
-            return check check_fn_call(tables, c, &callee, index, &args, span, None)
+            return check check_fn_call(tables, c, id, &callee, index, &args, span, None)
         case Symbol.Struct(s):
             return check check_construct(tables, c, s, &callee, &args, span)
         case Symbol.GenericStruct(_):
@@ -2171,7 +2341,7 @@ manual fn check_conversion(tables: &mut Tables, c: &mut Checker, owned target: T
 
 # Checks the arguments of a call to the function `index`. `pre` is the receiver of a method,
 # already taken.
-manual fn check_fn_call(tables: &mut Tables, c: &mut Checker, callee: &str, index: size, args: &vector[ExprId], span: Span, owned pre: Optional[Pre]) -> Type raises Located | Unsupported:
+manual fn check_fn_call(tables: &mut Tables, c: &mut Checker, call: ExprId, callee: &str, index: size, args: &vector[ExprId], span: Span, owned pre: Optional[Pre]) -> Type raises Located | Unsupported:
     const sig: FnSig = tables.fns[index].copy()
     # `sys_read` and the other system calls of the standard library are `manual` code.
     if c.is_managed and callee.starts_with("sys_") and sig.c_name.find("_sys_") is not None:
@@ -2182,10 +2352,7 @@ manual fn check_fn_call(tables: &mut Tables, c: &mut Checker, callee: &str, inde
         raise Unsupported(what="calls of generic functions")
     if not c.is_managed and index in tables.managed_fns:
         raise error(c.file, span, f"`manual` code cannot call `{callee}`, a `managed` function", "make the caller `managed`, or the callee `manual`")
-    if len(sig.errors) > 0 and c.is_managed:
-        raise Unsupported(what="calls that can raise, in `managed`")
-    if len(sig.errors) > 0:
-        raise error(c.file, span, f"`{callee}` can raise; mark the call with `check`", f"write `check {callee}(...)`")
+    check note_call(c, call, callee, &sig.errors, span)
     mut params: vector[ParamSig] = sig.params.copy()
     const receiver: Optional[Pre] = pre.copy()
     mut skip: size = 0
@@ -2289,7 +2456,7 @@ manual fn check_arg(tables: &mut Tables, c: &mut Checker, arg: ExprId, ty: &Type
         if not borrowed_mut:
             return
         raise error(c.file, expr_span(tables, c, inner), "only variables, fields, items and literals can be borrowed")
-    if borrowed_mut and not place.mutable:
+    if borrowed_mut and not place.mutable and not loop_needs_mut(c, place.var):
         raise error(c.file, expr_span(tables, c, inner), f"cannot borrow `{place.text}` with `&mut`", "its variable must be `mut`, or reached through `&mut`")
     if borrowed_mut:
         forget_narrowing(c, place.var)
@@ -2476,14 +2643,14 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId) -> Type
             panic("called on a method")
     const module: Optional[size] = module_alias(tables, c, receiver)
     if module is not None:
-        return check check_module_call(tables, c, module, &name, &type_args, &args, span)
+        return check check_module_call(tables, c, id, module, &name, &type_args, &args, span)
     if len(type_args) > 0:
         raise error(c.file, span, "only functions take type arguments", "methods take their types from their arguments")
     const path: Optional[Symbol] = check type_path(tables, c, receiver)
     if path is not None:
         match path:
             case Symbol.Struct(s):
-                return check check_static_call(tables, c, s, &name, &args, span)
+                return check check_static_call(tables, c, id, s, &name, &args, span)
             case Symbol.Enum(e):
                 return check check_variant(tables, c, e, &name, &args, span)
             case _:
@@ -2499,6 +2666,8 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId) -> Type
             pass
     if name == "copy" and len(args) == 0:
         const copied: Type = check check_expr(tables, c, receiver, None)
+        if copied.kind == Kind.Errors:
+            raise error(c.file, span, "a caught error cannot be copied", "raise it again with `raise e`")
         if tables.types.has_drop_impl(&copied):
             raise error(c.file, span, f"`{shown(&copied)}` implements `Drop` and cannot be copied", "move it, or borrow it with `&`")
         return copied
@@ -2508,18 +2677,18 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId) -> Type
     if ty.kind == Kind.Struct:
         if name == "put" and is_arena(tables, ty.id):
             raise Unsupported(what="arenas")
-        return check check_bound_call(tables, c, receiver, ty.id, False, &name, &args, span)
+        return check check_bound_call(tables, c, id, receiver, ty.id, False, &name, &args, span)
     if ty.kind == Kind.Enum:
-        return check check_bound_call(tables, c, receiver, ty.id, True, &name, &args, span)
+        return check check_bound_call(tables, c, id, receiver, ty.id, True, &name, &args, span)
     const sig: Optional[MethodSig] = method_sig(&ty, &name)
     if sig is None:
         const ext: Optional[(size, str)] = extension(tables, &ty, &name)
         if ext is not None:
-            return check check_extension_call(tables, c, receiver, ext[0], &ext[1], &name, &args, span)
+            return check check_extension_call(tables, c, id, receiver, ext[0], &ext[1], &name, &args, span)
     return check check_builtin_method(tables, c, receiver, &ty, &name, &args, span)
 
 # `module.f(...)`: a plain call of what the module exports.
-manual fn check_module_call(tables: &mut Tables, c: &mut Checker, module: size, name: &str, type_args: &vector[TypeId], args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+manual fn check_module_call(tables: &mut Tables, c: &mut Checker, call: ExprId, module: size, name: &str, type_args: &vector[TypeId], args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
     const symbol: Symbol = check located_export(tables, c, module, name, span)
     const generic: bool = len(type_args) > 0
     match symbol:
@@ -2528,7 +2697,7 @@ manual fn check_module_call(tables: &mut Tables, c: &mut Checker, module: size, 
                 raise error(c.file, span, "this function does not take type arguments")
             if generic:
                 raise Unsupported(what="calls of generic functions")
-            return check check_fn_call(tables, c, name, index, args, span, None)
+            return check check_fn_call(tables, c, call, name, index, args, span, None)
         case Symbol.Builtin(op):
             return check check_library_call(tables, c, &op, args, span)
         case Symbol.Struct(s):
@@ -2549,14 +2718,14 @@ manual fn method_index(tables: &Tables, c: &Checker, id: size, name: &str, span:
     return found
 
 # `Type.name(...)` on a method without `self`.
-manual fn check_static_call(tables: &mut Tables, c: &mut Checker, id: size, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+manual fn check_static_call(tables: &mut Tables, c: &mut Checker, call: ExprId, id: size, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
     const index: size = check method_index(tables, c, id, name, span, False)
     if tables.fns[index].receiver is not None:
         raise error(c.file, span, f"`{name}` takes `self`; call it on a value")
-    return check check_fn_call(tables, c, name, index, args, span, None)
+    return check check_fn_call(tables, c, call, name, index, args, span, None)
 
 # `x.name(...)`: the checked receiver becomes the first argument, borrowed as the method asks.
-manual fn check_bound_call(tables: &mut Tables, c: &mut Checker, receiver: ExprId, id: size, is_enum: bool, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+manual fn check_bound_call(tables: &mut Tables, c: &mut Checker, call: ExprId, receiver: ExprId, id: size, is_enum: bool, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
     const index: size = check method_index(tables, c, id, name, span, is_enum)
     mut type_name: str = ""
     if is_enum:
@@ -2575,7 +2744,7 @@ manual fn check_bound_call(tables: &mut Tables, c: &mut Checker, receiver: ExprI
         else:
             taken = Receiver.Shared
     const pre: Pre = check self_argument(tables, c, receiver, taken, name)
-    return check check_fn_call(tables, c, name, index, args, span, pre)
+    return check check_fn_call(tables, c, call, name, index, args, span, pre)
 
 # The receiver of `x.name(...)` as the method's first argument: moved, or borrowed.
 manual fn self_argument(tables: &mut Tables, c: &mut Checker, receiver: ExprId, kind: Receiver, name: &str) -> Pre raises Located | Unsupported:
@@ -2592,7 +2761,7 @@ manual fn self_argument(tables: &mut Tables, c: &mut Checker, receiver: ExprId, 
     const mutable: bool = kind == Receiver.Mut
     if mutable:
         forget_narrowing(c, place.var)
-    if mutable and not place.mutable:
+    if mutable and not place.mutable and not loop_needs_mut(c, place.var):
         raise error(c.file, expr_span(tables, c, receiver), f"`{name}` changes `{place.text}`, which is not mutable", "declare the variable with `mut`")
     return Pre(id=receiver, ty=typed(Kind.Ref, [ty], "", 0, 0, mutable), borrowed=mutable)
 
@@ -2618,7 +2787,7 @@ manual fn extension(tables: &Tables, ty: &Type, name: &str) -> Optional[(size, s
             return None
 
 # `x.name(args)` as `type__name(x, args)`, `x` given as the function's `self` asks.
-manual fn check_extension_call(tables: &mut Tables, c: &mut Checker, receiver: ExprId, index: size, function: &str, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+manual fn check_extension_call(tables: &mut Tables, c: &mut Checker, call: ExprId, receiver: ExprId, index: size, function: &str, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
     if type_of(c, receiver).kind == Kind.Ref:
         raise Unsupported(what="references as receivers")
     mut wanted: Receiver = Receiver.Owned
@@ -2628,7 +2797,7 @@ manual fn check_extension_call(tables: &mut Tables, c: &mut Checker, receiver: E
         else:
             wanted = Receiver.Shared
     const pre: Pre = check self_argument(tables, c, receiver, wanted, name)
-    return check check_fn_call(tables, c, function, index, args, span, pre)
+    return check check_fn_call(tables, c, call, function, index, args, span, pre)
 
 # A method of a built-in type: its operation, whether it changes the receiver, its other
 # parameters and its result.
@@ -2688,7 +2857,7 @@ manual fn check_builtin_method(tables: &mut Tables, c: &mut Checker, receiver: E
     if not literal and not lent:
         if place is None:
             raise error(c.file, expr_span(tables, c, receiver), f"`{name}` borrows its value; store it in a variable first")
-        if sig.mutates and not place.mutable:
+        if sig.mutates and not place.mutable and not loop_needs_mut(c, place.var):
             raise error(c.file, expr_span(tables, c, receiver), f"`{name}` changes `{place.text}`, which is not mutable", "declare the variable with `mut`")
         if sig.mutates:
             forget_narrowing(c, place.var)
@@ -2802,13 +2971,15 @@ manual fn check_matched_place(tables: &Tables, c: &mut Checker, subject: ExprId,
     if place is None:
         raise error(c.file, expr_span(tables, c, subject), f"only a variable, field or item can be matched by `{sign}`")
     if mutable:
-        if not place.mutable:
+        if not place.mutable and not loop_needs_mut(c, place.var):
             raise error(c.file, expr_span(tables, c, subject), f"`match &mut` changes `{place.text}`, which is not mutable", "declare the variable with `mut`")
         forget_narrowing(c, place.var)
 
 # Checks a pattern against the subject type and returns the names it binds.
 manual fn check_pattern(tables: &mut Tables, c: &mut Checker, pattern: &Pattern, ty: &Type, may_bind: bool) -> vector[(str, Type, Span)] raises Located | Unsupported:
     const span: Span = span_of(tables, c, pattern)
+    if ty.kind == Kind.Errors:
+        raise Unsupported(what="matching caught errors")
     if ty.kind == Kind.Optional:
         match pattern:
             case Pattern.Variant(_, _, _) | Pattern.Literal(_):
@@ -3008,3 +3179,206 @@ manual fn missing_cases(tables: &Tables, ty: &Type, covered: &Covered) -> vector
         case _:
             missing.push("every other value")
     return missing
+
+# --- errors ---
+
+# Called for every call: a fallible callee needs `check`, and only it.
+manual fn note_call(c: &mut Checker, call: ExprId, callee: &str, errors: &vector[Type], span: Span) raises Located:
+    const checking: Optional[size] = c.checking
+    const checked: bool = checking is not None and checking == call.at
+    if checked:
+        c.checking = None
+    if not checked and len(errors) > 0:
+        # `managed` checks for the programmer.
+        if c.is_managed:
+            c.unchecked.push((call.at, errors.copy()))
+            return
+        raise error(c.file, span, f"`{callee}` can raise; mark the call with `check`", f"write `check {callee}(...)`")
+    if checked and len(errors) == 0:
+        raise error(c.file, span, f"`{callee}` cannot raise; remove `check`")
+    if checked:
+        c.checked_raises = errors.copy()
+
+# A `managed` call to a fallible function, checked: it becomes `check f(...)`.
+manual fn implicit_check(c: &mut Checker, call: ExprId, span: Span) raises Located:
+    for i in range(len(c.unchecked)):
+        if c.unchecked[i][0] == call.at:
+            const errors: vector[Type] = c.unchecked[i][1].copy()
+            mut rest: vector[(size, vector[Type])] = []
+            for j in range(len(c.unchecked)):
+                if j != i:
+                    rest.push(c.unchecked[j].copy())
+            c.unchecked = rest
+            check reach(c, &errors, span)
+            return
+
+# `check f(...)`: the call must be to a function that can raise.
+manual fn check_check(tables: &mut Tables, c: &mut Checker, call: ExprId, span: Span) -> Type raises Located | Unsupported:
+    c.checking = call.at
+    mut ty: Type = simple(Kind.Void)
+    try:
+        ty = check check_expr(tables, c, call, None)
+    except Located as e:
+        c.checking = None
+        raise e
+    c.checking = None
+    const raised: Optional[vector[Type]] = c.checked_raises.take()
+    if raised is None:
+        raise error(c.file, span, "`check` applies to a call of a function that can raise")
+    check reach(c, &raised, span)
+    return ty
+
+# Errors raised at `span` go to the innermost `try`, or must be declared by the function.
+manual fn reach(c: &mut Checker, errors: &vector[Type], span: Span) raises Located:
+    if len(c.tries) > 0:
+        const last: size = len(c.tries) - 1
+        for e in errors:
+            mut known: bool = False
+            for each in &c.tries[last]:
+                known = known or each == e
+            if not known:
+                c.tries[last].push(e.copy())
+        return
+    if c.infer_raises:
+        for e in errors:
+            mut known: bool = False
+            for each in &c.errors:
+                known = known or each == e
+            if not known:
+                c.errors.push(e.copy())
+        return
+    for e in errors:
+        mut known: bool = False
+        for each in &c.errors:
+            known = known or each == e
+        if not known:
+            raise error(c.file, span, f"`{shown(e)}` can be raised here, but `{c.fn_name}` does not declare it", f"add `raises {shown(e)}` to the signature, or catch it with `try` / `except`")
+
+manual fn check_raise(tables: &mut Tables, c: &mut Checker, value: ExprId, span: Span) raises Located | Unsupported:
+    const ty: Type = check check_expr(tables, c, value, None)
+    mut raised: vector[Type] = []
+    if ty.kind == Kind.Struct or ty.kind == Kind.Enum:
+        raised.push(ty.copy())
+    elif ty.kind == Kind.Errors:
+        # `raise e` after `except e:` sends each error on with its own type.
+        raised = ty.args.copy()
+    else:
+        raise error(c.file, expr_span(tables, c, value), f"`{shown(&ty)}` cannot be raised; errors are structs or enums")
+    check consume(tables, c, value)
+    check reach(c, &raised, span)
+
+# What the `except` clauses of one `try` have caught so far.
+manual struct Coverage:
+    whole: vector[bool]
+    variants: vector[vector[size]]
+
+manual fn cover(c: &mut Checker, coverage: &mut Coverage, index: size, span: Span):
+    if coverage.whole[index]:
+        c.warnings.push(error(c.file, span, "this clause can never run", "an earlier clause catches these errors"))
+    coverage.whole[index] = True
+
+manual fn check_try(tables: &mut Tables, c: &mut Checker, body: &vector[StmtId], handlers: &vector[Handler], span: Span) raises Located | Unsupported:
+    c.tries.push([])
+    mut failed: Optional[Located] = None
+    try:
+        check check_block(tables, c, body)
+    except Located as e:
+        failed = e
+    except Unsupported as u:
+        _ = c.tries.pop()
+        raise u
+    const popped: Optional[vector[Type]] = c.tries.pop()
+    const stopped: Optional[Located] = failed
+    if stopped is not None:
+        raise stopped
+    mut reached: vector[Type] = []
+    if popped is not None:
+        reached = popped
+    if len(reached) == 0:
+        raise error(c.file, span, "nothing in this `try` can raise")
+    const after_body: dict[size, Span] = c.moved.copy()
+    mut merged: dict[size, Span] = after_body.copy()
+    mut coverage: Coverage = Coverage(whole=[], variants=[])
+    for _ in range(len(reached)):
+        coverage.whole.push(False)
+        coverage.variants.push([])
+    for handler in handlers:
+        c.moved = after_body.copy()
+        push_scope(c)
+        const bindings: vector[(str, Type, Span)] = check check_catch(tables, c, &handler.catch, &reached, &mut coverage, handler.span)
+        for b in &bindings:
+            const var: Var = new_var(c, b[1].copy(), False, b[2])
+            check declare(c, &b[0], var)
+        check check_block(tables, c, &handler.body)
+        pop_scope(c)
+        if not always_returns(tables, c, &handler.body):
+            for key in c.moved.keys():
+                merged[key] = c.moved[key]
+    c.moved = merged
+    mut uncaught: vector[Type] = []
+    for i in range(len(reached)):
+        if not coverage.whole[i]:
+            uncaught.push(reached[i].copy())
+    check reach(c, &uncaught, span)
+
+# Resolves one `except` clause, records what it covers and returns its bindings.
+manual fn check_catch(tables: &mut Tables, c: &mut Checker, catch: &Catch, reached: &vector[Type], coverage: &mut Coverage, span: Span) -> vector[(str, Type, Span)] raises Located | Unsupported:
+    match catch:
+        case Catch.Type(path, name):
+            const index: size = check caught_type(c, &path, reached, span)
+            cover(c, coverage, index, span)
+            return [(name.copy(), reached[index].copy(), span)]
+        case Catch.Variant(pattern):
+            mut path: vector[str] = []
+            match &pattern:
+                case Pattern.Variant(p, _, _):
+                    path = p.copy()
+                case _:
+                    raise error(c.file, span, "expected `Type.Variant` after `except`")
+            mut type_path: vector[str] = []
+            for i in range(len(path) - 1):
+                type_path.push(path[i].copy())
+            const index: size = check caught_type(c, &type_path, reached, span)
+            const ty: Type = reached[index].copy()
+            const bindings: vector[(str, Type, Span)] = check check_pattern(tables, c, &pattern, &ty, True)
+            const variant: size = check variant_of(tables, c, &path, &ty, span)
+            const count: size = len(tables.types.enums[ty.id].variants)
+            mut seen: bool = False
+            for v in &coverage.variants[index]:
+                seen = seen or v == variant
+            if not seen:
+                coverage.variants[index].push(variant)
+            if len(coverage.variants[index]) == count:
+                cover(c, coverage, index, span)
+            return bindings
+        case Catch.All(name):
+            match tables.symbol(c.module, &name):
+                case Symbol.Struct(_) | Symbol.Enum(_):
+                    raise error(c.file, span, f"name the caught error: `except {name} as e:`")
+                case _:
+                    pass
+            mut remaining: vector[size] = []
+            for i in range(len(reached)):
+                if not coverage.whole[i]:
+                    remaining.push(i)
+            if len(remaining) == 0:
+                raise error(c.file, span, "every error is already caught above")
+            if len(remaining) == 1:
+                cover(c, coverage, remaining[0], span)
+                return [(name.copy(), reached[remaining[0]].copy(), span)]
+            mut types: vector[Type] = []
+            for i in &remaining:
+                types.push(reached[i].copy())
+            for i in &remaining:
+                cover(c, coverage, i, span)
+            return [(name.copy(), typed(Kind.Errors, types), span)]
+
+# The position, among the errors that reach this `try`, of the type named by `path`.
+manual fn caught_type(c: &Checker, path: &vector[str], reached: &vector[Type], span: Span) -> size raises Located:
+    const name: str = path[len(path) - 1].copy()
+    for i in range(len(reached)):
+        const ty: Type = reached[i].copy()
+        if (ty.kind == Kind.Struct or ty.kind == Kind.Enum) and ty.name.split("[")[0] == name:
+            return i
+    const written: str = ".".join(path)
+    raise error(c.file, span, f"`{written}` is never raised in this `try`")
