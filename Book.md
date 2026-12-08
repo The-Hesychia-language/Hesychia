@@ -969,6 +969,7 @@ Size and alignment of a type.
 size_of[i64]()      # 8
 align_of[i128]()    # 16
 ```
+Inside a function, they work on every type. Module-level `comptime` code runs before struct fields are resolved: there, they work on types laid out without a struct's or an enum's fields (numbers, pointers, plain enums, arrays and tuples of them), and the size of a struct is asked inside a function.
 
 ---
 

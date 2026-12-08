@@ -1,0 +1,11 @@
+# Inside a function, `size_of` sees every field.
+from io import print
+
+manual struct Point:
+    x: f64
+    y: f64
+
+manual fn main():
+    print(f"{size_of[Point]()} {align_of[Point]()}")
+
+# expect: 16 8

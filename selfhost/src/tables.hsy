@@ -125,6 +125,9 @@ manual struct Tables:
     comptime_fns: vector[ComptimeFn]
     # The calls of `Computed` types: each callee's name and its arguments.
     computed: vector[(str, vector[Value])]
+    # Whether every struct's fields and every variant's fields are resolved: module-level
+    # `comptime` code runs before.
+    fields_known: bool
 
     # A name as seen from inside `module`: its namespace once built, its own items before.
     method symbol(&self, module: size, name: &str) -> Optional[Symbol]:
@@ -440,10 +443,34 @@ manual fn type_of(tables: &Tables, frame: &Frame, run: &mut Run, texpr: &TExpr) 
 
 manual fn layout_of(tables: &Tables, frame: &Frame, run: &mut Run, texpr: &TExpr) -> (u64, u64) raises Located:
     const ty: Type = check type_of(tables, frame, run, texpr)
+    if not tables.fields_known:
+        const name: Optional[str] = fields_inside(&ty)
+        if name is not None:
+            raise error(frame.module, texpr.span, f"the size of `{name}` is known once its fields are, after the module-level `comptime` code", "ask for it inside a function, where every field is known")
     const layout: Optional[(u64, u64)] = tables.types.layout(&ty)
     if layout is None:
         raise error(frame.module, texpr.span, "this type has no fixed size")
     return layout
+
+# The first struct, or enum with fields, whose fields lay out `ty`.
+manual fn fields_inside(ty: &Type) -> Optional[str]:
+    match ty.kind:
+        case Kind.Struct:
+            return ty.name.copy()
+        case Kind.Enum:
+            if not ty.flag:
+                return ty.name.copy()
+            return None
+        case Kind.Array | Kind.Simd | Kind.Atomic | Kind.Optional:
+            return fields_inside(&ty.args[0])
+        case Kind.Tuple:
+            for item in &ty.args:
+                const found: Optional[str] = fields_inside(item)
+                if found is not None:
+                    return found
+            return None
+        case _:
+            return None
 
 # A call to a `comptime fn`, or to one every module has.
 manual fn call(tables: &Tables, frame: &Frame, run: &mut Run, callee: &str, owned args: vector[Value], span: Span) -> Value raises Located:

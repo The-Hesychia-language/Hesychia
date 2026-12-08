@@ -440,10 +440,7 @@ impl Env for Frame<'_> {
 
     fn layout(&self, texpr: &TypeExpr) -> Result<(u64, u64)> {
         let ty = self.type_of(texpr)?;
-        self.tables
-            .types
-            .layout(&ty)
-            .ok_or_else(|| Diagnostic::error(texpr.span(), "this type has no fixed size"))
+        self.tables.comptime_layout(&ty, texpr.span())
     }
 
     /// Locals holding types are type names here: `vector[T]` with `T` a parameter.
@@ -522,10 +519,7 @@ impl Env for ModuleEnv<'_> {
 
     fn layout(&self, texpr: &TypeExpr) -> Result<(u64, u64)> {
         let ty = self.type_of(texpr)?;
-        self.tables
-            .types
-            .layout(&ty)
-            .ok_or_else(|| Diagnostic::error(texpr.span(), "this type has no fixed size"))
+        self.tables.comptime_layout(&ty, texpr.span())
     }
 
     fn type_of(&self, texpr: &TypeExpr) -> Result<Type> {

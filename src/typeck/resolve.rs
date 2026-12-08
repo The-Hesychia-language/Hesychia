@@ -122,9 +122,28 @@ pub(super) struct Tables {
     pub module_keys: Vec<Option<String>>,
     /// Where each function and method is declared, by signature index, for the editor.
     pub fn_spans: HashMap<usize, Span>,
+    /// Whether every struct's fields and every variant's fields are resolved: module-level
+    /// `comptime` code runs before.
+    pub fields_known: bool,
 }
 
 impl Tables {
+    /// The size and alignment of `ty` for `size_of[T]()` and `align_of[T]()` at compile time.
+    /// Before the fields are resolved, a type laid out from a struct's or an enum's fields is
+    /// refused.
+    pub fn comptime_layout(&self, ty: &Type, span: Span) -> Result<(u64, u64)> {
+        if !self.fields_known
+            && let Some(name) = fields_inside(ty)
+        {
+            return Err(Diagnostic::error(
+                span,
+                format!("the size of `{name}` is known once its fields are, after the module-level `comptime` code"),
+            )
+            .with_hint("ask for it inside a function, where every field is known"));
+        }
+        self.types.layout(ty).ok_or_else(|| Diagnostic::error(span, "this type has no fixed size"))
+    }
+
     /// What `module` sees, once namespaces are built.
     #[cfg(test)]
     pub fn namespace(&self, module: usize) -> &HashMap<String, Symbol> {
@@ -382,6 +401,18 @@ pub(super) fn names(program: &mut Program, target: &Target) -> Result<Tables> {
     Ok(tables)
 }
 
+/// The first struct, or enum with fields, whose fields lay out `ty`.
+fn fields_inside(ty: &Type) -> Option<&str> {
+    match ty {
+        Type::Struct(named) | Type::Enum { named, plain: false } => Some(&named.name),
+        Type::Array(item, _) | Type::Simd(item, _) | Type::Atomic(item) | Type::Optional(item) => {
+            fields_inside(item)
+        }
+        Type::Tuple(items) => items.iter().find_map(fields_inside),
+        _ => None,
+    }
+}
+
 /// Runs the three resolution phases and checks `main`.
 pub(super) fn build(program: &mut Program, target: &Target) -> Result<Tables> {
     let mut tables = names(program, target)?;
@@ -403,6 +434,7 @@ pub(super) fn build(program: &mut Program, target: &Target) -> Result<Tables> {
         }
         if pass == Pass::Fields {
             tables.types.mark_copies();
+            tables.fields_known = true;
         }
     }
     super::traits::check_impls(&mut tables, program)?;

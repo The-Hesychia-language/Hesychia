@@ -18,7 +18,7 @@ manual struct Named:
     items: vector[vector[Item]]
 
 manual fn names(modules: &mut vector[Module]) -> Named raises Located:
-    mut tables: Tables = Tables(asts=[], fns=0, globals=[], extensions=dict[str, (size, str)](), consts=[], types=TypeTable(structs=[], enums=[]), traits=[], struct_templates=[], enum_templates=[], methods=dict[str, size](), enum_methods=dict[str, size](), exports=[], namespaces=[], module_paths=[], comptime_fns=[], computed=[])
+    mut tables: Tables = Tables(asts=[], fns=0, globals=[], extensions=dict[str, (size, str)](), consts=[], types=TypeTable(structs=[], enums=[]), traits=[], struct_templates=[], enum_templates=[], methods=dict[str, size](), enum_methods=dict[str, size](), exports=[], namespaces=[], module_paths=[], comptime_fns=[], computed=[], fields_known=False)
     for name in BUILTIN_TRAITS.split(" "):
         tables.traits.push(TraitDef(name=name, module=None))
     for m in modules:
