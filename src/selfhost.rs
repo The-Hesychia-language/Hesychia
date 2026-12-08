@@ -514,6 +514,217 @@ const NAMES_FIXTURES: &[(&str, &str)] = &[
     ("names/default_global.hsy", "import io\ncomptime X: bool = io.stdout == 1\n"),
 ];
 
+/// Programs for the type checker, each aimed at one of its rules.
+const CHECK_FIXTURES: &[(&str, &str)] = &[
+    (
+        "check/ok_basic.hsy",
+        "manual fn add(a: i32, b: i32 = 2) -> i32:\n    return a + b\n\nmanual fn main():\n    const x: i32 = add(1)\n    mut y: i32 = add(b=3, a=x)\n    y += 1\n    y = y * 2 - x % 3\n    mut z: u8 = 255\n    z = z & 15 | 3 ^ 1\n    const neg: i8 = -128\n    const f: f64 = -1.5\n    const g: f32 = 2\n    const t: (i32, bool) = (y, True)\n    const (p, q): (i32, bool) = t\n    if p > 0 and q or not q:\n        pass\n    elif y == 3:\n        pass\n    else:\n        y <<= 2\n    while y < 100:\n        y += neg\n        if y > 50:\n            break\n        continue\n    for i in range(10):\n        _ = i\n    for j in range(u64(3), 10, 2):\n        _ = j\n    _ = f + 1.0\n    _ = g\n    _ = z\n    _ = ~y\n",
+    ),
+    (
+        "check/unused.hsy",
+        "manual fn main():\n    const b: i32 = 1\n    const a: i32 = 2\n    mut c: i32 = 3\n    c = 4\n    const _d: i32 = 5\n    if True:\n        const inner: bool = False\n",
+    ),
+    (
+        "check/int_div.hsy",
+        "manual fn main():\n    const a: i32 = 7\n    const b: i32 = a / 2\n    _ = b\n    const c: f64 = 7.0 / 2.0\n    _ = c\n",
+    ),
+    ("check/no_type.hsy", "manual fn main():\n    const x = 1\n"),
+    ("check/no_type_tuple.hsy", "manual fn main():\n    mut (a, b) = (1, 2)\n"),
+    ("check/mismatch.hsy", "manual fn main():\n    const x: i64 = 1\n    const y: i32 = x\n"),
+    (
+        "check/mismatch_pair.hsy",
+        "manual fn main():\n    const x: i64 = 1\n    const y: i32 = 2\n    _ = x + y\n",
+    ),
+    ("check/overflow.hsy", "manual fn main():\n    const x: u8 = 256\n"),
+    ("check/neg_overflow.hsy", "manual fn main():\n    const x: i8 = -129\n"),
+    ("check/assign_twice.hsy", "manual fn main():\n    const x: i32 = 1\n    x = 2\n"),
+    ("check/assign_const.hsy", "comptime LIMIT: i32 = 3\n\nmanual fn main():\n    LIMIT = 4\n"),
+    ("check/assign_unknown.hsy", "manual fn main():\n    nothing = 4\n"),
+    ("check/read_unknown.hsy", "manual fn main():\n    _ = nothing\n"),
+    ("check/read_discard.hsy", "manual fn main():\n    _ = _\n"),
+    ("check/read_type.hsy", "manual struct P:\n    a: i32\n\nmanual fn main():\n    _ = P\n"),
+    (
+        "check/const_use.hsy",
+        "comptime LIMIT: i32 = 3\ncomptime ON: bool = True\n\nmanual fn main():\n    const x: i32 = LIMIT + 1\n    if ON:\n        _ = x\n",
+    ),
+    ("check/redefined.hsy", "manual fn main():\n    const x: i32 = 1\n    const x: i32 = 2\n"),
+    (
+        "check/shadow_inner.hsy",
+        "manual fn main():\n    const x: i32 = 1\n    if True:\n        const x: i32 = 2\n        _ = x\n    _ = x\n",
+    ),
+    (
+        "check/no_return.hsy",
+        "manual fn f(a: i32) -> i32:\n    if a > 0:\n        return 1\n\nmanual fn main():\n    _ = f(1)\n",
+    ),
+    (
+        "check/returns_all.hsy",
+        "manual fn f(a: i32) -> i32:\n    if a > 0:\n        return 1\n    elif a < 0:\n        return 2\n    else:\n        return 3\n\nmanual fn g() -> i32:\n    while True:\n        return 1\n\nmanual fn h(a: i32) -> i32:\n    while True:\n        if a > 0:\n            return a\n\nmanual fn main():\n    _ = f(1) + g() + h(2)\n",
+    ),
+    ("check/return_void.hsy", "manual fn main():\n    return 1\n"),
+    ("check/return_missing.hsy", "manual fn f() -> i32:\n    return\n\nmanual fn main():\n    _ = f()\n"),
+    ("check/break_outside.hsy", "manual fn main():\n    break\n"),
+    ("check/not_bool.hsy", "manual fn main():\n    if 1:\n        pass\n"),
+    ("check/while_not_bool.hsy", "manual fn main():\n    while 2.0:\n        pass\n"),
+    ("check/neg_unsigned.hsy", "manual fn main():\n    const x: u32 = 1\n    _ = -x\n"),
+    ("check/not_int.hsy", "manual fn main():\n    _ = not 1\n"),
+    ("check/bitnot_float.hsy", "manual fn main():\n    _ = ~1.5\n"),
+    ("check/mod_float.hsy", "manual fn main():\n    _ = 1.5 % 2.0\n"),
+    ("check/add_bool.hsy", "manual fn main():\n    _ = True + False\n"),
+    ("check/str_concat.hsy", "manual fn main():\n    const a: str = \"x\" + \"y\"\n    _ = a\n"),
+    ("check/compare_bool.hsy", "manual fn main():\n    _ = True < False\n"),
+    ("check/shift_float.hsy", "manual fn main():\n    _ = 1.5 << 2\n"),
+    ("check/shift_amount.hsy", "manual fn main():\n    _ = 1 << 2.0\n"),
+    (
+        "check/shift_ok.hsy",
+        "manual fn main():\n    const a: u64 = 1\n    const b: u8 = 3\n    _ = a << b\n    mut c: i32 = 1\n    c >>= b\n    _ = c\n",
+    ),
+    (
+        "check/is_none.hsy",
+        "manual fn main():\n    const x: Optional[i32] = None\n    if x is not None:\n        _ = x + 1\n    if x is None or x > 2:\n        pass\n    if x is None:\n        return\n    _ = x * 2\n",
+    ),
+    (
+        "check/narrow_lost.hsy",
+        "manual fn main():\n    mut x: Optional[i32] = 3\n    if x is not None:\n        x = None\n        _ = x + 1\n",
+    ),
+    ("check/narrow_none_needed.hsy", "manual fn main():\n    const x: Optional[i32] = None\n    _ = x + 1\n"),
+    ("check/is_not_optional.hsy", "manual fn main():\n    const x: i32 = 1\n    _ = x is None\n"),
+    ("check/is_value.hsy", "manual fn main():\n    const x: Optional[i32] = 1\n    _ = x is 3\n"),
+    ("check/none_bare.hsy", "manual fn main():\n    const x: i32 = None\n"),
+    ("check/named_outside.hsy", "manual fn main():\n    _ = a=3\n"),
+    (
+        "check/wrap_optional.hsy",
+        "manual fn f(a: Optional[i64]) -> Optional[i64]:\n    if a is None:\n        return 4\n    return a\n\nmanual fn main():\n    _ = f(3)\n    _ = f(None)\n",
+    ),
+    ("check/call_unknown.hsy", "manual fn main():\n    nothing()\n"),
+    ("check/call_print.hsy", "manual fn main():\n    print(\"x\")\n"),
+    ("check/call_not_fn.hsy", "comptime N: i32 = 3\n\nmanual fn main():\n    N()\n"),
+    (
+        "check/call_type_args.hsy",
+        "manual fn f() -> i32:\n    return 1\n\nmanual fn main():\n    _ = f[i32]()\n",
+    ),
+    (
+        "check/call_missing.hsy",
+        "manual fn f(a: i32, b: i32) -> i32:\n    return a\n\nmanual fn main():\n    _ = f(1)\n",
+    ),
+    (
+        "check/call_too_many.hsy",
+        "manual fn f(a: i32) -> i32:\n    return a\n\nmanual fn main():\n    _ = f(1, 2)\n",
+    ),
+    (
+        "check/call_named_twice.hsy",
+        "manual fn f(a: i32) -> i32:\n    return a\n\nmanual fn main():\n    _ = f(1, a=2)\n",
+    ),
+    (
+        "check/call_named_unknown.hsy",
+        "manual fn f(a: i32) -> i32:\n    return a\n\nmanual fn main():\n    _ = f(c=2)\n",
+    ),
+    (
+        "check/call_positional_after.hsy",
+        "manual fn f(a: i32, b: i32) -> i32:\n    return a\n\nmanual fn main():\n    _ = f(a=1, 2)\n",
+    ),
+    (
+        "check/call_wrong_type.hsy",
+        "manual fn f(a: i32) -> i32:\n    return a\n\nmanual fn main():\n    _ = f(1.5)\n",
+    ),
+    (
+        "check/call_raises.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual fn f() raises Oops:\n    pass\n\nmanual fn main():\n    f()\n",
+    ),
+    ("check/range_outside.hsy", "manual fn main():\n    _ = range(3)\n"),
+    ("check/range_float.hsy", "manual fn main():\n    for i in range(1.5):\n        _ = i\n"),
+    ("check/range_zero_step.hsy", "manual fn main():\n    for i in range(0, 10, 0):\n        _ = i\n"),
+    (
+        "check/range_mixed.hsy",
+        "manual fn main():\n    const n: u8 = 4\n    const m: i64 = 9\n    for i in range(n, m):\n        _ = i\n",
+    ),
+    ("check/range_empty.hsy", "manual fn main():\n    for i in range():\n        _ = i\n"),
+    (
+        "check/move_twice.hsy",
+        "manual fn take(owned s: str) -> i32:\n    return 1\n\nmanual fn main():\n    const s: str = \"x\"\n    _ = take(s)\n    _ = take(s)\n",
+    ),
+    (
+        "check/move_in_loop.hsy",
+        "manual fn take(owned s: str) -> i32:\n    return 1\n\nmanual fn main():\n    const s: str = \"x\"\n    while True:\n        _ = take(s)\n",
+    ),
+    (
+        "check/move_then_break.hsy",
+        "manual fn take(owned s: str) -> i32:\n    return 1\n\nmanual fn main():\n    const s: str = \"x\"\n    while True:\n        _ = take(s)\n        break\n",
+    ),
+    (
+        "check/move_branch.hsy",
+        "manual fn take(owned s: str) -> i32:\n    return 1\n\nmanual fn main():\n    const s: str = \"x\"\n    if True:\n        _ = take(s)\n    _ = take(s)\n",
+    ),
+    (
+        "check/move_branch_returns.hsy",
+        "manual fn take(owned s: str) -> i32:\n    return 1\n\nmanual fn main():\n    const s: str = \"x\"\n    if True:\n        _ = take(s)\n        return\n    _ = take(s)\n",
+    ),
+    (
+        "check/move_refill.hsy",
+        "manual fn step(owned s: str) -> str:\n    return s\n\nmanual fn main():\n    mut s: str = \"x\"\n    mut n: i32 = 0\n    while True:\n        s = step(s)\n        n += 1\n        if n > 3:\n            break\n",
+    ),
+    (
+        "check/move_reassign.hsy",
+        "manual fn take(owned s: str) -> i32:\n    return 1\n\nmanual fn main():\n    mut s: str = \"x\"\n    _ = take(s)\n    s = \"y\"\n    _ = take(s)\n",
+    ),
+    (
+        "check/move_copyable.hsy",
+        "manual fn take(a: i32) -> i32:\n    return a\n\nmanual fn main():\n    const a: i32 = 1\n    _ = take(a)\n    _ = take(a)\n",
+    ),
+    (
+        "check/move_tuple.hsy",
+        "manual fn main():\n    const s: str = \"x\"\n    const t: (str, i32) = (s, 1)\n    const u: str = s\n    _ = t\n    _ = u\n",
+    ),
+    (
+        "check/move_return_loop.hsy",
+        "manual fn f(owned s: str) -> str:\n    while True:\n        return s\n\nmanual fn main():\n    _ = f(\"x\")\n",
+    ),
+    (
+        "check/method_body.hsy",
+        "manual struct Counter:\n    n: i32\n\n    method twice(&self, k: i32) -> i32:\n        const unused: i32 = 2\n        return k * 2\n\nmanual enum Light:\n    On\n    Off\n\n    method code(self, x: i32) -> i32:\n        if x > 1:\n            return 1\n\nmanual fn main():\n    pass\n",
+    ),
+    (
+        "check/compare_struct.hsy",
+        "manual struct P:\n    a: i32\n\nmanual fn origin(owned p: P) -> bool:\n    return p < p\n\nmanual fn main():\n    pass\n",
+    ),
+    (
+        "check/add_struct.hsy",
+        "manual struct P:\n    a: i32\n\nmanual fn twice(owned p: P, owned q: P) -> bool:\n    _ = p + q\n    return True\n\nmanual fn main():\n    pass\n",
+    ),
+    ("check/tuple_arity.hsy", "manual fn main():\n    const (a, b): (i32, i32, i32) = (1, 2, 3)\n"),
+    ("check/tuple_not.hsy", "manual fn main():\n    const (a, b): i32 = 1\n"),
+    ("check/compound_mismatch.hsy", "manual fn main():\n    mut x: i32 = 1\n    x += 1.5\n"),
+    ("check/compound_bool.hsy", "manual fn main():\n    mut x: bool = True\n    x += True\n"),
+    ("check/ref_write.hsy", "manual fn bump(n: &i32):\n    n = 3\n\nmanual fn main():\n    pass\n"),
+    (
+        "check/ref_param_read.hsy",
+        "manual fn get(n: &i32) -> i32:\n    return n + 1\n\nmanual fn set(n: &mut i32):\n    n = n * 2\n\nmanual fn main():\n    pass\n",
+    ),
+    ("check/float_literal_int.hsy", "manual fn main():\n    const x: i32 = 1.5\n"),
+    ("check/optional_compare.hsy", "manual fn main():\n    const x: Optional[i32] = 1\n    _ = x + 1\n"),
+    (
+        "check/deep_narrowing.hsy",
+        "manual fn main():\n    const x: Optional[i32] = 1\n    const y: Optional[i32] = None\n    if x is not None and y is not None and x > y:\n        pass\n    while x is None:\n        break\n",
+    ),
+    (
+        "check/void_value.hsy",
+        "manual fn nothing():\n    pass\n\nmanual fn main():\n    const x: i32 = nothing()\n",
+    ),
+    ("check/loop_shadow.hsy", "manual fn main():\n    for i in range(3):\n        const i: i32 = 2\n"),
+    (
+        "check/char_compare.hsy",
+        "manual fn main():\n    const a: char = 'a'\n    const b: bool = a < 'z' and \"a\" <= \"b\"\n    _ = b\n",
+    ),
+    ("check/unused_loop.hsy", "manual fn main():\n    for i in range(3):\n        pass\n"),
+    (
+        "check/unused_param.hsy",
+        "manual fn f(a: i32, _b: i32) -> i32:\n    return 1\n\nmanual fn main():\n    _ = f(1, 2)\n",
+    ),
+    (
+        "check/unused_nested_order.hsy",
+        "manual fn main():\n    const z: i32 = 1\n    if True:\n        const y: i32 = 1\n    const a: i32 = 1\n",
+    ),
+];
+
 /// Damaged copies of each corpus file, to reach the error paths with real code around them.
 const MUTANTS: usize = 3;
 
@@ -578,6 +789,18 @@ fn names_match_rust() {
     differential("names", &fixtures, PARSER_PIECES, crate::typeck::names_dump::dump);
 }
 
+#[test]
+fn checker_matches_rust() {
+    let fixtures = CHECK_FIXTURES.iter().map(|(path, text)| (path.to_string(), *text)).collect::<Vec<_>>();
+    partial_differential(
+        "check",
+        &fixtures,
+        PARSER_PIECES,
+        crate::typeck::check_dump::dump,
+        Some("unsupported"),
+    );
+}
+
 /// Edge cases with no file name of their own: `edge0.hsy`, `edge1.hsy`...
 fn numbered<'a>(sources: &[&'a str]) -> Vec<(String, &'a str)> {
     sources.iter().enumerate().map(|(i, source)| (format!("edge{i}.hsy"), *source)).collect()
@@ -594,6 +817,18 @@ fn text_dump(path: &Path, rust: fn(&str) -> String) -> String {
 /// Runs the selfhost binary `bin` and `rust` on the same files and compares what they print.
 /// The edge cases are written to a scratch folder, each at its path: a file may import another.
 fn differential(bin: &str, edge_cases: &[(String, &str)], pieces: &[&str], rust: fn(&Path) -> String) {
+    partial_differential(bin, edge_cases, pieces, rust, None);
+}
+
+/// As `differential`, for a stage ported in part: an output starting with `skip` marks a file
+/// the selfhost does not handle yet, which is counted apart. Every edge case must be compared.
+fn partial_differential(
+    bin: &str,
+    edge_cases: &[(String, &str)],
+    pieces: &[&str],
+    rust: fn(&Path) -> String,
+    skip: Option<&str>,
+) {
     let binary = build_selfhost(bin);
     let scratch = std::env::temp_dir().join(format!("hsy-selfhost-{bin}-{}", std::process::id()));
     fs::create_dir_all(&scratch).expect("scratch folder");
@@ -617,15 +852,25 @@ fn differential(bin: &str, edge_cases: &[(String, &str)], pieces: &[&str], rust:
         cases.push((name, path));
     }
     let mut failures = Vec::new();
-    let mut compared = 0;
-    for (name, path) in &cases {
+    let (mut compared, mut skipped) = (0, 0);
+    for (i, (name, path)) in cases.iter().enumerate() {
         if fs::read_to_string(path).is_err() {
+            continue;
+        }
+        let output = Command::new(&binary).arg(path).output().expect("selfhost binary runs");
+        let actual = normalize(&String::from_utf8_lossy(&output.stdout));
+        if let Some(prefix) = skip
+            && output.status.success()
+            && actual.starts_with(prefix)
+        {
+            if i < edge_cases.len() {
+                failures.push(format!("{name}: selfhost {bin} skips an edge case: {}", actual.trim_end()));
+            }
+            skipped += 1;
             continue;
         }
         compared += 1;
         let expected = rust(path);
-        let output = Command::new(&binary).arg(path).output().expect("selfhost binary runs");
-        let actual = normalize(&String::from_utf8_lossy(&output.stdout));
         if !output.status.success() {
             failures
                 .push(format!("{name}: selfhost {bin} stopped\n{}", String::from_utf8_lossy(&output.stderr)));
@@ -634,6 +879,9 @@ fn differential(bin: &str, edge_cases: &[(String, &str)], pieces: &[&str], rust:
         }
     }
     let _ = fs::remove_dir_all(&scratch);
+    if skip.is_some() {
+        eprintln!("`{bin}`: {compared} files compared, {skipped} not handled yet");
+    }
     assert!(compared > edge_cases.len(), "the corpus is empty");
     assert!(
         failures.is_empty(),

@@ -47,7 +47,7 @@ fn names(path: &Path) -> String {
     }
 }
 
-fn error(diag: &Diagnostic, sources: &SourceMap) -> String {
+pub(super) fn error(diag: &Diagnostic, sources: &SourceMap) -> String {
     let mut out = format!(
         "error {} {}:{} {}\n",
         sources.path(diag.span.file),

@@ -1,0 +1,64 @@
+# `check <file.hsy>`: loads, resolves and type-checks the program whose main file it is, then
+# prints its warnings and `ok`, or the error that stops it; `unsupported` when it meets what the
+# self-hosted checker does not check yet. The Rust compiler's test `selfhost` prints its own the
+# same way and compares.
+
+from io import print, IoError
+import os
+import fs
+from loader import Module, Program, LoadError, load
+from loader import shown as module_path
+from project import single_file
+from diag import Diagnostic
+from ast import Item
+from tables import Located
+from resolve import Named, names
+from signer import sign_all, check_main
+from checker import Unsupported, check_program
+
+manual fn main():
+    const words: vector[str] = os.args()
+    if len(words) != 2:
+        print("usage: check <file.hsy>")
+        os.exit(2)
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(&words[1])
+        const text: Optional[str] = str.from_bytes(&bytes)
+        if text is None:
+            print("error the file is not UTF-8 text")
+            return
+        print(check_text(&words[1], text), end="")
+    except IoError as e:
+        print(f"cannot read {e.path}: {e.reason}")
+        os.exit(1)
+
+manual fn diagnostic_text(word: &str, path: &str, d: &Diagnostic) -> str:
+    mut out: str = f"{word} {path} {d.span.line}:{d.span.col} {d.message}\n"
+    const hint: Optional[str] = d.hint.copy()
+    if hint is not None:
+        out = out + "hint " + hint + "\n"
+    return out
+
+manual fn check_text(path: &str, owned text: str) -> str:
+    mut program: Program = Program(modules=[], files=[])
+    try:
+        program = check load(&single_file(path), path, text, &fs.stem(path))
+    except LoadError as e:
+        return diagnostic_text("error", &e.path, &e.diagnostic)
+    mut stdlib: vector[bool] = []
+    for m in &program.modules:
+        stdlib.push(m.stdlib)
+    try:
+        mut named: Named = check names(&mut program.modules)
+        mut items: vector[vector[Item]] = named.items.take()
+        check sign_all(&mut named.tables, &mut items)
+        check check_main(&named.tables)
+        const warnings: vector[Located] = check check_program(&mut named.tables, &items, &stdlib)
+        mut out: str = ""
+        for w in &warnings:
+            out = out + diagnostic_text("warning", &module_path(&program.modules[w.module]), &w.diagnostic)
+        return out + "ok\n"
+    except Located as e:
+        return diagnostic_text("error", &module_path(&program.modules[e.module]), &e.diagnostic)
+    except Unsupported as u:
+        return f"unsupported {u.what}\n"

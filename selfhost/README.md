@@ -15,13 +15,14 @@ The Hesychia compiler, written in Hesychia, one stage at a time. Each stage give
 | `src/paths.hsy` | Paths joined and cut as Rust's `Path` does, so both compilers show the same ones |
 | `src/resolve.hsy` | The resolver's first phases: `comptime` items worked out and each module's names registered, then each module's namespace: the port of `src/typeck/resolve.rs` |
 | `src/signer.hsy` | The resolver's third phase: trait signatures and default methods, fields, signatures, the structs and enums made from generic ones, and the checks after: the port of the rest of `src/typeck/resolve.rs`, `src/typeck/traits.rs` and `src/typeck/templates.rs` |
+| `src/checker.hsy` | The type checker on function bodies, ported a part at a time: the port of `src/typeck/stmt.rs`, `expr.rs`, `call.rs` and `ownership.rs`. What is not ported yet raises `Unsupported` |
 | `src/tables.hsy` | The tables of names, how a written type resolves through them, and compile-time evaluation, `comptime fn` calls included: the port of `src/comptime.rs` and `src/typeck/comptime_fn.rs` |
 | `src/types.hsy` | Types once resolved, as messages show them, and their size and alignment: the port of `src/types.rs` |
 | `src/stdlib.hsy` | The standard library, built in: the files of `stdlib/`, taken in with `embed` |
 | `src/format_spec.hsy` | The format after `:` in an f-string |
 | `src/diag.hsy` | Positions and errors |
 | `src/text.hsy` | Code points: decoding, building texts, character classes |
-| `src/lex.hsy`, `src/parse.hsy`, `src/load.hsy`, `src/names.hsy` | `lex`, `parse`, `load <file.hsy | folder>` and `names`: print the tokens, the syntax tree, the modules of the program (and, for a folder, its project), or its top-level names and signatures, in the format the test compares |
+| `src/lex.hsy`, `src/parse.hsy`, `src/load.hsy`, `src/names.hsy`, `src/check.hsy` | `lex`, `parse`, `load <file.hsy | folder>`, `names` and `check`: print the tokens, the syntax tree, the modules of the program (and, for a folder, its project), its top-level names and signatures, or the checker's warnings and verdict, in the format the test compares |
 | `src/dump.hsy` | That format for the syntax tree: one node per line, its parts indented below it |
 
 ```sh

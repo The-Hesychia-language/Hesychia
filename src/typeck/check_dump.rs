@@ -1,0 +1,46 @@
+//! What the type checker says of a program, as text, in the format `selfhost/src/check.hsy`
+//! writes: its warnings, then `ok`, or the error that stops it.
+
+use std::path::Path;
+
+use super::names_dump::error;
+use crate::comptime::{HEAP_THRESHOLD, Target};
+use crate::diag::SourceMap;
+use crate::loader::{self, Mode};
+use crate::platform::Platform;
+use crate::project::Project;
+
+/// The checker's verdict on the program whose main file is `path`, a lone file.
+pub fn dump(path: &Path) -> String {
+    let path = path.to_path_buf();
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || verdict(&path))
+        .expect("a thread")
+        .join()
+        .expect("the check dump")
+}
+
+fn verdict(path: &Path) -> String {
+    let Ok(text) = std::fs::read_to_string(path) else { return "error the file is not UTF-8 text\n".into() };
+    let bin = path.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
+    let mut sources = SourceMap::default();
+    let main = sources.add(path.display().to_string(), text);
+    let project = Project::single_file(path);
+    let mut program = match loader::load_with(main, &project, &mut sources, &Mode::Build { test: None }, bin)
+    {
+        Ok(program) => program,
+        Err(diag) => return error(&diag, &sources),
+    };
+    let target = Target { platform: Platform::host(), debug: true, heap_threshold: HEAP_THRESHOLD };
+    match super::check(&mut program, &target) {
+        Ok(checked) => {
+            let mut out = String::new();
+            for w in &checked.warnings {
+                out += &format!("warning{}", error(w, &sources).trim_start_matches("error"));
+            }
+            out + "ok\n"
+        }
+        Err(diag) => error(&diag, &sources),
+    }
+}

@@ -2,6 +2,8 @@
 
 mod builtin;
 mod call;
+#[cfg(test)]
+pub mod check_dump;
 mod collections;
 mod comptime_fn;
 mod embed;
