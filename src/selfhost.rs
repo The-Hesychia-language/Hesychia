@@ -1766,6 +1766,150 @@ fn names_match_rust() {
     differential("names", &fixtures, PARSER_PIECES, crate::typeck::names_dump::dump);
 }
 
+/// Batch 8: functions as values, lambdas, nested functions, comprehensions, `dict` and `set`
+/// literals, `empty`.
+const CHECK_FIXTURES_8: &[(&str, &str)] = &[
+    (
+        "check/d_dict.hsy",
+        "from io import print\n\nmanaged fn main():\n    d = {\"a\": 1, \"b\": 2}\n    print(f\"{d[\"a\"]}\")\n",
+    ),
+    ("check/d_dict_mixed.hsy", "managed fn main():\n    d = {\"a\": 1, \"b\": \"x\"}\n"),
+    ("check/d_dict_typed.hsy", "manual fn main():\n    const d: dict[str, i64] = {\"a\": 1}\n    _ = d\n"),
+    ("check/d_empty.hsy", "managed fn main():\n    d = {}\n"),
+    (
+        "check/d_set.hsy",
+        "from io import print\n\nmanaged fn main():\n    s = {1, 2, 3}\n    print(f\"{len(s)}\")\n",
+    ),
+    (
+        "check/e_empty.hsy",
+        "manual struct P:\n    x: i32\n    y: str\n\nmanual enum E:\n    A\n    B(n: i32)\n\nmanual fn main():\n    const n: i32 = empty[i32]()\n    const p: P = empty[P]()\n    const e: E = empty[E]()\n    const b: E = empty[E](\"B\")\n    _ = (n, p, e, b)\n",
+    ),
+    (
+        "check/e_empty_generic.hsy",
+        "manual fn start[T](owned x: T) -> T:\n    return empty[T]()\n\nmanual fn main():\n    _ = start(1)\n",
+    ),
+    (
+        "check/e_empty_none.hsy",
+        "manual enum E:\n    B(n: i32)\n\nmanual fn main():\n    const e: E = empty[E]()\n",
+    ),
+    ("check/e_empty_ptr.hsy", "manual fn main():\n    const p: ptr[i32] = empty[ptr[i32]]()\n"),
+    (
+        "check/l_borrow_pass.hsy",
+        "from io import print\n\nmanual fn run(f: &fn()):\n    f()\n\nmanual fn outer(f: &fn()):\n    run(f)\n\nmanual fn hello():\n    print(\"hi\")\n\nmanual fn main():\n    outer(hello)\n",
+    ),
+    (
+        "check/l_conflict_after.hsy",
+        "from io import print\n\nmanual fn run(f: &fn(), v: &mut vector[i32]):\n    f()\n\nmanual fn main():\n    mut v: vector[i32] = []\n    run(lambda [&v] (): print(f\"{len(v)}\"), &mut v)\n",
+    ),
+    (
+        "check/l_lambda.hsy",
+        "manual fn main():\n    const f: fn(i32) -> i32 = lambda (x: i32) -> i32: x + 1\n    _ = f(2)\n",
+    ),
+    (
+        "check/l_lambda_borrowed.hsy",
+        "from io import print\n\nmanual fn each(v: &vector[i32], f: &fn(i32)):\n    for x in v:\n        f(x)\n\nmanual fn main():\n    mut total: vector[i32] = []\n    const v: vector[i32] = [1, 2]\n    each(&v, lambda [&mut total] (x: i32): total.push(x))\n    print(f\"{len(total)}\")\n",
+    ),
+    (
+        "check/l_lambda_capture_mut.hsy",
+        "manual fn each(v: &vector[i32], f: &fn(i32)):\n    for x in v:\n        f(x)\n\nmanual fn main():\n    const total: vector[i32] = []\n    const v: vector[i32] = [1, 2]\n    each(&v, lambda [&mut total] (x: i32): total.push(x))\n",
+    ),
+    (
+        "check/l_lambda_capture_value.hsy",
+        "from io import print\n\nmanual fn main():\n    const n: i32 = 1\n    const f: fn() = lambda [&n] (): print(f\"{n}\")\n",
+    ),
+    (
+        "check/l_lambda_const.hsy",
+        "manual fn main():\n    comptime N: i32 = 3\n    const f: fn() -> i32 = lambda () -> i32: N\n    _ = f()\n",
+    ),
+    (
+        "check/l_lambda_default.hsy",
+        "manual fn main():\n    const f: fn(i32) -> i32 = lambda (x: i32 = 1) -> i32: x\n",
+    ),
+    (
+        "check/l_lambda_outside.hsy",
+        "manual fn main():\n    const n: i32 = 1\n    const f: fn() -> i32 = lambda () -> i32: n\n",
+    ),
+    (
+        "check/l_lambda_ref.hsy",
+        "manual fn main():\n    const f: fn(&i32) -> &i32 = lambda (x: &i32) -> &i32: x\n",
+    ),
+    (
+        "check/l_lambda_ret_type.hsy",
+        "manual fn main():\n    const f: fn(i32) -> i32 = lambda (x: i32) -> i32: x > 1\n",
+    ),
+    (
+        "check/l_lambda_twice.hsy",
+        "from io import print\n\nmanual fn run(f: &fn()):\n    f()\n\nmanual fn main():\n    const n: i32 = 1\n    run(lambda [&n, &n] (): print(f\"{n)}\")\n",
+    ),
+    (
+        "check/l_lambda_unknown.hsy",
+        "from io import print\n\nmanual fn run(f: &fn()):\n    f()\n\nmanual fn main():\n    run(lambda [&nope] (): print(f\"{1)}\")\n",
+    ),
+    (
+        "check/l_value.hsy",
+        "manual fn twice(x: i32) -> i32:\n    return x * 2\n\nmanual fn apply(f: fn(i32) -> i32, x: i32) -> i32:\n    return f(x)\n\nmanual fn main():\n    const g: fn(i32) -> i32 = twice\n    _ = apply(g, 3)\n    _ = g(4)\n",
+    ),
+    (
+        "check/l_value_args.hsy",
+        "manual fn twice(x: i32) -> i32:\n    return x * 2\n\nmanual fn main():\n    const g: fn(i32) -> i32 = twice\n    _ = g(1, 2)\n",
+    ),
+    (
+        "check/l_value_named.hsy",
+        "manual fn twice(x: i32) -> i32:\n    return x * 2\n\nmanual fn main():\n    const g: fn(i32) -> i32 = twice\n    _ = g(x=1)\n",
+    ),
+    (
+        "check/l_value_raises.hsy",
+        "manual struct Bad:\n    code: i32\n\nmanual fn bad(x: i32) -> i32 raises Bad:\n    return x\n\nmanual fn main():\n    const g: fn(i32) -> i32 = bad\n    _ = g(1)\n",
+    ),
+    (
+        "check/l_value_wrong.hsy",
+        "manual fn twice(x: i32) -> i32:\n    return x * 2\n\nmanual fn main():\n    const g: fn(i32) -> bool = twice\n",
+    ),
+    (
+        "check/n_nested.hsy",
+        "manual fn main():\n    manual fn add(a: i32, b: i32) -> i32:\n        return a + b\n    _ = add(1, 2)\n",
+    ),
+    (
+        "check/n_nested_capture.hsy",
+        "from io import print\n\nmanual fn run(f: &fn()):\n    f()\n\nmanual fn main():\n    mut count: i32 = 0\n    manual fn bump[&mut count]():\n        count += 1\n    run(bump)\n    print(f\"{count}\")\n",
+    ),
+    ("check/n_nested_default.hsy", "manual fn main():\n    manual fn f(x: i32 = 1):\n        pass\n"),
+    (
+        "check/n_nested_noreturn.hsy",
+        "manual fn main():\n    manual fn f(n: i32) -> i32:\n        if n > 1:\n            return 1\n    _ = f(1)\n",
+    ),
+    (
+        "check/n_nested_outside.hsy",
+        "manual fn main():\n    const n: i32 = 1\n    manual fn f() -> i32:\n        return n\n    _ = f()\n",
+    ),
+    (
+        "check/n_nested_raises.hsy",
+        "manual struct Bad:\n    code: i32\n\nmanual fn main():\n    manual fn f() raises Bad:\n        pass\n",
+    ),
+    (
+        "check/n_nested_rec.hsy",
+        "manual fn main():\n    manual fn fact(n: i32) -> i32:\n        if n <= 1:\n            return 1\n        return n * fact(n - 1)\n    _ = fact(5)\n",
+    ),
+    (
+        "check/n_nested_unused.hsy",
+        "manual fn main():\n    manual fn f() -> i32:\n        const x: i32 = 1\n        return 2\n    _ = f()\n",
+    ),
+    (
+        "check/q_comp.hsy",
+        "from io import print\n\nmanaged fn main():\n    v = [1, 2, 3]\n    w = [x * 2 for x in v if x > 1]\n    print(f\"{len(w)}\")\n",
+    ),
+    ("check/q_comp_bad.hsy", "managed fn main():\n    v = [1, 2]\n    w = [x + \"a\" for x in v]\n"),
+    ("check/q_comp_filter.hsy", "managed fn main():\n    v = [1, 2]\n    w = [x for x in v if x]\n"),
+    (
+        "check/q_comp_manual.hsy",
+        "manual fn main():\n    const v: vector[i32] = [1, 2, 3]\n    const w: vector[i32] = [x * 2 for x in v]\n",
+    ),
+    (
+        "check/q_comp_tuple.hsy",
+        "from io import print\n\nmanaged fn main():\n    v = [(1, \"a\"), (2, \"b\")]\n    w = [s for n, s in v if n > 1]\n    print(f\"{len(w)}\")\n",
+    ),
+];
+
 #[test]
 fn checker_matches_rust() {
     let fixtures = CHECK_FIXTURES
@@ -1776,6 +1920,7 @@ fn checker_matches_rust() {
         .chain(CHECK_FIXTURES_5)
         .chain(CHECK_FIXTURES_6)
         .chain(CHECK_FIXTURES_7)
+        .chain(CHECK_FIXTURES_8)
         .map(|(path, text)| (path.to_string(), *text))
         .collect::<Vec<_>>();
     partial_differential(
