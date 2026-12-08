@@ -1068,6 +1068,127 @@ const CHECK_FIXTURES_2: &[(&str, &str)] = &[
     ),
 ];
 
+/// The type checker's third step: `managed` functions.
+const CHECK_FIXTURES_3: &[(&str, &str)] = &[
+    (
+        "check/m_infer.hsy",
+        "from io import print\n\nmanaged fn main():\n    x = 1\n    y = x + 2\n    name = \"a\"\n    items = [1, 2, 3]\n    print(f\"{x} {y} {name} {len(items)}\")\n",
+    ),
+    (
+        "check/m_widen.hsy",
+        "managed fn main():\n    total = 0\n    mut big: i64 = 5\n    total = total + big\n    total += 1\n    _ = total\n",
+    ),
+    ("check/m_widen_literal.hsy", "managed fn main():\n    n = 1\n    n = 10000000000\n    _ = n\n"),
+    ("check/m_widen_float.hsy", "managed fn main():\n    n = 1\n    n = 2.5\n    _ = n\n"),
+    ("check/m_widen_none.hsy", "managed fn main():\n    mut n: u64 = 1\n    m = 1\n    m = n\n    _ = m\n"),
+    (
+        "check/m_no_type_holds.hsy",
+        "managed fn main():\n    mut a: u64 = 1\n    mut b: i64 = 2\n    _ = a + b\n",
+    ),
+    (
+        "check/m_pair_widen.hsy",
+        "managed fn main():\n    mut a: i32 = 1\n    mut b: i64 = 2\n    mut c: u8 = 3\n    d = a + b\n    e = c * a\n    f = a + 1.5\n    _ = d\n    _ = e\n    _ = f\n",
+    ),
+    (
+        "check/m_coerce_warn.hsy",
+        "managed fn half(n: i32) -> i32:\n    return n // 2\n\nmanaged fn main():\n    mut big: i64 = 7\n    _ = half(big)\n    mut small: u8 = 1\n    _ = half(small)\n",
+    ),
+    (
+        "check/m_coerce_size.hsy",
+        "managed fn take(n: i64) -> i64:\n    return n\n\nmanaged fn main():\n    v = [1, 2]\n    _ = take(len(v))\n",
+    ),
+    (
+        "check/m_big_literal.hsy",
+        "managed fn main():\n    n = 3000000000\n    m = -3000000000\n    _ = n\n    _ = m\n",
+    ),
+    (
+        "check/m_list_vector.hsy",
+        "managed fn main():\n    v = [1, 2]\n    v.push(3)\n    mut a: array[i32, 2] = [1, 2]\n    _ = a\n",
+    ),
+    (
+        "check/m_copies.hsy",
+        "managed fn keep(owned s: str) -> str:\n    return s\n\nmanaged fn main():\n    s = \"a\"\n    t = keep(s)\n    u = keep(s)\n    _ = t\n    _ = u\n",
+    ),
+    (
+        "check/m_copy_sees.hsy",
+        "managed struct Box:\n    items: vector[i32]\n\nmanaged fn main():\n    v = [1]\n    b = Box(v)\n    v.push(2)\n    _ = b\n",
+    ),
+    (
+        "check/m_loop_copy.hsy",
+        "managed fn keep(owned s: str) -> str:\n    return s\n\nmanaged fn main():\n    s = \"a\"\n    for i in range(3):\n        _ = keep(s)\n",
+    ),
+    (
+        "check/m_part_copy.hsy",
+        "managed struct P:\n    name: str\n\nmanaged fn keep(owned s: str) -> str:\n    return s\n\nmanaged fn main():\n    p = P(\"a\")\n    _ = keep(p.name)\n",
+    ),
+    (
+        "check/m_drop_moved.hsy",
+        "managed struct F:\n    fd: i32\n\n    method drop(self):\n        pass\n\nmanaged fn take(owned f: F):\n    pass\n\nmanaged fn main():\n    f = F(1)\n    take(f)\n    take(f)\n",
+    ),
+    (
+        "check/m_modes.hsy",
+        "from io import print\n\nmanaged fn show(v: vector[i32]) -> i32:\n    return len(v)\n\nmanaged fn grow(v: vector[i32]):\n    v.push(1)\n\nmanaged fn keep(v: vector[i32]) -> vector[i32]:\n    return v\n\nmanaged fn main():\n    v = [1]\n    grow(v)\n    n = show(v)\n    w = keep(v)\n    print(f\"{n} {len(w)}\")\n",
+    ),
+    (
+        "check/m_kept.hsy",
+        "managed struct Holder:\n    items: vector[i32]\n\nmanaged fn hold(v: vector[i32]) -> Holder:\n    return Holder(v)\n\nmanaged fn main():\n    v = [1]\n    h = hold(v)\n    v.push(2)\n    _ = h\n",
+    ),
+    (
+        "check/m_chain_modes.hsy",
+        "managed fn inner(v: vector[i32]):\n    v.push(1)\n\nmanaged fn outer(v: vector[i32]):\n    inner(v)\n\nmanaged fn main():\n    v = [1]\n    outer(v)\n",
+    ),
+    (
+        "check/m_methods.hsy",
+        "managed struct Counter:\n    n: i32\n\n    method get(self) -> i32:\n        return self.n\n\n    method bump(self):\n        self.n += 1\n\nmanaged fn main():\n    c = Counter(0)\n    c.bump()\n    _ = c.get()\n",
+    ),
+    (
+        "check/m_conflict.hsy",
+        "managed fn both(a: vector[i32], b: vector[i32]):\n    a.push(len(b))\n\nmanaged fn main():\n    v = [1]\n    both(v, v)\n",
+    ),
+    (
+        "check/m_manual_calls_managed.hsy",
+        "managed fn helper() -> i32:\n    return 1\n\nmanual fn main():\n    _ = helper()\n",
+    ),
+    ("check/m_sys.hsy", "from io import sys_read, stdin\n\nmanaged fn main():\n    _ = sys_read(stdin, 3)\n"),
+    ("check/m_assign_const.hsy", "comptime LIMIT: i32 = 3\n\nmanaged fn main():\n    LIMIT = 4\n"),
+    (
+        "check/m_tuple.hsy",
+        "managed fn pair() -> (i32, str):\n    return (1, \"a\")\n\nmanaged fn main():\n    a, b = pair()\n    _ = a\n    _ = b\n",
+    ),
+    ("check/m_tuple_decl.hsy", "managed fn main():\n    const (a, b) = (1, 2)\n    _ = a + b\n"),
+    ("check/m_unused.hsy", "managed fn main():\n    x = 1\n    y = 2\n    _ = y\n"),
+    (
+        "check/m_param_mutable.hsy",
+        "managed fn f(n: i32) -> i32:\n    n += 1\n    return n\n\nmanaged fn main():\n    _ = f(1)\n",
+    ),
+    ("check/m_const_typed.hsy", "managed fn main():\n    const n: i32 = 1\n    n = 2\n"),
+    (
+        "check/m_probe_error.hsy",
+        "managed fn f(v: vector[i32]) -> i32:\n    v.push(1)\n    return v.nothing\n\nmanaged fn main():\n    _ = f([1])\n",
+    ),
+    ("check/m_redeclare_prelude.hsy", "managed fn main():\n    len = 3\n    _ = len\n"),
+    (
+        "check/m_string_ops.hsy",
+        "from io import print\n\nmanaged fn greet(name: str) -> str:\n    return \"hi \" + name\n\nmanaged fn main():\n    n = \"bob\"\n    print(greet(n))\n    print(greet(\"x\"))\n",
+    ),
+    (
+        "check/m_while_widen.hsy",
+        "managed fn main():\n    i = 0\n    mut big: i64 = 3\n    while i < big:\n        i += 1\n",
+    ),
+    (
+        "check/m_optional.hsy",
+        "managed fn find(v: vector[i32]) -> Optional[i32]:\n    if len(v) > 0:\n        return v[0]\n    return None\n\nmanaged fn main():\n    r = find([1])\n    if r is not None:\n        _ = r + 1\n",
+    ),
+    (
+        "check/m_enum.hsy",
+        "managed enum Color:\n    Red\n    Green\n\nmanaged fn name(c: Color) -> str:\n    match c:\n        case Color.Red:\n            return \"red\"\n        case Color.Green:\n            return \"green\"\n\nmanaged fn main():\n    _ = name(Color.Red)\n",
+    ),
+    (
+        "check/m_return_widen.hsy",
+        "managed fn f() -> i64:\n    n = 1\n    return n\n\nmanaged fn main():\n    _ = f()\n",
+    ),
+];
+
 /// Damaged copies of each corpus file, to reach the error paths with real code around them.
 const MUTANTS: usize = 3;
 
@@ -1137,6 +1258,7 @@ fn checker_matches_rust() {
     let fixtures = CHECK_FIXTURES
         .iter()
         .chain(CHECK_FIXTURES_2)
+        .chain(CHECK_FIXTURES_3)
         .map(|(path, text)| (path.to_string(), *text))
         .collect::<Vec<_>>();
     partial_differential(
