@@ -1487,6 +1487,158 @@ const CHECK_FIXTURES_5: &[(&str, &str)] = &[
     ),
 ];
 
+/// The type checker's sixth step: operators of structs, conversions, casts, formats, module
+/// constants, pointers, variadic calls and generic methods.
+const CHECK_FIXTURES_6: &[(&str, &str)] = &[
+    (
+        "check/o_ops.hsy",
+        "manual struct Table(Index, IndexSet, Contains, Len, Slice):\n    keys: vector[str]\n    values: vector[i32]\n\n    method index(&self, key: &str) -> ptr[i32]:\n        return ptr(&self.values[0])\n\n    method set_index(&mut self, owned key: str, owned value: i32):\n        self.keys.push(key)\n        self.values.push(value)\n\n    method contains(&self, key: &str) -> bool:\n        return True\n\n    method len(&self) -> size:\n        return len(self.keys)\n\n    method slice(&self, start: size, end: size) -> Table:\n        return Table([], [])\n\nmanual fn main():\n    mut t: Table = Table([], [])\n    t[\"a\"] = 1\n    t[\"a\"] += 2\n    const k: str = \"a\"\n    _ = t[k] + t[\"a\"]\n    _ = len(t)\n    _ = \"a\" in t\n    _ = \"b\" not in t\n    const part: Table = t[1:]\n    _ = part\n    _ = t[:2]\n",
+    ),
+    (
+        "check/o_set_const.hsy",
+        "manual struct Table(Index, IndexSet, Contains, Len, Slice):\n    keys: vector[str]\n    values: vector[i32]\n\n    method index(&self, key: &str) -> ptr[i32]:\n        return ptr(&self.values[0])\n\n    method set_index(&mut self, owned key: str, owned value: i32):\n        self.keys.push(key)\n        self.values.push(value)\n\n    method contains(&self, key: &str) -> bool:\n        return True\n\n    method len(&self) -> size:\n        return len(self.keys)\n\n    method slice(&self, start: size, end: size) -> Table:\n        return Table([], [])\n\nmanual fn main():\n    const t: Table = Table([], [])\n    t[\"a\"] = 1\n",
+    ),
+    (
+        "check/o_index_assign_const.hsy",
+        "manual struct Table(Index, IndexSet, Contains, Len, Slice):\n    keys: vector[str]\n    values: vector[i32]\n\n    method index(&self, key: &str) -> ptr[i32]:\n        return ptr(&self.values[0])\n\n    method set_index(&mut self, owned key: str, owned value: i32):\n        self.keys.push(key)\n        self.values.push(value)\n\n    method contains(&self, key: &str) -> bool:\n        return True\n\n    method len(&self) -> size:\n        return len(self.keys)\n\n    method slice(&self, start: size, end: size) -> Table:\n        return Table([], [])\n\nmanual fn main():\n    const t: Table = Table([], [])\n    t[\"a\"] += 1\n",
+    ),
+    (
+        "check/o_index_move.hsy",
+        "manual struct Names(Index):\n    items: vector[str]\n\n    method index(&self, at: &size) -> ptr[str]:\n        return ptr(&self.items[0])\n\nmanual fn main():\n    const n: Names = Names([\"a\"])\n    const s: str = n[0]\n    _ = s\n",
+    ),
+    ("check/o_in_int.hsy", "manual fn main():\n    _ = 1 in 3\n"),
+    (
+        "check/o_in_str.hsy",
+        "manual fn main():\n    const s: str = \"abc\"\n    _ = \"b\" in s\n    const v: vector[i32] = [1]\n    _ = 1 in v\n",
+    ),
+    ("check/o_slice_int.hsy", "manual fn main():\n    const n: i32 = 3\n    _ = n[1:2]\n"),
+    (
+        "check/o_slice_str.hsy",
+        "manual fn main():\n    const s: str = \"abcdef\"\n    _ = s[1:3]\n    _ = s[:2]\n    _ = s[2:]\n",
+    ),
+    (
+        "check/o_len_struct_missing.hsy",
+        "manual struct P:\n    x: i32\n\nmanual fn main():\n    const p: P = P(1)\n    _ = len(p)\n",
+    ),
+    (
+        "check/s_static.hsy",
+        "manual fn main():\n    const v: vector[u8] = [104, 105]\n    const s: Optional[str] = str.from_bytes(&v)\n    _ = s\n    _ = str.from_any_bytes(&v)\n    _ = str.from_c(\"x\".to_c())\n",
+    ),
+    (
+        "check/s_from_bytes_bad.hsy",
+        "manual fn main():\n    const v: vector[i32] = [1]\n    _ = str.from_bytes(&v)\n",
+    ),
+    ("check/s_static_unknown.hsy", "manual fn main():\n    _ = str.make(1)\n"),
+    ("check/s_any_bytes_arity.hsy", "manual fn main():\n    _ = str.from_any_bytes()\n"),
+    (
+        "check/s_to_str.hsy",
+        "manual struct H:\n    p: ptr[u8]\n\nmanual fn main():\n    const n: i32 = 3\n    _ = str(n) + str(1.5) + str(True)\n",
+    ),
+    (
+        "check/s_to_str_bad.hsy",
+        "manual struct H:\n    p: ptr[u8]\n\nmanual fn show(owned h: H) -> str:\n    return str(h)\n\nmanual fn main():\n    pass\n",
+    ),
+    (
+        "check/p_parse.hsy",
+        "manual struct Oops:\n    code: i32\n\nmanual fn read(s: &str) -> i64 raises ParseError:\n    const a: i64 = check i64(s)\n    const b: u8 = check u8(s, base=16)\n    return a + i64(b)\n\nmanual fn main():\n    try:\n        _ = check read(\"12\")\n    except ParseError as e:\n        pass\n",
+    ),
+    ("check/p_parse_unchecked.hsy", "manual fn main():\n    const s: str = \"12\"\n    _ = i64(s)\n"),
+    (
+        "check/p_parse_managed.hsy",
+        "from io import print\n\nmanaged fn main():\n    s = \"12\"\n    try:\n        n = i64(s)\n        print(f\"{n}\")\n    except ParseError as e:\n        print(\"bad\")\n",
+    ),
+    ("check/p_base_int.hsy", "manual fn main():\n    _ = i64(3, base=16)\n"),
+    ("check/p_parse_char.hsy", "manual fn main():\n    const s: str = \"a\"\n    _ = char(s)\n"),
+    (
+        "check/c_casts.hsy",
+        "manual fn main():\n    const a: i64 = 300\n    const b: Optional[u8] = u8.checked(a)\n    const c: u8 = u8.truncate(a)\n    const m: i64 = -1\n    const d: u64 = u64.reinterpret(m)\n    const e: Optional[char] = char.checked(65)\n    _ = b\n    _ = c\n    _ = d\n    _ = e\n",
+    ),
+    ("check/c_cast_unknown.hsy", "manual fn main():\n    _ = u8.saturate(3)\n"),
+    ("check/c_cast_arity.hsy", "manual fn main():\n    _ = u8.checked(3, 4)\n"),
+    ("check/c_cast_char.hsy", "manual fn main():\n    _ = char.truncate(65)\n"),
+    ("check/c_cast_size.hsy", "manual fn main():\n    const a: u64 = 1\n    _ = u32.reinterpret(a)\n"),
+    ("check/c_cast_bool.hsy", "manual fn main():\n    _ = u8.checked(True)\n"),
+    (
+        "check/c_cast_generic.hsy",
+        "manual fn shrink[T](owned x: i64) -> Optional[T]:\n    return T.checked(x)\n\nmanual fn main():\n    _ = shrink[u8](3)\n",
+    ),
+    ("check/f_int_on_str.hsy", "manual fn main():\n    const s: str = \"hi\"\n    _ = f\"{s:d}\"\n"),
+    ("check/f_float_on_bool.hsy", "manual fn main():\n    _ = f\"{True:f}\"\n"),
+    ("check/f_precision_int.hsy", "manual fn main():\n    const n: i32 = 3\n    _ = f\"{n:.2}\"\n"),
+    ("check/f_plus_str.hsy", "manual fn main():\n    const s: str = \"hi\"\n    _ = f\"{s:+}\"\n"),
+    ("check/f_comma_hex.hsy", "manual fn main():\n    const n: i32 = 3\n    _ = f\"{n:,x}\"\n"),
+    ("check/f_bad_value.hsy", "manual fn main():\n    _ = f\"{nothing:>3}\"\n"),
+    (
+        "check/t_print_to.hsy",
+        "from io import print, stderr\nimport io\n\nmanual fn main():\n    print(\"a\", to=stderr)\n    print(\"b\", to=io.stdout, end=\"\")\n",
+    ),
+    ("check/t_print_to_int.hsy", "from io import print\n\nmanual fn main():\n    print(\"a\", to=3)\n"),
+    (
+        "check/v_variadic.hsy",
+        "extern fn printf(fmt: ptr[u8], ...) -> i32\n\nmanual fn main():\n    _ = printf(\"%d %f %s\\n\".to_c(), 3, 1.5, \"x\".to_c())\n    _ = printf(\"%p\\n\".to_c(), None)\n",
+    ),
+    (
+        "check/v_variadic_str.hsy",
+        "extern fn printf(fmt: ptr[u8], ...) -> i32\n\nmanual fn main():\n    _ = printf(\"%s\".to_c(), \"x\")\n",
+    ),
+    (
+        "check/m_generic_method.hsy",
+        "manual struct Shelf:\n    count: i32\n\n    method twice[T](&self, owned x: T) -> (T, T):\n        return (x.copy(), x)\n\n    method biggest[T: Order](owned a: T, owned b: T) -> T:\n        if a > b:\n            return a\n        return b\n\nmanual fn main():\n    const s: Shelf = Shelf(1)\n    _ = s.twice(3)\n    _ = s.twice(\"a\")\n    _ = Shelf.biggest(1.5, 2.5)\n",
+    ),
+    (
+        "check/m_generic_method_bound.hsy",
+        "manual struct P:\n    x: i32\n\nmanual struct Shelf:\n    count: i32\n\n    method biggest[T: Order](owned a: T, owned b: T) -> T:\n        if a > b:\n            return a\n        return b\n\nmanual fn main():\n    _ = Shelf.biggest(P(1), P(2))\n",
+    ),
+    (
+        "check/m_generic_method_body.hsy",
+        "manual struct Shelf:\n    count: i32\n\n    method sum[T](&self, owned a: T, owned b: T) -> T:\n        return a + b\n\nmanual fn main():\n    pass\n",
+    ),
+    (
+        "check/m_generic_method_of_template.hsy",
+        "manual struct Box[T]:\n    v: T\n\n    method pair[U](&self, owned u: U) -> (T, U):\n        return (self.v.copy(), u)\n\nmanual fn main():\n    const b: Box[i32] = Box(1)\n    _ = b.pair(\"a\")\n",
+    ),
+    (
+        "check/m_generic_method_infer.hsy",
+        "manual struct Shelf:\n    count: i32\n\n    method none[T](&self) -> Optional[T]:\n        return None\n\nmanual fn main():\n    const s: Shelf = Shelf(1)\n    _ = s.none()\n",
+    ),
+    (
+        "check/g_globals.hsy",
+        "from io import print, stdout\nimport io\n\nmanual fn show(f: &io.File):\n    pass\n\nmanual fn main():\n    show(&stdout)\n    show(&io.stderr)\n",
+    ),
+    (
+        "check/g_global_managed_own.hsy",
+        "comptime GREETING: str = \"hello\"\n\nmanaged fn main():\n    s = GREETING\n    t = s + \"!\"\n    _ = t\n",
+    ),
+    (
+        "check/g_global_move.hsy",
+        "import io\n\nmanual fn keep(owned f: io.File):\n    pass\n\nmanual fn main():\n    keep(io.stdout)\n",
+    ),
+    (
+        "check/g_global_managed_copy.hsy",
+        "import io\n\nmanaged fn keep(f: io.File):\n    pass\n\nmanaged fn main():\n    keep(io.stdout)\n",
+    ),
+    (
+        "check/g_global_assign.hsy",
+        "from io import stdout, stderr\n\nmanual fn main():\n    stdout = stderr\n",
+    ),
+    (
+        "check/g_global_comptime_const.hsy",
+        "comptime GREETING: str = \"hello\"\n\nmanual fn keep(owned s: str):\n    pass\n\nmanual fn main():\n    keep(GREETING)\n",
+    ),
+    ("check/g_global_field.hsy", "import io\n\nmanual fn main():\n    io.stdout.fd = 3\n"),
+    (
+        "check/x_ptr.hsy",
+        "manual fn main():\n    mut n: i32 = 3\n    const p: ptr[i32] = ptr(&mut n)\n    p[0] = 4\n    const q: ptr[u8] = ptr[u8](p)\n    _ = q[0]\n    const k: i32 = 1\n    _ = ptr(&mut k)\n",
+    ),
+    ("check/x_ptr_not_place.hsy", "manual fn main():\n    _ = ptr(3)\n"),
+    ("check/x_ptr_managed.hsy", "managed fn main():\n    n = 3\n    _ = ptr(&n)\n"),
+    ("check/x_ptr_cast_bad.hsy", "manual fn main():\n    _ = ptr[u8](3)\n"),
+    (
+        "check/x_ptr_read_managed.hsy",
+        "manual fn address(x: &i32) -> ptr[i32]:\n    return ptr(x)\n\nmanaged fn main():\n    n = 3\n    p = address(n)\n    _ = p[0]\n",
+    ),
+];
+
 /// Damaged copies of each corpus file, to reach the error paths with real code around them.
 const MUTANTS: usize = 3;
 
@@ -1559,6 +1711,7 @@ fn checker_matches_rust() {
         .chain(CHECK_FIXTURES_3)
         .chain(CHECK_FIXTURES_4)
         .chain(CHECK_FIXTURES_5)
+        .chain(CHECK_FIXTURES_6)
         .map(|(path, text)| (path.to_string(), *text))
         .collect::<Vec<_>>();
     partial_differential(
