@@ -174,6 +174,10 @@ manual struct Checker:
     rewrites: vector[Rewrites]
     out: vector[Lowered]
     methods_open: bool
+    # The call the last operator became.
+    operator_call: ExprId
+    # The last `except` clause checked, as code generation reads it.
+    caught: Catch
 
 # What checking a program gives: its warnings, and each module as code generation reads it.
 manual struct Checked:
@@ -182,7 +186,7 @@ manual struct Checked:
 
 # Checks every body of the program. `items` are the modules' items after resolution.
 manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdlib: &vector[bool]) -> Checked raises Located | Unsupported:
-    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), lambda_bounds=[], comprehensions=0, heaped=dict[str, bool](), allocated=dict[str, bool](), lending=[], lend_error=None, locked=[], parallel_reads=[], workers=0, modes_forced=False, values=[], tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), mut_loops=dict[str, bool](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[], rewrites=[], out=[], methods_open=False)
+    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), lambda_bounds=[], comprehensions=0, heaped=dict[str, bool](), allocated=dict[str, bool](), lending=[], lend_error=None, locked=[], parallel_reads=[], workers=0, modes_forced=False, values=[], tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), mut_loops=dict[str, bool](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[], rewrites=[], out=[], methods_open=False, operator_call=ExprId(at=0), caught=Catch.All(""))
     for _ in range(len(items)):
         c.types.push(dict[size, Type]())
         c.marks.push(dict[size, Mark]())
@@ -716,12 +720,14 @@ manual fn check_stmt(tables: &mut Tables, c: &mut Checker, id: StmtId) raises Lo
         case StmtKind.Assign(target, op, value):
             if op is None:
                 if check index_set(tables, c, target, value):
+                    c.rewrites[c.file].stmts[id.at] = StmtKind.Expr(c.operator_call)
                     return
                 match expr_kind(tables, c, target):
                     case ExprKind.Name(name):
                         # `x = 5` in `managed` declares `x` the first time.
                         if c.is_managed and find(c, &name) is None and free_name(tables, c, &name):
                             check declare_inferred(tables, c, &name, value, expr_span(tables, c, target))
+                            c.rewrites[c.file].stmts[id.at] = StmtKind.Var(True, [name.copy()], False, None, value)
                             return
                     case _:
                         pass
@@ -750,7 +756,7 @@ manual fn check_stmt(tables: &mut Tables, c: &mut Checker, id: StmtId) raises Lo
         case StmtKind.Raise(value):
             check check_raise(tables, c, value, span)
         case StmtKind.Try(body, handlers):
-            check check_try(tables, c, &body, &handlers, span)
+            check check_try(tables, c, id, &body, &handlers, span)
         case StmtKind.Pass:
             pass
         case StmtKind.Comptime(decl):
@@ -1768,7 +1774,7 @@ manual fn infer(tables: &mut Tables, c: &mut Checker, id: ExprId, owned expected
             return check check_unary(tables, c, op, operand, expected, span)
         case ExprKind.Binary(op, left, right):
             if op == BinOp.In or op == BinOp.NotIn:
-                return check check_in(tables, c, left, right, span)
+                return check check_in(tables, c, id, op == BinOp.NotIn, left, right, span)
             return check check_binary(tables, c, op, left, right, expected, span)
         case ExprKind.Call(_, _, _):
             const ty: Type = check check_call(tables, c, id, expected.copy())
@@ -1799,7 +1805,7 @@ manual fn infer(tables: &mut Tables, c: &mut Checker, id: ExprId, owned expected
         case ExprKind.AddrOf(_, _):
             raise error(c.file, span, "a reference can only be passed directly to a function", "references cannot be stored in variables")
         case ExprKind.Slice(base, start, end):
-            return check check_slice(tables, c, base, start, end, span)
+            return check check_slice(tables, c, id, base, start, end, span)
         case ExprKind.Comprehension(value, var, names, iter, filter):
             return check check_comprehension(tables, c, value, &var, &names, iter, filter, span)
         case ExprKind.Collection(keys, values):
@@ -2372,9 +2378,9 @@ manual fn check_field(tables: &mut Tables, c: &mut Checker, id: ExprId, owned ex
     if path is not None:
         match path:
             case Symbol.Enum(e):
-                return check check_variant(tables, c, e, &name, &[], span)
+                return check check_variant(tables, c, id, e, &name, &[], span)
             case Symbol.GenericEnum(template):
-                return check check_generic_variant(tables, c, template, &name, &[], span, &expected)
+                return check check_generic_variant(tables, c, id, template, &name, &[], span, &expected)
             case _:
                 pass
     match expr_kind(tables, c, base):
@@ -2508,6 +2514,8 @@ manual fn check_struct_index(tables: &mut Tables, c: &mut Checker, id: ExprId, b
     c.marks[c.file][id.at] = Mark.StructIndex(base.at, lent)
     if found.kind != Kind.Ptr:
         panic("`Index` returns a pointer")
+    const zero: ExprId = new_node(tables, c, ExprKind.Int(0), span, &int_type("size"))
+    rewrite(c, id, ExprKind.Index(c.operator_call, zero))
     return found.args[0].copy()
 
 manual fn add_expr(tables: &mut Tables, c: &Checker, owned kind: ExprKind, span: Span) -> ExprId:
@@ -2522,10 +2530,12 @@ manual fn as_key(tables: &mut Tables, c: &Checker, key: ExprId) -> ExprId:
 # `receiver.name(args)`, checked: the call an operator of a struct becomes.
 manual fn call_operator(tables: &mut Tables, c: &mut Checker, receiver: ExprId, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
     const call: ExprId = add_expr(tables, c, ExprKind.Method(receiver, name.copy(), [], args.copy()), span)
-    return check check_expr(tables, c, call, None)
+    const ty: Type = check check_expr(tables, c, call, None)
+    c.operator_call = call
+    return ty
 
 # `x in c` is `c.contains(&x)`; `x not in c` is its negation.
-manual fn check_in(tables: &mut Tables, c: &mut Checker, item: ExprId, container: ExprId, span: Span) -> Type raises Located | Unsupported:
+manual fn check_in(tables: &mut Tables, c: &mut Checker, id: ExprId, negate: bool, item: ExprId, container: ExprId, span: Span) -> Type raises Located | Unsupported:
     const saved: Snapshot = snapshot(tables, c)
     const ty: Type = check check_expr(tables, c, container, None)
     restore(tables, c, &saved)
@@ -2533,10 +2543,14 @@ manual fn check_in(tables: &mut Tables, c: &mut Checker, item: ExprId, container
         raise error(c.file, span, f"`in` does not apply to `{shown(&ty)}`", "a struct gets `in` from the trait `Contains`")
     const key: ExprId = as_key(tables, c, item)
     _ = check call_operator(tables, c, container, "contains", &[key], span)
+    if negate:
+        rewrite(c, id, ExprKind.Unary(UnOp.Not, c.operator_call))
+    else:
+        rewrite(c, id, rewritten(tables, c, c.operator_call))
     return simple(Kind.Bool)
 
 # `c[a:b]` is `c.slice(a, b)`; a start left out is 0, an end left out is the largest `size`.
-manual fn check_slice(tables: &mut Tables, c: &mut Checker, base: ExprId, start: Optional[ExprId], end: Optional[ExprId], span: Span) -> Type raises Located | Unsupported:
+manual fn check_slice(tables: &mut Tables, c: &mut Checker, id: ExprId, base: ExprId, start: Optional[ExprId], end: Optional[ExprId], span: Span) -> Type raises Located | Unsupported:
     const saved: Snapshot = snapshot(tables, c)
     const ty: Type = check check_expr(tables, c, base, None)
     restore(tables, c, &saved)
@@ -2554,7 +2568,9 @@ manual fn check_slice(tables: &mut Tables, c: &mut Checker, base: ExprId, start:
         high = given_end
     else:
         high = add_expr(tables, c, ExprKind.Int(18446744073709551615), span)
-    return check call_operator(tables, c, base, "slice", &[low, high], span)
+    const sliced: Type = check call_operator(tables, c, base, "slice", &[low, high], span)
+    rewrite(c, id, rewritten(tables, c, c.operator_call))
+    return sliced
 
 # `p.x = ...` and `a[i] = ...` need a place reached through mutable storage.
 manual fn assign_to_part(tables: &mut Tables, c: &mut Checker, target: ExprId) -> Type raises Located | Unsupported:
@@ -2853,7 +2869,9 @@ manual fn check_len_arg(tables: &mut Tables, c: &mut Checker, call: ExprId, arg:
         const original: Optional[Snapshot] = saved
         if original is not None:
             restore(tables, c, &original)
-        return check call_operator(tables, c, arg, "len", &[], expr_span(tables, c, arg))
+        const counted: Type = check call_operator(tables, c, arg, "len", &[], expr_span(tables, c, arg))
+        rewrite(c, call, rewritten(tables, c, c.operator_call))
+        return counted
     const ty: Type = deref_heap(tables, c, arg, checked)
     if ty.kind == Kind.Str:
         rewrite(c, call, ExprKind.Builtin(Builtin.StrLen, [read_only(tables, c, arg)]))
@@ -3443,21 +3461,28 @@ manual fn enum_type(tables: &Tables, id: size) -> Type:
     return typed(Kind.Enum, [], &tables.types.enums[id].name, id, 0, plain)
 
 # `Shape.Circle(1.0)` or `Color.Red`: one value per field of the variant.
-manual fn check_variant(tables: &mut Tables, c: &mut Checker, id: size, variant: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+manual fn check_variant(tables: &mut Tables, c: &mut Checker, call: ExprId, id: size, variant: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
     const name: str = tables.types.enums[id].name.copy()
     mut fields: Optional[vector[FieldDef]] = None
+    mut index: size = 0
     for v in &tables.types.enums[id].variants:
         if v.name == variant:
             fields = v.fields.copy()
             break
+        index += 1
     if fields is None:
         raise error(c.file, span, f"`{name}` has no variant `{variant}`")
     const params: vector[ParamSig] = fields_as_params(&fields)
     const ordered: vector[Optional[ExprId]] = check order_args(tables, c, &f"{name}.{variant}", &params, args, span)
+    mut values: vector[ExprId] = []
     for i in range(len(ordered)):
         const value: Optional[ExprId] = ordered[i]
         if value is not None:
             check check_value(tables, c, value, &params[i].ty)
+            values.push(value)
+        else:
+            values.push(check default_arg(tables, c, &params[i], span))
+    rewrite(c, call, ExprKind.Variant(index, values))
     return enum_type(tables, id)
 
 # --- methods ---
@@ -3488,9 +3513,9 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
             case Symbol.Struct(s):
                 return check check_static_call(tables, c, id, s, &name, &args, span)
             case Symbol.Enum(e):
-                return check check_variant(tables, c, e, &name, &args, span)
+                return check check_variant(tables, c, id, e, &name, &args, span)
             case Symbol.GenericEnum(template):
-                return check check_generic_variant(tables, c, template, &name, &args, span, &expected)
+                return check check_generic_variant(tables, c, id, template, &name, &args, span, &expected)
             case Symbol.GenericStruct(template):
                 return check check_generic_static(tables, c, id, template, &name, &args, span, &expected)
             case _:
@@ -3535,7 +3560,7 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
         return check check_param_method(tables, c, receiver, &ty.name, &name, &args, span)
     if ty.kind == Kind.Struct:
         if name == "put" and is_arena(tables, ty.id):
-            return check check_arena_put(tables, c, receiver, &args, &expected, span)
+            return check check_arena_put(tables, c, id, receiver, &args, &expected, span)
         return check check_bound_call(tables, c, id, receiver, ty.id, False, &name, &args, span)
     if ty.kind == Kind.Enum:
         return check check_bound_call(tables, c, id, receiver, ty.id, True, &name, &args, span)
@@ -4293,7 +4318,7 @@ manual fn cover(c: &mut Checker, coverage: &mut Coverage, index: size, span: Spa
         c.warnings.push(error(c.file, span, "this clause can never run", "an earlier clause catches these errors"))
     coverage.whole[index] = True
 
-manual fn check_try(tables: &mut Tables, c: &mut Checker, body: &vector[StmtId], handlers: &vector[Handler], span: Span) raises Located | Unsupported:
+manual fn check_try(tables: &mut Tables, c: &mut Checker, stmt: StmtId, body: &vector[StmtId], handlers: &vector[Handler], span: Span) raises Located | Unsupported:
     c.tries.push([])
     mut failed: Optional[Located] = None
     try:
@@ -4318,10 +4343,12 @@ manual fn check_try(tables: &mut Tables, c: &mut Checker, body: &vector[StmtId],
     for _ in range(len(reached)):
         coverage.whole.push(False)
         coverage.variants.push([])
+    mut lowered: vector[Handler] = []
     for handler in handlers:
         c.moved = after_body.copy()
         push_scope(c)
         const bindings: vector[(str, Type, Span)] = check check_catch(tables, c, &handler.catch, &reached, &mut coverage, handler.span)
+        lowered.push(Handler(catch=c.caught.copy(), body=handler.body.copy(), span=handler.span))
         for b in &bindings:
             const var: Var = new_var(c, b[1].copy(), False, b[2])
             check declare(c, &b[0], var)
@@ -4335,6 +4362,7 @@ manual fn check_try(tables: &mut Tables, c: &mut Checker, body: &vector[StmtId],
     for i in range(len(reached)):
         if not coverage.whole[i]:
             uncaught.push(reached[i].copy())
+    c.rewrites[c.file].stmts[stmt.at] = StmtKind.TryOf(body.copy(), lowered, reached.copy())
     check reach(c, &uncaught, span)
 
 # Resolves one `except` clause, records what it covers and returns its bindings.
@@ -4345,6 +4373,7 @@ manual fn check_catch(tables: &mut Tables, c: &mut Checker, catch: &Catch, reach
         case Catch.Type(path, name):
             const index: size = check caught_type(c, &path, reached, span)
             cover(c, coverage, index, span)
+            c.caught = Catch.TypeAt(path.copy(), name.copy(), index)
             return [(name.copy(), reached[index].copy(), span)]
         case Catch.Variant(pattern):
             mut path: vector[str] = []
@@ -4360,6 +4389,7 @@ manual fn check_catch(tables: &mut Tables, c: &mut Checker, catch: &Catch, reach
             const ty: Type = reached[index].copy()
             const bindings: vector[(str, Type, Span)] = check check_pattern(tables, c, &pattern, &ty, True)
             const variant: size = check variant_of(tables, c, &path, &ty, span)
+            c.caught = Catch.VariantAt(lower_pattern(tables, c, &pattern, &ty), index)
             const count: size = len(tables.types.enums[ty.id].variants)
             mut seen: bool = False
             for v in &coverage.variants[index]:
@@ -4383,7 +4413,9 @@ manual fn check_catch(tables: &mut Tables, c: &mut Checker, catch: &Catch, reach
                 raise error(c.file, span, "every error is already caught above")
             if len(remaining) == 1:
                 cover(c, coverage, remaining[0], span)
+                c.caught = Catch.AllAt(name.copy(), remaining[0], [])
                 return [(name.copy(), reached[remaining[0]].copy(), span)]
+            c.caught = Catch.AllAt(name.copy(), None, remaining.copy())
             mut types: vector[Type] = []
             for i in &remaining:
                 types.push(reached[i].copy())
@@ -5033,7 +5065,7 @@ manual fn check_generic_static(tables: &mut Tables, c: &mut Checker, call: ExprI
 
 # `Option.Some(1)` or `Option.Nothing`: the type arguments come from the expected type, or from
 # the variant's values.
-manual fn check_generic_variant(tables: &mut Tables, c: &mut Checker, template: size, variant: &str, args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
+manual fn check_generic_variant(tables: &mut Tables, c: &mut Checker, call: ExprId, template: size, variant: &str, args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
     const decl_name: str = tables.enum_templates[template].decl.name.copy()
     const names: vector[str] = tables.enum_templates[template].params.copy()
     mut types: vector[Type] = []
@@ -5058,7 +5090,7 @@ manual fn check_generic_variant(tables: &mut Tables, c: &mut Checker, template: 
                 raise error(c.file, span, f"cannot infer `{names[i]}` in `{shown_name}`", f"give the variable its type: `{decl_name}[i32]`")
             types.push(ty)
     const id: size = check enum_for(tables, c, template, &types, span)
-    return check check_variant(tables, c, id, variant, args, span)
+    return check check_variant(tables, c, call, id, variant, args, span)
 
 # --- formats ---
 
@@ -5780,10 +5812,17 @@ manual fn check_arena_index(tables: &mut Tables, c: &mut Checker, id: ExprId, ba
             raise error(c.file, expr_span(tables, c, at), f"an item number is an integer, found `{shown(&found)}`")
     # Written only through a `mut` arena.
     c.marks[c.file][id.at] = Mark.StructIndex(base.at, True)
+    mut number: ExprId = ExprId(at=0)
+    if at is not None:
+        number = at
+    else:
+        number = new_node(tables, c, ExprKind.Int(0), span, &int_type("size"))
+    const pointer: ExprId = new_node(tables, c, ExprKind.Builtin(Builtin.ArenaAt, [base, reference, number]), span, &typed(Kind.Ptr, [item.copy()]))
+    rewrite(c, id, ExprKind.Index(pointer, new_node(tables, c, ExprKind.Int(0), span, &int_type("size"))))
     return item
 
 # `a.put(value)`: the value moved into the arena, a `mem.Ref[T]` to it back.
-manual fn check_arena_put(tables: &mut Tables, c: &mut Checker, receiver: ExprId, args: &vector[ExprId], expected: &Optional[Type], span: Span) -> Type raises Located | Unsupported:
+manual fn check_arena_put(tables: &mut Tables, c: &mut Checker, call: ExprId, receiver: ExprId, args: &vector[ExprId], expected: &Optional[Type], span: Span) -> Type raises Located | Unsupported:
     if c.is_managed:
         raise error(c.file, span, "`put` is only for `manual` code")
     const place: Optional[Place] = place_of(tables, c, receiver)
@@ -5803,6 +5842,7 @@ manual fn check_arena_put(tables: &mut Tables, c: &mut Checker, receiver: ExprId
     if ty.kind == Kind.Void or ty.kind == Kind.Ref:
         raise error(c.file, expr_span(tables, c, args[0]), f"a `{shown(&ty)}` cannot be kept in an arena")
     check consume(tables, c, args[0])
+    rewrite(c, call, ExprKind.Builtin(Builtin.ArenaPut, [receiver, args[0]]))
     return check arena_ref(tables, c, ty, span)
 
 # --- threads, channels, atomics, mutexes ---
