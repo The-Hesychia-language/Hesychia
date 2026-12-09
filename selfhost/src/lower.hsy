@@ -30,7 +30,7 @@ manual fn copy_fn(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lo
     mut decorators: vector[Decorator] = []
     for dec in &f.decorators:
         decorators.push(Decorator(name=dec.name.copy(), args=copy_exprs(ast, types, rw, d, &dec.args), span=dec.span))
-    return FnDecl(level=f.level, private=f.private, name=f.name.copy(), generics=[], captures=f.captures.copy(), receiver=f.receiver, params=params, ret=copy_optional_type(ast, d, f.ret), errors=errors, body=copy_stmts(ast, types, rw, d, &f.body), decorators=decorators, span=f.span)
+    return FnDecl(level=f.level, private=f.private, name=f.name.copy(), generics=[], captures=f.captures.copy(), receiver=f.receiver, params=params, ret=copy_optional_type(ast, d, f.ret), errors=errors, body=copy_stmts(ast, types, rw, d, &f.body), decorators=decorators, span=f.span, home=f.home, derived=f.derived)
 
 manual fn copy_param(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, p: &Param) -> Param:
     return Param(is_owned=p.is_owned, name=p.name.copy(), ty=copy_type(ast, d, p.ty), default=copy_optional_expr(ast, types, rw, d, p.default), span=p.span)

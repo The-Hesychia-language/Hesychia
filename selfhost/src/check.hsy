@@ -40,7 +40,7 @@ manual fn diagnostic_text(word: &str, path: &str, d: &Diagnostic) -> str:
     return out
 
 manual fn check_text(path: &str, owned text: str) -> str:
-    mut program: Program = Program(modules=[], files=[])
+    mut program: Program = Program(modules=[], files=[], derived=[])
     try:
         program = check load(&single_file(path), path, text, &fs.stem(path))
     except LoadError as e:

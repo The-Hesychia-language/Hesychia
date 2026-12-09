@@ -2462,7 +2462,7 @@ fn checker_matches_rust() {
         .chain(CHECK_FIXTURES_14)
         .map(|(path, text)| (path.to_string(), *text))
         .collect::<Vec<_>>();
-    partial_differential("check", &fixtures, PARSER_PIECES, crate::typeck::check_dump::dump, None);
+    partial_differential("check", &[], &fixtures, PARSER_PIECES, crate::typeck::check_dump::dump, None);
 }
 
 /// Every fixture of the checker's steps, by its path.
@@ -2502,20 +2502,23 @@ fn text_dump(path: &Path, rust: fn(&str) -> String) -> String {
 /// Runs the selfhost binary `bin` and `rust` on the same files and compares what they print.
 /// The edge cases are written to a scratch folder, each at its path: a file may import another.
 fn differential(bin: &str, edge_cases: &[(String, &str)], pieces: &[&str], rust: fn(&Path) -> String) {
-    partial_differential(bin, edge_cases, pieces, rust, None);
+    partial_differential(bin, &[], edge_cases, pieces, rust, None);
 }
 
 /// As `differential`, for a stage ported in part: an output starting with `skip` marks a file
 /// the selfhost does not handle yet, which is counted apart. Every edge case must be compared.
+/// The binary gets `args` before each file.
 fn partial_differential(
     bin: &str,
+    args: &[&str],
     edge_cases: &[(String, &str)],
     pieces: &[&str],
     rust: fn(&Path) -> String,
     skip: Option<&str>,
 ) {
     let binary = build_selfhost(bin);
-    let scratch = std::env::temp_dir().join(format!("hsy-selfhost-{bin}-{}", std::process::id()));
+    let scratch =
+        std::env::temp_dir().join(format!("hsy-selfhost-{bin}{}-{}", args.concat(), std::process::id()));
     fs::create_dir_all(&scratch).expect("scratch folder");
     let mut cases: Vec<(String, PathBuf)> = Vec::new();
     for (name, source) in edge_cases {
@@ -2542,7 +2545,7 @@ fn partial_differential(
         if fs::read_to_string(path).is_err() {
             continue;
         }
-        let output = Command::new(&binary).arg(path).output().expect("selfhost binary runs");
+        let output = Command::new(&binary).args(args).arg(path).output().expect("selfhost binary runs");
         let actual = normalize(&String::from_utf8_lossy(&output.stdout));
         if let Some(prefix) = skip
             && output.status.success()
@@ -2726,7 +2729,11 @@ fn rust_lower_dump(path: &Path) -> String {
 }
 
 fn rust_c_code(path: &Path) -> String {
-    crate::typeck::check_dump::c_code(path)
+    crate::typeck::check_dump::c_code(path, false)
+}
+
+fn rust_debug_c_code(path: &Path) -> String {
+    crate::typeck::check_dump::c_code(path, true)
 }
 
 /// The C code of release builds, compared with the Rust code generator's on every file of the
@@ -2734,6 +2741,12 @@ fn rust_c_code(path: &Path) -> String {
 #[test]
 fn codegen_matches_rust() {
     differential("cgen", &check_fixtures(), PARSER_PIECES, rust_c_code);
+}
+
+/// The same for debug builds, which map each statement back to its line.
+#[test]
+fn debug_codegen_matches_rust() {
+    partial_differential("cgen", &["--debug"], &check_fixtures(), PARSER_PIECES, rust_debug_c_code, None);
 }
 
 /// Writes the Rust checked dump of the file `HSY_LOWER` to standard output, to compare by

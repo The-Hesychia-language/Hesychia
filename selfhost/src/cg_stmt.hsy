@@ -4,7 +4,7 @@
 from diag import Span
 from ast import FnDecl, ExprId, StmtId, ExprKind, StmtKind, Branch, Case, Pattern, MatchBy, BinOp, UnOp, AsmOperand, AsmKind
 from types import Type, Kind, typed, simple
-from cg import Emitter, line, temp, ex, ety, espan, st, add_node, set_node
+from cg import Emitter, line, temp, ex, ety, espan, st, sspan, add_node, set_node
 from cg_types import c_type, drop_fn, variant_fields, variant_name, is_pointer, c_ident, int_c_name
 from cg_helpers import call, RANGE_NEXT
 from cg_expr import emit_expr, emit_binary, has_value, is_place, c_string
@@ -34,6 +34,13 @@ manual fn ends_with_jump(e: &Emitter, stmts: &vector[StmtId]) -> bool:
             return False
 
 manual fn emit_stmt(e: &mut Emitter, id: StmtId):
+    if e.options.debug or e.tracks_where:
+        const file: str = c_string(&e.options.file_names[e.file])
+        const at: u32 = sspan(e, id).line
+        if e.options.debug:
+            e.out = e.out + f"#line {at} {file}\n"
+        if e.tracks_where:
+            line(e, &f"hsy_where_file = {file}; hsy_where_line = {at};")
     hoist(e, id)
     emit_stmt_kind(e, id)
 

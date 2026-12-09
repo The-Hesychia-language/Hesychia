@@ -1,11 +1,13 @@
-# `cgen <file.hsy>`: loads, resolves and type-checks the program whose main file it is, then
-# prints the C code of its release build, or `error` when it does not load or check. The Rust compiler's test
+# `cgen [--debug] <file.hsy>`: loads, resolves and type-checks the program whose main file it
+# is, then prints the C code of its release build (or debug build), or `error` when it does not
+# load or check. The Rust compiler's test
 # `selfhost` compares it with the C of `hsy build --release --emit-c`.
 
 from io import print, IoError
 import os
 import fs
 from loader import Program, LoadError, load
+from loader import shown as module_path
 from project import single_file
 from ast import Item
 from types import Type
@@ -16,9 +18,13 @@ from checker import Unsupported, Checked, check_program
 from cg import Options, Signature, generate
 
 manual fn main():
-    const words: vector[str] = os.args()
+    mut words: vector[str] = os.args()
+    mut debug: bool = False
+    if len(words) == 3 and words[1] == "--debug":
+        debug = True
+        _ = words.remove(1)
     if len(words) != 2:
-        print("usage: cgen <file.hsy>")
+        print("usage: cgen [--debug] <file.hsy>")
         os.exit(2)
     try:
         const bytes: vector[u8] = check fs.read_bytes(&words[1])
@@ -26,13 +32,13 @@ manual fn main():
         if text is None:
             print("error")
             return
-        print(c_text(&words[1], text), end="")
+        print(c_text(&words[1], text, debug), end="")
     except IoError as e:
         print(f"cannot read {e.path}: {e.reason}")
         os.exit(1)
 
-manual fn c_text(path: &str, owned text: str) -> str:
-    mut program: Program = Program(modules=[], files=[])
+manual fn c_text(path: &str, owned text: str, debug: bool) -> str:
+    mut program: Program = Program(modules=[], files=[], derived=[])
     try:
         program = check load(&single_file(path), path, text, &fs.stem(path))
     except LoadError as _:
@@ -43,7 +49,7 @@ manual fn c_text(path: &str, owned text: str) -> str:
     try:
         mut named: Named = check names(&mut program.modules)
         named.tables.files = program.files.copy()
-        named.tables.debug = False
+        named.tables.debug = debug
         for m in &program.modules:
             named.tables.module_files.push(m.path.copy())
             named.tables.module_keys.push(m.key.copy())
@@ -55,7 +61,13 @@ manual fn c_text(path: &str, owned text: str) -> str:
         const at: Optional[size] = named.tables.panic_handler
         if at is not None:
             handler = named.tables.fns[at].c_name.copy()
-        const options: Options = Options(debug=False, file_names=[], test=None)
+        # Each module's file, then each source `@derive` wrote, as the Rust compiler numbers them.
+        mut file_names: vector[str] = []
+        for m in &program.modules:
+            file_names.push(module_path(m))
+        for name in &program.derived:
+            file_names.push(f"<derived {name}>")
+        const options: Options = Options(debug=debug, file_names=file_names, test=None)
         return generate(checked.modules.take(), named.tables.types.copy(), signatures(&named.tables), handler, options)
     except Located as _:
         return "error\n"

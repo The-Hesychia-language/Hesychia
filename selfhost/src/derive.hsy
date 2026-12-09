@@ -17,15 +17,16 @@ manual struct Generated:
     name: str
     diagnostic: Diagnostic
 
-# Adds the methods each `@derive` asks for to the structs and enums of `file`.
-manual fn expand(file: &mut ParsedFile) raises Diagnostic | Generated:
+# Adds the methods each `@derive` asks for to the structs and enums of `file`; the name of each
+# type they are written for is added to `derived`.
+manual fn expand(file: &mut ParsedFile, derived: &mut vector[str]) raises Diagnostic | Generated:
     mut items: vector[Item] = file.items.take()
     for i in range(len(items)):
         match &mut items[i]:
             case Item.Struct(s):
-                check expand_struct(s, &mut file.ast)
+                check expand_struct(s, &mut file.ast, derived)
             case Item.Enum(e):
-                check expand_enum(e, &mut file.ast)
+                check expand_enum(e, &mut file.ast, derived)
             case _:
                 pass
     file.items = items
@@ -61,7 +62,7 @@ manual fn guard(level: Level, generic: bool, traits: &vector[(str, Span)], name:
             if t[0] == w[0]:
                 raise Diagnostic(span=w[1], message=f"`{name}` already implements `{w[0]}`")
 
-manual fn expand_struct(s: &mut StructDecl, ast: &mut Ast) raises Diagnostic | Generated:
+manual fn expand_struct(s: &mut StructDecl, ast: &mut Ast, derived: &mut vector[str]) raises Diagnostic | Generated:
     const want: vector[(str, Span)] = check wanted(&s.decorators, ast)
     check guard(s.level, len(s.generics) > 0, &s.traits, &s.name, &want)
     mut body: str = ""
@@ -76,11 +77,11 @@ manual fn expand_struct(s: &mut StructDecl, ast: &mut Ast) raises Diagnostic | G
             body = body + struct_show(&s.name, &s.fields)
         s.traits.push((w[0].copy(), w[1]))
     if len(want) > 0:
-        for m in check parse_methods(&s.name, body, ast):
+        for m in check parse_methods(&s.name, body, ast, derived):
             s.methods.push(m.copy())
     s.decorators = kept_decorators(&s.decorators)
 
-manual fn expand_enum(e: &mut EnumDecl, ast: &mut Ast) raises Diagnostic | Generated:
+manual fn expand_enum(e: &mut EnumDecl, ast: &mut Ast, derived: &mut vector[str]) raises Diagnostic | Generated:
     const want: vector[(str, Span)] = check wanted(&e.decorators, ast)
     check guard(e.level, len(e.generics) > 0, &e.traits, &e.name, &want)
     mut body: str = ""
@@ -95,7 +96,7 @@ manual fn expand_enum(e: &mut EnumDecl, ast: &mut Ast) raises Diagnostic | Gener
             body = body + enum_show(&e.name, &e.variants)
         e.traits.push((w[0].copy(), w[1]))
     if len(want) > 0:
-        for m in check parse_methods(&e.name, body, ast):
+        for m in check parse_methods(&e.name, body, ast, derived):
             e.methods.push(m.copy())
     e.decorators = kept_decorators(&e.decorators)
 
@@ -227,8 +228,9 @@ manual fn enum_order(name: &str, variants: &vector[VariantDecl]) -> str:
         arms = arms + f"            case {pattern}:\n                match other:\n{inner}"
     return f"    method compare(&self, other: &{name}) -> i32:\n        match self:\n{arms}"
 
-# Parses the methods written in `body`, inside a struct of their own, into `ast`.
-manual fn parse_methods(name: &str, owned body: str, ast: &mut Ast) -> vector[FnDecl] raises Generated:
+# Parses the methods written in `body`, inside a struct of their own, into `ast`; each is marked
+# as written in the source numbered next in `derived`.
+manual fn parse_methods(name: &str, owned body: str, ast: &mut Ast, derived: &mut vector[str]) -> vector[FnDecl] raises Generated:
     const source: str = f"manual struct __derived_{name}:\n    __tag: i32\n{body}"
     try:
         const tokens: vector[Token] = check lex(&source)
@@ -240,7 +242,11 @@ manual fn parse_methods(name: &str, owned body: str, ast: &mut Ast) -> vector[Fn
         for item in &file.items:
             match item:
                 case Item.Struct(s):
-                    return s.methods.copy()
+                    mut methods: vector[FnDecl] = s.methods.copy()
+                    for m in &mut methods:
+                        m.derived = len(derived)
+                    derived.push(name.copy())
+                    return methods
                 case _:
                     pass
         panic("the source written is a struct")

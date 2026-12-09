@@ -34,6 +34,8 @@ manual struct Module:
 manual struct Program:
     modules: vector[Module]
     files: vector[(str, vector[u8])]
+    # The types `@derive` wrote methods for, in order: each source of methods is a file of its own.
+    derived: vector[str]
 
 # An error in one of the program's files: its path, as errors show it.
 manual struct LoadError:
@@ -77,14 +79,15 @@ manual fn load(project: &Project, main_path: &str, owned text: str, bin: &str) -
         raise LoadError(path=main_path.copy(), diagnostic=Diagnostic(span=Span(line=1, col=1), message=e.message.copy()))
     for k in range(len(indexes)):
         modules[indexes[k]].key = files.keys[k].copy()
+    mut derived: vector[str] = []
     for m in &mut modules:
         try:
-            check expand(&mut m.file)
+            check expand(&mut m.file, &mut derived)
         except Diagnostic as e:
             raise LoadError(path=shown(m), diagnostic=e)
         except Generated as g:
             raise LoadError(path=f"<derived {g.name}>", diagnostic=g.diagnostic.copy())
-    return Program(modules=modules, files=files.list.take())
+    return Program(modules=modules, files=files.list.take(), derived=derived)
 
 # The path errors in a module show: its file's, or `<stdlib>/name.hsy`.
 manual fn shown(m: &Module) -> str:

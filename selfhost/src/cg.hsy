@@ -65,9 +65,11 @@ manual struct Emitter:
     # The checked program, and the module whose nodes are being read.
     modules: vector[Lowered]
     m: size
+    # The source file of the function being written, as `options.file_names` indexes it.
+    file: size
 
 manual fn generate(owned modules: vector[Lowered], owned table: TypeTable, owned signatures: dict[str, Signature], owned panic_handler: Optional[str], owned options: Options) -> str:
-    mut e: Emitter = Emitter(out="", indent=0, temps=0, helpers=no_helpers(), types=new_registry(table, panic_handler), tracks_where=False, scopes=[], borrowed_match=[], signatures=signatures, fn_ret=simple(Kind.Void), fn_raises=[], fn_level=Level.Manual, tries=[], lambdas="", options=options, modules=modules, m=0)
+    mut e: Emitter = Emitter(out="", indent=0, temps=0, helpers=no_helpers(), types=new_registry(table, panic_handler), tracks_where=False, scopes=[], borrowed_match=[], signatures=signatures, fn_ret=simple(Kind.Void), fn_raises=[], fn_level=Level.Manual, tries=[], lambdas="", options=options, modules=modules, m=0, file=0)
     return emit_program(&mut e)
 
 # --- reading the checked program ---
@@ -307,6 +309,17 @@ manual fn param_names(f: &FnDecl, count: size) -> vector[str]:
         names.push(p.name.copy())
     return names
 
+# The file a function was written in: its module's, the trait's for a default method, or the
+# source `@derive` wrote; those come after the modules.
+manual fn source_file(e: &Emitter, body: &Body) -> size:
+    const derived: Optional[size] = body.decl.derived
+    if derived is not None:
+        return len(e.modules) + derived
+    const home: Optional[size] = body.decl.home
+    if home is not None:
+        return home
+    return body.module
+
 manual fn emit_fn(e: &mut Emitter, body: &Body):
     e.m = body.module
     const c_name: str = body.c_name.copy()
@@ -317,8 +330,12 @@ manual fn emit_fn(e: &mut Emitter, body: &Body):
     const test: Optional[str] = e.options.test.copy()
     if test is not None:
         in_test = c_name == fn_c_name(0, &test)
+    e.file = source_file(e, body)
     # The standard library is not where a program goes wrong: its lines are not followed.
-    e.tracks_where = in_test or (e.options.debug and not e.modules[e.m].name.starts_with("<stdlib>"))
+    mut own_code: bool = True
+    if e.file < len(e.options.file_names):
+        own_code = not e.options.file_names[e.file].starts_with("<stdlib>")
+    e.tracks_where = in_test or (e.options.debug and own_code)
     const sig: Signature = e.signatures[c_name].copy()
     e.fn_ret = sig.ret.copy()
     e.fn_raises = sig.errors.copy()
