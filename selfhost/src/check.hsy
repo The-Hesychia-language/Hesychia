@@ -14,7 +14,7 @@ from ast import Item
 from tables import Located
 from resolve import Named, names
 from signer import sign_all, check_main
-from checker import Unsupported, check_program
+from checker import Unsupported, Checked, check_program
 
 manual fn main():
     const words: vector[str] = os.args()
@@ -57,7 +57,8 @@ manual fn check_text(path: &str, owned text: str) -> str:
         mut items: vector[vector[Item]] = named.items.take()
         check sign_all(&mut named.tables, &mut items)
         check check_main(&named.tables)
-        const warnings: vector[Located] = check check_program(&mut named.tables, &items, &stdlib).warnings
+        mut checked: Checked = check check_program(&mut named.tables, &items, &stdlib)
+        const warnings: vector[Located] = checked.warnings.take()
         mut out: str = ""
         for w in &warnings:
             out = out + diagnostic_text("warning", &module_path(&program.modules[w.module]), &w.diagnostic)

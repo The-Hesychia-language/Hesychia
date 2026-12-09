@@ -5,7 +5,7 @@ from diag import Span
 from ast import Ast, ExprId, StmtId, TypeId, ParsedFile, Import, Level, Item, ItemBranch, Receiver, FnDecl, Decorator, Param, StructDecl, GenericParam, Capture, FieldDecl, EnumDecl, ComptimeConst, ComptimeAssert, TypeKind, StmtKind, Branch, AsmKind, Handler, Catch, Case, Pattern, ExprKind, UnOp, FormatSpec, MatchBy, CastKind, binop_text, builtin_name
 from types import Type, shown
 from lowered import Lowered, LoweredItem
-from text import char_text
+from text import char_text, float_text
 
 # Lines written so far, and how deep the next one goes. A checked program also says the type of
 # every expression, and the checker's rewrites.
@@ -609,7 +609,15 @@ manual fn dump_expr(out: &mut Out, ast: &Ast, id: ExprId):
         case ExprKind.Int(value):
             out.line(f"int {here} {value}")
         case ExprKind.Float(text):
-            out.line(f"float {here} {text}")
+            if out.checked:
+                mut shown_value: str = text.copy()
+                try:
+                    shown_value = float_text(check f64(text))
+                except ParseError as _:
+                    pass
+                out.line(f"float {here} {shown_value}")
+            else:
+                out.line(f"float {here} {text}")
         case ExprKind.Bool(value):
             if value:
                 out.line(f"bool {here} true")

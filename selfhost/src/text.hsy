@@ -78,3 +78,19 @@ manual fn is_space(c: u32) -> bool:
 # so the rule needs no Unicode letter table.
 manual fn is_other_letter(c: u32) -> bool:
     return c >= 128 and c != END and not is_space(c)
+
+# A float as Rust's `{:?}` writes it: `1e20`, `3e-5`, `2.5`, `1.0`.
+manual fn float_text(v: f64) -> str:
+    const text: str = f"{v}"
+    const e: Optional[size] = text.find("e")
+    if e is None:
+        return text
+    mut exponent: str = text.byte_slice(e + 1, byte_len(text))
+    mut sign: str = ""
+    if exponent.starts_with("-"):
+        sign = "-"
+    if exponent.starts_with("-") or exponent.starts_with("+"):
+        exponent = exponent.byte_slice(1, byte_len(exponent))
+    while byte_len(exponent) > 1 and exponent.starts_with("0"):
+        exponent = exponent.byte_slice(1, byte_len(exponent))
+    return text.byte_slice(0, e) + "e" + sign + exponent

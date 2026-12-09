@@ -8,10 +8,11 @@
 # differential test now expects none.
 
 from diag import Span
-from ast import Ast, Item, FnDecl, Stmt, Capture, SelectCase, AsmKind, AsmOperand, TypeKind, GlobalDecl, FormatSpec, ComptimeConst, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, UnOp, BinOp, Level, Receiver, binop_text
+from ast import Ast, Item, FnDecl, Stmt, Capture, SelectCase, AsmKind, AsmOperand, TypeKind, GlobalDecl, FormatSpec, ComptimeConst, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, UnOp, BinOp, Level, Receiver, Builtin, CastKind, MatchBy, binop_text
 from types import Value, Type, Kind, FieldDef, typed, substitute, simple, wrapping, shown, fits, int_type, scalar, bits, signed
 from paths import parent, join
 import fs
+from text import float_text
 from tables import type_call as tables_type_call
 from tables import Tables, Symbol, Export, Located, Constant, Frame, Run, Missing, TExpr, TypeForm, eval, start, finish, tree, check_fits, MethodInstance, GenericMethod, display, FnSig, ParamSig, error, located, layout_query, target_property
 from diag import Diagnostic
@@ -1211,7 +1212,7 @@ manual fn assign_to_variable(tables: &mut Tables, c: &mut Checker, target: ExprI
         # A large variable is written where it lives, on the heap.
         mark_used(c, name)
         forget_narrowing(c, var.id)
-        return deref_heap(c, target, var.ty.copy())
+        return deref_heap(tables, c, target, var.ty.copy())
     if var.ty.kind == Kind.Ref:
         if not var.ty.flag and not loop_needs_mut(c, var.id):
             check outside_write(c, name, span)
@@ -1236,7 +1237,7 @@ manual fn check_value(tables: &mut Tables, c: &mut Checker, value: ExprId, ty: &
     mut found: Type = check check_expr(tables, c, value, ty.copy())
     # `managed` places on the heap what a field keeps there.
     if c.is_managed:
-        found = read_heap(c, value, found, ty)
+        found = read_heap(tables, c, value, found, ty)
         found = check allocate_for(tables, c, value, found, ty)
     if ty.kind == Kind.Optional:
         const inner: Type = ty.args[0].copy()
@@ -1331,6 +1332,7 @@ manual fn check_iterable(tables: &mut Tables, c: &mut Checker, iter: ExprId, at:
                         const held: Optional[Var] = local(c, &name)
                         if held is not None:
                             _ = c.marks[c.file].remove(&iter.at)
+                            _ = c.rewrites[c.file].exprs.remove(&iter.at)
                             set_type(c, iter, &held.ty)
                             mutable = held.ty.flag
                 case _:
@@ -1343,6 +1345,7 @@ manual fn check_iterable(tables: &mut Tables, c: &mut Checker, iter: ExprId, at:
                     return check iterate_owned(tables, c, iter, &vector)
                 mutable = f"{at.line}:{at.col}" in c.mut_loops
                 borrowed = True
+                rewrite(c, iter, ExprKind.AddrOf(mutable, hold(tables, c, iter, &vector)))
                 set_type(c, iter, &typed(Kind.Ref, [vector.copy()], "", 0, 0, mutable))
     if vector.kind != Kind.Vector:
         raise error(c.file, span, "only `range(...)` can be iterated for now")
@@ -1415,6 +1418,14 @@ manual fn check_range(tables: &mut Tables, c: &mut Checker, iter: ExprId) -> Typ
             case _:
                 pass
     set_type(c, iter, &element)
+    if len(args) == 1:
+        const zero: ExprId = new_node(tables, c, ExprKind.Int(0), span, &element)
+        rewrite(c, iter, ExprKind.Range(zero, args[0], None))
+    else:
+        mut step: Optional[ExprId] = None
+        if len(args) == 3:
+            step = args[2]
+        rewrite(c, iter, ExprKind.Range(args[0], args[1], step))
     return element
 
 # A `while` condition runs on every turn, as the body does.
@@ -1617,6 +1628,56 @@ manual fn expr_span(tables: &Tables, c: &Checker, id: ExprId) -> Span:
 manual fn set_type(c: &mut Checker, id: ExprId, ty: &Type):
     c.types[c.file][id.at] = ty.copy()
 
+# --- rewrites: what the Rust checker writes in place of a node, for code generation ---
+
+manual fn rewrite(c: &mut Checker, id: ExprId, owned kind: ExprKind):
+    c.rewrites[c.file].exprs[id.at] = kind
+
+# What `id` reads as now: its rewrite, or the node as parsed.
+manual fn rewritten(tables: &Tables, c: &Checker, id: ExprId) -> ExprKind:
+    const kind: Optional[ExprKind] = c.rewrites[c.file].exprs.get(&id.at)
+    if kind is not None:
+        return kind
+    return expr_kind(tables, c, id)
+
+# A new node holding what `id` holds now, typed `ty`, for `id` to wrap.
+manual fn hold(tables: &mut Tables, c: &mut Checker, id: ExprId, ty: &Type) -> ExprId:
+    const span: Span = expr_span(tables, c, id)
+    const held: ExprId = tables.asts[c.file].add_expr(expr_kind(tables, c, id), span)
+    const kind: Optional[ExprKind] = c.rewrites[c.file].exprs.remove(&id.at)
+    if kind is not None:
+        c.rewrites[c.file].exprs[held.at] = kind
+    c.types[c.file][held.at] = ty.copy()
+    return held
+
+# A new node of `kind`, typed `ty`.
+manual fn new_node(tables: &mut Tables, c: &mut Checker, owned kind: ExprKind, span: Span, ty: &Type) -> ExprId:
+    const made: ExprId = tables.asts[c.file].add_expr(kind, span)
+    c.types[c.file][made.at] = ty.copy()
+    return made
+
+# A compile-time value written in code, as the Rust checker's `literal` makes it.
+manual fn literal(value: &Value) -> ExprKind:
+    match value:
+        case Value.Int(v):
+            return ExprKind.Int(v)
+        case Value.Float(v):
+            return ExprKind.Float(float_text(v))
+        case Value.Bool(v):
+            return ExprKind.Bool(v)
+        case Value.Char(code):
+            return ExprKind.Char(code)
+        case Value.Str(text):
+            return ExprKind.Str(text.copy())
+        case Value.Global(module, name):
+            return ExprKind.GlobalRef(module, name.copy())
+        case Value.Variant(_, index):
+            return ExprKind.Variant(index, [])
+        case Value.NoneValue:
+            return ExprKind.NoneValue
+        case Value.TypeValue(_):
+            panic("a type never becomes a runtime value")
+
 manual fn type_of(c: &Checker, id: ExprId) -> Type:
     const found: Optional[Type] = c.types[c.file].get(&id.at)
     if found is None:
@@ -1774,6 +1835,7 @@ manual fn check_name(tables: &mut Tables, c: &mut Checker, id: ExprId, name: &st
         const constant: Optional[Value] = var.constant.copy()
         if constant is not None:
             check use_constant(tables, c, id, &constant)
+            rewrite(c, id, literal(&constant))
             if c.marks[c.file].get(&id.at) is None:
                 c.marks[c.file][id.at] = Mark.Constant
             return var.ty.copy()
@@ -1783,24 +1845,28 @@ manual fn check_name(tables: &mut Tables, c: &mut Checker, id: ExprId, name: &st
             raise error(c.file, span, f"`{name}` is lent to a thread with `&mut` until the end of the `scope`", "use it after the `with` block")
         if var.ty.kind == Kind.Optional and is_narrowed(c, var.id, name):
             c.marks[c.file][id.at] = Mark.Unwrap
+            rewrite(c, id, ExprKind.Unwrap(hold(tables, c, id, &var.ty)))
             return var.ty.args[0].copy()
         if var.ty.kind == Kind.Ref and var.ty.args[0].kind == Kind.Fn:
             raise error(c.file, span, f"`{name}` captures variables; it can only be called or passed as `&fn(...)`")
         if var.ty.kind == Kind.Ref:
             c.marks[c.file][id.at] = Mark.Deref
+            rewrite(c, id, ExprKind.Deref(hold(tables, c, id, &var.ty)))
             return var.ty.args[0].copy()
         if var.boxed:
             # A large variable reads as its value on the heap.
-            return deref_heap(c, id, var.ty.copy())
+            return deref_heap(tables, c, id, var.ty.copy())
         return var.ty.copy()
     match tables.symbol(c.module, name):
         case Symbol.Global(i):
             c.marks[c.file][id.at] = Mark.Global(i)
+            rewrite(c, id, ExprKind.GlobalRef(tables.globals[i].module, tables.globals[i].name.copy()))
             return tables.globals[i].ty.copy()
         case Symbol.Const(i):
             const constant: Value = tables.consts[i].value.copy()
             const ty: Type = tables.consts[i].ty.copy()
             check use_constant(tables, c, id, &constant)
+            rewrite(c, id, literal(&constant))
             return ty
         case Symbol.Fn(index):
             # A function named without being called: typed `fn(A) -> R`.
@@ -2159,7 +2225,7 @@ manual fn place_inner(tables: &Tables, c: &Checker, id: ExprId) -> Optional[Plac
             return None
 
 # Records that a checked expression is used by value: non-copy places are moved.
-manual fn consume(tables: &Tables, c: &mut Checker, id: ExprId) raises Located | Unsupported:
+manual fn consume(tables: &mut Tables, c: &mut Checker, id: ExprId) raises Located | Unsupported:
     const ty: Type = type_of(c, id)
     if tables.types.is_copy(&ty):
         return
@@ -2171,6 +2237,7 @@ manual fn consume(tables: &Tables, c: &mut Checker, id: ExprId) raises Located |
         # `managed` owns a copy of a constant, as `manual` writes `NAME.copy()`.
         if c.is_managed and not tables.types.has_drop_impl(&ty):
             c.marks[c.file][id.at] = Mark.Copied
+            rewrite(c, id, ExprKind.CopyOf(hold(tables, c, id, &ty)))
             return
         raise error(c.file, span, f"`{place.text}` is a module constant: it cannot be moved", f"own a copy with `{place.text}.copy()`, or lend it with `&`")
     if lent_to(c, place.var) is not None:
@@ -2183,6 +2250,7 @@ manual fn consume(tables: &Tables, c: &mut Checker, id: ExprId) raises Located |
         if again and ty.kind != Kind.Shared:
             c.copied[place.var] = span
         c.marks[c.file][id.at] = Mark.Copied
+        rewrite(c, id, ExprKind.CopyOf(hold(tables, c, id, &ty)))
         return
     if not place.whole:
         raise error(c.file, span, f"cannot move `{place.text}` out of its owner", f"copy it with `{place.text}.copy()`")
@@ -2201,6 +2269,7 @@ manual fn consume(tables: &Tables, c: &mut Checker, id: ExprId) raises Located |
     note_use(c, place.var, 2, span)
     if tables.types.needs_drop(&ty):
         c.marks[c.file][id.at] = Mark.Moved
+        rewrite(c, id, ExprKind.Move(hold(tables, c, id, &ty), place.text.copy()))
 
 # Fails if a variable read here was moved before.
 manual fn check_not_moved(tables: &Tables, c: &mut Checker, id: size, name: &str, span: Span) raises Located:
@@ -2314,7 +2383,7 @@ manual fn check_field(tables: &mut Tables, c: &mut Checker, id: ExprId, owned ex
                 return check check_expr(tables, c, id, expected)
         case _:
             pass
-    const ty: Type = deref_heap(c, base, check check_expr(tables, c, base, None))
+    const ty: Type = deref_heap(tables, c, base, check check_expr(tables, c, base, None))
     # `as.Case.field`, which `field(x, f)` makes in a `comptime for` over the cases of an enum:
     # a field of the case that `x` is.
     if ty.kind == Kind.Enum and name.starts_with("as."):
@@ -2373,7 +2442,7 @@ manual fn check_index(tables: &mut Tables, c: &mut Checker, id: ExprId) -> Type 
         if original is not None:
             restore(tables, c, &original)
         return check check_struct_index(tables, c, id, base, &checked, index, span)
-    const ty: Type = deref_heap(c, base, checked)
+    const ty: Type = deref_heap(tables, c, base, checked)
     if ty.kind == Kind.Vector or ty.kind == Kind.ArrayParam or ty.kind == Kind.Ptr:
         if ty.kind == Kind.Ptr and c.is_managed:
             raise error(c.file, span, "reading through a pointer is only for `manual` code")
@@ -2572,7 +2641,7 @@ manual fn check_call(tables: &mut Tables, c: &mut Checker, id: ExprId, owned exp
     else:
         match &symbol:
             case Symbol.Builtin(op):
-                return check check_library_call(tables, c, &op, &type_args, &args, span, &expected)
+                return check check_library_call(tables, c, id, &op, &type_args, &args, span, &expected)
             case _:
                 pass
     const target: Optional[Type] = scalar(&callee)
@@ -2665,13 +2734,13 @@ manual fn builtin_call(tables: &mut Tables, c: &mut Checker, id: ExprId, callee:
     const n: size = len(args)
     const t: size = len(type_args)
     if callee == "len" and t == 0 and n == 1:
-        return check check_len_arg(tables, c, args[0])
+        return check check_len_arg(tables, c, id, args[0])
     if callee == "panic" and t == 0 and n == 1:
-        check check_text(tables, c, args[0])
+        rewrite(c, id, ExprKind.Builtin(Builtin.Panic, [check text_operand(tables, c, args[0])]))
         c.marks[c.file][id.at] = Mark.Panic
         return simple(Kind.Void)
     if callee == "byte_len" and t == 0 and n == 1:
-        check check_text(tables, c, args[0])
+        rewrite(c, id, ExprKind.Builtin(Builtin.StrBytes, [check text_operand(tables, c, args[0])]))
         return int_type("size")
     if callee == "allocate" and t == 0 and n == 1:
         mut hint: Optional[Type] = None
@@ -2683,6 +2752,7 @@ manual fn builtin_call(tables: &mut Tables, c: &mut Checker, id: ExprId, callee:
                 hint = wanted.args[0].args[0].copy()
         const ty: Type = check check_expr(tables, c, args[0], hint)
         check consume(tables, c, args[0])
+        rewrite(c, id, ExprKind.Builtin(Builtin.Allocate, args.copy()))
         return typed(Kind.Heap, [ty])
     if callee == "deallocate" and t == 0 and n == 1:
         mut hint: Optional[Type] = None
@@ -2693,6 +2763,7 @@ manual fn builtin_call(tables: &mut Tables, c: &mut Checker, id: ExprId, callee:
         if found.kind != Kind.Heap:
             raise error(c.file, expr_span(tables, c, args[0]), f"expected a `heap` value, found `{shown(&found)}`")
         check consume(tables, c, args[0])
+        rewrite(c, id, ExprKind.Builtin(Builtin.Deallocate, args.copy()))
         return found.args[0].copy()
     if callee == "shared" and t == 0 and n == 1:
         if not c.is_managed:
@@ -2703,8 +2774,10 @@ manual fn builtin_call(tables: &mut Tables, c: &mut Checker, id: ExprId, callee:
             hint = wanted.args[0].copy()
         const ty: Type = check check_expr(tables, c, args[0], hint)
         check consume(tables, c, args[0])
+        rewrite(c, id, ExprKind.Builtin(Builtin.SharedNew, args.copy()))
         return typed(Kind.Shared, [ty])
     if callee == "ptr" and t == 0 and n == 1:
+        rewrite(c, id, ExprKind.Builtin(Builtin.PtrOf, args.copy()))
         return check check_address(tables, c, args[0], span)
     if callee == "ptr" and t == 1 and n == 1:
         # `ptr[U](p)`: the same address, seen as pointing to a `U`.
@@ -2714,6 +2787,7 @@ manual fn builtin_call(tables: &mut Tables, c: &mut Checker, id: ExprId, callee:
         const found: Type = check check_expr(tables, c, args[0], None)
         if found.kind != Kind.Ptr:
             raise error(c.file, expr_span(tables, c, args[0]), f"`ptr[{shown(&target)}](...)` converts a pointer, found `{shown(&found)}`")
+        rewrite(c, id, ExprKind.Builtin(Builtin.PtrCast, args.copy()))
         return typed(Kind.Ptr, [target])
     if callee == "SIMD" and t == 2:
         # `SIMD[T, N](a, b, ...)`: one value per lane, or one for all lanes.
@@ -2723,9 +2797,11 @@ manual fn builtin_call(tables: &mut Tables, c: &mut Checker, id: ExprId, callee:
             raise error(c.file, span, f"`{shown(&ty)}(...)` takes one value for every lane, or one for all")
         for arg in args:
             check check_value(tables, c, arg, &ty.args[0])
+        rewrite(c, id, ExprKind.Builtin(Builtin.SimdNew, args.copy()))
         return ty
     if callee == "vector" and t == 1 and n == 0:
         const item: Type = check resolve(tables, c, type_args[0])
+        rewrite(c, id, ExprKind.Builtin(Builtin.VecNew, []))
         return typed(Kind.Vector, [item])
     for name in "len byte_len panic allocate deallocate shared".split(" "):
         if name == callee:
@@ -2756,7 +2832,7 @@ manual fn check_address(tables: &mut Tables, c: &mut Checker, arg: ExprId, span:
     return typed(Kind.Ptr, [ty])
 
 # `len(s)` counts the characters of a `str`, `len(v)` the items of a vector.
-manual fn check_len_arg(tables: &mut Tables, c: &mut Checker, arg: ExprId) -> Type raises Located | Unsupported:
+manual fn check_len_arg(tables: &mut Tables, c: &mut Checker, call: ExprId, arg: ExprId) -> Type raises Located | Unsupported:
     mut saved: Optional[Snapshot] = None
     if not is_name(tables, c, arg):
         saved = snapshot(tables, c)
@@ -2767,14 +2843,33 @@ manual fn check_len_arg(tables: &mut Tables, c: &mut Checker, arg: ExprId) -> Ty
         if original is not None:
             restore(tables, c, &original)
         return check call_operator(tables, c, arg, "len", &[], expr_span(tables, c, arg))
-    const ty: Type = deref_heap(c, arg, checked)
+    const ty: Type = deref_heap(tables, c, arg, checked)
     if ty.kind == Kind.Str:
+        rewrite(c, call, ExprKind.Builtin(Builtin.StrLen, [read_only(tables, c, arg)]))
         return int_type("size")
     if ty.kind == Kind.Vector:
         if place_of(tables, c, arg) is None:
             raise error(c.file, expr_span(tables, c, arg), "`len` borrows its value; store it in a variable first")
+        rewrite(c, call, ExprKind.Builtin(Builtin.VecLen, [borrowed(tables, c, arg, False)]))
         return int_type("size")
     raise error(c.file, expr_span(tables, c, arg), f"a `{shown(&ty)}` value has no length")
+
+# A `str` operand that is only read, as code generation takes it: a place is borrowed, a
+# temporary is kept as is.
+manual fn text_operand(tables: &mut Tables, c: &mut Checker, arg: ExprId) -> ExprId raises Located | Unsupported:
+    check check_text(tables, c, arg)
+    return read_only(tables, c, arg)
+
+# A checked operand that is only read: a place is borrowed, a temporary is kept as is.
+manual fn read_only(tables: &mut Tables, c: &mut Checker, arg: ExprId) -> ExprId:
+    if place_of(tables, c, arg) is None:
+        return arg
+    return borrowed(tables, c, arg, False)
+
+# A new borrow of `arg`, as the Rust checker's `borrow` makes it.
+manual fn borrowed(tables: &mut Tables, c: &mut Checker, arg: ExprId, mutable: bool) -> ExprId:
+    const ty: Type = type_of(c, arg)
+    return new_node(tables, c, ExprKind.AddrOf(mutable, arg), expr_span(tables, c, arg), &typed(Kind.Ref, [ty], "", 0, 0, mutable))
 
 # A `str` that is only read.
 manual fn check_text(tables: &mut Tables, c: &mut Checker, arg: ExprId) raises Located | Unsupported:
@@ -2783,7 +2878,7 @@ manual fn check_text(tables: &mut Tables, c: &mut Checker, arg: ExprId) raises L
         raise error(c.file, expr_span(tables, c, arg), f"expected a `str`, found `{shown(&ty)}`", "build one with an f-string: `f\"{value}\"`")
 
 # A function of the standard library that the runtime implements.
-manual fn check_library_call(tables: &mut Tables, c: &mut Checker, op: &str, type_args: &vector[TypeId], args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
+manual fn check_library_call(tables: &mut Tables, c: &mut Checker, call: ExprId, op: &str, type_args: &vector[TypeId], args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
     if op == "Spawn":
         return check check_spawn(tables, c, args, span)
     if op == "Channel":
@@ -2795,6 +2890,7 @@ manual fn check_library_call(tables: &mut Tables, c: &mut Checker, op: &str, typ
     if op == "ScopeNew":
         if len(args) > 0:
             raise error(c.file, span, "`scope()` takes no value")
+        rewrite(c, call, ExprKind.Builtin(Builtin.ScopeNew, []))
         return simple(Kind.Scope)
     mut text: Optional[ExprId] = None
     mut end: Optional[ExprId] = None
@@ -2816,21 +2912,29 @@ manual fn check_library_call(tables: &mut Tables, c: &mut Checker, op: &str, typ
     const written: Optional[ExprId] = text
     if written is None:
         raise error(c.file, span, "`print` takes the text to write")
-    check check_text(tables, c, written)
-    const after: Optional[ExprId] = end
-    if after is not None:
-        check check_text(tables, c, after)
+    const text_arg: ExprId = check text_operand(tables, c, written)
+    mut after: ExprId = new_node(tables, c, ExprKind.Str("\n"), span, &simple(Kind.Str))
+    const given_end: Optional[ExprId] = end
+    if given_end is not None:
+        after = check text_operand(tables, c, given_end)
     const stream: Optional[ExprId] = to
     if stream is not None:
         check check_stream(tables, c, stream)
+        mut to_arg: ExprId = stream
+        if type_of(c, stream).kind != Kind.Ref:
+            to_arg = borrowed(tables, c, stream, False)
+        rewrite(c, call, ExprKind.Builtin(Builtin.Print, [text_arg, after, to_arg]))
         return simple(Kind.Void)
-    mut found: bool = False
-    for g in &tables.globals:
-        if g.name == "stdout" and tables.module_paths[g.module] == "io":
-            found = True
+    mut found: Optional[size] = None
+    for i in range(len(tables.globals)):
+        if tables.globals[i].name == "stdout" and tables.module_paths[tables.globals[i].module] == "io":
+            found = i
             break
-    if not found:
+    if found is None:
         raise error(c.file, span, "`io.stdout` is missing")
+    const g: size = found
+    const stdout: ExprId = new_node(tables, c, ExprKind.GlobalRef(tables.globals[g].module, "stdout"), span, &tables.globals[g].ty)
+    rewrite(c, call, ExprKind.Builtin(Builtin.Print, [text_arg, after, borrowed(tables, c, stdout, False)]))
     return simple(Kind.Void)
 
 # A function of the prelude, private ones included.
@@ -2949,6 +3053,11 @@ manual fn check_fn_call(tables: &mut Tables, c: &mut Checker, call: ExprId, call
             else:
                 extra.push(args[i])
     const ordered: vector[Optional[ExprId]] = check order_args(tables, c, callee, &params, &fixed, span)
+    # The arguments as the call passes them: the receiver, then one per parameter, a missing
+    # one given its default, then the extra ones of a variadic C function.
+    mut passed: vector[ExprId] = []
+    if receiver is not None:
+        passed.push(receiver_arg(tables, c, &receiver))
     for i in range(len(ordered)):
         const arg: Optional[ExprId] = ordered[i]
         if arg is not None:
@@ -2961,12 +3070,53 @@ manual fn check_fn_call(tables: &mut Tables, c: &mut Checker, call: ExprId, call
             const kept: Optional[Span] = c.kept_at.get(&f"{index}.{i + skip}")
             if moved is not None and kept is not None:
                 c.moved_into[moved] = (callee.copy(), kept)
+            passed.push(arg)
+        else:
+            passed.push(check default_arg(tables, c, &params[i], span))
     mut all: vector[Optional[ExprId]] = ordered.copy()
     for arg in &extra:
         check check_variadic_arg(tables, c, arg)
         all.push(arg)
+        passed.push(arg)
     check check_call_conflicts(tables, c, &receiver, &all)
+    rewrite(c, call, ExprKind.CallTo(callee.copy(), [], passed, sig.c_name.copy()))
     return sig.ret.copy()
+
+# The receiver of a method call as its first argument: moved, or borrowed as the method asks.
+manual fn receiver_arg(tables: &mut Tables, c: &mut Checker, pre: &Pre) -> ExprId:
+    const borrowed: Optional[bool] = pre.borrowed
+    if borrowed is None:
+        return pre.id
+    return new_node(tables, c, ExprKind.AddrOf(borrowed, pre.id), expr_span(tables, c, pre.id), &pre.ty)
+
+# A missing argument, given the parameter's default as the Rust checker writes it in.
+manual fn default_arg(tables: &mut Tables, c: &mut Checker, p: &ParamSig, span: Span) -> ExprId raises Located | Unsupported:
+    const given: Optional[Value] = p.default.copy()
+    if given is None:
+        panic("order_args found the default")
+    const value: Value = given
+    mut known: Optional[Type] = None
+    match &value:
+        case Value.Global(module, name):
+            for g in &tables.globals:
+                if g.module == module and g.name == name:
+                    known = g.ty.copy()
+        case Value.Variant(ty, _):
+            known = ty.copy()
+        case _:
+            pass
+    const inner: ExprId = tables.asts[c.file].add_expr(literal(&value), span)
+    mut arg: ExprId = inner
+    if p.ty.kind == Kind.Ref:
+        arg = tables.asts[c.file].add_expr(ExprKind.AddrOf(False, inner), span)
+    const ty: Optional[Type] = known
+    if ty is None:
+        check check_arg(tables, c, arg, &p.ty)
+        return arg
+    set_type(c, inner, &ty)
+    if p.ty.kind == Kind.Ref:
+        set_type(c, arg, &typed(Kind.Ref, [ty.copy()], "", 0, 0, False))
+    return arg
 
 manual fn check_variadic_arg(tables: &mut Tables, c: &mut Checker, arg: ExprId) raises Located | Unsupported:
     match expr_kind(tables, c, arg):
@@ -2982,8 +3132,33 @@ manual fn check_variadic_arg(tables: &mut Tables, c: &mut Checker, arg: ExprId) 
     if not plain and not null:
         raise error(c.file, expr_span(tables, c, arg), f"a `{shown(&ty)}` value cannot be passed to a variadic C function", "pass string literals with `\"...\".to_c()`")
 
-# An argument for a parameter of type `ty`; references are taken with `&x` or `&mut x`.
+# An argument for a parameter of type `ty`; references are taken with `&x` or `&mut x`. What
+# `managed` borrows for the callee, and a text literal given for a `&str`, become borrows.
 manual fn check_arg(tables: &mut Tables, c: &mut Checker, arg: ExprId, ty: &Type) raises Located | Unsupported:
+    check check_arg_as_written(tables, c, arg, ty)
+    if ty.kind != Kind.Ref:
+        return
+    match expr_kind(tables, c, arg):
+        case ExprKind.AddrOf(_, _):
+            return
+        case ExprKind.Str(_) | ExprKind.Format(_):
+            if ty.args[0].kind == Kind.Str and not ty.flag:
+                borrow_in_place(tables, c, arg, False)
+                return
+        case _:
+            pass
+    const lent: Optional[bool] = c.lent.get(&f"{c.file}:{arg.at}")
+    if lent is not None:
+        borrow_in_place(tables, c, arg, lent)
+
+# `id` becomes `&id`, as the Rust checker's `borrow` writes it.
+manual fn borrow_in_place(tables: &mut Tables, c: &mut Checker, id: ExprId, mutable: bool):
+    const ty: Type = type_of(c, id)
+    const held: ExprId = hold(tables, c, id, &ty)
+    rewrite(c, id, ExprKind.AddrOf(mutable, held))
+    set_type(c, id, &typed(Kind.Ref, [ty], "", 0, 0, mutable))
+
+manual fn check_arg_as_written(tables: &mut Tables, c: &mut Checker, arg: ExprId, ty: &Type) raises Located | Unsupported:
     if ty.kind != Kind.Ref:
         check check_value(tables, c, arg, ty)
         return
@@ -3038,7 +3213,7 @@ manual fn check_arg(tables: &mut Tables, c: &mut Checker, arg: ExprId, ty: &Type
                 prefix = "&mut "
             raise error(c.file, expr_span(tables, c, arg), f"expected `{shown(ty)}`, found `{shown(&found)}`", f"borrow it with `{prefix}...`")
     # `&box` lends what the `heap` holds where that is expected.
-    const found: Type = read_heap(c, inner, check check_expr(tables, c, inner, target.copy()), &target)
+    const found: Type = read_heap(tables, c, inner, check check_expr(tables, c, inner, target.copy()), &target)
     check expect_type(c, &found, &target, expr_span(tables, c, inner))
     if syntax:
         set_type(c, arg, &typed(Kind.Ref, [found.copy()], "", 0, 0, borrowed_mut))
@@ -3308,8 +3483,8 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
             if index is None:
                 panic("the prelude reads any bytes")
             return check check_fn_call(tables, c, id, "str.from_any_bytes", index, &args, span, None)
-        return check check_str_static(tables, c, &name, &args, span)
-    const ty: Type = deref_heap(c, receiver, check check_expr(tables, c, receiver, None))
+        return check check_str_static(tables, c, id, &name, &args, span)
+    const ty: Type = deref_heap(tables, c, receiver, check check_expr(tables, c, receiver, None))
     if ty.kind == Kind.Param:
         return check check_param_method(tables, c, receiver, &ty.name, &name, &args, span)
     if ty.kind == Kind.Struct:
@@ -3323,7 +3498,7 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
         const ext: Optional[(size, str)] = extension(tables, &ty, &name)
         if ext is not None:
             return check check_extension_call(tables, c, id, receiver, ext[0], &ext[1], &name, &args, span)
-    return check check_builtin_method(tables, c, receiver, &ty, &name, &args, span)
+    return check check_builtin_method(tables, c, id, receiver, &ty, &name, &args, span)
 
 # `T.checked(x)`, `T.truncate(x)` and `T.reinterpret(x)`.
 manual fn check_cast(tables: &mut Tables, c: &mut Checker, owned target: Type, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
@@ -3344,7 +3519,7 @@ manual fn check_cast(tables: &mut Tables, c: &mut Checker, owned target: Type, n
     return target
 
 # `str.from_bytes(v)` and `str.from_c(p)`.
-manual fn check_str_static(tables: &mut Tables, c: &mut Checker, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+manual fn check_str_static(tables: &mut Tables, c: &mut Checker, call: ExprId, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
     if name == "from_bytes" and len(args) == 1:
         const bytes: Type = typed(Kind.Vector, [int_type("u8")])
         # `&v` is written in `manual`, `managed` borrows `v` by itself.
@@ -3359,10 +3534,15 @@ manual fn check_str_static(tables: &mut Tables, c: &mut Checker, name: &str, arg
         const lent: bool = found.kind == Kind.Ref and found.args[0] == bytes
         if not lent and found != bytes:
             raise error(c.file, expr_span(tables, c, arg), f"expected a `vector[u8]`, found `{shown(&found)}`", "`from_bytes` borrows a vector stored in a variable")
+        mut given: ExprId = arg
+        if not lent:
+            given = borrowed(tables, c, arg, False)
+        rewrite(c, call, ExprKind.Builtin(Builtin.StrFromBytes, [given]))
         return typed(Kind.Optional, [simple(Kind.Str)])
     if name != "from_c" or len(args) != 1:
         raise error(c.file, span, f"`str` has no static method `{name}` taking these values")
     check check_value(tables, c, args[0], &typed(Kind.Ptr, [int_type("u8")]))
+    rewrite(c, call, ExprKind.Builtin(Builtin.StrFromC, args.copy()))
     return simple(Kind.Str)
 
 # `module.f(...)`: a plain call of what the module exports.
@@ -3378,7 +3558,7 @@ manual fn check_module_call(tables: &mut Tables, c: &mut Checker, call: ExprId, 
                 return check check_generic_call(tables, c, call, name, index, type_args, args, span, None)
             return check check_fn_call(tables, c, call, name, index, args, span, None)
         case Symbol.Builtin(op):
-            return check check_library_call(tables, c, &op, type_args, args, span, expected)
+            return check check_library_call(tables, c, call, &op, type_args, args, span, expected)
         case Symbol.Struct(s):
             return check check_construct(tables, c, s, name, args, span)
         case _:
@@ -3488,7 +3668,7 @@ manual fn check_extension_call(tables: &mut Tables, c: &mut Checker, call: ExprI
 # A method of a built-in type: its operation, whether it changes the receiver, its other
 # parameters and its result.
 manual struct MethodSig:
-    op: str
+    op: Builtin
     mutates: bool
     params: vector[Type]
     ret: Type
@@ -3496,34 +3676,39 @@ manual struct MethodSig:
 manual fn method_sig(ty: &Type, name: &str) -> Optional[MethodSig]:
     const size_ty: Type = int_type("size")
     if ty.kind == Kind.Int and (name == "wrapping_add" or name == "wrapping_sub" or name == "wrapping_mul"):
-        return MethodSig(op="Wrapping", mutates=False, params=[ty.copy()], ret=ty.copy())
+        mut op: Builtin = Builtin.WrappingMul
+        if name == "wrapping_add":
+            op = Builtin.WrappingAdd
+        elif name == "wrapping_sub":
+            op = Builtin.WrappingSub
+        return MethodSig(op=op, mutates=False, params=[ty.copy()], ret=ty.copy())
     if (ty.kind == Kind.Int or ty.kind == Kind.Bool or ty.kind == Kind.Char) and name == "hash":
-        return MethodSig(op="Hash", mutates=False, params=[], ret=int_type("u64"))
+        return MethodSig(op=Builtin.Hash, mutates=False, params=[], ret=int_type("u64"))
     if ty.kind == Kind.Str and name == "byte":
-        return MethodSig(op="StrByte", mutates=False, params=[size_ty], ret=int_type("u8"))
+        return MethodSig(op=Builtin.StrByte, mutates=False, params=[size_ty], ret=int_type("u8"))
     if ty.kind == Kind.Str and name == "to_c":
-        return MethodSig(op="StrToC", mutates=False, params=[], ret=typed(Kind.Ptr, [int_type("u8")]))
+        return MethodSig(op=Builtin.StrToC, mutates=False, params=[], ret=typed(Kind.Ptr, [int_type("u8")]))
     if (ty.kind == Kind.Str or ty.kind == Kind.Vector or ty.kind == Kind.Optional) and name == "take":
-        return MethodSig(op="Take", mutates=True, params=[], ret=ty.copy())
+        return MethodSig(op=Builtin.Take, mutates=True, params=[], ret=ty.copy())
     if ty.kind != Kind.Vector:
         return None
     const item: Type = ty.args[0].copy()
     if name == "push":
-        return MethodSig(op="VecPush", mutates=True, params=[item], ret=simple(Kind.Void))
+        return MethodSig(op=Builtin.VecPush, mutates=True, params=[item], ret=simple(Kind.Void))
     if name == "pop":
-        return MethodSig(op="VecPop", mutates=True, params=[], ret=typed(Kind.Optional, [item]))
+        return MethodSig(op=Builtin.VecPop, mutates=True, params=[], ret=typed(Kind.Optional, [item]))
     if name == "insert":
-        return MethodSig(op="VecInsert", mutates=True, params=[size_ty, item], ret=simple(Kind.Void))
+        return MethodSig(op=Builtin.VecInsert, mutates=True, params=[size_ty, item], ret=simple(Kind.Void))
     if name == "remove":
-        return MethodSig(op="VecRemove", mutates=True, params=[size_ty], ret=item)
+        return MethodSig(op=Builtin.VecRemove, mutates=True, params=[size_ty], ret=item)
     if name == "clear":
-        return MethodSig(op="VecClear", mutates=True, params=[], ret=simple(Kind.Void))
+        return MethodSig(op=Builtin.VecClear, mutates=True, params=[], ret=simple(Kind.Void))
     if name == "swap":
-        return MethodSig(op="VecSwap", mutates=True, params=[size_ty.copy(), size_ty], ret=simple(Kind.Void))
+        return MethodSig(op=Builtin.VecSwap, mutates=True, params=[size_ty.copy(), size_ty], ret=simple(Kind.Void))
     return None
 
 # `x.len()`, `v.push(x)`, `"...".to_c()` and the other methods of `str` and `vector`.
-manual fn check_builtin_method(tables: &mut Tables, c: &mut Checker, receiver: ExprId, ty: &Type, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+manual fn check_builtin_method(tables: &mut Tables, c: &mut Checker, call: ExprId, receiver: ExprId, ty: &Type, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
     if ty.kind == Kind.Ptr:
         return check check_volatile(tables, c, ty, name, args, span)
     if ty.kind == Kind.Scope:
@@ -3534,6 +3719,7 @@ manual fn check_builtin_method(tables: &mut Tables, c: &mut Checker, receiver: E
         return check check_channel_method(tables, c, ty, name, args, span)
     if ty.kind == Kind.Thread and name == "join" and len(args) == 0:
         check consume(tables, c, receiver)
+        rewrite(c, call, ExprKind.Builtin(Builtin.ThreadJoin, [receiver]))
         return ty.args[0].copy()
     const found: Optional[MethodSig] = method_sig(ty, name)
     if found is None:
@@ -3544,11 +3730,11 @@ manual fn check_builtin_method(tables: &mut Tables, c: &mut Checker, receiver: E
     mut literal: bool = False
     match expr_kind(tables, c, receiver):
         case ExprKind.Str(_):
-            literal = sig.op == "StrToC" or sig.op == "StrByte"
+            literal = sig.op == Builtin.StrToC or sig.op == Builtin.StrByte
         case _:
             pass
     const place: Optional[Place] = place_of(tables, c, receiver)
-    const lent: bool = not sig.mutates and (is_numeric(ty) or sig.op == "StrByte") and place is None
+    const lent: bool = not sig.mutates and (is_numeric(ty) or sig.op == Builtin.StrByte) and place is None
     if not literal and not lent:
         if place is None:
             raise error(c.file, expr_span(tables, c, receiver), f"`{name}` borrows its value; store it in a variable first")
@@ -3559,6 +3745,17 @@ manual fn check_builtin_method(tables: &mut Tables, c: &mut Checker, receiver: E
             forget_narrowing(c, place.var)
     for i in range(len(args)):
         check check_value(tables, c, args[i], &sig.params[i])
+    # The receiver as the operation takes it: a literal's characters live in the program, the
+    # rest is borrowed.
+    mut first: ExprId = receiver
+    if literal and sig.op == Builtin.StrByte:
+        first = borrowed(tables, c, receiver, False)
+    elif not literal:
+        first = borrowed(tables, c, receiver, sig.mutates and not lent)
+    mut all: vector[ExprId] = [first]
+    for arg in args:
+        all.push(arg)
+    rewrite(c, call, ExprKind.Builtin(sig.op, all))
     return sig.ret.copy()
 
 # --- match ---
@@ -5385,22 +5582,23 @@ manual fn note_captures(tables: &Tables, c: &Checker, taken: &vector[(ExprId, i3
 # --- heaps, arenas, pointers ---
 
 # Reads through a `heap[T]` or a `shared[T]`: fields, items and methods of what it points to.
-manual fn deref_heap(c: &mut Checker, id: ExprId, owned ty: Type) -> Type:
+manual fn deref_heap(tables: &mut Tables, c: &mut Checker, id: ExprId, owned ty: Type) -> Type:
     if ty.kind != Kind.Heap and ty.kind != Kind.Shared:
         return ty
     c.heaped[f"{c.file}:{id.at}"] = ty.kind == Kind.Shared
     const inner: Type = ty.args[0].copy()
+    rewrite(c, id, ExprKind.Deref(hold(tables, c, id, &ty)))
     set_type(c, id, &inner)
     return inner
 
 # A `heap[T]` read where a `T` is expected, in `managed`: the value it points to.
-manual fn read_heap(c: &mut Checker, value: ExprId, owned found: Type, ty: &Type) -> Type:
+manual fn read_heap(tables: &mut Tables, c: &mut Checker, value: ExprId, owned found: Type, ty: &Type) -> Type:
     if (found.kind == Kind.Heap or found.kind == Kind.Shared) and found.args[0] == ty:
-        return deref_heap(c, value, found)
+        return deref_heap(tables, c, value, found)
     return found
 
 # A `T` given where a `heap[T]` (or an `Optional[heap[T]]`) is expected is allocated.
-manual fn allocate_for(tables: &Tables, c: &mut Checker, value: ExprId, owned found: Type, ty: &Type) -> Type raises Located | Unsupported:
+manual fn allocate_for(tables: &mut Tables, c: &mut Checker, value: ExprId, owned found: Type, ty: &Type) -> Type raises Located | Unsupported:
     mut target: Type = ty.copy()
     if target.kind == Kind.Optional:
         target = ty.args[0].copy()
