@@ -854,6 +854,13 @@ manual fn check_kind(tables: &Tables, frame: &Frame, run: &mut Run, value: &Valu
         case _:
             pass
     const ty: Type = check resolve_in(tables, frame.module, texpr, &[], run)
+    # A text is a `str` here, as it is in a `comptime` constant.
+    match value:
+        case Value.Str(_):
+            if ty.kind == Kind.Str:
+                return
+        case _:
+            pass
     try:
         check check_fits(value, &ty, span)
     except Diagnostic as e:

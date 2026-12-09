@@ -2417,6 +2417,32 @@ const CHECK_FIXTURES_13: &[(&str, &str)] = &[
     ),
 ];
 
+/// Batch 14: `comptime fn` calls in code, types computed by a `comptime fn`, compile-time value parameters, type families as type arguments.
+const CHECK_FIXTURES_14: &[(&str, &str)] = &[
+    ("check/c_call.hsy", "comptime fn fact(n: i64) -> i64:\n    if n <= 1:\n        return 1\n    return n * fact(n - 1)\n\ncomptime fn greet(name: str) -> str:\n    return \"hi \" + name\n\nmanual fn main():\n    const n: i64 = fact(5)\n    const s: str = greet(\"a\")\n    _ = (n, s)\n"),
+    ("check/c_call_fails.hsy", "comptime fn bad(n: i64) -> i64:\n    return n / 0\n\nmanual fn main():\n    const n: i64 = bad(1)\n"),
+    ("check/c_call_mismatch.hsy", "comptime fn fact(n: i64) -> i64:\n    return n\n\nmanual fn main():\n    const s: str = fact(5)\n"),
+    ("check/c_call_type.hsy", "comptime fn pick(T: type) -> type:\n    return T\n\nmanaged fn main():\n    x = pick(i32)\n"),
+    ("check/c_call_values.hsy", "manual enum Side:\n    Left\n    Right\n\ncomptime fn pick(n: i64) -> Side:\n    if n > 1:\n        return Side.Right\n    return Side.Left\n\ncomptime fn big(n: i64) -> i64:\n    return n * 1000000000000\n\ncomptime fn nothing(n: i64) -> Optional[i64]:\n    return None\n\nmanual fn main():\n    const s: Side = pick(3)\n    const n: i64 = big(20)\n    const o: Optional[i64] = nothing(1)\n    _ = (s, n, o)\n"),
+    ("check/c_call_variant_wrong.hsy", "manual enum Side:\n    Left\n    Right\n\ncomptime fn pick(n: i64) -> Side:\n    return Side.Left\n\nmanual fn main():\n    const s: i32 = pick(3)\n"),
+    ("check/c_computed.hsy", "comptime fn wider(T: type) -> type:\n    if T == i8 or T == i16:\n        return i32\n    return i64\n\nmanual fn grow[T](owned x: T) -> wider(T):\n    comptime if wider(T) == i32:\n        return i32(x)\n    else:\n        return i64(x)\n\nmanual fn first[T](v: &vector[T]) -> Optional[item(vector[T])]:\n    if len(v) == 0:\n        return None\n    return v[0].copy()\n\nmanual fn main():\n    const a: i32 = grow(i8(3))\n    const b: i64 = grow(5)\n    const v: vector[str] = [\"x\"]\n    const f: Optional[str] = first(&v)\n    _ = (a, b, f)\n"),
+    ("check/c_computed_body.hsy", "comptime fn same(T: type) -> type:\n    return T\n\nmanual fn keep[T](owned x: T) -> same(T):\n    const unused: i32 = 1\n    return x\n\nmanual fn main():\n    const a: i32 = keep(3)\n"),
+    ("check/c_computed_wrong.hsy", "comptime fn wider(T: type) -> type:\n    return i64\n\nmanual fn grow[T](owned x: T) -> wider(T):\n    return i64(x)\n\nmanual fn main():\n    const a: i32 = grow(i8(3))\n"),
+    ("check/f_family.hsy", "manual fn make[R]() -> i32:\n    comptime if R == dict:\n        const x: R = 1\n        return x\n    else:\n        return 0\n\nmanaged fn main():\n    n = make[dict]()\n"),
+    ("check/f_family_ok.hsy", "manual fn make[R]() -> i32:\n    comptime if R == dict:\n        return 1\n    else:\n        return 0\n\nmanaged fn main():\n    n = make[vector]()\n    m = make[dict]()\n"),
+    ("check/r_range_named.hsy", "manual fn main():\n    for i in range(stop=3):\n        pass\n"),
+    ("check/v_param_assert.hsy", "manual fn small[N: size]() -> i32:\n    comptime assert(N < 3, \"too big\")\n    return 1\n\nmanual fn main():\n    _ = small[5]()\n"),
+    ("check/v_param_comptime.hsy", "manual fn pick[N: size]() -> i32:\n    comptime if N > 2:\n        return 1\n    else:\n        return 2\n\nmanual fn main():\n    _ = (pick[1](), pick[5]())\n"),
+    ("check/v_param_infer.hsy", "manual fn make[N: size]() -> i32:\n    return 1\n\nmanual fn main():\n    const x: i32 = make()\n"),
+    ("check/v_param_items.hsy", "manual fn zeros[N: size]() -> array[i64, N]:\n    mut out: array[i64, N] = [0, 0]\n    return out\n\nmanual fn main():\n    const z: array[i64, 2] = zeros[2]()\n"),
+    ("check/v_param_not_int.hsy", "comptime NAME: str = \"a\"\n\nmanual fn small[N: u8]() -> i32:\n    return 1\n\nmanual fn main():\n    const x: i32 = small[NAME]()\n"),
+    ("check/v_param_range.hsy", "manual fn small[N: u8]() -> i32:\n    return 1\n\nmanual fn main():\n    const x: i32 = small[300]()\n"),
+    ("check/v_param_unknown.hsy", "manual fn small[N: u8]() -> i32:\n    return 1\n\nmanual fn main():\n    const x: i32 = small[NOPE]()\n"),
+    ("check/v_param_value.hsy", "manual fn small[N: size]() -> u8:\n    const b: u8 = N\n    return b\n\nmanual fn main():\n    _ = small[300]()\n"),
+    ("check/v_param_wrong_len.hsy", "manual fn zeros[N: size]() -> array[i32, N]:\n    mut out: array[i32, N] = [0, 0, 0]\n    return out\n\nmanual fn main():\n    const z: array[i32, 4] = zeros[4]()\n"),
+    ("check/v_params.hsy", "comptime BUFFER: size = 3\n\nmanual fn zeros[N: size]() -> array[i32, N]:\n    mut out: array[i32, N] = [0, 0, 0]\n    return out\n\nmanual fn filled[N: size](value: i32) -> vector[i32]:\n    mut out: vector[i32] = []\n    for _i in range(N):\n        out.push(value)\n    return out\n\nmanual fn total[N: size](values: &array[i64, N]) -> i64:\n    mut sum: i64 = 0\n    for i in range(N):\n        sum += values[i]\n    return sum\n\nmanual fn main():\n    const z: array[i32, BUFFER] = zeros[BUFFER]()\n    const four: vector[i32] = filled[4](7)\n    const a: array[i64, 4] = [1, 2, 3, 4]\n    _ = (z, four, total(&a))\n"),
+];
+
 #[test]
 fn checker_matches_rust() {
     let fixtures = CHECK_FIXTURES
@@ -2433,15 +2459,10 @@ fn checker_matches_rust() {
         .chain(CHECK_FIXTURES_11)
         .chain(CHECK_FIXTURES_12)
         .chain(CHECK_FIXTURES_13)
+        .chain(CHECK_FIXTURES_14)
         .map(|(path, text)| (path.to_string(), *text))
         .collect::<Vec<_>>();
-    partial_differential(
-        "check",
-        &fixtures,
-        PARSER_PIECES,
-        crate::typeck::check_dump::dump,
-        Some("unsupported"),
-    );
+    partial_differential("check", &fixtures, PARSER_PIECES, crate::typeck::check_dump::dump, None);
 }
 
 /// Edge cases with no file name of their own: `edge0.hsy`, `edge1.hsy`...
