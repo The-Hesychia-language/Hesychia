@@ -937,7 +937,7 @@ comptime assert(size_of[u64]() == 8, "u64 must be 8 bytes")
 ```
 
 ### `comptime fn`
-A function run by the compiler, on values or types.
+A function run by the compiler, on values or types: numbers, `bool`s, texts, cases of enums. In code, its value takes the type it declares.
 ```python
 comptime fn fact(n: i64) -> i64:
     if n <= 1:

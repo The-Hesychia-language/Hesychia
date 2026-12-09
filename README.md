@@ -301,7 +301,7 @@ else:
 comptime assert(size_of[u64]() == 8, "u64 must be 8 bytes")
 ```
 
-A `comptime fn` runs in the compiler, on values and on types. It can declare variables, assign them, loop with `while` and `for ... in range(...)`, branch, recurse and call other `comptime fn`s; it cannot reach the system. Its value replaces the call, in code as in types:
+A `comptime fn` runs in the compiler, on values and on types. It can declare variables, assign them, loop with `while` and `for ... in range(...)`, branch, recurse and call other `comptime fn`s; it cannot reach the system. It takes and gives numbers, `bool`s, texts, cases of enums and types. Its value replaces the call, in code as in types, with the type the function declares:
 
 ```python
 comptime fn fact(n: i64) -> i64:

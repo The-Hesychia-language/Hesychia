@@ -426,6 +426,10 @@ impl Frame<'_> {
             return Err(Diagnostic::error(span, format!("expected a value, found the type `{ty}`")));
         }
         let ty = self.tables.resolve_in(self.module, texpr, &[])?;
+        // A text is a `str` here, as it is in a `comptime` constant.
+        if matches!((value, &ty), (Value::Str(_), Type::Str)) {
+            return Ok(());
+        }
         comptime::check_fits(value, &ty, span)
     }
 }

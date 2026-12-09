@@ -151,7 +151,7 @@ impl Checker<'_> {
             Some(Symbol::Fn(index)) => self.check_fn_call(expr, index),
             Some(Symbol::Struct(id)) => self.check_construct(expr, id),
             Some(Symbol::GenericStruct(template)) => self.check_generic_construct(expr, template, expected),
-            Some(Symbol::ComptimeFn(_)) => self.check_comptime_call(expr),
+            Some(Symbol::ComptimeFn(func)) => self.check_comptime_call(expr, func),
             Some(_) => Err(Diagnostic::error(span, format!("`{callee}` is not a function"))),
             None if callee == "print" => Err(Diagnostic::error(span, "unknown function `print`")
                 .with_hint("import it with `from io import print`")),
@@ -160,15 +160,26 @@ impl Checker<'_> {
     }
 
     /// A call to a `comptime fn` in running code: the compiler runs it, and its value takes
-    /// its place.
-    fn check_comptime_call(&mut self, expr: &mut Expr) -> Result<Type> {
+    /// its place, typed as the function declares.
+    fn check_comptime_call(&mut self, expr: &mut Expr, func: usize) -> Result<Type> {
         match self.eval_mut(expr)? {
             Value::Type(ty) => {
                 Err(Diagnostic::error(expr.span, format!("this gives the type `{ty}`, not a value")))
             }
+            // A case of an enum: the type is the value's own.
+            Value::Variant { ty, index } => {
+                expr.kind = ExprKind::Variant { index, args: Vec::new() };
+                expr.ty = Some(ty.clone());
+                Ok(ty)
+            }
             value => {
+                let crate::typeck::comptime_fn::ComptimeFn { module, decl } = &self.tables.comptime_fns[func];
+                let declared = match &decl.ret {
+                    Some(ret) => Some(self.tables.resolve_mut(*module, &ret.clone(), &[])?),
+                    None => None,
+                };
                 expr.kind = literal(value);
-                self.check_expr(expr, None)
+                self.check_expr(expr, declared.as_ref())
             }
         }
     }
