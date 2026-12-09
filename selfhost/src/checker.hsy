@@ -1,8 +1,8 @@
 # The type checker: every function body, checked against the signatures the resolver made.
 # The port of `src/typeck`, compared with it on every file of the repository. Where the Rust
 # checker rewrites the syntax tree, this one records the rewrite beside the node (`Mark`), or
-# adds the nodes it needs. The standard library's bodies, and the methods made from its
-# generic structs, are taken as checked.
+# adds the nodes it needs. The standard library's bodies are checked too, as code generation
+# needs them.
 #
 # `Unsupported` stays as the way to stop on what a future feature does not check yet: the
 # differential test now expects none.
@@ -175,8 +175,6 @@ manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdli
     collect_generics(tables, &mut c, items)
     check infer_modes(tables, &mut c, items)
     for module in range(len(items)):
-        if stdlib[module]:
-            continue
         c.module = module
         for item in &items[module]:
             match item:
@@ -4248,7 +4246,7 @@ manual fn check_instances(tables: &mut Tables, c: &mut Checker) raises Located |
             c.values = instance.values.copy()
             # Some of the standard library's generic functions refuse types as they are made:
             # their specializations are checked.
-            check check_copy(tables, c, &instance.decl, instance.sig, False)
+            check check_copy(tables, c, &instance.decl, instance.sig)
             c.self_type = None
             c.type_params = []
             c.values = []
@@ -4258,17 +4256,14 @@ manual fn check_instances(tables: &mut Tables, c: &mut Checker) raises Located |
             c.module = made.module
             c.type_params = made.bindings.copy()
             c.self_type = made.owner.copy()
-            check check_copy(tables, c, &made.decl, made.sig, True)
+            check check_copy(tables, c, &made.decl, made.sig)
             c.type_params = []
             c.self_type = None
             continue
         return
 
 # Checks a body as a fresh copy: what the check changes is undone after it.
-manual fn check_copy(tables: &mut Tables, c: &mut Checker, decl: &FnDecl, sig: size, template_method: bool) raises Located | Unsupported:
-    # The standard library's template methods are taken as checked, as its bodies are.
-    if template_method and c.stdlib[c.module]:
-        return
+manual fn check_copy(tables: &mut Tables, c: &mut Checker, decl: &FnDecl, sig: size) raises Located | Unsupported:
     c.file = home(decl, c.module)
     const saved: Snapshot = snapshot(tables, c)
     check check_body(tables, c, decl, sig)
