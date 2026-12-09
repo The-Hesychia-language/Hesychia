@@ -12,6 +12,8 @@
 from diag import Span
 from ast import Ast, Item, FnDecl, Stmt, Capture, SelectCase, AsmKind, AsmOperand, TypeKind, GlobalDecl, FormatSpec, ComptimeConst, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, UnOp, BinOp, Level, Receiver, binop_text
 from types import Value, Type, Kind, FieldDef, typed, substitute, simple, wrapping, shown, fits, int_type, scalar, bits, signed
+from paths import parent, join
+import fs
 from tables import Tables, Symbol, Export, Located, Constant, Frame, Run, Missing, TExpr, TypeForm, eval, start, finish, tree, check_fits, MethodInstance, GenericMethod, display, FnSig, ParamSig, error, located, layout_query, target_property
 from diag import Diagnostic
 from signer import resolve_mut, home, make, check_binding_mode, called, instantiate, instantiate_enum, satisfies, fn_c_name
@@ -2557,7 +2559,7 @@ manual fn check_call(tables: &mut Tables, c: &mut Checker, id: ExprId, owned exp
         if len(type_args) == 0:
             for name in "embed embed_bytes source file_name line program_source program_files".split(" "):
                 if name == callee:
-                    raise Unsupported(what="the program's files")
+                    return check check_embedded(tables, c, id, &callee, &args, span, &expected)
     if callee == "range":
         raise error(c.file, span, "`range` can only be used in a `for` loop")
     if len(type_args) > 0 and not is_generic_fn(tables, &symbol):
@@ -6590,3 +6592,90 @@ manual fn use_part(tables: &mut Tables, c: &Checker, id: ExprId, var: &str, part
         case _:
             pass
     return None
+
+# --- files placed in the program when compiling ---
+
+# `embed("help.txt")`, `embed_bytes("logo.png")`, `source()`, `file_name()`, `line()`, and the
+# standard library's `program_source()` and `program_files()`.
+manual fn check_embedded(tables: &mut Tables, c: &mut Checker, id: ExprId, callee: &str, args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
+    const wants_path: bool = callee == "embed" or callee == "embed_bytes"
+    if wants_path != (len(args) == 1):
+        mut shape: str = f"`{callee}()`"
+        if wants_path:
+            shape = f"`{callee}(\"path\")`"
+        raise error(c.file, span, f"this is written {shape}")
+    if callee == "embed" or callee == "embed_bytes":
+        mut path: str = ""
+        match expr_kind(tables, c, args[0]):
+            case ExprKind.Str(text):
+                path = text.copy()
+            case _:
+                raise error(c.file, expr_span(tables, c, args[0]), f"`{callee}` takes a path written as a text", f"`{callee}(\"data/help.txt\")`, from the folder of this file")
+        const bytes: vector[u8] = check embedded_file(tables, c, &path, span)
+        if callee == "embed_bytes":
+            return typed(Kind.Vector, [int_type("u8")])
+        const text: Optional[str] = str.from_bytes(&bytes)
+        if text is None:
+            raise error(c.file, span, "this file is not UTF-8 text", "read its bytes with `embed_bytes`")
+        tables.asts[c.file].exprs[id.at].kind = ExprKind.Str(text)
+        return simple(Kind.Str)
+    if callee == "source":
+        tables.asts[c.file].exprs[id.at].kind = ExprKind.Str(check file_text(tables, c, c.module, span))
+        return simple(Kind.Str)
+    if callee == "file_name":
+        const key: Optional[str] = tables.module_keys[c.module].copy()
+        if key is None:
+            raise error(c.file, span, "`file_name()` names a file of the program", "the standard library and Git dependencies have none")
+        tables.asts[c.file].exprs[id.at].kind = ExprKind.Str(key)
+        return simple(Kind.Str)
+    if callee == "line":
+        tables.asts[c.file].exprs[id.at].kind = ExprKind.Int(i128(span.line))
+        return int_type("i64")
+    if tables.module_files[c.module] is not None:
+        mut name: str = callee.copy()
+        if callee.starts_with("program_"):
+            name = callee.byte_slice(8, byte_len(callee))
+        raise error(c.file, span, f"`{callee}` is for the standard library", f"use `offsec.quine.{name}()`")
+    if callee == "program_source":
+        tables.asts[c.file].exprs[id.at].kind = ExprKind.Str(check file_text(tables, c, 0, span))
+        return simple(Kind.Str)
+    # `program_files()`: every file of the program, as bytes, in a `dict`.
+    mut template: size = 0
+    match tables.symbol(c.module, "dict"):
+        case Symbol.GenericStruct(t):
+            template = t
+        case _:
+            raise error(c.file, span, "`dict` is not known here")
+    const given: Optional[Type] = expected.copy()
+    if given is not None and hinted(tables, False, template, expected) is not None:
+        return given
+    const made: vector[Type] = [simple(Kind.Str), typed(Kind.Vector, [int_type("u8")])]
+    const made_id: size = check struct_for(tables, c, template, &made, span)
+    return typed(Kind.Struct, [], &display(&tables.struct_templates[template].decl.name, &made), made_id)
+
+# The bytes of the file `path` names, from the folder of the current module's file.
+manual fn embedded_file(tables: &Tables, c: &Checker, path: &str, span: Span) -> vector[u8] raises Located:
+    const file: Optional[str] = tables.module_files[c.module].copy()
+    if file is None:
+        raise error(c.file, span, "`embed` reads files of the program, not of the standard library")
+    mut folder: str = ""
+    const up: Optional[str] = parent(&file)
+    if up is not None:
+        folder = up
+    const full: str = join(&folder, path)
+    try:
+        return check fs.read_bytes(&full)
+    except fs.IoError as e:
+        raise error(c.file, span, f"cannot read `{full}`: {e.reason}", "the path starts from the folder of this file")
+
+# The text of a module's file, as the program was compiled.
+manual fn file_text(tables: &Tables, c: &Checker, module: size, span: Span) -> str raises Located:
+    const key: Optional[str] = tables.module_keys[module].copy()
+    if key is None:
+        raise error(c.file, span, "`source()` gives the text of a file of the program", "the standard library and Git dependencies are not copied")
+    for f in &tables.files:
+        if f[0] == key:
+            const text: Optional[str] = str.from_bytes(&f[1])
+            if text is not None:
+                return text
+    panic("every key has its file")

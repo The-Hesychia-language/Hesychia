@@ -2391,6 +2391,32 @@ const CHECK_FIXTURES_12: &[(&str, &str)] = &[
     ("check/r_wrong_source.hsy", "manual fn main():\n    comptime for f in range(3):\n        pass\n"),
 ];
 
+/// Batch 13: files placed in the program: `embed`, `embed_bytes`, `source`, `file_name`, `line`.
+const CHECK_FIXTURES_13: &[(&str, &str)] = &[
+    (
+        "check/e_bytes_type.hsy",
+        "manual fn main():\n    const text: str = embed_bytes(\"e_bytes_type.hsy\")\n",
+    ),
+    ("check/e_line_args.hsy", "manual fn main():\n    const at: i64 = line(3)\n"),
+    ("check/e_line_type.hsy", "manual fn main():\n    const at: str = line()\n"),
+    ("check/e_missing.hsy", "manual fn main():\n    const text: str = embed(\"nowhere/none.txt\")\n"),
+    ("check/e_no_path.hsy", "manual fn main():\n    const text: str = embed()\n"),
+    (
+        "check/e_not_literal.hsy",
+        "manual fn main():\n    const path: str = \"e_self.hsy\"\n    const text: str = embed(path)\n",
+    ),
+    ("check/e_program_files.hsy", "manual fn main():\n    _ = program_files()\n"),
+    ("check/e_program_source.hsy", "manual fn main():\n    const all: str = program_source()\n"),
+    (
+        "check/e_self.hsy",
+        "manual fn main():\n    const text: str = embed(\"e_self.hsy\")\n    const bytes: vector[u8] = embed_bytes(\"e_self.hsy\")\n    const here: str = source()\n    const name: str = file_name()\n    const at: i64 = line()\n    _ = (text, bytes, here, name, at)\n",
+    ),
+    (
+        "check/e_shadowed.hsy",
+        "manual fn line() -> str:\n    return \"mine\"\n\nmanual fn main():\n    const s: str = line()\n",
+    ),
+];
+
 #[test]
 fn checker_matches_rust() {
     let fixtures = CHECK_FIXTURES
@@ -2406,6 +2432,7 @@ fn checker_matches_rust() {
         .chain(CHECK_FIXTURES_10)
         .chain(CHECK_FIXTURES_11)
         .chain(CHECK_FIXTURES_12)
+        .chain(CHECK_FIXTURES_13)
         .map(|(path, text)| (path.to_string(), *text))
         .collect::<Vec<_>>();
     partial_differential(

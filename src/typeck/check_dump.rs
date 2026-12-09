@@ -41,6 +41,15 @@ fn verdict(path: &Path) -> String {
             }
             out + "ok\n"
         }
-        Err(diag) => error(&diag, &sources),
+        Err(diag) => without_system(&error(&diag, &sources)),
     }
+}
+
+/// A file that cannot be read is named, and why is left out: each system words it its own way.
+fn without_system(text: &str) -> String {
+    let Some(at) = text.find("cannot read `") else { return text.to_string() };
+    let rest = &text[at..];
+    let Some(end) = rest.find("`: ") else { return text.to_string() };
+    let line_end = rest.find('\n').unwrap_or(rest.len());
+    format!("{}{}{}", &text[..at], &rest[..end + 1], &rest[line_end..])
 }

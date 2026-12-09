@@ -163,6 +163,11 @@ manual enum TypeForm:
 manual struct Tables:
     # The syntax trees of the modules, by module.
     asts: vector[Ast]
+    # The files `source()` and `offsec.quine` give back, by their path in a copy; and for
+    # each module, its file on disk and its path in a copy, for a file of the program.
+    files: vector[(str, vector[u8])]
+    module_files: vector[Optional[str]]
+    module_keys: vector[Optional[str]]
     # The signature of each function and method.
     fns: vector[FnSig]
     globals: vector[Global]
