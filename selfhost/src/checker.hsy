@@ -10,9 +10,9 @@
 # warnings. The standard library's bodies are taken as checked.
 
 from diag import Span
-from ast import Ast, Item, FnDecl, Stmt, Capture, SelectCase, TypeKind, GlobalDecl, FormatSpec, ComptimeConst, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, UnOp, BinOp, Level, Receiver, binop_text
+from ast import Ast, Item, FnDecl, Stmt, Capture, SelectCase, AsmKind, AsmOperand, TypeKind, GlobalDecl, FormatSpec, ComptimeConst, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, UnOp, BinOp, Level, Receiver, binop_text
 from types import Value, Type, Kind, FieldDef, typed, substitute, simple, wrapping, shown, fits, int_type, scalar, bits, signed
-from tables import Tables, Symbol, Export, Located, Constant, Frame, Run, Missing, TExpr, TypeForm, eval, start, finish, tree, check_fits, MethodInstance, GenericMethod, display, FnSig, ParamSig, error, located, layout_query
+from tables import Tables, Symbol, Export, Located, Constant, Frame, Run, Missing, TExpr, TypeForm, eval, start, finish, tree, check_fits, MethodInstance, GenericMethod, display, FnSig, ParamSig, error, located, layout_query, target_property
 from diag import Diagnostic
 from signer import resolve_mut, home, make, check_binding_mode, called, instantiate, instantiate_enum, satisfies, fn_c_name
 
@@ -741,8 +741,8 @@ manual fn check_stmt(tables: &mut Tables, c: &mut Checker, id: StmtId) raises Lo
             check check_nested_fn(tables, c, &decl, span)
         case StmtKind.With(value, name, body):
             check check_with(tables, c, value, &name, &body, span)
-        case StmtKind.Asm(_, _):
-            raise Unsupported(what="`asm`")
+        case StmtKind.Asm(operands, _):
+            check check_asm(tables, c, &operands, span)
         case StmtKind.ParallelFor(var, iter, body):
             check check_parallel_for(tables, c, &var, iter, &body, span)
         case StmtKind.Select(cases, otherwise):
@@ -2262,7 +2262,18 @@ manual fn check_field(tables: &mut Tables, c: &mut Checker, id: ExprId, owned ex
     match expr_kind(tables, c, base):
         case ExprKind.Name(b):
             if b == "target" and find(c, &b) is None:
-                raise Unsupported(what="`target` properties")
+                # `target.os`: what the machine the program is built for reports, as a literal.
+                const value: Value = check target_property(c.file, &name, span)
+                match value:
+                    case Value.Str(text):
+                        tables.asts[c.file].exprs[id.at].kind = ExprKind.Str(text)
+                    case Value.Bool(v):
+                        tables.asts[c.file].exprs[id.at].kind = ExprKind.Bool(v)
+                    case Value.Int(v):
+                        tables.asts[c.file].exprs[id.at].kind = ExprKind.Int(v)
+                    case _:
+                        panic("a target property is a text, a number or a `bool`")
+                return check check_expr(tables, c, id, expected)
         case _:
             pass
     const ty: Type = deref_heap(c, base, check check_expr(tables, c, base, None))
@@ -2531,7 +2542,7 @@ manual fn check_call(tables: &mut Tables, c: &mut Checker, id: ExprId, owned exp
         return int_type("size")
     if symbol is None:
         if callee == "doc" and len(type_args) == 0 and len(args) == 1:
-            raise Unsupported(what="`doc`")
+            return check check_doc(tables, c, id, args[0], span)
         if len(type_args) == 0:
             for name in "embed embed_bytes source file_name line program_source program_files".split(" "):
                 if name == callee:
@@ -2625,7 +2636,14 @@ manual fn builtin_call(tables: &mut Tables, c: &mut Checker, id: ExprId, callee:
             raise error(c.file, expr_span(tables, c, args[0]), f"`ptr[{shown(&target)}](...)` converts a pointer, found `{shown(&found)}`")
         return typed(Kind.Ptr, [target])
     if callee == "SIMD" and t == 2:
-        raise Unsupported(what="`SIMD`")
+        # `SIMD[T, N](a, b, ...)`: one value per lane, or one for all lanes.
+        const written: TypeId = tables.asts[c.file].add_type(TypeKind.Named("SIMD", type_args.copy()), span)
+        const ty: Type = check resolve(tables, c, written)
+        if n != 1 and u64(n) != ty.n:
+            raise error(c.file, span, f"`{shown(&ty)}(...)` takes one value for every lane, or one for all")
+        for arg in args:
+            check check_value(tables, c, arg, &ty.args[0])
+        return ty
     if callee == "vector" and t == 1 and n == 0:
         const item: Type = check resolve(tables, c, type_args[0])
         return typed(Kind.Vector, [item])
@@ -3572,7 +3590,7 @@ manual fn check_matched_place(tables: &Tables, c: &mut Checker, subject: ExprId,
 manual fn check_pattern(tables: &mut Tables, c: &mut Checker, pattern: &Pattern, ty: &Type, may_bind: bool) -> vector[(str, Type, Span)] raises Located | Unsupported:
     const span: Span = span_of(tables, c, pattern)
     if ty.kind == Kind.Errors:
-        raise Unsupported(what="matching caught errors")
+        return check check_error_pattern(tables, c, pattern, &ty.args, may_bind)
     if ty.kind == Kind.Optional:
         match pattern:
             case Pattern.Variant(_, _, _) | Pattern.Literal(_):
@@ -3687,8 +3705,11 @@ manual fn check_exhaustive(tables: &Tables, c: &mut Checker, cases: &vector[Case
             continue
         mut catch_all: bool = False
         match &cases[i].pattern:
-            case Pattern.Wildcard(_) | Pattern.Bind(_, _):
+            case Pattern.Wildcard(_):
                 catch_all = True
+            case Pattern.Bind(_, _):
+                # On a caught error, a lone name is the name of a type.
+                catch_all = ty.kind != Kind.Errors
             case _:
                 pass
         if catch_all:
@@ -3708,6 +3729,23 @@ manual fn check_exhaustive(tables: &Tables, c: &mut Checker, cases: &vector[Case
         raise error(c.file, span, f"this `match` does not cover {listed}", "add the missing cases, or `case _:`")
 
 manual fn collect_covered(tables: &Tables, c: &Checker, pattern: &Pattern, subject: &Type, out: &mut Covered):
+    if subject.kind == Kind.Errors:
+        match pattern:
+            case Pattern.Or(options, _):
+                for option in &options:
+                    collect_covered(tables, c, option, subject, out)
+                return
+            case _:
+                pass
+        const path: Optional[vector[str]] = error_path(pattern)
+        if path is not None:
+            const name: str = path[len(path) - 1].copy()
+            for i in range(len(subject.args)):
+                const t: Type = subject.args[i].copy()
+                if (t.kind == Kind.Struct or t.kind == Kind.Enum) and t.name.split("[")[0] == name:
+                    out.variants.push(i)
+                    return
+        return
     match pattern:
         case Pattern.Variant(path, fields, _):
             # `Tok.Sym(Sym.LParen)` takes only some `Tok.Sym`: a variant is covered when each of
@@ -3757,6 +3795,13 @@ manual fn missing_cases(tables: &Tables, ty: &Type, covered: &Covered) -> vector
                     seen = seen or v == i
                 if not seen:
                     missing.push(f"`{name}.{tables.types.enums[ty.id].variants[i].name}`")
+        case Kind.Errors:
+            for i in range(len(ty.args)):
+                mut seen: bool = False
+                for v in &covered.variants:
+                    seen = seen or v == i
+                if not seen:
+                    missing.push(f"`{shown(&ty.args[i])}`")
         case Kind.Bool:
             mut has_true: bool = False
             mut has_false: bool = False
@@ -6123,3 +6168,88 @@ manual fn expr_names(tables: &Tables, c: &Checker, id: ExprId, out: &mut vector[
                 out.push(capture.name.copy())
         case _:
             pass
+
+# --- `asm`, `doc`, caught errors matched ---
+
+# `asm`, in `manual` only: inputs are numbers or pointers; outputs are places of such types.
+manual fn check_asm(tables: &mut Tables, c: &mut Checker, operands: &vector[AsmOperand], span: Span) raises Located | Unsupported:
+    if c.is_managed:
+        raise error(c.file, span, "`asm` is only for `manual` code")
+    for operand in operands:
+        const given: Optional[ExprId] = operand.value
+        if given is None:
+            continue
+        const ty: Type = check check_expr(tables, c, given, None)
+        if not (is_numeric(&ty) or ty.kind == Kind.Bool or ty.kind == Kind.Ptr):
+            raise error(c.file, expr_span(tables, c, given), f"a register holds a number or a pointer, not `{shown(&ty)}`")
+        if operand.kind == AsmKind.In:
+            continue
+        const place: Optional[Place] = place_of(tables, c, given)
+        if place is None:
+            raise error(c.file, operand.span, "an `out` operand is a variable, field or item")
+        if not place.mutable:
+            raise error(c.file, expr_span(tables, c, given), f"`asm` writes `{place.text}`, which is not mutable", "declare it with `mut`")
+        forget_narrowing(c, place.var)
+
+# `doc(T)`: the comment above the struct or the enum `T`.
+manual fn check_doc(tables: &mut Tables, c: &mut Checker, id: ExprId, arg: ExprId, span: Span) -> Type raises Located | Unsupported:
+    mut name: str = ""
+    match expr_kind(tables, c, arg):
+        case ExprKind.Name(n):
+            name = n.copy()
+        case _:
+            raise error(c.file, span, "`doc` takes a type: `doc(T)`")
+    const written: TypeId = tables.asts[c.file].add_type(TypeKind.Named(name, []), expr_span(tables, c, arg))
+    const ty: Type = check resolve(tables, c, written)
+    mut doc: str = ""
+    if ty.kind == Kind.Struct:
+        doc = tables.types.structs[ty.id].doc.copy()
+    elif ty.kind == Kind.Enum:
+        doc = tables.types.enums[ty.id].doc.copy()
+    tables.asts[c.file].exprs[id.at].kind = ExprKind.Str(doc)
+    return simple(Kind.Str)
+
+# The path a pattern names a caught error's type by, if it names one.
+manual fn error_path(pattern: &Pattern) -> Optional[vector[str]]:
+    match pattern:
+        case Pattern.Bind(name, _):
+            mut one: vector[str] = []
+            one.push(name.copy())
+            return one
+        case Pattern.Variant(path, fields, _):
+            if fields is None:
+                return path.copy()
+            return None
+        case Pattern.ErrorType(path, _, _):
+            return path.copy()
+        case _:
+            return None
+
+# A case on a caught error names one of its types: `IoError`, or `IoError as e`.
+manual fn check_error_pattern(tables: &mut Tables, c: &mut Checker, pattern: &Pattern, types: &vector[Type], may_bind: bool) -> vector[(str, Type, Span)] raises Located | Unsupported:
+    const span: Span = span_of(tables, c, pattern)
+    match pattern:
+        case Pattern.Wildcard(_):
+            return []
+        case Pattern.Or(options, _):
+            for option in &options:
+                _ = check check_error_pattern(tables, c, option, types, False)
+            return []
+        case _:
+            pass
+    const path: Optional[vector[str]] = error_path(pattern)
+    if path is None:
+        raise error(c.file, span, "a caught error is matched by its type: `case IoError as e:`")
+    const index: size = check caught_type(c, &path, types, span)
+    mut name: Optional[str] = None
+    match pattern:
+        case Pattern.ErrorType(_, given, _):
+            name = given.copy()
+        case _:
+            pass
+    const bound: Optional[str] = name
+    if bound is not None and not may_bind:
+        raise error(c.file, span, "the options of a `|` pattern cannot bind names")
+    if bound is not None:
+        return [(bound, types[index].copy(), span)]
+    return []

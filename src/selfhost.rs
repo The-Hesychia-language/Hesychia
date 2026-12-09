@@ -2253,6 +2253,74 @@ const CHECK_FIXTURES_10: &[(&str, &str)] = &[
     ("check/t_with_other.hsy", "manual fn main():\n    with 3 as n:\n        pass\n"),
 ];
 
+/// Batch 11: `asm`, `SIMD` values, `target` properties, `doc`, caught errors matched.
+const CHECK_FIXTURES_11: &[(&str, &str)] = &[
+    (
+        "check/a_asm.hsy",
+        "manual fn main():\n    mut sum: u64 = 1\n    const b: u64 = 2\n    mut lo: u32 = 0\n    asm(inout(\"rax\") sum, in(\"rcx\") b, out(\"edx\") lo, clobber(\"rbx\")):\n        \"nop\"\n    _ = (sum, lo)\n",
+    ),
+    (
+        "check/a_asm_const.hsy",
+        "manual fn main():\n    const lo: u32 = 0\n    asm(out(\"eax\") lo):\n        \"rdtsc\"\n",
+    ),
+    ("check/a_asm_managed.hsy", "managed fn main():\n    x = 1\n    asm(in(\"rax\") x):\n        \"nop\"\n"),
+    (
+        "check/a_asm_narrow.hsy",
+        "manual struct P:\n    n: Optional[u64]\n    x: u64\n\nmanual fn main():\n    mut p: P = P(3, 0)\n    if p.n is not None:\n        asm(out(\"rax\") p.x):\n            \"nop\"\n        _ = p.n + 1\n",
+    ),
+    (
+        "check/a_asm_str.hsy",
+        "manual fn main():\n    const s: str = \"a\"\n    asm(in(\"rax\") s):\n        \"nop\"\n",
+    ),
+    ("check/a_asm_temp.hsy", "manual fn main():\n    asm(out(\"eax\") 3):\n        \"nop\"\n"),
+    (
+        "check/d_doc.hsy",
+        "# A point in the plane.\nmanual struct P:\n    x: i32\n\n# Which way.\nmanual enum Way:\n    Up\n    Down\n\nmanual fn main():\n    const a: str = doc(P)\n    const b: str = doc(Way)\n    const c: str = doc(i32)\n    _ = (a, b, c)\n",
+    ),
+    ("check/d_doc_unknown.hsy", "manual fn main():\n    _ = doc(Nope)\n"),
+    ("check/d_doc_value.hsy", "manual fn main():\n    _ = doc(3)\n"),
+    (
+        "check/m_errors.hsy",
+        "manual struct NotFound:\n    path: str\n\nmanual struct Denied:\n    user: str\n\nmanual enum Disk:\n    Full\n    Gone\n\nmanual fn open(n: i32) -> i32 raises NotFound | Denied | Disk:\n    if n == 1:\n        raise NotFound(path=\"/etc\")\n    return n\n\nmanual fn main():\n    try:\n        _ = check open(1)\n    except e:\n        match e:\n            case NotFound as f:\n                _ = f.path\n            case Denied | Disk:\n                pass\n",
+    ),
+    (
+        "check/m_errors_after_all.hsy",
+        "manual struct NotFound:\n    path: str\n\nmanual fn open(n: i32) -> i32 raises NotFound:\n    return n\n\nmanual fn main():\n    try:\n        _ = check open(1)\n    except e:\n        match e:\n            case _:\n                pass\n            case NotFound:\n                pass\n",
+    ),
+    (
+        "check/m_errors_bind_or.hsy",
+        "manual struct NotFound:\n    path: str\n\nmanual struct Denied:\n    user: str\n\nmanual fn open(n: i32) -> i32 raises NotFound | Denied:\n    return n\n\nmanual fn main():\n    try:\n        _ = check open(1)\n    except e:\n        match e:\n            case NotFound as f | Denied:\n                pass\n",
+    ),
+    (
+        "check/m_errors_literal.hsy",
+        "manual struct NotFound:\n    path: str\n\nmanual struct Denied:\n    user: str\n\nmanual fn open(n: i32) -> i32 raises NotFound | Denied:\n    return n\n\nmanual fn main():\n    try:\n        _ = check open(1)\n    except e:\n        match e:\n            case 3:\n                pass\n",
+    ),
+    (
+        "check/m_errors_missing.hsy",
+        "manual struct NotFound:\n    path: str\n\nmanual struct Denied:\n    user: str\n\nmanual fn open(n: i32) -> i32 raises NotFound | Denied:\n    return n\n\nmanual fn main():\n    try:\n        _ = check open(1)\n    except e:\n        match e:\n            case NotFound:\n                pass\n",
+    ),
+    (
+        "check/m_errors_unknown.hsy",
+        "manual struct NotFound:\n    path: str\n\nmanual struct Denied:\n    user: str\n\nmanual fn open(n: i32) -> i32 raises NotFound | Denied:\n    return n\n\nmanual fn main():\n    try:\n        _ = check open(1)\n    except e:\n        match e:\n            case Other:\n                pass\n            case _:\n                pass\n",
+    ),
+    (
+        "check/t_target.hsy",
+        "manual fn main():\n    const os: str = target.os\n    const debug: bool = target.debug\n    _ = (os, debug, target.arch)\n",
+    ),
+    ("check/t_target_type.hsy", "manual fn main():\n    const n: i32 = target.os\n"),
+    ("check/t_target_unknown.hsy", "manual fn main():\n    _ = target.colour\n"),
+    (
+        "check/v_simd.hsy",
+        "manual fn main():\n    const a: SIMD[f32, 4] = SIMD[f32, 4](1.0, 2.0, 3.0, 4.0)\n    const twos: SIMD[f32, 4] = SIMD[f32, 4](2.0)\n    mut sum: SIMD[f32, 4] = a + twos\n    sum[0] = 10.0\n    _ = sum[3]\n",
+    ),
+    ("check/v_simd_lanes.hsy", "manual fn main():\n    const a: SIMD[f32, 4] = SIMD[f32, 4](1.0, 2.0)\n"),
+    (
+        "check/v_simd_mod.hsy",
+        "manual fn main():\n    const a: SIMD[f32, 2] = SIMD[f32, 2](1.0)\n    _ = a % a\n",
+    ),
+    ("check/v_simd_type.hsy", "manual fn main():\n    const a: SIMD[i32, 2] = SIMD[i32, 2](\"a\", \"b\")\n"),
+];
+
 #[test]
 fn checker_matches_rust() {
     let fixtures = CHECK_FIXTURES
@@ -2266,6 +2334,7 @@ fn checker_matches_rust() {
         .chain(CHECK_FIXTURES_8)
         .chain(CHECK_FIXTURES_9)
         .chain(CHECK_FIXTURES_10)
+        .chain(CHECK_FIXTURES_11)
         .map(|(path, text)| (path.to_string(), *text))
         .collect::<Vec<_>>();
     partial_differential(

@@ -65,7 +65,7 @@ manual fn instantiate(tables: &mut Tables, template: size, owned args: vector[Ty
     for t in &decl.traits:
         if t[0] == "Drop":
             drop = True
-    tables.types.structs.push(StructDef(name=name.copy(), module=module, fields=[], packed=False, align=None, declares_drop=drop, copy=False, operators=dict[str, str]()))
+    tables.types.structs.push(StructDef(name=name.copy(), module=module, fields=[], packed=False, align=None, declares_drop=drop, copy=False, operators=dict[str, str](), doc=decl.doc.copy()))
     const id: size = len(tables.types.structs) - 1
     tables.made.push(Made(is_enum=False, template=template, args=args.copy(), id=id))
     const owner: Type = named_type(Kind.Struct, id, &name)
@@ -209,7 +209,7 @@ manual fn instantiate_enum(tables: &mut Tables, template: size, owned args: vect
     for v in &decl.variants:
         if len(v.fields) > 0:
             plain = False
-    tables.types.enums.push(EnumDef(name=display(&decl.name, &args), module=module, plain=plain, variants=[], operators=dict[str, str]()))
+    tables.types.enums.push(EnumDef(name=display(&decl.name, &args), module=module, plain=plain, variants=[], operators=dict[str, str](), doc=decl.doc.copy()))
     const id: size = len(tables.types.enums) - 1
     tables.made.push(Made(is_enum=True, template=template, args=args.copy(), id=id))
     mut extra: vector[(str, Type)] = []

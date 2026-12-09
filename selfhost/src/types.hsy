@@ -266,6 +266,8 @@ manual struct StructDef:
     copy: bool
     # The C names of the methods implementing built-in traits, by method: `equal`, `drop`...
     operators: dict[str, str]
+    # The comment above the declaration, for `doc(T)`.
+    doc: str
 
 manual struct VariantDef:
     name: str
@@ -277,6 +279,7 @@ manual struct EnumDef:
     plain: bool
     variants: vector[VariantDef]
     operators: dict[str, str]
+    doc: str
 
 # Whether a value of `ty` is copied rather than moved, whatever the tables say.
 manual fn copy_alone(ty: &Type) -> bool:

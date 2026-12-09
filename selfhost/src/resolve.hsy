@@ -145,7 +145,7 @@ manual fn register(tables: &mut Tables, module: size, item: &Item) raises Locate
                 for _ in range(len(v.fields)):
                     fields.push(FieldDef(name="", ty=simple(Kind.Void), private=False, default=None))
                 variants.push(VariantDef(name=v.name.copy(), fields=fields))
-            tables.types.enums.push(EnumDef(name=e.name.copy(), module=module, plain=plain, variants=variants, operators=dict[str, str]()))
+            tables.types.enums.push(EnumDef(name=e.name.copy(), module=module, plain=plain, variants=variants, operators=dict[str, str](), doc=e.doc.copy()))
             const id: size = len(tables.types.enums) - 1
             for meth in &e.methods:
                 const index: size = placeholder_fn(tables)
@@ -170,7 +170,7 @@ manual fn register_struct(tables: &mut Tables, module: size, s: &StructDecl) rai
     for t in &s.traits:
         if t[0] == "Drop":
             drop = True
-    tables.types.structs.push(StructDef(name=s.name.copy(), module=module, fields=[], packed=layout[0], align=layout[1], declares_drop=drop, copy=False, operators=dict[str, str]()))
+    tables.types.structs.push(StructDef(name=s.name.copy(), module=module, fields=[], packed=layout[0], align=layout[1], declares_drop=drop, copy=False, operators=dict[str, str](), doc=s.doc.copy()))
     const id: size = len(tables.types.structs) - 1
     for meth in &s.methods:
         const index: size = placeholder_fn(tables)
