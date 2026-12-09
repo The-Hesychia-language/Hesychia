@@ -931,6 +931,7 @@ manual fn declare_inferred(tables: &mut Tables, c: &mut Checker, name: &str, val
     const large: bool = layout is not None and layout[0] > u64(64 * 1024)
     if large:
         # A value too large for the stack goes to the heap: `allocate(value)`.
+        rewrite(c, value, ExprKind.Builtin(Builtin.Allocate, [hold(tables, c, value, &ty)]))
         ty = typed(Kind.Heap, [ty])
         c.allocated[f"{c.file}:{value.at}"] = True
         set_type(c, value, &ty)
@@ -1308,6 +1309,17 @@ manual fn check_for(tables: &mut Tables, c: &mut Checker, var: &str, iter: ExprI
         if not c.is_managed:
             raise error(c.file, expr_span(tables, c, iter), "this loop changes the vector it iterates", "copy it into a variable first, or use a `range` loop")
         # `managed` iterates on a copy taken first.
+        mut vector: Type = iter_ty.copy()
+        if iter_ty.kind == Kind.Ref:
+            vector = iter_ty.args[0].copy()
+        mut value: ExprId = iter
+        match rewritten(tables, c, iter):
+            case ExprKind.AddrOf(_, inner):
+                value = inner
+            case _:
+                value = new_node(tables, c, ExprKind.Deref(hold(tables, c, iter, &iter_ty)), expr_span(tables, c, iter), &vector)
+        rewrite(c, iter, ExprKind.CopyOf(value))
+        set_type(c, iter, &vector)
 
 # What `for` iterates, and how: a `range`; `&v`, items read; `&mut v`, items changed through
 # `&mut`; or, in `manual`, `v` itself, its items moved into the loop. `managed` borrows by
@@ -1755,6 +1767,9 @@ manual fn literal_hint(expected: &Optional[Type]) -> Optional[Type]:
 manual fn infer(tables: &mut Tables, c: &mut Checker, id: ExprId, owned expected: Optional[Type]) -> Type raises Located | Unsupported:
     const span: Span = expr_span(tables, c, id)
     match expr_kind(tables, c, id):
+        # The bytes of a file the checker placed in the program.
+        case ExprKind.Bytes(_):
+            return typed(Kind.Vector, [int_type("u8")])
         case ExprKind.Int(value):
             const hint: Optional[Type] = literal_hint(&expected)
             # In `managed`, a literal too large for `i32` is an `i64`.
@@ -2372,11 +2387,13 @@ manual fn check_field(tables: &mut Tables, c: &mut Checker, id: ExprId, owned ex
         match check located_export(tables, c, module, &name, span):
             case Symbol.Global(i):
                 c.marks[c.file][id.at] = Mark.Global(i)
+                rewrite(c, id, ExprKind.GlobalRef(tables.globals[i].module, tables.globals[i].name.copy()))
                 return tables.globals[i].ty.copy()
             case Symbol.Const(i):
                 const constant: Value = tables.consts[i].value.copy()
                 const ty: Type = tables.consts[i].ty.copy()
                 check use_constant(tables, c, id, &constant)
+                rewrite(c, id, literal(&constant))
                 return ty
             case _:
                 raise error(c.file, span, f"`{name}` is not a constant")
@@ -3994,8 +4011,37 @@ manual fn check_match(tables: &mut Tables, c: &mut Checker, stmt: StmtId, subjec
         lowered.push(Case(pattern=lower_pattern(tables, c, &case_.pattern, &ty), guard=case_.guard, body=case_.body.copy(), span=case_.span))
     c.rewrites[c.file].stmts[stmt.at] = StmtKind.MatchBy(target, lowered, how)
 
+# A pattern on a caught error: each type named with its position among those caught.
+manual fn lower_error_pattern(c: &Checker, pattern: &Pattern, types: &vector[Type]) -> Pattern:
+    match pattern:
+        case Pattern.Or(options, span):
+            mut out: vector[Pattern] = []
+            for option in options:
+                out.push(lower_error_pattern(c, option, types))
+            return Pattern.Or(out, span)
+        case Pattern.ErrorType(path, name, span):
+            return Pattern.ErrorAt(path.copy(), name.copy(), error_index(c, &path, types, span), span)
+        # `case IoError:` reads as a name: here it is a type.
+        case Pattern.Bind(name, span):
+            const path: vector[str] = [name.copy()]
+            return Pattern.ErrorAt(path.copy(), None, error_index(c, &path, types, span), span)
+        case Pattern.Variant(path, fields, span):
+            if fields is None:
+                return Pattern.ErrorAt(path.copy(), None, error_index(c, &path, types, span), span)
+            return pattern.copy()
+        case _:
+            return pattern.copy()
+
+manual fn error_index(c: &Checker, path: &vector[str], types: &vector[Type], span: Span) -> Optional[size]:
+    try:
+        return check caught_type(c, path, types, span)
+    except Located as _:
+        return None
+
 # A checked pattern as code generation reads it: each variant with its index.
 manual fn lower_pattern(tables: &Tables, c: &Checker, pattern: &Pattern, ty: &Type) -> Pattern:
+    if ty.kind == Kind.Errors:
+        return lower_error_pattern(c, pattern, &ty.args)
     if ty.kind == Kind.Optional:
         match pattern:
             case Pattern.Variant(_, _, _) | Pattern.Literal(_):
@@ -5890,6 +5936,7 @@ manual fn allocate_for(tables: &mut Tables, c: &mut Checker, value: ExprId, owne
     if target.kind != Kind.Heap or target.args[0] != found:
         return found
     check consume(tables, c, value)
+    rewrite(c, value, ExprKind.Builtin(Builtin.Allocate, [hold(tables, c, value, &found)]))
     const heap: Type = typed(Kind.Heap, [found])
     c.allocated[f"{c.file}:{value.at}"] = True
     set_type(c, value, &heap)
@@ -5980,6 +6027,12 @@ manual fn check_arena_index(tables: &mut Tables, c: &mut Checker, id: ExprId, ba
         number = at
     else:
         number = new_node(tables, c, ExprKind.Int(0), span, &int_type("size"))
+        # A lone `Ref` stands where the whole index does, as the Rust checker rewrites it.
+        const held: ExprId = new_node(tables, c, expr_kind(tables, c, reference), span, &ty)
+        const kind: Optional[ExprKind] = c.rewrites[c.file].exprs.get(&reference.at)
+        if kind is not None:
+            rewrite(c, held, kind)
+        reference = held
     const pointer: ExprId = new_node(tables, c, ExprKind.Builtin(Builtin.ArenaAt, [base, reference, number]), span, &typed(Kind.Ptr, [item.copy()]))
     rewrite(c, id, ExprKind.Index(pointer, new_node(tables, c, ExprKind.Int(0), span, &int_type("size"))))
     return item
@@ -6453,10 +6506,13 @@ manual fn check_sleep(tables: &mut Tables, c: &mut Checker, wait: ExprId) raises
         raise error(c.file, span, "missing argument `duration` for `sleep`")
     check check_value(tables, c, length, &typed(Kind.Float, [], "f64"))
     const given: Optional[ExprId] = unit
+    # The unit's length in nanoseconds; a second, the default unit of `sleep`.
+    mut nanoseconds: ExprId = add_expr(tables, c, ExprKind.Int(1000000000), span)
     if given is not None:
-        # The unit's length in nanoseconds.
-        const nanoseconds: ExprId = add_expr(tables, c, ExprKind.Method(given, "nanoseconds", [], []), span)
-        check check_value(tables, c, nanoseconds, &int_type("i64"))
+        nanoseconds = add_expr(tables, c, ExprKind.Method(given, "nanoseconds", [], []), span)
+    check check_value(tables, c, nanoseconds, &int_type("i64"))
+    rewrite(c, wait, ExprKind.Builtin(Builtin.SelectSleep, [length, nanoseconds]))
+    set_type(c, wait, &simple(Kind.Void))
 
 # --- parallel for ---
 
@@ -7203,6 +7259,7 @@ manual fn check_embedded(tables: &mut Tables, c: &mut Checker, id: ExprId, calle
                 raise error(c.file, expr_span(tables, c, args[0]), f"`{callee}` takes a path written as a text", f"`{callee}(\"data/help.txt\")`, from the folder of this file")
         const bytes: vector[u8] = check embedded_file(tables, c, &path, span)
         if callee == "embed_bytes":
+            rewrite(c, id, ExprKind.Bytes(bytes))
             return typed(Kind.Vector, [int_type("u8")])
         const text: Optional[str] = str.from_bytes(&bytes)
         if text is None:
@@ -7230,18 +7287,20 @@ manual fn check_embedded(tables: &mut Tables, c: &mut Checker, id: ExprId, calle
         tables.asts[c.file].exprs[id.at].kind = ExprKind.Str(check file_text(tables, c, 0, span))
         return simple(Kind.Str)
     # `program_files()`: every file of the program, as bytes, in a `dict`.
-    mut template: size = 0
     match tables.symbol(c.module, "dict"):
-        case Symbol.GenericStruct(t):
-            template = t
+        case Symbol.GenericStruct(_):
+            pass
         case _:
             raise error(c.file, span, "`dict` is not known here")
-    const given: Optional[Type] = expected.copy()
-    if given is not None and hinted(tables, False, template, expected) is not None:
-        return given
-    const made: vector[Type] = [simple(Kind.Str), typed(Kind.Vector, [int_type("u8")])]
-    const made_id: size = check struct_for(tables, c, template, &made, span)
-    return typed(Kind.Struct, [], &display(&tables.struct_templates[template].decl.name, &made), made_id)
+    # Checked as the `dict` literal of every path and its bytes, as the Rust checker writes it.
+    mut keys: vector[ExprId] = []
+    mut values: vector[ExprId] = []
+    const files: vector[(str, vector[u8])] = tables.files.copy()
+    for each in &files:
+        keys.push(add_expr(tables, c, ExprKind.Str(each[0].copy()), span))
+        values.push(add_expr(tables, c, ExprKind.Bytes(each[1].copy()), span))
+    const given: Optional[vector[ExprId]] = values
+    return check check_collection(tables, c, id, &keys, &given, expected, span)
 
 # The bytes of the file `path` names, from the folder of the current module's file.
 manual fn embedded_file(tables: &Tables, c: &Checker, path: &str, span: Span) -> vector[u8] raises Located:

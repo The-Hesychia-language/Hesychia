@@ -81,6 +81,8 @@ manual fn is_other_letter(c: u32) -> bool:
 
 # A float as Rust's `{:?}` writes it: `1e20`, `3e-5`, `2.5`, `1.0`.
 manual fn float_text(v: f64) -> str:
+    if v != v:
+        return "NaN"
     const text: str = f"{v}"
     const e: Optional[size] = text.find("e")
     if e is None:

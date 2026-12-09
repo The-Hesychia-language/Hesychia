@@ -16,14 +16,16 @@ The Hesychia compiler, written in Hesychia, one stage at a time. Each stage give
 | `src/resolve.hsy` | The resolver's first phases: `comptime` items worked out and each module's names registered, then each module's namespace: the port of `src/typeck/resolve.rs` |
 | `src/signer.hsy` | The resolver's third phase: trait signatures and default methods, fields, signatures, the structs and enums made from generic ones, and the checks after: the port of the rest of `src/typeck/resolve.rs`, `src/typeck/traits.rs` and `src/typeck/templates.rs` |
 | `src/checker.hsy` | The type checker on function bodies: the port of `src/typeck`, every part of it (`stmt.rs`, `expr.rs`, `call.rs`, `builtin.rs`, `extend.rs`, `matching.rs`, `place.rs`, `ownership.rs`, `managed.rs`, `errors.rs`, `generics.rs`, `lambda.rs`, `nested.rs`, `collections.rs`, `reflect.rs`, `embed.rs`, `low_level.rs`, `threads.rs`, `parallel.rs` and `comptime_fn.rs`), compared with it on every file of the repository, their damaged copies and the fixtures of each step. The standard library's bodies are checked too, as code generation needs them |
+| `src/lower.hsy` | What the checker writes in place of nodes, as the Rust checker rewrites its tree, and the copy of each checked declaration into its module's own arenas |
+| `src/lowered.hsy` | The checked program, as code generation reads it: each module's declarations, the checker's rewrites made, and the type of every expression |
 | `src/tables.hsy` | The tables of names, how a written type resolves through them, and compile-time evaluation, `comptime fn` calls included: the port of `src/comptime.rs` and `src/typeck/comptime_fn.rs` |
 | `src/types.hsy` | Types once resolved, as messages show them, and their size and alignment: the port of `src/types.rs` |
 | `src/stdlib.hsy` | The standard library, built in: the files of `stdlib/`, taken in with `embed` |
 | `src/format_spec.hsy` | The format after `:` in an f-string |
 | `src/diag.hsy` | Positions and errors |
 | `src/text.hsy` | Code points: decoding, building texts, character classes |
-| `src/lex.hsy`, `src/parse.hsy`, `src/load.hsy`, `src/names.hsy`, `src/check.hsy` | `lex`, `parse`, `load <file.hsy | folder>`, `names` and `check`: print the tokens, the syntax tree, the modules of the program (and, for a folder, its project), its top-level names and signatures, or the checker's warnings and verdict, in the format the test compares |
-| `src/dump.hsy` | That format for the syntax tree: one node per line, its parts indented below it |
+| `src/lex.hsy`, `src/parse.hsy`, `src/load.hsy`, `src/names.hsy`, `src/check.hsy`, `src/checked.hsy` | `lex`, `parse`, `load <file.hsy | folder>`, `names`, `check` and `checked`: print the tokens, the syntax tree, the modules of the program (and, for a folder, its project), its top-level names and signatures, the checker's warnings and verdict, or the checked program as code generation reads it, in the format the test compares |
+| `src/dump.hsy` | That format for the syntax tree, checked or not: one node per line, its parts indented below it |
 
 ```sh
 hsy build

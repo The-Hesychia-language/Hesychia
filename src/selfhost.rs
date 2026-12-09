@@ -2465,6 +2465,27 @@ fn checker_matches_rust() {
     partial_differential("check", &fixtures, PARSER_PIECES, crate::typeck::check_dump::dump, None);
 }
 
+/// Every fixture of the checker's steps, by its path.
+fn check_fixtures() -> Vec<(String, &'static str)> {
+    CHECK_FIXTURES
+        .iter()
+        .chain(CHECK_FIXTURES_2)
+        .chain(CHECK_FIXTURES_3)
+        .chain(CHECK_FIXTURES_4)
+        .chain(CHECK_FIXTURES_5)
+        .chain(CHECK_FIXTURES_6)
+        .chain(CHECK_FIXTURES_7)
+        .chain(CHECK_FIXTURES_8)
+        .chain(CHECK_FIXTURES_9)
+        .chain(CHECK_FIXTURES_10)
+        .chain(CHECK_FIXTURES_11)
+        .chain(CHECK_FIXTURES_12)
+        .chain(CHECK_FIXTURES_13)
+        .chain(CHECK_FIXTURES_14)
+        .map(|(path, text)| (path.to_string(), *text))
+        .collect()
+}
+
 /// Edge cases with no file name of their own: `edge0.hsy`, `edge1.hsy`...
 fn numbered<'a>(sources: &[&'a str]) -> Vec<(String, &'a str)> {
     sources.iter().enumerate().map(|(i, source)| (format!("edge{i}.hsy"), *source)).collect()
@@ -2713,10 +2734,9 @@ fn lower_dump_of() {
     print!("{}", rust_lower_dump(Path::new(&path)));
 }
 
-/// The checker's rewrites, compared with the Rust checker's on every file of the repository: the
-/// tree code generation reads. Not yet run by default: the rewrites are being ported.
+/// The checker's rewrites, compared with the Rust checker's on every file of the repository and
+/// their damaged copies: the tree code generation reads.
 #[test]
-#[ignore]
 fn lowering_matches_rust() {
-    differential("checked", &[], PARSER_PIECES, rust_lower_dump);
+    differential("checked", &check_fixtures(), PARSER_PIECES, rust_lower_dump);
 }
