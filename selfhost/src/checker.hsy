@@ -746,7 +746,7 @@ manual fn check_stmt(tables: &mut Tables, c: &mut Checker, id: StmtId) raises Lo
             if c.loop_depth == 0:
                 raise error(c.file, span, "`break` and `continue` can only be used inside a loop")
         case StmtKind.Match(subject, cases):
-            check check_match(tables, c, subject, &cases, span)
+            check check_match(tables, c, id, subject, &cases, span)
         case StmtKind.Raise(value):
             check check_raise(tables, c, value, span)
         case StmtKind.Try(body, handlers):
@@ -788,6 +788,7 @@ manual fn check_stmt(tables: &mut Tables, c: &mut Checker, id: StmtId) raises Lo
                 if rest is not None:
                     body = rest
             check check_block(tables, c, &body)
+            c.rewrites[c.file].stmts[id.at] = StmtKind.Block(body.copy())
             c.expanded[f"{c.file}:{id.at}"] = body
         case StmtKind.ComptimeFor(var, source, body):
             check expand_comptime_for(tables, c, id, &var, source, &body)
@@ -965,18 +966,19 @@ manual fn int_contains(x: &str, y: &str) -> bool:
 
 # In `managed`, a number of another type where `ty` is expected is converted, with a check when
 # the conversion can fail, and a warning saying so. Returns whether it was.
-manual fn coerce(c: &mut Checker, value: ExprId, found: &Type, ty: &Type, span: Span) -> bool:
+manual fn coerce(tables: &mut Tables, c: &mut Checker, value: ExprId, found: &Type, ty: &Type, span: Span) -> bool:
     if not c.is_managed or found == ty or not is_numeric(found) or not is_numeric(ty):
         return False
     const wide: Optional[Type] = widen(found, ty)
     const lossless: bool = (wide is not None and wide == ty) or (found.kind == Kind.Int and found.name == "size" and ty.kind == Kind.Int and ty.name == "i64")
     if not lossless:
         c.warnings.push(error(c.file, span, f"this value is `{shown(found)}`; it is converted to `{shown(ty)}`, and stops the program if it does not fit", f"consider making the destination `{shown(found)}`"))
-    convert(c, value, ty)
+    convert(tables, c, value, ty)
     return True
 
-manual fn convert(c: &mut Checker, value: ExprId, ty: &Type):
+manual fn convert(tables: &mut Tables, c: &mut Checker, value: ExprId, ty: &Type):
     c.marks[c.file][value.at] = Mark.Converted
+    rewrite(c, value, ExprKind.Convert(hold(tables, c, value, &type_of(c, value))))
     set_type(c, value, ty)
 
 # `a = v` or `a += v` on a variable declared without a type, with `v` of a wider type: the
@@ -1187,7 +1189,7 @@ manual fn check_assigned(tables: &mut Tables, c: &mut Checker, op: Optional[BinO
     const found: Type = check check_expr(tables, c, value, widening_hint(tables, c, value, ty))
     if check widen_variable(c, &key, ty, &found, expr_span(tables, c, value)):
         return
-    if not coerce(c, value, &found, ty, expr_span(tables, c, value)):
+    if not coerce(tables, c, value, &found, ty, expr_span(tables, c, value)):
         check expect_type(c, &found, ty, expr_span(tables, c, value))
     check consume(tables, c, value)
 
@@ -1242,16 +1244,23 @@ manual fn check_value(tables: &mut Tables, c: &mut Checker, value: ExprId, ty: &
     if ty.kind == Kind.Optional:
         const inner: Type = ty.args[0].copy()
         if inner != found and found.kind != Kind.Optional and found.kind != Kind.Void:
-            if not coerce(c, value, &found, &inner, expr_span(tables, c, value)):
+            if not coerce(tables, c, value, &found, &inner, expr_span(tables, c, value)):
                 check expect_type(c, &found, &inner, expr_span(tables, c, value))
             check consume(tables, c, value)
+            wrap_value(tables, c, value, ty)
             return
         if inner == found:
             check consume(tables, c, value)
+            wrap_value(tables, c, value, ty)
             return
-    if not coerce(c, value, &found, ty, expr_span(tables, c, value)):
+    if not coerce(tables, c, value, &found, ty, expr_span(tables, c, value)):
         check expect_type(c, &found, ty, expr_span(tables, c, value))
     check consume(tables, c, value)
+
+# The checked `value` placed into an `Optional` of type `ty`.
+manual fn wrap_value(tables: &mut Tables, c: &mut Checker, value: ExprId, ty: &Type):
+    rewrite(c, value, ExprKind.Wrap(hold(tables, c, value, &type_of(c, value))))
+    set_type(c, value, ty)
 
 manual fn check_for(tables: &mut Tables, c: &mut Checker, var: &str, iter: ExprId, body: &vector[StmtId], span: Span) raises Located | Unsupported:
     const taken: (Type, Optional[size]) = check check_iterable(tables, c, iter, span)
@@ -1697,6 +1706,8 @@ manual fn is_numeric(ty: &Type) -> bool:
 
 # Checks `id`, records its type, and returns it. `expected` guides literals.
 manual fn check_expr(tables: &mut Tables, c: &mut Checker, id: ExprId, owned expected: Optional[Type]) -> Type raises Located | Unsupported:
+    # A node checked again starts from what it is as written, as the Rust checker's fresh copy.
+    _ = c.rewrites[c.file].exprs.remove(&id.at)
     fold_negative_literal(tables, c, id)
     const ty: Type = check infer(tables, c, id, expected)
     set_type(c, id, &ty)
@@ -1761,10 +1772,10 @@ manual fn infer(tables: &mut Tables, c: &mut Checker, id: ExprId, owned expected
             return check check_binary(tables, c, op, left, right, expected, span)
         case ExprKind.Call(_, _, _):
             const ty: Type = check check_call(tables, c, id, expected.copy())
-            check implicit_check(c, id, span)
+            check implicit_check(tables, c, id, &ty, span)
             return ty
         case ExprKind.Check(call):
-            return check check_check(tables, c, call, span)
+            return check check_check(tables, c, id, call, span)
         case ExprKind.Tuple(items):
             return check check_tuple(tables, c, &items, &expected)
         case ExprKind.List(items):
@@ -1775,7 +1786,7 @@ manual fn infer(tables: &mut Tables, c: &mut Checker, id: ExprId, owned expected
             return check check_field(tables, c, id, expected.copy())
         case ExprKind.Method(_, _, _, _):
             const ty: Type = check check_method(tables, c, id, expected.copy())
-            check implicit_check(c, id, span)
+            check implicit_check(tables, c, id, &ty, span)
             return ty
         case ExprKind.Index(_, _):
             return check check_index(tables, c, id)
@@ -2001,7 +2012,7 @@ manual fn check_compound(tables: &mut Tables, c: &mut Checker, op: BinOp, target
     if assigning is not None:
         if check widen_variable(c, &assigning, target, &found, expr_span(tables, c, value)):
             return target.copy()
-    if not coerce(c, value, &found, target, expr_span(tables, c, value)):
+    if not coerce(tables, c, value, &found, target, expr_span(tables, c, value)):
         check expect_type(c, &found, target, expr_span(tables, c, value))
     check check_arithmetic(tables, c, op, target, span)
     return target.copy()
@@ -2036,9 +2047,9 @@ manual fn check_pair(tables: &mut Tables, c: &mut Checker, left: ExprId, right: 
         if wide is None:
             raise error(c.file, expr_span(tables, c, right), f"no type holds both `{shown(&lt)}` and `{shown(&rt)}`", "convert one side explicitly")
         if lt != wide:
-            convert(c, left, &wide)
+            convert(tables, c, left, &wide)
         if rt != wide:
-            convert(c, right, &wide)
+            convert(tables, c, right, &wide)
         return wide
     if lt != rt:
         mut hint: str = f"convert one side explicitly with `{shown(&lt)}(...)` or `{shown(&rt)}(...)`"
@@ -2681,9 +2692,9 @@ manual fn check_call(tables: &mut Tables, c: &mut Checker, id: ExprId, owned exp
                 return check check_generic_call(tables, c, id, &callee, index, &type_args, &args, span, None)
             return check check_fn_call(tables, c, id, &callee, index, &args, span, None)
         case Symbol.Struct(s):
-            return check check_construct(tables, c, s, &callee, &args, span)
+            return check check_construct(tables, c, id, s, &callee, &args, span)
         case Symbol.GenericStruct(template):
-            return check check_generic_construct(tables, c, template, &callee, &type_args, &args, span, &expected)
+            return check check_generic_construct(tables, c, id, template, &callee, &type_args, &args, span, &expected)
         case Symbol.ComptimeFn(func):
             # The compiler runs it, and its value takes its place, typed as the function declares.
             const value: Value = check eval_here(tables, c, id, True)
@@ -3006,6 +3017,7 @@ manual fn check_conversion(tables: &mut Tables, c: &mut Checker, call: ExprId, o
                     raise error(c.file, expr_span(tables, c, arg), f"{n} is not a Unicode code point", "a `char` is 0 to 0x10FFFF, without the surrogates 0xD800 to 0xDFFF")
             case _:
                 pass
+    rewrite(c, call, ExprKind.Convert(arg))
     return target
 
 # `sys_read` and the other system calls of the standard library are `manual` code.
@@ -3348,7 +3360,7 @@ manual fn fields_as_params(fields: &vector[FieldDef]) -> vector[ParamSig]:
     return out
 
 # `Point(1, 2)` or `Point(x=1, y=2)`: one value per field, in declaration order.
-manual fn check_construct(tables: &mut Tables, c: &mut Checker, id: size, callee: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+manual fn check_construct(tables: &mut Tables, c: &mut Checker, call: ExprId, id: size, callee: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
     const fields: vector[FieldDef] = tables.types.structs[id].fields.copy()
     const name: str = tables.types.structs[id].name.copy()
     const ty: Type = typed(Kind.Struct, [], &name, id)
@@ -3363,16 +3375,49 @@ manual fn check_construct(tables: &mut Tables, c: &mut Checker, id: size, callee
         for f in &fields:
             empty = empty and has_empty_value(tables, &f.ty)
         if empty:
+            mut values: vector[ExprId] = []
+            for f in &fields:
+                values.push(empty_value(tables, c, &f.ty, span))
+            rewrite(c, call, ExprKind.Construct(values))
             return ty
     if tables.types.structs[id].module != c.module and any_private:
         raise error(c.file, span, f"`{name}` has private fields and can only be built in its module")
     const params: vector[ParamSig] = fields_as_params(&fields)
     const ordered: vector[Optional[ExprId]] = check order_args(tables, c, callee, &params, args, span)
+    mut values: vector[ExprId] = []
     for i in range(len(ordered)):
         const value: Optional[ExprId] = ordered[i]
         if value is not None:
             check check_value(tables, c, value, &params[i].ty)
+            values.push(value)
+        else:
+            values.push(check default_arg(tables, c, &params[i], span))
+    rewrite(c, call, ExprKind.Construct(values))
     return ty
+
+# The value an empty field starts with, as the Rust checker writes it in.
+manual fn empty_value(tables: &mut Tables, c: &mut Checker, ty: &Type, span: Span) -> ExprId:
+    mut kind: ExprKind = ExprKind.NoneValue
+    match ty.kind:
+        case Kind.Vector:
+            kind = ExprKind.Builtin(Builtin.VecNew, [])
+        case Kind.Str:
+            kind = ExprKind.Str("")
+        case Kind.Int:
+            kind = ExprKind.Int(0)
+        case Kind.Float:
+            kind = ExprKind.Float("0.0")
+        case Kind.Bool:
+            kind = ExprKind.Bool(False)
+        case Kind.Struct:
+            mut values: vector[ExprId] = []
+            const fields: vector[FieldDef] = tables.types.structs[ty.id].fields.copy()
+            for f in &fields:
+                values.push(empty_value(tables, c, &f.ty, span))
+            kind = ExprKind.Construct(values)
+        case _:
+            pass
+    return new_node(tables, c, kind, span, ty)
 
 # Whether an empty field of type `ty` has a value to start with: `[]`, `""`, `None`, zero,
 # `False`, or an empty struct whose fields are all private.
@@ -3473,6 +3518,7 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
             raise error(c.file, span, "a caught error cannot be copied", "raise it again with `raise e`")
         if tables.types.has_drop_impl(&copied) and copied.kind != Kind.Sender:
             raise error(c.file, span, f"`{shown(&copied)}` implements `Drop` and cannot be copied", "move it, or borrow it with `&`")
+        rewrite(c, id, ExprKind.CopyOf(receiver))
         return copied
     if str_static:
         if name == "from_any_bytes":
@@ -3560,7 +3606,7 @@ manual fn check_module_call(tables: &mut Tables, c: &mut Checker, call: ExprId, 
         case Symbol.Builtin(op):
             return check check_library_call(tables, c, call, &op, type_args, args, span, expected)
         case Symbol.Struct(s):
-            return check check_construct(tables, c, s, name, args, span)
+            return check check_construct(tables, c, call, s, name, args, span)
         case _:
             raise error(c.file, span, "only functions and types can be called")
 
@@ -3777,7 +3823,7 @@ manual fn span_of(tables: &Tables, c: &Checker, pattern: &Pattern) -> Span:
 # `match x:` takes `x` apart, moving out what its bindings own. `match &x:`, or a match on a
 # reference, only reads it: those bindings are `&` references into it. `match &mut x:` changes
 # it: every binding is a `&mut` reference into it.
-manual fn check_match(tables: &mut Tables, c: &mut Checker, subject: ExprId, cases: &vector[Case], span: Span) raises Located | Unsupported:
+manual fn check_match(tables: &mut Tables, c: &mut Checker, stmt: StmtId, subject: ExprId, cases: &vector[Case], span: Span) raises Located | Unsupported:
     # How the subject is taken: 0 by value, 1 by `&`, 2 by `&mut`.
     mut explicit: i32 = 0
     mut target: ExprId = subject
@@ -3854,6 +3900,48 @@ manual fn check_match(tables: &mut Tables, c: &mut Checker, subject: ExprId, cas
             for key in c.moved.keys():
                 merged[key] = c.moved[key]
     c.moved = merged
+    # As code generation reads it: the place matched, how its cases reach it, and patterns
+    # that know their variants.
+    mut how: MatchBy = MatchBy.Value
+    if by == 1:
+        how = MatchBy.Ref
+    elif by == 2:
+        how = MatchBy.MutRef
+    mut lowered: vector[Case] = []
+    for case_ in cases:
+        lowered.push(Case(pattern=lower_pattern(tables, c, &case_.pattern, &ty), guard=case_.guard, body=case_.body.copy(), span=case_.span))
+    c.rewrites[c.file].stmts[stmt.at] = StmtKind.MatchBy(target, lowered, how)
+
+# A checked pattern as code generation reads it: each variant with its index.
+manual fn lower_pattern(tables: &Tables, c: &Checker, pattern: &Pattern, ty: &Type) -> Pattern:
+    if ty.kind == Kind.Optional:
+        match pattern:
+            case Pattern.Variant(_, _, _) | Pattern.Literal(_):
+                return lower_pattern(tables, c, pattern, &ty.args[0])
+            case _:
+                pass
+    match pattern:
+        case Pattern.Or(options, span):
+            mut out: vector[Pattern] = []
+            for option in options:
+                out.push(lower_pattern(tables, c, option, ty))
+            return Pattern.Or(out, span)
+        case Pattern.Variant(path, fields, span):
+            mut index: size = 0
+            try:
+                index = check variant_of(tables, c, &path, ty, span)
+            except Located as _:
+                return pattern.copy()
+            const variant_fields: vector[FieldDef] = tables.types.enums[ty.id].variants[index].fields.copy()
+            const given: Optional[vector[Pattern]] = fields.copy()
+            if given is None:
+                return Pattern.VariantAt(path.copy(), None, index, span)
+            mut out: vector[Pattern] = []
+            for i in range(len(given)):
+                out.push(lower_pattern(tables, c, &given[i], &variant_fields[i].ty))
+            return Pattern.VariantAt(path.copy(), out, index, span)
+        case _:
+            return pattern.copy()
 
 # `match &x:` needs a place to point into; `match &mut x:` one that may change.
 manual fn check_matched_place(tables: &Tables, c: &mut Checker, subject: ExprId, mutable: bool) raises Located:
@@ -4123,7 +4211,7 @@ manual fn note_call(c: &mut Checker, call: ExprId, callee: &str, errors: &vector
         c.checked_raises = errors.copy()
 
 # A `managed` call to a fallible function, checked: it becomes `check f(...)`.
-manual fn implicit_check(c: &mut Checker, call: ExprId, span: Span) raises Located:
+manual fn implicit_check(tables: &mut Tables, c: &mut Checker, call: ExprId, ty: &Type, span: Span) raises Located:
     for i in range(len(c.unchecked)):
         if c.unchecked[i][0] == call.at:
             const errors: vector[Type] = c.unchecked[i][1].copy()
@@ -4133,10 +4221,11 @@ manual fn implicit_check(c: &mut Checker, call: ExprId, span: Span) raises Locat
                     rest.push(c.unchecked[j].copy())
             c.unchecked = rest
             check reach(c, &errors, span)
+            rewrite(c, call, ExprKind.CheckOf(hold(tables, c, call, ty), errors))
             return
 
 # `check f(...)`: the call must be to a function that can raise.
-manual fn check_check(tables: &mut Tables, c: &mut Checker, call: ExprId, span: Span) -> Type raises Located | Unsupported:
+manual fn check_check(tables: &mut Tables, c: &mut Checker, id: ExprId, call: ExprId, span: Span) -> Type raises Located | Unsupported:
     c.checking = call.at
     mut ty: Type = simple(Kind.Void)
     try:
@@ -4149,6 +4238,7 @@ manual fn check_check(tables: &mut Tables, c: &mut Checker, call: ExprId, span: 
     if raised is None:
         raise error(c.file, span, "`check` applies to a call of a function that can raise")
     check reach(c, &raised, span)
+    rewrite(c, id, ExprKind.CheckOf(call, raised))
     return ty
 
 # Errors raised at `span` go to the innermost `try`, or must be declared by the function.
@@ -4889,7 +4979,7 @@ manual fn no_defaults(params: &vector[ParamSig]) -> vector[ParamSig]:
 
 # `Pair(1, 2)` or `Pair[i32](1, 2)`: the type arguments, read or inferred from the fields,
 # pick the struct made from the template.
-manual fn check_generic_construct(tables: &mut Tables, c: &mut Checker, template: size, callee: &str, type_args: &vector[TypeId], args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
+manual fn check_generic_construct(tables: &mut Tables, c: &mut Checker, call: ExprId, template: size, callee: &str, type_args: &vector[TypeId], args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
     const names: vector[str] = tables.struct_templates[template].params.copy()
     mut bound: vector[Optional[Type]] = []
     for _ in &names:
@@ -4915,7 +5005,7 @@ manual fn check_generic_construct(tables: &mut Tables, c: &mut Checker, template
             raise error(c.file, span, f"cannot infer `{names[i]}` in `{callee}(...)`", f"write it: `{callee}[i32](...)`")
         types.push(ty)
     const id: size = check struct_for(tables, c, template, &types, span)
-    return check check_construct(tables, c, id, callee, args, span)
+    return check check_construct(tables, c, call, id, callee, args, span)
 
 # `Pair.make(1, 2)`: a static method of a generic struct, whose type arguments come from the
 # expected type or from the arguments.
@@ -6572,6 +6662,8 @@ manual struct Part:
 manual fn expand_comptime_for(tables: &mut Tables, c: &mut Checker, id: StmtId, var: &str, source: ExprId, body: &vector[StmtId]) raises Located | Unsupported:
     const parts: vector[Part] = check reflected(tables, c, source)
     mut all: vector[StmtId] = []
+    # One block for each part, as the Rust checker writes them.
+    mut blocks: vector[StmtId] = []
     for part in &parts:
         mut misuse: Optional[Located] = None
         mut copy: vector[StmtId] = []
@@ -6583,6 +6675,8 @@ manual fn expand_comptime_for(tables: &mut Tables, c: &mut Checker, id: StmtId, 
         check check_block(tables, c, &copy)
         for stmt in &copy:
             all.push(stmt)
+        blocks.push(tables.asts[c.file].add_stmt(StmtKind.Block(copy), stmt_span(tables, c, id)))
+    c.rewrites[c.file].stmts[id.at] = StmtKind.Block(blocks)
     c.expanded[f"{c.file}:{id.at}"] = all
 
 # The fields of `fields(T)`, or the cases of `variants(T)`.
