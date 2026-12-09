@@ -10,7 +10,7 @@
 # warnings. The standard library's bodies are taken as checked.
 
 from diag import Span
-from ast import Ast, Item, FnDecl, Stmt, Capture, TypeKind, GlobalDecl, FormatSpec, ComptimeConst, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, UnOp, BinOp, Level, Receiver, binop_text
+from ast import Ast, Item, FnDecl, Stmt, Capture, SelectCase, TypeKind, GlobalDecl, FormatSpec, ComptimeConst, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, UnOp, BinOp, Level, Receiver, binop_text
 from types import Value, Type, Kind, FieldDef, typed, substitute, simple, wrapping, shown, fits, int_type, scalar, bits, signed
 from tables import Tables, Symbol, Export, Located, Constant, Frame, Run, Missing, TExpr, TypeForm, eval, start, finish, tree, check_fits, MethodInstance, GenericMethod, display, FnSig, ParamSig, error, located, layout_query
 from diag import Diagnostic
@@ -124,6 +124,19 @@ manual struct Checker:
     # pointer is `shared`; and those wrapped in `allocate(...)`, no longer places.
     heaped: dict[str, bool]
     allocated: dict[str, bool]
+    # Each open `with scope()` block: how many variable scopes were open around it, and the
+    # variables its threads borrow, with whether by `&mut` and where.
+    lending: vector[(size, dict[size, (bool, Span)])]
+    # A change to a value lent to a thread, noticed while checking a statement.
+    lend_error: Optional[Located]
+    # The mutexes locked by the `with` blocks around, as written.
+    locked: vector[str]
+    # For each `parallel for` being checked, the variables from outside that it only reads.
+    parallel_reads: vector[vector[str]]
+    # The workers of `parallel for` made so far, for their names.
+    workers: size
+    # A `managed` function run by `spawn` had its parameter modes changed.
+    modes_forced: bool
     # Error types reaching each open `try`, innermost last.
     tries: vector[vector[Type]]
     # The function's `raises` grows with what it lets escape (`managed`).
@@ -152,7 +165,7 @@ manual struct Checker:
 
 # Checks every body of the program. `items` are the modules' items after resolution.
 manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdlib: &vector[bool]) -> vector[Located] raises Located | Unsupported:
-    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), lambda_bounds=[], comprehensions=0, heaped=dict[str, bool](), allocated=dict[str, bool](), tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), mut_loops=dict[str, bool](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[])
+    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), lambda_bounds=[], comprehensions=0, heaped=dict[str, bool](), allocated=dict[str, bool](), lending=[], lend_error=None, locked=[], parallel_reads=[], workers=0, modes_forced=False, tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), mut_loops=dict[str, bool](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[])
     for _ in range(len(items)):
         c.types.push(dict[size, Type]())
         c.marks.push(dict[size, Mark]())
@@ -424,6 +437,9 @@ manual fn infer_modes(tables: &mut Tables, c: &mut Checker, items: &vector[vecto
                                 pass
                     case _:
                         pass
+        if c.modes_forced:
+            c.modes_forced = False
+            changed = True
 
 # Checks the body with the parameters owned, then strengthens their modes to what it needs.
 # Errors are left for the real check. Returns whether a mode changed.
@@ -627,6 +643,11 @@ manual fn check_stmts(tables: &mut Tables, c: &mut Checker, body: &vector[StmtId
             c.leaves_to = leaves
         try:
             check check_stmt(tables, c, body[i])
+            # A change to a value lent to a thread, noticed while checking the statement.
+            const lent: Optional[Located] = c.lend_error.copy()
+            c.lend_error = None
+            if lent is not None:
+                raise lent
         except Located as e:
             c.leaves_to = outer
             raise e
@@ -718,14 +739,16 @@ manual fn check_stmt(tables: &mut Tables, c: &mut Checker, id: StmtId) raises Lo
             raise Unsupported(what="`comptime for`")
         case StmtKind.Fn(decl):
             check check_nested_fn(tables, c, &decl, span)
-        case StmtKind.With(_, _, _):
-            raise Unsupported(what="`with`")
+        case StmtKind.With(value, name, body):
+            check check_with(tables, c, value, &name, &body, span)
         case StmtKind.Asm(_, _):
             raise Unsupported(what="`asm`")
-        case StmtKind.ParallelFor(_, _, _):
-            raise Unsupported(what="`parallel for`")
+        case StmtKind.ParallelFor(var, iter, body):
+            check check_parallel_for(tables, c, &var, iter, &body, span)
+        case StmtKind.Select(cases, otherwise):
+            check check_select(tables, c, &cases, &otherwise)
         case _:
-            raise Unsupported(what="`select`")
+            raise Unsupported(what="this statement")
 
 # `c[k] = v` on a struct with `SetIndex` is `c.set_index(k, v)`; the type of `c` is learned on a
 # copy of it, which leaves the expression as it was.
@@ -1002,6 +1025,9 @@ manual fn forget_narrowing(c: &mut Checker, var: size):
     const at: Optional[Span] = c.copied.remove(&var)
     if at is not None:
         c.warnings.push(error(c.file, at, "this copy does not see the changes made afterwards to the original", "to keep one value with several owners, create it with `shared(...)`"))
+    const lent: Optional[(bool, Span)] = lent_to(c, var)
+    if lent is not None and c.lend_error is None:
+        c.lend_error = error(c.file, lent[1], "this value is lent to a thread until the end of the `scope`, and cannot change meanwhile", "change it before the threads start, or after the `with` block")
 
 manual fn check_var(tables: &mut Tables, c: &mut Checker, mutable: bool, names: &vector[str], tuple: bool, ty: Optional[TypeId], value: ExprId, span: Span) raises Located | Unsupported:
     const written: Optional[TypeId] = ty
@@ -1135,6 +1161,7 @@ manual fn assign_to_variable(tables: &mut Tables, c: &mut Checker, target: ExprI
         return deref_heap(c, target, var.ty.copy())
     if var.ty.kind == Kind.Ref:
         if not var.ty.flag and not loop_needs_mut(c, var.id):
+            check outside_write(c, name, span)
             raise error(c.file, span, f"cannot write through `{name}`, a `&` reference", "take the parameter as `&mut`")
         mark_used(c, name)
         c.marks[c.file][target.at] = Mark.Deref
@@ -1572,7 +1599,7 @@ manual fn check_expr(tables: &mut Tables, c: &mut Checker, id: ExprId, owned exp
 # The types whose checks are not ported yet: heaps, threads and what generic code meets.
 manual fn out_of_reach(ty: &Type) -> bool:
     match ty.kind:
-        case Kind.Thread | Kind.Sender | Kind.Receiver | Kind.Atomic | Kind.Mutex | Kind.Locked | Kind.Scope | Kind.ArrayParam | Kind.Family | Kind.Computed | Kind.Const:
+        case Kind.ArrayParam | Kind.Family | Kind.Computed | Kind.Const:
             return True
         case _:
             for item in &ty.args:
@@ -1717,6 +1744,9 @@ manual fn check_name(tables: &mut Tables, c: &mut Checker, id: ExprId, name: &st
                 c.marks[c.file][id.at] = Mark.Constant
             return var.ty.copy()
         check check_not_moved(tables, c, var.id, name, span)
+        const lent: Optional[(bool, Span)] = lent_to(c, var.id)
+        if lent is not None and lent[0]:
+            raise error(c.file, span, f"`{name}` is lent to a thread with `&mut` until the end of the `scope`", "use it after the `with` block")
         if var.ty.kind == Kind.Optional and is_narrowed(c, var.id, name):
             c.marks[c.file][id.at] = Mark.Unwrap
             return var.ty.args[0].copy()
@@ -2105,6 +2135,8 @@ manual fn consume(tables: &Tables, c: &mut Checker, id: ExprId) raises Located |
             c.marks[c.file][id.at] = Mark.Copied
             return
         raise error(c.file, span, f"`{place.text}` is a module constant: it cannot be moved", f"own a copy with `{place.text}.copy()`, or lend it with `&`")
+    if lent_to(c, place.var) is not None:
+        raise error(c.file, span, f"`{place.text}` is lent to a thread until the end of the `scope`", "move it before the threads start, or after the `with` block")
     # `managed` copies where `manual` would refuse the move, or where the value is used again.
     const again: bool = f"{span.line}:{span.col}" in c.copies
     const refused: bool = not place.whole or (place.depth < c.loop_depth and not c.returning)
@@ -2392,6 +2424,7 @@ manual fn assign_to_part(tables: &mut Tables, c: &mut Checker, target: ExprId) -
     if place is None:
         raise error(c.file, span, "only variables, fields and items can be assigned")
     if not place.mutable and not loop_needs_mut(c, place.var):
+        check outside_write(c, &place.text, span)
         raise error(c.file, span, f"cannot assign to `{place.text}`", "its variable must be `mut`, or reached through `&mut`")
     forget_narrowing(c, place.var)
     return ty
@@ -2474,7 +2507,7 @@ manual fn check_call(tables: &mut Tables, c: &mut Checker, id: ExprId, owned exp
     else:
         match &symbol:
             case Symbol.Builtin(op):
-                return check check_library_call(tables, c, &op, &args, span)
+                return check check_library_call(tables, c, &op, &type_args, &args, span, &expected)
             case _:
                 pass
     const target: Optional[Type] = scalar(&callee)
@@ -2652,9 +2685,19 @@ manual fn check_text(tables: &mut Tables, c: &mut Checker, arg: ExprId) raises L
         raise error(c.file, expr_span(tables, c, arg), f"expected a `str`, found `{shown(&ty)}`", "build one with an f-string: `f\"{value}\"`")
 
 # A function of the standard library that the runtime implements.
-manual fn check_library_call(tables: &mut Tables, c: &mut Checker, op: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
-    if op != "Print":
-        raise Unsupported(what="threads")
+manual fn check_library_call(tables: &mut Tables, c: &mut Checker, op: &str, type_args: &vector[TypeId], args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
+    if op == "Spawn":
+        return check check_spawn(tables, c, args, span)
+    if op == "Channel":
+        return check check_channel(tables, c, type_args, args, span, expected)
+    if op == "AtomicNew":
+        return check check_atomic(tables, c, args, span, expected)
+    if op == "MutexNew":
+        return check check_mutex(tables, c, args, span, expected)
+    if op == "ScopeNew":
+        if len(args) > 0:
+            raise error(c.file, span, "`scope()` takes no value")
+        return simple(Kind.Scope)
     mut text: Optional[ExprId] = None
     mut end: Optional[ExprId] = None
     mut to: Optional[ExprId] = None
@@ -3118,7 +3161,7 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
             panic("called on a method")
     const module: Optional[size] = module_alias(tables, c, receiver)
     if module is not None:
-        return check check_module_call(tables, c, id, module, &name, &type_args, &args, span)
+        return check check_module_call(tables, c, id, module, &name, &type_args, &args, span, &expected)
     if len(type_args) > 0:
         raise error(c.file, span, "only functions take type arguments", "methods take their types from their arguments")
     const path: Optional[Symbol] = check type_path(tables, c, receiver)
@@ -3155,7 +3198,7 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
         const copied: Type = check check_expr(tables, c, receiver, None)
         if copied.kind == Kind.Errors:
             raise error(c.file, span, "a caught error cannot be copied", "raise it again with `raise e`")
-        if tables.types.has_drop_impl(&copied):
+        if tables.types.has_drop_impl(&copied) and copied.kind != Kind.Sender:
             raise error(c.file, span, f"`{shown(&copied)}` implements `Drop` and cannot be copied", "move it, or borrow it with `&`")
         return copied
     if str_static:
@@ -3225,7 +3268,7 @@ manual fn check_str_static(tables: &mut Tables, c: &mut Checker, name: &str, arg
     return simple(Kind.Str)
 
 # `module.f(...)`: a plain call of what the module exports.
-manual fn check_module_call(tables: &mut Tables, c: &mut Checker, call: ExprId, module: size, name: &str, type_args: &vector[TypeId], args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+manual fn check_module_call(tables: &mut Tables, c: &mut Checker, call: ExprId, module: size, name: &str, type_args: &vector[TypeId], args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
     const symbol: Symbol = check located_export(tables, c, module, name, span)
     const generic: bool = len(type_args) > 0
     match symbol:
@@ -3237,7 +3280,7 @@ manual fn check_module_call(tables: &mut Tables, c: &mut Checker, call: ExprId, 
                 return check check_generic_call(tables, c, call, name, index, type_args, args, span, None)
             return check check_fn_call(tables, c, call, name, index, args, span, None)
         case Symbol.Builtin(op):
-            return check check_library_call(tables, c, &op, args, span)
+            return check check_library_call(tables, c, &op, type_args, args, span, expected)
         case Symbol.Struct(s):
             return check check_construct(tables, c, s, name, args, span)
         case _:
@@ -3300,6 +3343,7 @@ manual fn self_argument(tables: &mut Tables, c: &mut Checker, receiver: ExprId, 
     if mutable:
         forget_narrowing(c, place.var)
     if mutable and not place.mutable and not loop_needs_mut(c, place.var):
+        check outside_write(c, &place.text, expr_span(tables, c, receiver))
         raise error(c.file, expr_span(tables, c, receiver), f"`{name}` changes `{place.text}`, which is not mutable", "declare the variable with `mut`")
     return Pre(id=receiver, ty=typed(Kind.Ref, [ty], "", 0, 0, mutable), borrowed=mutable)
 
@@ -3378,6 +3422,15 @@ manual fn method_sig(ty: &Type, name: &str) -> Optional[MethodSig]:
 manual fn check_builtin_method(tables: &mut Tables, c: &mut Checker, receiver: ExprId, ty: &Type, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
     if ty.kind == Kind.Ptr:
         return check check_volatile(tables, c, ty, name, args, span)
+    if ty.kind == Kind.Scope:
+        return check check_scoped_spawn(tables, c, name, args, span)
+    if ty.kind == Kind.Atomic:
+        return check check_atomic_method(tables, c, receiver, &ty.args[0], name, args, span)
+    if ty.kind == Kind.Sender or ty.kind == Kind.Receiver:
+        return check check_channel_method(tables, c, ty, name, args, span)
+    if ty.kind == Kind.Thread and name == "join" and len(args) == 0:
+        check consume(tables, c, receiver)
+        return ty.args[0].copy()
     const found: Optional[MethodSig] = method_sig(ty, name)
     if found is None:
         raise error(c.file, span, f"`{shown(ty)}` has no method `{name}`")
@@ -3396,6 +3449,7 @@ manual fn check_builtin_method(tables: &mut Tables, c: &mut Checker, receiver: E
         if place is None:
             raise error(c.file, expr_span(tables, c, receiver), f"`{name}` borrows its value; store it in a variable first")
         if sig.mutates and not place.mutable and not loop_needs_mut(c, place.var):
+            check outside_write(c, &place.text, expr_span(tables, c, receiver))
             raise error(c.file, expr_span(tables, c, receiver), f"`{name}` changes `{place.text}`, which is not mutable", "declare the variable with `mut`")
         if sig.mutates:
             forget_narrowing(c, place.var)
@@ -3510,6 +3564,7 @@ manual fn check_matched_place(tables: &Tables, c: &mut Checker, subject: ExprId,
         raise error(c.file, expr_span(tables, c, subject), f"only a variable, field or item can be matched by `{sign}`")
     if mutable:
         if not place.mutable and not loop_needs_mut(c, place.var):
+            check outside_write(c, &place.text, expr_span(tables, c, subject))
             raise error(c.file, expr_span(tables, c, subject), f"`match &mut` changes `{place.text}`, which is not mutable", "declare the variable with `mut`")
         forget_narrowing(c, place.var)
 
@@ -3777,7 +3832,8 @@ manual fn reach(c: &mut Checker, errors: &vector[Type], span: Span) raises Locat
             if not known:
                 c.tries[last].push(e.copy())
         return
-    if c.infer_raises:
+    const parallel: bool = c.fn_name.starts_with("hsy_parallel_")
+    if c.infer_raises and not parallel:
         for e in errors:
             mut known: bool = False
             for each in &c.errors:
@@ -3789,6 +3845,8 @@ manual fn reach(c: &mut Checker, errors: &vector[Type], span: Span) raises Locat
         mut known: bool = False
         for each in &c.errors:
             known = known or each == e
+        if not known and parallel:
+            raise error(c.file, span, f"`{shown(e)}` cannot leave a `parallel for`: its items run apart", "catch it with `try` / `except` inside the loop")
         if not known:
             raise error(c.file, span, f"`{shown(e)}` can be raised here, but `{c.fn_name}` does not declare it", f"add `raises {shown(e)}` to the signature, or catch it with `try` / `except`")
 
@@ -4934,27 +4992,32 @@ manual fn check_nested_fn(tables: &mut Tables, c: &mut Checker, decl: &FnDecl, s
     const given: Optional[TypeId] = decl.ret
     if given is not None:
         ret = check resolve(tables, c, given)
+    check check_nested_with(tables, c, &decl.name, &decl.captures, params, ret, &decl.body, span)
+
+# A nested function whose parameter and return types are known, such as the worker of a
+# `parallel for`.
+manual fn check_nested_with(tables: &mut Tables, c: &mut Checker, name: &str, captures: &vector[Capture], owned params: vector[ParamSig], owned ret: Type, body: &vector[StmtId], span: Span) raises Located | Unsupported:
     mut types: vector[Type] = []
     for p in &params:
         types.push(p.ty.copy())
     types.push(ret.copy())
     mut value_ty: Type = typed(Kind.Fn, types)
-    if len(decl.captures) > 0:
+    if len(captures) > 0:
         value_ty = typed(Kind.Ref, [value_ty], "", 0, 0, False)
-    const captured: vector[(str, Type)] = check check_captures(tables, c, &decl.captures)
+    const captured: vector[(str, Type)] = check check_captures(tables, c, captures)
     const depth: size = len(c.scopes)
-    const outer: Outer = enter(c, ret.copy(), decl.name.copy(), True)
+    const outer: Outer = enter(c, ret.copy(), name.copy(), True)
     try:
         for each in &captured:
             const var: Var = new_var(c, each[1].copy(), False, span)
             check declare(c, &each[0], var)
         mut itself: Var = new_var(c, value_ty.copy(), False, span)
         itself.used = True
-        check declare(c, &decl.name, itself)
+        check declare(c, name, itself)
         for p in &params:
             const var: Var = new_var(c, p.ty.copy(), False, span)
             check declare(c, &p.name, var)
-        check check_stmts(tables, c, &decl.body)
+        check check_stmts(tables, c, body)
     except Located as e:
         leave(c, &outer, depth, False)
         raise e
@@ -4962,11 +5025,11 @@ manual fn check_nested_fn(tables: &mut Tables, c: &mut Checker, decl: &FnDecl, s
         leave(c, &outer, depth, False)
         raise u
     leave(c, &outer, depth, True)
-    if ret.kind != Kind.Void and not always_returns(tables, c, &decl.body):
-        raise error(c.file, span, f"function `{decl.name}` can end without returning a value")
+    if ret.kind != Kind.Void and not always_returns(tables, c, body):
+        raise error(c.file, span, f"function `{name}` can end without returning a value")
     tables.fns.push(FnSig(params=params, ret=ret, errors=[], generics=[], values=[], variadic=False, c_name="", receiver=None))
     const var: Var = new_var(c, value_ty, False, span)
-    check declare(c, &decl.name, var)
+    check declare(c, name, var)
 
 # --- comprehensions, collections, empty values ---
 
@@ -5306,3 +5369,757 @@ manual fn check_arena_put(tables: &mut Tables, c: &mut Checker, receiver: ExprId
         raise error(c.file, expr_span(tables, c, args[0]), f"a `{shown(&ty)}` cannot be kept in an arena")
     check consume(tables, c, args[0])
     return check arena_ref(tables, c, ty, span)
+
+# --- threads, channels, atomics, mutexes ---
+
+# How a variable is lent to a thread of an open scope, by `&mut` or not, and where.
+manual fn lent_to(c: &Checker, var: size) -> Optional[(bool, Span)]:
+    for each in &c.lending:
+        const found: Optional[(bool, Span)] = each[1].get(&var)
+        if found is not None:
+            return found
+    return None
+
+# Writing to `place`, refused when it starts from a variable a `parallel for` only reads.
+manual fn outside_write(c: &Checker, place: &str, span: Span) raises Located:
+    if len(c.parallel_reads) == 0:
+        return
+    mut root: str = place.split(".")[0].split("[")[0]
+    for name in &c.parallel_reads[len(c.parallel_reads) - 1]:
+        if name == root:
+            raise error(c.file, span, f"a `parallel for` only reads `{root}`, which is outside it", "change the item, or count through an `atomic`")
+
+# Whether a value of `ty` holds a `shared` value somewhere.
+manual fn contains_shared(tables: &Tables, ty: &Type) -> bool:
+    mut seen: vector[size] = []
+    return holds_shared(tables, ty, &mut seen)
+
+manual fn holds_shared(tables: &Tables, ty: &Type, seen: &mut vector[size]) -> bool:
+    match ty.kind:
+        case Kind.Shared:
+            return True
+        case Kind.Struct:
+            for id in seen:
+                if id == ty.id:
+                    return False
+            seen.push(ty.id)
+            for f in &tables.types.structs[ty.id].fields:
+                if holds_shared(tables, &f.ty, seen):
+                    return True
+            return False
+        case Kind.Enum:
+            for v in &tables.types.enums[ty.id].variants:
+                for f in &v.fields:
+                    if holds_shared(tables, &f.ty, seen):
+                        return True
+            return False
+        case Kind.Tuple | Kind.Errors | Kind.Array | Kind.Optional | Kind.Vector | Kind.Heap:
+            for item in &ty.args:
+                if holds_shared(tables, item, seen):
+                    return True
+            return False
+        case _:
+            return False
+
+manual fn holds_reference(ty: &Type) -> bool:
+    match ty.kind:
+        case Kind.Ref:
+            return True
+        case Kind.Tuple | Kind.Optional | Kind.Array | Kind.Vector | Kind.Heap:
+            for item in &ty.args:
+                if holds_reference(item):
+                    return True
+            return False
+        case _:
+            return False
+
+# A value given to another thread: no reference, no `shared` value.
+manual fn check_sendable(tables: &Tables, c: &Checker, ty: &Type, span: Span) raises Located:
+    if contains_shared(tables, ty):
+        raise error(c.file, span, f"`{shown(ty)}` holds a `shared` value, which stays in one thread", "send the value itself, or a copy of it")
+    if holds_reference(ty):
+        raise error(c.file, span, f"`{shown(ty)}` is a reference, which cannot go to another thread", "move the value, or lend it inside a `scope`")
+
+# `spawn(f, args...)`: `f` is a function, not a capturing lambda; the arguments are moved into
+# the thread, and `thread[R]` gives `f`'s result when joined.
+manual fn check_spawn(tables: &mut Tables, c: &mut Checker, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+    if len(args) == 0:
+        raise error(c.file, span, "`spawn` takes a function, then its arguments")
+    const function: ExprId = args[0]
+    mut found: Type = check check_expr(tables, c, function, None)
+    match expr_kind(tables, c, function):
+        case ExprKind.Name(name):
+            if find(c, &name) is None:
+                match tables.symbol(c.module, &name):
+                    case Symbol.Fn(index):
+                        found = own_spawned_params(tables, c, index, found)
+                    case _:
+                        pass
+        case _:
+            pass
+    if found.kind != Kind.Fn:
+        raise error(c.file, expr_span(tables, c, function), f"`spawn` runs a function, found `{shown(&found)}`", "a lambda that captures cannot outlive what it borrows; use a `scope`")
+    const count: size = len(found.args) - 1
+    if count != len(args) - 1:
+        raise error(c.file, span, f"the function takes {count} value(s), {len(args) - 1} given")
+    for i in range(count):
+        check check_sendable(tables, c, &found.args[i], expr_span(tables, c, args[i + 1]))
+        check check_value(tables, c, args[i + 1], &found.args[i])
+    const ret: Type = found.args[count].copy()
+    check check_sendable(tables, c, &ret, span)
+    return typed(Kind.Thread, [ret])
+
+# A `managed` function run by `spawn` keeps its parameters: their inferred modes become
+# `owned`. Gives the function's type, changed or not.
+manual fn own_spawned_params(tables: &mut Tables, c: &mut Checker, index: size, owned found: Type) -> Type:
+    const inferred: Optional[vector[(size, Type)]] = tables.inferred.get(&index)
+    if inferred is None:
+        return found
+    for each in &inferred:
+        if tables.fns[index].params[each[0]].ty != each[1]:
+            tables.fns[index].params[each[0]].ty = each[1].copy()
+            c.modes_forced = True
+    return fn_type(&tables.fns[index])
+
+# `channel[T]()`: a `(sender[T], receiver[T])` pair; `T` may also come from the expected type.
+manual fn check_channel(tables: &mut Tables, c: &mut Checker, type_args: &vector[TypeId], args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
+    if len(args) > 0:
+        raise error(c.file, span, "`channel[T]()` takes no value")
+    mut item: Optional[Type] = None
+    if len(type_args) == 1:
+        item = check resolve(tables, c, type_args[0])
+    elif len(type_args) == 0:
+        const given: Optional[Type] = expected.copy()
+        if given is not None and given.kind == Kind.Tuple and len(given.args) > 0 and given.args[0].kind == Kind.Sender:
+            item = given.args[0].args[0].copy()
+    const found: Optional[Type] = item
+    if found is None:
+        raise error(c.file, span, "write the type of the messages: `channel[str]()`")
+    check check_sendable(tables, c, &found, span)
+    return typed(Kind.Tuple, [typed(Kind.Sender, [found.copy()]), typed(Kind.Receiver, [found])])
+
+# `tx.send(x)` moves `x` into the channel; `rx.receive()` waits for a message.
+manual fn check_channel_method(tables: &mut Tables, c: &mut Checker, ty: &Type, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+    if ty.kind == Kind.Sender and name == "send" and len(args) == 1:
+        check check_value(tables, c, args[0], &ty.args[0])
+        return simple(Kind.Void)
+    if ty.kind == Kind.Receiver and name == "receive" and len(args) == 0:
+        return typed(Kind.Optional, [ty.args[0].copy()])
+    raise error(c.file, span, f"`{shown(ty)}` has no method `{name}` taking these values", "a sender has `send(x)` and `copy()`, a receiver `receive()`")
+
+# `mutex(x)`: `x` moves in, and is reached inside `with m as x:` only.
+manual fn check_mutex(tables: &mut Tables, c: &mut Checker, args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
+    mut hint: Optional[Type] = None
+    const given: Optional[Type] = expected.copy()
+    if given is not None and given.kind == Kind.Mutex:
+        hint = given.args[0].copy()
+    if len(args) != 1:
+        raise error(c.file, span, "`mutex` takes its first value: `mutex(0)`")
+    const item: Type = check check_expr(tables, c, args[0], hint)
+    if contains_shared(tables, &item) or item.kind == Kind.Ref or item.kind == Kind.Void:
+        raise error(c.file, expr_span(tables, c, args[0]), f"a `mutex` cannot hold a `{shown(&item)}`")
+    check consume(tables, c, args[0])
+    return typed(Kind.Mutex, [item])
+
+# `atomic(x)`: an integer or a `bool`, changed one operation at a time.
+manual fn check_atomic(tables: &mut Tables, c: &mut Checker, args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
+    mut hint: Optional[Type] = None
+    const given: Optional[Type] = expected.copy()
+    if given is not None and given.kind == Kind.Atomic:
+        hint = given.args[0].copy()
+    if len(args) != 1:
+        raise error(c.file, span, "`atomic` takes its first value: `atomic(0)`")
+    const item: Type = check check_expr(tables, c, args[0], hint)
+    if item.kind != Kind.Int and item.kind != Kind.Bool:
+        raise error(c.file, expr_span(tables, c, args[0]), f"`atomic` holds an integer or a `bool`, not `{shown(&item)}`")
+    return typed(Kind.Atomic, [item])
+
+# The operations of an `atomic[T]`, through any borrow of it.
+manual fn check_atomic_method(tables: &mut Tables, c: &mut Checker, receiver: ExprId, item: &Type, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+    if place_of(tables, c, receiver) is None:
+        raise error(c.file, expr_span(tables, c, receiver), "an atomic is used where it lives: store it in a variable first")
+    const integer: bool = item.kind == Kind.Int
+    mut params: size = 1
+    mut ret: Type = item.copy()
+    if name == "load":
+        params = 0
+    elif name == "store":
+        ret = simple(Kind.Void)
+    elif (name == "add" or name == "sub") and integer:
+        pass
+    elif name == "exchange":
+        pass
+    elif name == "compare_exchange":
+        params = 2
+        ret = simple(Kind.Bool)
+    else:
+        raise error(c.file, span, f"`atomic[{shown(item)}]` has no method `{name}`", "atomics have `load`, `store`, `exchange`, `compare_exchange`, and `add`, `sub` for integers")
+    if len(args) != params:
+        raise error(c.file, span, f"`{name}` takes {params} value(s), {len(args)} given")
+    for arg in args:
+        check check_value(tables, c, arg, item)
+    return ret
+
+# `with scope() as s:` lends to its threads what lives outside the block; `with m as x:`
+# locks the mutex `m`.
+manual fn check_with(tables: &mut Tables, c: &mut Checker, value: ExprId, name: &str, body: &vector[StmtId], span: Span) raises Located | Unsupported:
+    const ty: Type = check check_expr(tables, c, value, None)
+    mut target: Type = ty.copy()
+    if ty.kind == Kind.Ref:
+        target = ty.args[0].copy()
+    if target.kind == Kind.Mutex:
+        check check_locked(tables, c, value, target.args[0].copy(), name, body, span)
+        return
+    if ty.kind != Kind.Scope:
+        raise error(c.file, expr_span(tables, c, value), f"`with` takes a `scope()` or a `mutex`, found `{shown(&ty)}`", "from thread import scope; with scope() as s:")
+    c.lending.push((len(c.scopes), dict[size, (bool, Span)]()))
+    const depth: size = len(c.scopes)
+    push_scope(c)
+    try:
+        mut var: Var = new_var(c, simple(Kind.Scope), False, span)
+        var.used = True
+        check declare(c, name, var)
+        check check_block(tables, c, body)
+    except Located as e:
+        while len(c.scopes) > depth:
+            _ = c.scopes.pop()
+        _ = c.lending.pop()
+        raise e
+    pop_scope(c)
+    _ = c.lending.pop()
+
+# `with m as x:` locks `m`; `x` is its value, to read and change, until the block is left.
+manual fn check_locked(tables: &mut Tables, c: &mut Checker, value: ExprId, owned item: Type, name: &str, body: &vector[StmtId], span: Span) raises Located | Unsupported:
+    const place: Optional[Place] = place_of(tables, c, value)
+    if place is None:
+        raise error(c.file, expr_span(tables, c, value), "`with` locks a mutex kept in a variable")
+    for text in &c.locked:
+        if text == place.text:
+            raise error(c.file, expr_span(tables, c, value), f"`{place.text}` is already locked by the `with` around", "locking it again would wait forever")
+    c.locked.push(place.text.copy())
+    const depth: size = len(c.scopes)
+    push_scope(c)
+    try:
+        const var: Var = new_var(c, typed(Kind.Ref, [item], "", 0, 0, True), False, span)
+        check declare(c, name, var)
+        check check_block(tables, c, body)
+    except Located as e:
+        while len(c.scopes) > depth:
+            _ = c.scopes.pop()
+        _ = c.locked.pop()
+        raise e
+    pop_scope(c)
+    _ = c.locked.pop()
+
+# `s.spawn(f, args...)`: like `spawn`, but `f` may be a lambda that captures, and the
+# arguments may be references, to variables declared outside the `with` block.
+manual fn check_scoped_spawn(tables: &mut Tables, c: &mut Checker, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+    if name != "spawn":
+        raise error(c.file, span, f"a scope has `spawn`, not `{name}`")
+    if len(c.lending) == 0:
+        raise error(c.file, span, "a scope starts threads only inside its `with` block")
+    if len(args) == 0:
+        raise error(c.file, span, "`spawn` takes a function, then its arguments")
+    const function: ExprId = args[0]
+    mut lends: vector[(size, str, bool, Span)] = []
+    mut found: Type = simple(Kind.Void)
+    match expr_kind(tables, c, function):
+        case ExprKind.Lambda(captures, _, _, _):
+            found = check check_lambda(tables, c, function, True)
+            set_type(c, function, &found)
+            for capture in &captures:
+                const var: Optional[Var] = local(c, &capture.name)
+                if var is None:
+                    panic("a captured local")
+                mut target: Type = var.ty.copy()
+                if var.ty.kind == Kind.Ref:
+                    target = var.ty.args[0].copy()
+                check check_sendable(tables, c, &target, capture.span)
+                lends.push((var.id, capture.name.copy(), capture.mutable, capture.span))
+        case _:
+            found = check check_expr(tables, c, function, None)
+    mut function_ty: Type = found.copy()
+    if found.kind == Kind.Ref:
+        function_ty = found.args[0].copy()
+    if function_ty.kind != Kind.Fn:
+        raise error(c.file, expr_span(tables, c, function), f"`spawn` runs a function, found `{shown(&function_ty)}`")
+    const count: size = len(function_ty.args) - 1
+    if count != len(args) - 1:
+        raise error(c.file, span, f"the function takes {count} value(s), {len(args) - 1} given")
+    for i in range(count):
+        const arg: ExprId = args[i + 1]
+        const param: Type = function_ty.args[i].copy()
+        if param.kind == Kind.Ref:
+            check check_sendable(tables, c, &param.args[0], expr_span(tables, c, arg))
+            check check_arg(tables, c, arg, &param)
+            match expr_kind(tables, c, arg):
+                case ExprKind.AddrOf(_, inner):
+                    const place: Optional[Place] = place_of(tables, c, inner)
+                    if place is not None:
+                        lends.push((place.var, place.text.copy(), param.flag, expr_span(tables, c, arg)))
+                case _:
+                    pass
+        else:
+            check check_sendable(tables, c, &param, expr_span(tables, c, arg))
+            check check_value(tables, c, arg, &param)
+    const ret: Type = function_ty.args[count].copy()
+    check check_sendable(tables, c, &ret, span)
+    for each in &lends:
+        check lend(c, each[0], &each[1], each[2], each[3])
+    return typed(Kind.Thread, [ret])
+
+# Lends a variable to a thread of the innermost scope, until the end of its block.
+manual fn lend(c: &mut Checker, id: size, name: &str, mutable: bool, span: Span) raises Located:
+    const last: size = len(c.lending) - 1
+    const outside: size = c.lending[last][0]
+    for i in range(outside, len(c.scopes)):
+        for entry in &c.scopes[i]:
+            if entry[1].id == id:
+                raise error(c.file, span, f"`{name}` is declared inside the `with` block, and goes away before its threads end", "declare it before `with scope() as s:`")
+    const earlier: Optional[(bool, Span)] = lent_to(c, id)
+    if earlier is not None and (earlier[0] or mutable):
+        raise error(c.file, span, f"`{name}` is already lent to another thread", "a value lent with `&mut` goes to one thread only; `&` may go to several")
+    c.lending[last][1][id] = (mutable, span)
+
+# --- select ---
+
+# Each case waits for a message on a receiver, or for a time; its body runs with the message,
+# an `Optional` that is `None` once every sender is gone.
+manual fn check_select(tables: &mut Tables, c: &mut Checker, cases: &vector[SelectCase], otherwise: &Optional[vector[StmtId]]) raises Located | Unsupported:
+    mut sleeps: size = 0
+    mut found: vector[Optional[Type]] = []
+    for arm in cases:
+        if is_sleep(tables, c, arm.wait):
+            sleeps += 1
+            if arm.name is not None:
+                raise error(c.file, arm.span, "waiting a time gives no message")
+            check check_sleep(tables, c, arm.wait)
+            found.push(None)
+        else:
+            const ty: Type = check check_expr(tables, c, arm.wait, None)
+            mut receives: bool = False
+            match expr_kind(tables, c, arm.wait):
+                case ExprKind.Method(receiver, name, _, args):
+                    receives = name == "receive" and len(args) == 0 and type_of(c, receiver).kind == Kind.Receiver
+                case _:
+                    pass
+            if not receives:
+                raise error(c.file, expr_span(tables, c, arm.wait), "a `case` of `select` waits on `rx.receive()` or `time.sleep(...)`")
+            found.push(ty)
+    if sleeps > 1:
+        raise error(c.file, cases[0].span, "a `select` has one time limit at most")
+    if sleeps == len(found):
+        raise error(c.file, cases[0].span, "a `select` waits on at least one receiver")
+    if sleeps == 1 and otherwise is not None:
+        raise error(c.file, cases[0].span, "a `select` with `else` does not wait", "keep the time limit or the `else`, not both")
+    # As the branches of an `if`: each starts from the same moves.
+    const start: dict[size, Span] = c.moved.copy()
+    mut merged: dict[size, Span] = start.copy()
+    for i in range(len(cases)):
+        c.moved = start.copy()
+        const depth: size = len(c.scopes)
+        push_scope(c)
+        try:
+            const name: Optional[str] = cases[i].name.copy()
+            const message: Optional[Type] = found[i].copy()
+            if name is not None and message is not None:
+                const var: Var = new_var(c, message, c.is_managed, cases[i].span)
+                check declare(c, &name, var)
+            check check_block(tables, c, &cases[i].body)
+        except Located as e:
+            while len(c.scopes) > depth:
+                _ = c.scopes.pop()
+            raise e
+        pop_scope(c)
+        if not always_returns(tables, c, &cases[i].body):
+            for key in c.moved.keys():
+                const at: Optional[Span] = c.moved.get(&key)
+                if at is not None:
+                    merged[key] = at
+    const rest: Optional[vector[StmtId]] = otherwise.copy()
+    if rest is not None:
+        c.moved = start.copy()
+        check check_block(tables, c, &rest)
+        if not always_returns(tables, c, &rest):
+            for key in c.moved.keys():
+                const at: Optional[Span] = c.moved.get(&key)
+                if at is not None:
+                    merged[key] = at
+    c.moved = merged
+
+# Whether `wait` is a call to `time.sleep`.
+manual fn is_sleep(tables: &Tables, c: &Checker, wait: ExprId) -> bool:
+    mut symbol: Optional[Symbol] = None
+    match expr_kind(tables, c, wait):
+        case ExprKind.Method(receiver, name, _, _):
+            if name == "sleep":
+                const module: Optional[size] = module_alias(tables, c, receiver)
+                if module is not None:
+                    const export: Optional[Export] = tables.exports[module].get(&name)
+                    if export is not None and not export.private:
+                        symbol = export.symbol.copy()
+        case ExprKind.Call(callee, _, _):
+            if callee == "sleep" and find(c, &callee) is None:
+                symbol = tables.symbol(c.module, &callee)
+        case _:
+            pass
+    const found: Optional[Symbol] = symbol
+    if found is None:
+        return False
+    mut index: size = 0
+    match found:
+        case Symbol.Fn(i):
+            index = i
+        case _:
+            return False
+    for time in range(len(tables.module_paths)):
+        if tables.module_paths[time] == "time":
+            match tables.symbol(time, "sleep"):
+                case Symbol.Fn(i):
+                    return i == index
+                case _:
+                    return False
+    return False
+
+# `time.sleep(duration, unit=...)` as a time limit, checked as `sleep` checks them.
+manual fn check_sleep(tables: &mut Tables, c: &mut Checker, wait: ExprId) raises Located | Unsupported:
+    const span: Span = expr_span(tables, c, wait)
+    mut args: vector[ExprId] = []
+    match expr_kind(tables, c, wait):
+        case ExprKind.Method(_, _, _, given):
+            args = given.copy()
+        case ExprKind.Call(_, _, given):
+            args = given.copy()
+        case _:
+            panic("checked to be a call")
+    mut duration: Optional[ExprId] = None
+    mut unit: Optional[ExprId] = None
+    for position in range(len(args)):
+        match expr_kind(tables, c, args[position]):
+            case ExprKind.Named(name, value):
+                if name == "unit":
+                    unit = value
+                elif name == "duration":
+                    duration = value
+                else:
+                    raise error(c.file, expr_span(tables, c, args[position]), f"`sleep` has no parameter named `{name}`")
+            case _:
+                if position == 0:
+                    duration = args[position]
+                elif position == 1:
+                    unit = args[position]
+                else:
+                    raise error(c.file, expr_span(tables, c, args[position]), "`sleep` takes a duration and a unit")
+    const length: Optional[ExprId] = duration
+    if length is None:
+        raise error(c.file, span, "missing argument `duration` for `sleep`")
+    check check_value(tables, c, length, &typed(Kind.Float, [], "f64"))
+    const given: Optional[ExprId] = unit
+    if given is not None:
+        # The unit's length in nanoseconds.
+        const nanoseconds: ExprId = add_expr(tables, c, ExprKind.Method(given, "nanoseconds", [], []), span)
+        check check_value(tables, c, nanoseconds, &int_type("i64"))
+
+# --- parallel for ---
+
+# A `parallel for` becomes a nested function, its worker, that borrows with `&` every variable
+# from outside it names and takes one item.
+manual fn check_parallel_for(tables: &mut Tables, c: &mut Checker, var: &str, written: ExprId, body: &vector[StmtId], span: Span) raises Located | Unsupported:
+    check leaves(tables, c, body, False)
+    mut iter: ExprId = written
+    mut range: bool = False
+    mut borrowed: bool = False
+    match expr_kind(tables, c, iter):
+        case ExprKind.Call(callee, _, _):
+            range = callee == "range"
+        case ExprKind.AddrOf(_, _):
+            borrowed = True
+        case _:
+            pass
+    # `managed` lends the vector, with `&mut` when the body changes its item.
+    if c.is_managed and not range and not borrowed:
+        iter = add_expr(tables, c, ExprKind.AddrOf(assigns(tables, c, body, var), written), expr_span(tables, c, written))
+        borrowed = True
+    if not range and not borrowed:
+        raise error(c.file, expr_span(tables, c, iter), "a `parallel for` goes over `range(...)`, `&v` or `&mut v`")
+    const taken: (Type, Optional[size]) = check check_iterable(tables, c, iter, span)
+    if not range and taken[1] is None:
+        raise error(c.file, expr_span(tables, c, iter), "a `parallel for` goes over a vector in a variable")
+    mut names: vector[str] = []
+    for stmt in body:
+        stmt_names(tables, c, stmt, &mut names)
+    mut declared: vector[str] = []
+    stmts_declared(tables, c, body, &mut declared)
+    mut lent: Optional[str] = None
+    match expr_kind(tables, c, iter):
+        case ExprKind.AddrOf(m, inner):
+            if m:
+                lent = root_name(tables, c, inner)
+        case _:
+            pass
+    mut captures: vector[Capture] = []
+    const ordered: vector[str] = sorted(&names)
+    for name in &ordered:
+        if name == var or name in declared:
+            continue
+        const found: Optional[Var] = local(c, &name)
+        if found is None:
+            continue
+        mark_used(c, &name)
+        if found.constant is not None:
+            continue
+        const lent_name: Optional[str] = lent.copy()
+        if lent_name is not None and lent_name == name:
+            raise error(c.file, span, f"`{name}` is lent item by item to this loop", f"change each item through `{var}`")
+        mut held: Type = found.ty.copy()
+        if held.kind == Kind.Ref:
+            held = found.ty.args[0].copy()
+        if contains_shared(tables, &held):
+            raise error(c.file, span, f"`{name}` holds a `shared` value, which stays on one thread")
+        captures.push(Capture(name=name.copy(), mutable=False, span=span))
+    c.workers += 1
+    const worker: str = f"hsy_parallel_{c.workers}"
+    mut reads: vector[str] = []
+    for capture in &captures:
+        reads.push(capture.name.copy())
+    c.parallel_reads.push(reads)
+    try:
+        check check_nested_with(tables, c, &worker, &captures, [ParamSig(name=var.copy(), ty=taken[0].copy(), default=None)], simple(Kind.Void), body, span)
+    except Located as e:
+        _ = c.parallel_reads.pop()
+        raise e
+    except Unsupported as u:
+        _ = c.parallel_reads.pop()
+        raise u
+    _ = c.parallel_reads.pop()
+    mark_used(c, &worker)
+
+# The names in sorted order, each once.
+manual fn sorted(names: &vector[str]) -> vector[str]:
+    mut out: vector[str] = []
+    for name in names:
+        mut at: size = 0
+        mut seen: bool = False
+        while at < len(out):
+            if out[at] == name:
+                seen = True
+                break
+            if name < out[at]:
+                break
+            at += 1
+        if not seen:
+            out.insert(at, name.copy())
+    return out
+
+# Refuses what would leave a `parallel for` early; a `continue` ends its item's turn, as a
+# `return` of the worker.
+manual fn leaves(tables: &mut Tables, c: &Checker, body: &vector[StmtId], in_loop: bool) raises Located:
+    for stmt in body:
+        const span: Span = tables.asts[c.file].stmts[stmt.at].span
+        match stmt_kind(tables, c, stmt):
+            case StmtKind.Return(_):
+                raise error(c.file, span, "a `parallel for` cannot `return`: its items run apart")
+            case StmtKind.Break:
+                if not in_loop:
+                    raise error(c.file, span, "a `parallel for` cannot `break`: its items run apart")
+            case StmtKind.Continue:
+                if not in_loop:
+                    tables.asts[c.file].stmts[stmt.at].kind = StmtKind.Return(None)
+            case StmtKind.If(branches, otherwise):
+                for branch in &branches:
+                    check leaves(tables, c, &branch.body, in_loop)
+                if otherwise is not None:
+                    check leaves(tables, c, &otherwise, in_loop)
+            case StmtKind.While(_, inner) | StmtKind.For(_, _, inner):
+                check leaves(tables, c, &inner, True)
+            case StmtKind.With(_, _, inner):
+                check leaves(tables, c, &inner, in_loop)
+            case StmtKind.Match(_, cases):
+                for arm in &cases:
+                    check leaves(tables, c, &arm.body, in_loop)
+            case StmtKind.Try(inner, handlers):
+                check leaves(tables, c, &inner, in_loop)
+                for handler in &handlers:
+                    check leaves(tables, c, &handler.body, in_loop)
+            case StmtKind.ComptimeIf(branches, otherwise):
+                for branch in &branches:
+                    check leaves(tables, c, &branch.body, in_loop)
+                if otherwise is not None:
+                    check leaves(tables, c, &otherwise, in_loop)
+            case StmtKind.Select(cases, otherwise):
+                for arm in &cases:
+                    check leaves(tables, c, &arm.body, in_loop)
+                if otherwise is not None:
+                    check leaves(tables, c, &otherwise, in_loop)
+            case _:
+                pass
+
+# Whether the body assigns to `var` or to a part of it.
+manual fn assigns(tables: &Tables, c: &Checker, body: &vector[StmtId], var: &str) -> bool:
+    for stmt in body:
+        match stmt_kind(tables, c, stmt):
+            case StmtKind.Assign(target, _, _):
+                const root: Optional[str] = root_name(tables, c, target)
+                if root is not None and root == var:
+                    return True
+            case StmtKind.If(branches, otherwise):
+                for branch in &branches:
+                    if assigns(tables, c, &branch.body, var):
+                        return True
+                if otherwise is not None and assigns(tables, c, &otherwise, var):
+                    return True
+            case StmtKind.While(_, inner) | StmtKind.For(_, _, inner) | StmtKind.With(_, _, inner) | StmtKind.Try(inner, _):
+                if assigns(tables, c, &inner, var):
+                    return True
+            case StmtKind.Match(_, cases):
+                for arm in &cases:
+                    if assigns(tables, c, &arm.body, var):
+                        return True
+            case _:
+                pass
+    return False
+
+# The variable a place starts from: `v` for `v[i].x`.
+manual fn root_name(tables: &Tables, c: &Checker, id: ExprId) -> Optional[str]:
+    match expr_kind(tables, c, id):
+        case ExprKind.Name(name):
+            return name.copy()
+        case ExprKind.Field(base, _) | ExprKind.Index(base, _):
+            return root_name(tables, c, base)
+        case _:
+            return None
+
+# The names the statements declare, at any depth: their own variables, not the outside's.
+manual fn stmts_declared(tables: &Tables, c: &Checker, body: &vector[StmtId], out: &mut vector[str]):
+    for stmt in body:
+        match stmt_kind(tables, c, stmt):
+            case StmtKind.Var(_, names, _, _, _):
+                for name in &names:
+                    out.push(name.copy())
+            case StmtKind.For(var, _, inner) | StmtKind.ParallelFor(var, _, inner):
+                out.push(var.copy())
+                stmts_declared(tables, c, &inner, out)
+            case StmtKind.If(branches, otherwise):
+                for branch in &branches:
+                    stmts_declared(tables, c, &branch.body, out)
+                if otherwise is not None:
+                    stmts_declared(tables, c, &otherwise, out)
+            case StmtKind.While(_, inner) | StmtKind.With(_, _, inner):
+                stmts_declared(tables, c, &inner, out)
+            case StmtKind.Try(inner, handlers):
+                stmts_declared(tables, c, &inner, out)
+                for handler in &handlers:
+                    stmts_declared(tables, c, &handler.body, out)
+            case StmtKind.Match(_, cases):
+                for arm in &cases:
+                    stmts_declared(tables, c, &arm.body, out)
+            case StmtKind.Select(cases, otherwise):
+                for arm in &cases:
+                    const name: Optional[str] = arm.name.copy()
+                    if name is not None:
+                        out.push(name)
+                    stmts_declared(tables, c, &arm.body, out)
+                if otherwise is not None:
+                    stmts_declared(tables, c, &otherwise, out)
+            case _:
+                pass
+
+# Every name a statement uses, declared inside or not.
+manual fn stmt_names(tables: &Tables, c: &Checker, stmt: StmtId, out: &mut vector[str]):
+    match stmt_kind(tables, c, stmt):
+        case StmtKind.Var(_, _, _, _, value) | StmtKind.Expr(value) | StmtKind.Raise(value):
+            expr_names(tables, c, value, out)
+        case StmtKind.Return(value):
+            if value is not None:
+                expr_names(tables, c, value, out)
+        case StmtKind.Assign(target, _, value):
+            expr_names(tables, c, target, out)
+            expr_names(tables, c, value, out)
+        case StmtKind.If(branches, otherwise) | StmtKind.ComptimeIf(branches, otherwise):
+            for branch in &branches:
+                expr_names(tables, c, branch.cond, out)
+                for each in &branch.body:
+                    stmt_names(tables, c, each, out)
+            if otherwise is not None:
+                for each in &otherwise:
+                    stmt_names(tables, c, each, out)
+        case StmtKind.While(e, inner) | StmtKind.For(_, e, inner) | StmtKind.With(e, _, inner) | StmtKind.ParallelFor(_, e, inner):
+            expr_names(tables, c, e, out)
+            for each in &inner:
+                stmt_names(tables, c, each, out)
+        case StmtKind.ComptimeFor(_, _, inner):
+            for each in &inner:
+                stmt_names(tables, c, each, out)
+        case StmtKind.Match(subject, cases):
+            expr_names(tables, c, subject, out)
+            for arm in &cases:
+                for each in &arm.body:
+                    stmt_names(tables, c, each, out)
+        case StmtKind.Try(inner, handlers):
+            for each in &inner:
+                stmt_names(tables, c, each, out)
+            for handler in &handlers:
+                for each in &handler.body:
+                    stmt_names(tables, c, each, out)
+        case StmtKind.Fn(decl):
+            for capture in &decl.captures:
+                out.push(capture.name.copy())
+        case StmtKind.Asm(operands, _):
+            for operand in &operands:
+                const value: Optional[ExprId] = operand.value
+                if value is not None:
+                    expr_names(tables, c, value, out)
+        case StmtKind.Select(cases, otherwise):
+            for arm in &cases:
+                expr_names(tables, c, arm.wait, out)
+                for each in &arm.body:
+                    stmt_names(tables, c, each, out)
+            if otherwise is not None:
+                for each in &otherwise:
+                    stmt_names(tables, c, each, out)
+        case _:
+            pass
+
+manual fn expr_names(tables: &Tables, c: &Checker, id: ExprId, out: &mut vector[str]):
+    match expr_kind(tables, c, id):
+        case ExprKind.Name(name):
+            out.push(name.copy())
+        case ExprKind.Call(callee, _, args):
+            # A local function value may be called by name.
+            out.push(callee.copy())
+            for arg in &args:
+                expr_names(tables, c, arg, out)
+        case ExprKind.Method(receiver, _, _, args):
+            expr_names(tables, c, receiver, out)
+            for arg in &args:
+                expr_names(tables, c, arg, out)
+        case ExprKind.Unary(_, e) | ExprKind.Field(e, _) | ExprKind.Named(_, e) | ExprKind.AddrOf(_, e) | ExprKind.Check(e) | ExprKind.Formatted(e, _):
+            expr_names(tables, c, e, out)
+        case ExprKind.Binary(_, a, b) | ExprKind.Index(a, b):
+            expr_names(tables, c, a, out)
+            expr_names(tables, c, b, out)
+        case ExprKind.Slice(base, start, end):
+            expr_names(tables, c, base, out)
+            if start is not None:
+                expr_names(tables, c, start, out)
+            if end is not None:
+                expr_names(tables, c, end, out)
+        case ExprKind.Tuple(items) | ExprKind.List(items) | ExprKind.Format(items):
+            for item in &items:
+                expr_names(tables, c, item, out)
+        case ExprKind.Comprehension(value, _, _, iter, filter):
+            expr_names(tables, c, value, out)
+            expr_names(tables, c, iter, out)
+            if filter is not None:
+                expr_names(tables, c, filter, out)
+        case ExprKind.Collection(keys, values):
+            for key in &keys:
+                expr_names(tables, c, key, out)
+            if values is not None:
+                for value in &values:
+                    expr_names(tables, c, value, out)
+        case ExprKind.Lambda(captures, _, _, _):
+            for capture in &captures:
+                out.push(capture.name.copy())
+        case _:
+            pass

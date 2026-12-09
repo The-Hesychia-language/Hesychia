@@ -2042,6 +2042,217 @@ const CHECK_FIXTURES_9: &[(&str, &str)] = &[
     ),
 ];
 
+/// Batch 10: threads, channels, atomics, mutexes, scopes, `with`, `select`, `parallel for`.
+const CHECK_FIXTURES_10: &[(&str, &str)] = &[
+    (
+        "check/q_parallel.hsy",
+        "from thread import atomic\n\nmanual fn square_all(v: &mut vector[i32]):\n    parallel for x in &mut v:\n        x *= x\n\nmanaged fn main():\n    v = [1, 2, 3]\n    total = atomic(0)\n    parallel for x in v:\n        total.add(x)\n    hits = atomic(0)\n    parallel for i in range(0, 100, 3):\n        if i % 2 == 0:\n            continue\n        hits.add(1)\n    parallel for x in v:\n        x += 100\n    square_all(v)\n",
+    ),
+    ("check/q_parallel_break.hsy", "manual fn main():\n    parallel for i in range(3):\n        break\n"),
+    (
+        "check/q_parallel_inner_break.hsy",
+        "manual fn main():\n    parallel for i in range(3):\n        for j in range(2):\n            break\n",
+    ),
+    (
+        "check/q_parallel_lent.hsy",
+        "manual fn main():\n    mut v: vector[i64] = [1]\n    parallel for x in &mut v:\n        v[0] = 2\n",
+    ),
+    (
+        "check/q_parallel_push.hsy",
+        "manual fn main():\n    mut v: vector[i64] = []\n    parallel for i in range(3):\n        v.push(1)\n",
+    ),
+    (
+        "check/q_parallel_raise.hsy",
+        "manual struct Bad:\n    n: i32\n\nmanual fn fail() raises Bad:\n    raise Bad(1)\n\nmanual fn main() raises Bad:\n    parallel for i in range(3):\n        check fail()\n",
+    ),
+    (
+        "check/q_parallel_read.hsy",
+        "manual fn main():\n    const scale: i64 = 3\n    const names: vector[str] = [\"a\"]\n    mut out: vector[i64] = [1, 2]\n    parallel for x in &mut out:\n        x *= scale + i64(len(names))\n",
+    ),
+    ("check/q_parallel_return.hsy", "manual fn main():\n    parallel for i in range(3):\n        return\n"),
+    (
+        "check/q_parallel_shared.hsy",
+        "managed struct P:\n    x: i64\n\nmanaged fn main():\n    p = shared(P(1))\n    parallel for i in range(3):\n        _ = p.x\n",
+    ),
+    (
+        "check/q_parallel_temp.hsy",
+        "manual fn make() -> vector[i64]:\n    return [1]\n\nmanual fn main():\n    parallel for x in &make():\n        pass\n",
+    ),
+    (
+        "check/q_parallel_value.hsy",
+        "manual fn main():\n    const v: vector[i64] = [1]\n    parallel for x in v:\n        pass\n",
+    ),
+    (
+        "check/q_parallel_write.hsy",
+        "manual fn main():\n    mut total: i64 = 0\n    parallel for i in range(3):\n        total = 1\n",
+    ),
+    (
+        "check/s_select.hsy",
+        "import time\nfrom thread import channel\n\nmanaged fn main():\n    texts, words = channel[str]()\n    numbers, counts = channel[i64]()\n    select:\n        case w = words.receive():\n            _ = w\n        case n = counts.receive():\n            _ = n\n    select:\n        case words.receive():\n            pass\n        else:\n            pass\n    select:\n        case words.receive():\n            pass\n        case time.sleep(10, unit=time.Unit.Ms):\n            pass\n    _ = (texts, numbers)\n",
+    ),
+    (
+        "check/s_select_moves.hsy",
+        "from thread import channel\n\nmanual fn take(owned s: str):\n    pass\n\nmanual fn main():\n    const (tx, rx): (sender[str], receiver[str]) = channel[str]()\n    const s: str = \"a\"\n    select:\n        case rx.receive():\n            take(s)\n        else:\n            pass\n    take(s)\n",
+    ),
+    (
+        "check/s_select_only_sleep.hsy",
+        "import time\n\nmanaged fn main():\n    select:\n        case time.sleep(1):\n            pass\n",
+    ),
+    (
+        "check/s_select_other.hsy",
+        "managed fn main():\n    v = [1]\n    select:\n        case v.pop():\n            pass\n",
+    ),
+    (
+        "check/s_select_returns.hsy",
+        "from thread import channel\n\nmanual fn take(owned s: str):\n    pass\n\nmanual fn main():\n    const (tx, rx): (sender[str], receiver[str]) = channel[str]()\n    const s: str = \"a\"\n    select:\n        case rx.receive():\n            take(s)\n            return\n        else:\n            pass\n    take(s)\n    _ = tx\n",
+    ),
+    (
+        "check/s_select_sleep_bad.hsy",
+        "import time\nfrom thread import channel\n\nmanaged fn main():\n    tx, rx = channel[str]()\n    select:\n        case rx.receive():\n            pass\n        case time.sleep(1, 2, 3):\n            pass\n",
+    ),
+    (
+        "check/s_select_sleep_else.hsy",
+        "import time\nfrom thread import channel\n\nmanaged fn main():\n    tx, rx = channel[str]()\n    select:\n        case rx.receive():\n            pass\n        case time.sleep(1):\n            pass\n        else:\n            pass\n",
+    ),
+    (
+        "check/s_select_sleep_name.hsy",
+        "import time\nfrom thread import channel\n\nmanaged fn main():\n    tx, rx = channel[str]()\n    select:\n        case rx.receive():\n            pass\n        case t = time.sleep(1):\n            pass\n",
+    ),
+    (
+        "check/s_select_struct.hsy",
+        "manual struct Box:\n    n: i32\n\n    method receive(&self) -> Optional[i32]:\n        return None\n\nmanual fn main():\n    const b: Box = Box(1)\n    select:\n        case x = b.receive():\n            pass\n",
+    ),
+    (
+        "check/s_select_two_sleeps.hsy",
+        "import time\nfrom thread import channel\n\nmanaged fn main():\n    tx, rx = channel[str]()\n    select:\n        case rx.receive():\n            pass\n        case time.sleep(1):\n            pass\n        case time.sleep(2):\n            pass\n",
+    ),
+    (
+        "check/t_atomic.hsy",
+        "from thread import atomic\n\nmanual fn main():\n    const n: atomic[i64] = atomic(0)\n    n.add(2)\n    n.store(5)\n    _ = n.exchange(1)\n    _ = n.compare_exchange(1, 2)\n    _ = n.sub(1)\n    _ = n.load()\n",
+    ),
+    (
+        "check/t_atomic_bool_add.hsy",
+        "from thread import atomic\n\nmanual fn main():\n    const b: atomic[bool] = atomic(False)\n    b.add(True)\n",
+    ),
+    (
+        "check/t_atomic_count.hsy",
+        "from thread import atomic\n\nmanual fn main():\n    const n: atomic[i64] = atomic(0)\n    n.store()\n",
+    ),
+    ("check/t_atomic_str.hsy", "from thread import atomic\n\nmanual fn main():\n    _ = atomic(\"a\")\n"),
+    ("check/t_atomic_temp.hsy", "from thread import atomic\n\nmanual fn main():\n    _ = atomic(0).load()\n"),
+    (
+        "check/t_channel.hsy",
+        "from thread import channel\n\nmanual fn main():\n    const (tx, rx): (sender[str], receiver[str]) = channel[str]()\n    tx.send(\"a\")\n    const extra: sender[str] = tx.copy()\n    const got: Optional[str] = rx.receive()\n    _ = (extra, got)\n",
+    ),
+    (
+        "check/t_channel_args.hsy",
+        "from thread import channel\n\nmanual fn main():\n    const ends: (sender[i32], receiver[i32]) = channel[i32](3)\n",
+    ),
+    (
+        "check/t_channel_bad.hsy",
+        "from thread import channel\n\nmanual fn main():\n    const (tx, rx): (sender[str], receiver[str]) = channel[str]()\n    rx.send(\"a\")\n",
+    ),
+    (
+        "check/t_channel_ref.hsy",
+        "from thread import channel\n\nmanual fn main():\n    const ends: (sender[&i32], receiver[&i32]) = channel[&i32]()\n",
+    ),
+    (
+        "check/t_channel_typed.hsy",
+        "from thread import channel\n\nmanual fn main():\n    const ends: (sender[i32], receiver[i32]) = channel()\n    _ = ends\n",
+    ),
+    (
+        "check/t_channel_untyped.hsy",
+        "from thread import channel\n\nmanual fn main():\n    const ends = channel()\n",
+    ),
+    (
+        "check/t_join_twice.hsy",
+        "from thread import spawn\n\nmanual fn work() -> i64:\n    return 1\n\nmanual fn main():\n    const t: thread[i64] = spawn(work)\n    _ = t.join()\n    _ = t.join()\n",
+    ),
+    (
+        "check/t_mutex.hsy",
+        "from thread import mutex\n\nmanual fn main():\n    const m: mutex[vector[i32]] = mutex([1])\n    with m as v:\n        v.push(2)\n",
+    ),
+    (
+        "check/t_mutex_args.hsy",
+        "from thread import mutex\n\nmanual fn main():\n    const m: mutex[i32] = mutex()\n",
+    ),
+    (
+        "check/t_mutex_temp.hsy",
+        "from thread import mutex\n\nmanual fn main():\n    with mutex(1) as n:\n        n += 1\n",
+    ),
+    (
+        "check/t_mutex_twice.hsy",
+        "from thread import mutex\n\nmanual fn main():\n    const m: mutex[i32] = mutex(1)\n    with m as a:\n        with m as b:\n            b += 1\n",
+    ),
+    (
+        "check/t_scope.hsy",
+        "from thread import scope, atomic\n\nmanual fn add(values: &vector[i64], total: &atomic[i64]):\n    for v in values:\n        total.add(v)\n\nmanual fn main():\n    const values: vector[i64] = [1, 2, 3]\n    const total: atomic[i64] = atomic(0)\n    mut label: str = \"x\"\n    with scope() as s:\n        s.spawn(add, &values, &total)\n        s.spawn(add, &values, &total)\n        const t: thread[size] = s.spawn(lambda [&mut label] () -> size: len(label))\n        _ = t.join()\n",
+    ),
+    (
+        "check/t_scope_args.hsy",
+        "from thread import scope\n\nmanual fn main():\n    with scope(1) as s:\n        pass\n",
+    ),
+    (
+        "check/t_scope_change_lent.hsy",
+        "from thread import scope\n\nmanual fn read(v: &vector[i64]):\n    pass\n\nmanual fn main():\n    mut values: vector[i64] = []\n    with scope() as s:\n        s.spawn(read, &values)\n        values.push(3)\n",
+    ),
+    (
+        "check/t_scope_inside.hsy",
+        "from thread import scope\n\nmanual fn read(v: &vector[i64]):\n    pass\n\nmanual fn main():\n    with scope() as s:\n        const values: vector[i64] = []\n        s.spawn(read, &values)\n",
+    ),
+    (
+        "check/t_scope_move_lent.hsy",
+        "from thread import scope\n\nmanual fn read(v: &vector[i64]):\n    pass\n\nmanual fn main():\n    const values: vector[i64] = []\n    with scope() as s:\n        s.spawn(read, &values)\n        const taken: vector[i64] = values\n",
+    ),
+    (
+        "check/t_scope_mut_twice.hsy",
+        "from thread import scope\n\nmanual fn grow(v: &mut vector[i64]):\n    v.push(1)\n\nmanual fn main():\n    mut values: vector[i64] = []\n    with scope() as s:\n        s.spawn(grow, &mut values)\n        s.spawn(grow, &mut values)\n",
+    ),
+    (
+        "check/t_scope_other.hsy",
+        "from thread import scope\n\nmanual fn main():\n    with scope() as s:\n        s.run()\n",
+    ),
+    (
+        "check/t_scope_outside.hsy",
+        "from thread import scope\n\nmanual fn work():\n    pass\n\nmanual fn main():\n    scope().spawn(work)\n",
+    ),
+    (
+        "check/t_scope_read_lent.hsy",
+        "from thread import scope\n\nmanual fn grow(v: &mut vector[i64]):\n    v.push(1)\n\nmanual fn main():\n    mut values: vector[i64] = []\n    with scope() as s:\n        s.spawn(grow, &mut values)\n        _ = len(values)\n",
+    ),
+    (
+        "check/t_scope_read_then_mut.hsy",
+        "from thread import scope\n\nmanual fn read(v: &vector[i64]):\n    pass\n\nmanual fn grow(v: &mut vector[i64]):\n    v.push(1)\n\nmanual fn main():\n    mut values: vector[i64] = []\n    with scope() as s:\n        s.spawn(read, &values)\n        s.spawn(grow, &mut values)\n",
+    ),
+    (
+        "check/t_send_wrong.hsy",
+        "from thread import channel\n\nmanual fn main():\n    const (tx, rx): (sender[str], receiver[str]) = channel[str]()\n    tx.send(3)\n",
+    ),
+    (
+        "check/t_spawn.hsy",
+        "from thread import spawn\n\nmanual fn work(n: i64, owned s: str) -> i64:\n    return n + i64(len(s))\n\nmanual fn main():\n    const t: thread[i64] = spawn(work, 3, \"abc\")\n    const n: i64 = t.join()\n    _ = n\n",
+    ),
+    (
+        "check/t_spawn_count.hsy",
+        "from thread import spawn\n\nmanual fn work(n: i64) -> i64:\n    return n\n\nmanual fn main():\n    _ = spawn(work, 1, 2)\n",
+    ),
+    ("check/t_spawn_empty.hsy", "from thread import spawn\n\nmanual fn main():\n    _ = spawn()\n"),
+    (
+        "check/t_spawn_managed.hsy",
+        "from thread import spawn\n\nmanaged fn work(v: vector[i32]) -> i64:\n    return len(v)\n\nmanaged fn main():\n    v = [1, 2]\n    t = spawn(work, v)\n    _ = t.join()\n",
+    ),
+    (
+        "check/t_spawn_ref.hsy",
+        "from thread import spawn\n\nmanual fn work(n: &i64) -> i64:\n    return n\n\nmanual fn main():\n    const x: i64 = 1\n    _ = spawn(work, &x)\n",
+    ),
+    (
+        "check/t_spawn_shared.hsy",
+        "from thread import spawn\n\nmanaged struct P:\n    x: i64\n\nmanaged fn work(p: shared[P]):\n    pass\n\nmanaged fn main():\n    p = shared(P(1))\n    _ = spawn(work, p)\n",
+    ),
+    ("check/t_spawn_value.hsy", "from thread import spawn\n\nmanual fn main():\n    _ = spawn(3)\n"),
+    ("check/t_with_other.hsy", "manual fn main():\n    with 3 as n:\n        pass\n"),
+];
+
 #[test]
 fn checker_matches_rust() {
     let fixtures = CHECK_FIXTURES
@@ -2054,6 +2265,7 @@ fn checker_matches_rust() {
         .chain(CHECK_FIXTURES_7)
         .chain(CHECK_FIXTURES_8)
         .chain(CHECK_FIXTURES_9)
+        .chain(CHECK_FIXTURES_10)
         .map(|(path, text)| (path.to_string(), *text))
         .collect::<Vec<_>>();
     partial_differential(
