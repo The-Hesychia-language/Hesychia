@@ -1,0 +1,72 @@
+# The C runtime, written out only where a program uses it: the port of `src/codegen/runtime.rs`.
+# Its source lives in `runtime/` at the root of the repository, in plain C, taken in with `embed`.
+
+# Allocation that stops the program when memory runs out.
+manual fn runtime_alloc() -> str:
+    return embed("../../runtime/alloc.c")
+
+# `str`: UTF-8 bytes, always followed by a zero byte. `cap == 0` marks a literal.
+manual fn runtime_str() -> str:
+    return embed("../../runtime/str.c")
+
+# Reference counting for `shared[T]`, with the cycle collector of Bacon and Rajan.
+manual fn runtime_shared() -> str:
+    return embed("../../runtime/shared.c")
+
+# The header of every `shared` block, declared with the other types.
+manual fn runtime_shared_header() -> str:
+    return embed("../../runtime/shared.h")
+
+# Channels: a queue of moved values behind a lock.
+manual fn runtime_channel() -> str:
+    return embed("../../runtime/channel.c")
+
+# The threads of a `with scope()` block, waited for at its end.
+manual fn runtime_scope_header() -> str:
+    return embed("../../runtime/scope.h")
+
+manual fn runtime_scope() -> str:
+    return embed("../../runtime/scope.c")
+
+# `parallel for`: the items split into one slice per core.
+manual fn runtime_parallel() -> str:
+    return embed("../../runtime/parallel.c")
+
+# `select`: the first message among several channels.
+manual fn runtime_select() -> str:
+    return embed("../../runtime/select.c")
+
+# What `io` calls on a connection, in a program that makes none: never reached.
+manual fn runtime_conn_stub() -> str:
+    return embed("../../runtime/conn_stub.c")
+
+# `net`: TCP connections and UDP sockets.
+manual fn runtime_net() -> str:
+    return embed("../../runtime/net.c")
+
+# TLS over a `net` connection, through OpenSSL; comes after `net`.
+manual fn runtime_tls() -> str:
+    return embed("../../runtime/tls.c")
+
+# `mem.Arena`: memory taken from the system in pages.
+manual fn runtime_arena() -> str:
+    return embed("../../runtime/arena.c")
+
+# The Unicode case tables of `str.upper` and `str.lower`.
+manual fn runtime_case() -> str:
+    return embed("../../runtime/case.c")
+
+# The functions of one `vector[T]` type, given its C names: `runtime/vector.c`, its `@NAME@`
+# marks filled in.
+manual fn vector_functions_text(v: &str, item: &str, drop_item: &Optional[str], optional: &str, some: &str, none: &str) -> str:
+    mut drop_all: str = ""
+    const drop: Optional[str] = drop_item.copy()
+    if drop is not None:
+        drop_all = f"for (size_t i = 0; i < v->len; i++) {drop}(&v->data[i]);"
+    mut text: str = embed("../../runtime/vector.c")
+    text = text.replace("@DROP_ALL@", &drop_all)
+    text = text.replace("@OPTIONAL@", optional)
+    text = text.replace("@SOME@", some)
+    text = text.replace("@NONE@", none)
+    text = text.replace("@ITEM@", item)
+    return text.replace("@V@", v)

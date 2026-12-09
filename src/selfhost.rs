@@ -2725,6 +2725,17 @@ fn rust_lower_dump(path: &Path) -> String {
     crate::typeck::check_dump::checked(path, parse_dump::checked)
 }
 
+fn rust_c_code(path: &Path) -> String {
+    crate::typeck::check_dump::c_code(path)
+}
+
+/// The C code of release builds, compared with the Rust code generator's on every file of the
+/// repository and their damaged copies; a file that does not check gives `error` on both sides.
+#[test]
+fn codegen_matches_rust() {
+    differential("cgen", &check_fixtures(), PARSER_PIECES, rust_c_code);
+}
+
 /// Writes the Rust checked dump of the file `HSY_LOWER` to standard output, to compare by
 /// hand: `HSY_LOWER=file.hsy cargo test lower_dump_of -- --ignored --nocapture`.
 #[test]

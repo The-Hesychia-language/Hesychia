@@ -1,0 +1,75 @@
+# `cgen <file.hsy>`: loads, resolves and type-checks the program whose main file it is, then
+# prints the C code of its release build, or `error` when it does not load or check. The Rust compiler's test
+# `selfhost` compares it with the C of `hsy build --release --emit-c`.
+
+from io import print, IoError
+import os
+import fs
+from loader import Program, LoadError, load
+from project import single_file
+from ast import Item
+from types import Type
+from tables import Located, Tables
+from resolve import Named, names
+from signer import sign_all, check_main
+from checker import Unsupported, Checked, check_program
+from cg import Options, Signature, generate
+
+manual fn main():
+    const words: vector[str] = os.args()
+    if len(words) != 2:
+        print("usage: cgen <file.hsy>")
+        os.exit(2)
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(&words[1])
+        const text: Optional[str] = str.from_bytes(&bytes)
+        if text is None:
+            print("error")
+            return
+        print(c_text(&words[1], text), end="")
+    except IoError as e:
+        print(f"cannot read {e.path}: {e.reason}")
+        os.exit(1)
+
+manual fn c_text(path: &str, owned text: str) -> str:
+    mut program: Program = Program(modules=[], files=[])
+    try:
+        program = check load(&single_file(path), path, text, &fs.stem(path))
+    except LoadError as _:
+        return "error\n"
+    mut stdlib: vector[bool] = []
+    for m in &program.modules:
+        stdlib.push(m.stdlib)
+    try:
+        mut named: Named = check names(&mut program.modules)
+        named.tables.files = program.files.copy()
+        named.tables.debug = False
+        for m in &program.modules:
+            named.tables.module_files.push(m.path.copy())
+            named.tables.module_keys.push(m.key.copy())
+        mut items: vector[vector[Item]] = named.items.take()
+        check sign_all(&mut named.tables, &mut items)
+        check check_main(&named.tables)
+        mut checked: Checked = check check_program(&mut named.tables, &items, &stdlib)
+        mut handler: Optional[str] = None
+        const at: Optional[size] = named.tables.panic_handler
+        if at is not None:
+            handler = named.tables.fns[at].c_name.copy()
+        const options: Options = Options(debug=False, file_names=[], test=None)
+        return generate(checked.modules.take(), named.tables.types.copy(), signatures(&named.tables), handler, options)
+    except Located as _:
+        return "error\n"
+    except Unsupported as u:
+        return f"unsupported {u.what}\n"
+
+# Parameter, return and error types of every function, by C name, as the Rust checker gives
+# them to code generation.
+manual fn signatures(tables: &Tables) -> dict[str, Signature]:
+    mut out: dict[str, Signature] = dict[str, Signature]()
+    for f in &tables.fns:
+        if len(f.generics) == 0 and byte_len(f.c_name) > 0:
+            mut params: vector[Type] = []
+            for p in &f.params:
+                params.push(p.ty.copy())
+            out[f.c_name.copy()] = Signature(params=params, ret=f.ret.copy(), errors=f.errors.copy())
+    return out

@@ -21,6 +21,38 @@ pub fn checked(path: &Path, show: fn(&crate::ast::Program) -> String) -> String 
     on_big_stack(path, Some(show))
 }
 
+/// The C code of the release build of the program whose main file is `path`, or `error` when it
+/// does not load or check.
+pub fn c_code(path: &Path) -> String {
+    let path = path.to_path_buf();
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || release_c(&path))
+        .expect("a thread")
+        .join()
+        .expect("the C code")
+}
+
+fn release_c(path: &Path) -> String {
+    let Ok(text) = std::fs::read_to_string(path) else { return "error\n".into() };
+    let bin = path.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
+    let mut sources = SourceMap::default();
+    let main = sources.add(path.display().to_string(), text);
+    let project = Project::single_file(path);
+    let Ok(mut program) = loader::load_with(main, &project, &mut sources, &Mode::Build { test: None }, bin) else {
+        return "error\n".into();
+    };
+    let target = Target { platform: Platform::host(), debug: false, heap_threshold: HEAP_THRESHOLD };
+    match super::check(&mut program, &target) {
+        Ok(checked) => {
+            let file_names = (0..sources.len()).map(|file| sources.path(file).to_string()).collect();
+            let options = crate::codegen::Options { debug: false, file_names, test: None };
+            crate::codegen::generate(&program, &checked, &options)
+        }
+        Err(_) => "error\n".into(),
+    }
+}
+
 fn on_big_stack(path: &Path, show: Option<fn(&crate::ast::Program) -> String>) -> String {
     let path = path.to_path_buf();
     std::thread::Builder::new()

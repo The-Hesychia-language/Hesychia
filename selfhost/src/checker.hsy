@@ -5632,7 +5632,7 @@ manual fn check_nested_with(tables: &mut Tables, c: &mut Checker, name: &str, ca
     leave(c, &outer, depth, True)
     if ret.kind != Kind.Void and not always_returns(tables, c, body):
         raise error(c.file, span, f"function `{name}` can end without returning a value")
-    tables.fns.push(FnSig(params=params, ret=ret, errors=[], generics=[], values=[], variadic=False, c_name="", receiver=None))
+    tables.fns.push(FnSig(params=params, ret=ret, errors=[], generics=[], values=[], variadic=False, c_name=c_name.copy(), receiver=None))
     const var: Var = new_var(c, value_ty, False, span)
     check declare(c, name, var)
     return (c_name, lowered)

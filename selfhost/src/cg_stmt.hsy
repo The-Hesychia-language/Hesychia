@@ -1,0 +1,947 @@
+# Statement emission, and the values taken out of an expression ahead of a fallible call: the
+# port of `src/codegen/stmt.rs` and `hoist.rs`.
+
+from diag import Span
+from ast import FnDecl, ExprId, StmtId, ExprKind, StmtKind, Branch, Case, Pattern, MatchBy, BinOp, UnOp, AsmOperand, AsmKind
+from types import Type, Kind, typed, simple
+from cg import Emitter, line, temp, ex, ety, espan, st, add_node, set_node
+from cg_types import c_type, drop_fn, variant_fields, variant_name, is_pointer, c_ident, int_c_name
+from cg_helpers import call, RANGE_NEXT
+from cg_expr import emit_expr, emit_binary, has_value, is_place, c_string
+from cg_parts import open_scope, close_scope, own, has_owned, drop_for_jump, drop_temporary, wrap_return, emit_raise, emit_nested_fn, emit_try, emit_with, emit_locked, emit_parallel_for, emit_select, emit_str_append
+
+manual fn emit_body(e: &mut Emitter, stmts: &vector[StmtId]):
+    emit_block(e, stmts, False)
+
+# A block whose owned variables are dropped at its end; loop bodies are marked so that `break`
+# and `continue` know what to drop.
+manual fn emit_block(e: &mut Emitter, stmts: &vector[StmtId], is_loop: bool):
+    e.indent += 1
+    open_scope(e, is_loop)
+    for s in stmts:
+        emit_stmt(e, s)
+    close_scope(e, ends_with_jump(e, stmts))
+    e.indent -= 1
+
+# Whether a block ends by leaving it, so that nothing after its last statement runs.
+manual fn ends_with_jump(e: &Emitter, stmts: &vector[StmtId]) -> bool:
+    if len(stmts) == 0:
+        return False
+    match st(e, stmts[len(stmts) - 1]):
+        case StmtKind.Return(_) | StmtKind.Break | StmtKind.Continue:
+            return True
+        case _:
+            return False
+
+manual fn emit_stmt(e: &mut Emitter, id: StmtId):
+    hoist(e, id)
+    emit_stmt_kind(e, id)
+
+manual fn emit_stmt_kind(e: &mut Emitter, id: StmtId):
+    match st(e, id):
+        case StmtKind.Asm(operands, lines):
+            emit_asm(e, &operands, &lines)
+        case StmtKind.With(value, name, body):
+            const held: Type = ety(e, value)
+            mut ty: Type = held.copy()
+            if held.kind == Kind.Ref:
+                ty = held.args[0].copy()
+            if ty.kind == Kind.Mutex:
+                emit_locked(e, value, &name, &body)
+            else:
+                emit_with(e, &name, &body)
+        case StmtKind.ParallelOf(_, iter, _, worker, c_name):
+            const decl: Optional[FnDecl] = worker
+            if decl is None:
+                panic("checked")
+            emit_parallel_for(e, iter, &decl, &c_name)
+        case StmtKind.Select(cases, otherwise):
+            emit_select(e, &cases, &otherwise)
+        case StmtKind.Var(_, names, tuple, _, value):
+            emit_var(e, &names, tuple, value)
+        case StmtKind.Assign(target, op, value):
+            emit_assign(e, target, op, value)
+        case StmtKind.Expr(value):
+            const code: str = emit_expr(e, value)
+            const ty: Type = ety(e, value)
+            # A statement expression whose value is not used (`check f()` alone): clang warns
+            # of the value unless it is cast away.
+            mut statement: str = code + ";"
+            if code.starts_with("({") and ty.kind != Kind.Void:
+                statement = f"(void){code};"
+            const dropped: Optional[str] = drop_temporary(e, &ty, &code)
+            if dropped is not None:
+                statement = dropped
+            line(e, &statement)
+        case StmtKind.If(branches, otherwise):
+            emit_if(e, &branches, &otherwise)
+        case StmtKind.While(cond, body):
+            if emit_hoisted_while(e, cond, &body):
+                return
+            const test: str = emit_condition(e, cond)
+            line(e, &f"while ({test}) {{")
+            emit_block(e, &body, True)
+            line(e, "}")
+        case StmtKind.For(var, iter, body):
+            emit_for(e, &var, iter, &body)
+        case StmtKind.MatchBy(subject, cases, by):
+            emit_match(e, subject, &cases, by)
+        case StmtKind.Block(body):
+            line(e, "{")
+            emit_body(e, &body)
+            line(e, "}")
+        case StmtKind.Return(value):
+            const given: Optional[ExprId] = value
+            if given is None:
+                drop_for_jump(e, False)
+                const result: str = wrap_return(e, None)
+                if byte_len(result) == 0:
+                    line(e, "return;")
+                else:
+                    line(e, &f"return {result};")
+                return
+            const code: str = emit_expr(e, given)
+            if not has_owned(e):
+                const result: str = wrap_return(e, code)
+                line(e, &f"return {result};")
+                return
+            const c: str = c_type(&mut e.types, &ety(e, given))
+            line(e, &f"{{ {c} hsy_result = {code};")
+            drop_for_jump(e, False)
+            const result: str = wrap_return(e, "hsy_result")
+            line(e, &f"return {result}; }}")
+        case StmtKind.Raise(value):
+            emit_raise(e, value)
+        case StmtKind.NestedFn(decl, c_name):
+            emit_nested_fn(e, &decl, &c_name)
+        case StmtKind.TryOf(body, handlers, errors):
+            emit_try(e, &body, &handlers, &errors)
+        case StmtKind.Break:
+            drop_for_jump(e, True)
+            line(e, "break;")
+        case StmtKind.Continue:
+            drop_for_jump(e, True)
+            line(e, "continue;")
+        case StmtKind.Pass | StmtKind.Comptime(_) | StmtKind.ComptimeAssert(_):
+            pass
+        case _:
+            panic("expanded by the type checker")
+
+# A condition without the outer parentheses that `if (...)` already provides.
+manual fn emit_condition(e: &mut Emitter, cond: ExprId) -> str:
+    const code: str = emit_expr(e, cond)
+    mut parenthesized: bool = False
+    match ex(e, cond):
+        case ExprKind.Binary(op, _, _):
+            match op:
+                case BinOp.Eq | BinOp.Ne | BinOp.Lt | BinOp.Le | BinOp.Gt | BinOp.Ge | BinOp.And | BinOp.Or:
+                    parenthesized = True
+                case _:
+                    pass
+        case ExprKind.Unary(op, _):
+            parenthesized = op == UnOp.Not
+        case _:
+            pass
+    # `({ ... })` is a statement expression: its parentheses belong to it.
+    if parenthesized and not code.starts_with("({"):
+        return code.byte_slice(1, byte_len(code) - 1)
+    return code
+
+# `for v in range(...)`: the bounds are evaluated once, and stepping never overflows.
+manual fn emit_for(e: &mut Emitter, var: &str, iter: ExprId, body: &vector[StmtId]):
+    match ex(e, iter):
+        case ExprKind.Range(start, end, step):
+            const t: str = ety(e, iter).name.copy()
+            const c: str = int_c_name(&t)
+            const v: str = c_ident(var)
+            const end_name: str = temp(e, "end")
+            const step_name: str = temp(e, "step")
+            const start_code: str = emit_expr(e, start)
+            const end_code: str = emit_expr(e, end)
+            mut step_code: str = f"(({c})1)"
+            mut comparison: str = f"{v} < {end_name}"
+            mut literal_step: bool = True
+            const by: Optional[ExprId] = step
+            if by is not None:
+                step_code = emit_expr(e, by)
+                match ex(e, by):
+                    case ExprKind.Int(n):
+                        if n <= 0:
+                            comparison = f"{v} > {end_name}"
+                    case _:
+                        literal_step = False
+                        comparison = f"{step_name} > 0 ? {v} < {end_name} : {v} > {end_name}"
+            const next: str = call(&mut e.helpers, RANGE_NEXT, &t)
+            line(e, "{")
+            e.indent += 1
+            line(e, &f"const {c} {end_name} = {end_code};")
+            line(e, &f"const {c} {step_name} = {step_code};")
+            if not literal_step:
+                line(e, &f"if ({step_name} == 0) hsy_panic();")
+            line(e, &f"for ({c} {v} = {start_code}; {comparison}; {v} = {next}({v}, {step_name}, {end_name})) {{")
+            emit_block(e, body, True)
+            line(e, "}")
+            e.indent -= 1
+            line(e, "}")
+        case _:
+            emit_vector_for(e, var, iter, body)
+
+# `for x in v` over a vector: through `&` (each item by value if it is copied implicitly),
+# through `&mut`, or owning the vector, each item then moved into `x`. An owned vector, or a
+# copy taken because the loop changes the original, is released after the loop.
+manual fn emit_vector_for(e: &mut Emitter, var: &str, iter: ExprId, body: &vector[StmtId]):
+    const iter_ty: Type = ety(e, iter)
+    mut vector_ty: Type = iter_ty.copy()
+    if iter_ty.kind == Kind.Ref:
+        vector_ty = iter_ty.args[0].copy()
+    const item: Type = vector_ty.args[0].copy()
+    const items: str = temp(e, "items")
+    const index: str = temp(e, "i")
+    const v: str = c_ident(var)
+    const item_c: str = c_type(&mut e.types, &item)
+    line(e, "{")
+    e.indent += 1
+    open_scope(e, False)
+    const code: str = emit_expr(e, iter)
+    const c: str = c_type(&mut e.types, &iter_ty)
+    const owned_vector: bool = iter_ty.kind != Kind.Ref
+    if owned_vector:
+        const vector: str = temp(e, "vector")
+        line(e, &f"{c} {vector} = {code};")
+        line(e, &f"{c}* {items} = &{vector};")
+        own(e, &vector, &iter_ty)
+    else:
+        line(e, &f"{c} {items} = {code};")
+    const place: str = f"{items}->data[{index}]"
+    mut copied: bool = False
+    match ex(e, iter):
+        case ExprKind.CopyOf(_):
+            copied = True
+        case _:
+            pass
+    const is_copy: bool = e.types.table.is_copy(&item)
+    mut binding: str = f"{item_c} {v} = {place};"
+    # A copy is read like the original; a vector of its own gives its items away.
+    if copied and not is_copy:
+        binding = f"{item_c}* {v} = &{place};"
+    elif iter_ty.kind == Kind.Ref and not iter_ty.flag and not is_copy:
+        binding = f"{item_c}* {v} = &{place};"
+    elif iter_ty.kind == Kind.Ref and iter_ty.flag:
+        binding = f"{item_c}* {v} = &{place};"
+    const moves_items: bool = owned_vector and not copied
+    line(e, &f"for (size_t {index} = 0; {index} < {items}->len; {index}++) {{")
+    e.indent += 1
+    open_scope(e, True)
+    line(e, &binding)
+    if moves_items:
+        take_part(e, &place, &v, &item)
+    for s in body:
+        emit_stmt(e, s)
+    close_scope(e, ends_with_jump(e, body))
+    e.indent -= 1
+    line(e, "}")
+    close_scope(e, False)
+    e.indent -= 1
+    line(e, "}")
+
+# `[x * 2 for x in v]` or `{k: v}`: a statement expression that fills a fresh collection.
+manual fn emit_comprehension(e: &mut Emitter, result: &str, fill: StmtId, ty: &Type) -> str:
+    const out: str = e.out.take()
+    const indent: size = e.indent
+    e.indent = 0
+    const c: str = c_type(&mut e.types, ty)
+    const name: str = c_ident(result)
+    line(e, &f"{c} {name} = {{0}};")
+    # Released if an error leaves the filling; given away as the value otherwise.
+    open_scope(e, False)
+    own(e, &name, ty)
+    emit_stmt(e, fill)
+    close_scope(e, True)
+    const body: str = e.out.take()
+    e.out = out
+    e.indent = indent
+    # Kept on separate lines: the body carries `#line` directives.
+    return f"({{\n{body}{name}; }})"
+
+# Assigning an owning value releases the old one, after the new one is computed.
+manual fn emit_assign(e: &mut Emitter, target: ExprId, op: Optional[BinOp], value: ExprId):
+    const lhs: str = emit_expr(e, target)
+    const ty: Type = ety(e, target)
+    mut appends: bool = False
+    if op is not None:
+        appends = ty.kind == Kind.Str and op == BinOp.Add
+    if appends:
+        const code: str = emit_str_append(e, &lhs, value)
+        line(e, &code)
+        return
+    mut rhs: str = ""
+    const operator: Optional[BinOp] = op
+    if operator is not None:
+        rhs = emit_binary(e, operator, target, value)
+    else:
+        rhs = emit_expr(e, value)
+    const drop: Optional[str] = drop_fn(&mut e.types, &ty)
+    if drop is not None:
+        const c: str = c_type(&mut e.types, &ty)
+        line(e, &f"{{ {c} hsy_new = {rhs}; {drop}(&{lhs}); {lhs} = hsy_new; }}")
+    else:
+        line(e, &f"{lhs} = {rhs};")
+
+# Variables are never `const` in C: their address may be passed to a `&` parameter.
+manual fn emit_var(e: &mut Emitter, names: &vector[str], tuple: bool, value: ExprId):
+    const ty: Type = ety(e, value)
+    const c: str = c_type(&mut e.types, &ty)
+    const code: str = emit_expr(e, value)
+    if not tuple:
+        const name: str = c_ident(&names[0])
+        line(e, &f"{c} {name} = {code};")
+        own(e, &name, &ty)
+        return
+    const whole: str = temp(e, "tuple")
+    line(e, &f"{c} {whole} = {code};")
+    for i in range(len(names)):
+        if i < len(ty.args):
+            const item: str = c_type(&mut e.types, &ty.args[i])
+            const name: str = c_ident(&names[i])
+            line(e, &f"{item} {name} = {whole}.f{i};")
+            own(e, &name, &ty.args[i])
+
+manual fn emit_if(e: &mut Emitter, branches: &vector[Branch], otherwise: &Optional[vector[StmtId]]):
+    for i in range(len(branches)):
+        const cond: str = emit_condition(e, branches[i].cond)
+        if i == 0:
+            line(e, &f"if ({cond}) {{")
+        else:
+            line(e, &f"}} else if ({cond}) {{")
+        emit_body(e, &branches[i].body)
+    const rest: Optional[vector[StmtId]] = otherwise.copy()
+    if rest is not None:
+        line(e, "} else {")
+        emit_body(e, &rest)
+    line(e, "}")
+
+# A `match` is an `if` chain on the subject, read through a pointer when it is a place.
+manual fn emit_match(e: &mut Emitter, subject: ExprId, cases: &vector[Case], by: MatchBy):
+    const borrowed: bool = by != MatchBy.Value
+    e.borrowed_match.push(by)
+    const ty: Type = ety(e, subject)
+    const c: str = c_type(&mut e.types, &ty)
+    const name: str = temp(e, "match")
+    const code: str = emit_expr(e, subject)
+    line(e, "{")
+    e.indent += 1
+    # A moved subject is owned by the match: bindings take their parts, the rest is dropped.
+    open_scope(e, False)
+    mut value: str = name.copy()
+    if is_place(e, subject) or borrowed:
+        line(e, &f"{c}* {name} = &{code};")
+        value = f"(*{name})"
+    else:
+        line(e, &f"{c} {name} = {code};")
+        own(e, &name, &ty)
+    mut guarded: bool = False
+    for each in cases:
+        if each.guard is not None:
+            guarded = True
+    if guarded:
+        emit_guarded_cases(e, cases, &ty, &value)
+        close_scope(e, False)
+        e.indent -= 1
+        line(e, "}")
+        _ = e.borrowed_match.pop()
+        return
+    for i in range(len(cases)):
+        # The match is exhaustive, so the last case needs no test.
+        mut catch_all: bool = i + 1 == len(cases)
+        match &cases[i].pattern:
+            case Pattern.Wildcard(_) | Pattern.Bind(_, _):
+                catch_all = True
+            case _:
+                pass
+        if catch_all and i == 0:
+            line(e, "{")
+        elif catch_all:
+            line(e, "} else {")
+        elif i == 0:
+            const test: str = pattern_test(e, &cases[i].pattern, &ty, &value)
+            line(e, &f"if ({test}) {{")
+        else:
+            const test: str = pattern_test(e, &cases[i].pattern, &ty, &value)
+            line(e, &f"}} else if ({test}) {{")
+        e.indent += 1
+        open_scope(e, False)
+        emit_bindings(e, &cases[i].pattern, &ty, &value)
+        e.indent -= 1
+        emit_body(e, &cases[i].body)
+        e.indent += 1
+        close_scope(e, ends_with_jump(e, &cases[i].body))
+        e.indent -= 1
+        if catch_all:
+            break
+    if len(cases) > 0:
+        line(e, "}")
+    close_scope(e, False)
+    e.indent -= 1
+    line(e, "}")
+    _ = e.borrowed_match.pop()
+
+# Cases of a `match` that has guards. A case whose guard fails leaves the others to be tried,
+# so each case is an `if` of its own that ends by leaving the match. The guard reads what the
+# pattern binds by address; the body takes it once the guard holds.
+manual fn emit_guarded_cases(e: &mut Emitter, cases: &vector[Case], ty: &Type, value: &str):
+    const end: str = temp(e, "matched")
+    mut leaves: bool = False
+    # The cases without guard cover every value: the last of them needs no test.
+    mut last: size = len(cases)
+    mut k: size = len(cases)
+    while k > 0:
+        k -= 1
+        if cases[k].guard is None:
+            last = k
+            break
+    for i in range(len(cases)):
+        if i > last:
+            break
+        mut test: str = "1"
+        if i != last:
+            test = pattern_test(e, &cases[i].pattern, ty, value)
+        line(e, &f"if ({test}) {{")
+        e.indent += 1
+        const guard: Optional[ExprId] = cases[i].guard
+        if guard is not None:
+            const held: str = temp(e, "guard")
+            line(e, &f"bool {held};")
+            line(e, "{")
+            e.indent += 1
+            open_scope(e, False)
+            e.borrowed_match.push(MatchBy.Ref)
+            emit_bindings(e, &cases[i].pattern, ty, value)
+            _ = e.borrowed_match.pop()
+            _ = hoist_expr(e, guard)
+            const code: str = emit_condition(e, guard)
+            line(e, &f"{held} = {code};")
+            close_scope(e, False)
+            e.indent -= 1
+            line(e, "}")
+            line(e, &f"if ({held}) {{")
+            e.indent += 1
+        open_scope(e, False)
+        emit_bindings(e, &cases[i].pattern, ty, value)
+        e.indent -= 1
+        emit_body(e, &cases[i].body)
+        e.indent += 1
+        const jumped: bool = ends_with_jump(e, &cases[i].body)
+        close_scope(e, jumped)
+        if not jumped and i != last:
+            line(e, &f"goto {end};")
+            leaves = True
+        if guard is not None:
+            e.indent -= 1
+            line(e, "}")
+        e.indent -= 1
+        line(e, "}")
+    if leaves:
+        line(e, &f"{end}: ;")
+
+# A variant or literal pattern on an `Optional` reads the value it holds: that value's type,
+# and its C.
+manual fn held_value(pattern: &Pattern, ty: &Type, value: &str) -> Optional[(Type, str)]:
+    if ty.kind != Kind.Optional:
+        return None
+    match pattern:
+        case Pattern.VariantAt(_, _, _, _) | Pattern.Literal(_):
+            pass
+        case _:
+            return None
+    const inner: Type = ty.args[0].copy()
+    if is_pointer(&inner):
+        return (inner, value.copy())
+    return (inner, value + ".value")
+
+manual fn pattern_test(e: &mut Emitter, pattern: &Pattern, ty: &Type, value: &str) -> str:
+    const held: Optional[(Type, str)] = held_value(pattern, ty, value)
+    if held is not None:
+        const test: str = pattern_test(e, pattern, &held[0], &held[1])
+        return f"{has_value(ty, value)} && ({test})"
+    match pattern:
+        case Pattern.Wildcard(_) | Pattern.Bind(_, _):
+            return "1"
+        case Pattern.NoneValue(_):
+            return "!" + has_value(ty, value)
+        case Pattern.Literal(literal):
+            return f"{value} == {emit_expr(e, literal)}"
+        case Pattern.VariantAt(_, fields, variant, _):
+            const index: Optional[size] = variant
+            if index is None:
+                panic("resolved variant")
+            mut tests: vector[str] = [f"{value}.tag == {index}"]
+            const given: Optional[vector[Pattern]] = fields.copy()
+            if given is not None:
+                const parts: vector[(str, Type)] = variant_parts(e, ty, index, value)
+                for i in range(len(given)):
+                    if i >= len(parts):
+                        break
+                    match &given[i]:
+                        case Pattern.Wildcard(_) | Pattern.Bind(_, _):
+                            pass
+                        case _:
+                            tests.push(f"({pattern_test(e, &given[i], &parts[i][1], &parts[i][0])})")
+            return " && ".join(&tests)
+        case Pattern.ErrorAt(_, _, index, _):
+            const at: Optional[size] = index
+            if at is None:
+                panic("resolved type")
+            return f"{value}.err == {at + 1}"
+        case Pattern.Or(options, _):
+            mut tests: vector[str] = []
+            for option in &options:
+                tests.push(f"({pattern_test(e, option, ty, value)})")
+            return " || ".join(&tests)
+        case _:
+            panic("resolved pattern")
+
+manual fn emit_bindings(e: &mut Emitter, pattern: &Pattern, ty: &Type, value: &str):
+    const held: Optional[(Type, str)] = held_value(pattern, ty, value)
+    if held is not None:
+        emit_bindings(e, pattern, &held[0], &held[1])
+        return
+    match pattern:
+        case Pattern.Bind(name, _):
+            bind(e, &name, value, ty)
+        case Pattern.ErrorAt(_, name, index, _):
+            const given: Optional[str] = name.copy()
+            const at: Optional[size] = index
+            if given is not None and at is not None:
+                const error: Type = ty.args[at].copy()
+                const c: str = c_type(&mut e.types, &error)
+                const part: str = f"{value}.as.e{at}"
+                line(e, &f"{c} {c_ident(&given)} = {part};")
+                take_part(e, &part, &c_ident(&given), &error)
+        case Pattern.VariantAt(_, fields, variant, _):
+            const given: Optional[vector[Pattern]] = fields.copy()
+            const index: Optional[size] = variant
+            if given is not None and index is not None:
+                const parts: vector[(str, Type)] = variant_parts(e, ty, index, value)
+                for i in range(len(given)):
+                    if i < len(parts):
+                        emit_bindings(e, &given[i], &parts[i][1], &parts[i][0])
+        case Pattern.Or(options, _):
+            emit_or_bindings(e, &options, ty, value)
+        case _:
+            pass
+
+manual fn by_address(e: &Emitter, ty: &Type) -> bool:
+    if len(e.borrowed_match) == 0:
+        return False
+    match e.borrowed_match[len(e.borrowed_match) - 1]:
+        case MatchBy.MutRef:
+            return True
+        case MatchBy.Ref:
+            return not e.types.table.is_copy(ty)
+        case _:
+            return False
+
+# The names a `|` pattern binds, the same in every option: each is declared once, then set
+# from the option that matches.
+manual fn emit_or_bindings(e: &mut Emitter, options: &vector[Pattern], ty: &Type, value: &str):
+    mut per_option: vector[vector[(str, str, Type)]] = []
+    for option in options:
+        per_option.push(binding_parts(e, option, ty, value))
+    if len(per_option) == 0 or len(per_option[0]) == 0:
+        return
+    mut names: vector[(str, Type)] = []
+    for part in &per_option[0]:
+        names.push((part[0].copy(), part[2].copy()))
+    sort_names(&mut names)
+    # Set before the options are tried: a C compiler cannot tell that one of them matches.
+    for n in &names:
+        const c: str = c_type(&mut e.types, &n[1])
+        if by_address(e, &n[1]):
+            line(e, &f"{c}* {c_ident(&n[0])} = NULL;")
+        else:
+            line(e, &f"{c} {c_ident(&n[0])} = {{0}};")
+    for i in range(len(options)):
+        const test: str = pattern_test(e, &options[i], ty, value)
+        mut opener: str = "else if"
+        if i == 0:
+            opener = "if"
+        line(e, &f"{opener} ({test}) {{")
+        e.indent += 1
+        for part in &per_option[i]:
+            if by_address(e, &part[2]):
+                line(e, &f"{c_ident(&part[0])} = &{part[1]};")
+            else:
+                line(e, &f"{c_ident(&part[0])} = {part[1]};")
+                if e.types.table.needs_drop(&part[2]):
+                    line(e, &f"memset(&{part[1]}, 0, sizeof {part[1]});")
+        e.indent -= 1
+        line(e, "}")
+    for n in &names:
+        if not by_address(e, &n[1]) and e.types.table.needs_drop(&n[1]):
+            own(e, &c_ident(&n[0]), &n[1])
+
+# Sorts by name, as a stable insertion sort.
+manual fn sort_names(names: &mut vector[(str, Type)]):
+    for i in range(1, len(names)):
+        mut j: size = i
+        while j > 0 and names[j][0] < names[j - 1][0]:
+            names.swap(j, j - 1)
+            j -= 1
+
+# The names a pattern binds, each with the C of the part it names and its type.
+manual fn binding_parts(e: &mut Emitter, pattern: &Pattern, ty: &Type, value: &str) -> vector[(str, str, Type)]:
+    const held: Optional[(Type, str)] = held_value(pattern, ty, value)
+    if held is not None:
+        return binding_parts(e, pattern, &held[0], &held[1])
+    mut out: vector[(str, str, Type)] = []
+    match pattern:
+        case Pattern.Bind(name, _):
+            out.push((name.copy(), value.copy(), ty.copy()))
+        case Pattern.VariantAt(_, fields, variant, _):
+            const given: Optional[vector[Pattern]] = fields.copy()
+            const index: Optional[size] = variant
+            if given is not None and index is not None:
+                const parts: vector[(str, Type)] = variant_parts(e, ty, index, value)
+                for i in range(len(given)):
+                    if i < len(parts):
+                        const listed1: vector[(str, str, Type)] = binding_parts(e, &given[i], &parts[i][1], &parts[i][0])
+                        for found in &listed1:
+                            out.push(found.copy())
+        case Pattern.Or(options, _):
+            if len(options) > 0:
+                return binding_parts(e, &options[0], ty, value)
+        case _:
+            pass
+    return out
+
+# The fields of variant `index` of the enum `ty` held in `value`: each as C, and its type.
+manual fn variant_parts(e: &mut Emitter, ty: &Type, index: size, value: &str) -> vector[(str, Type)]:
+    const variant: str = c_ident(&variant_name(&e.types, ty.id, index))
+    mut out: vector[(str, Type)] = []
+    const listed2: vector[(str, Type)] = variant_fields(&e.types, ty.id, index)
+    for field in &listed2:
+        out.push((f"{value}.as.{variant}.{c_ident(&field[0])}", field[1].copy()))
+    return out
+
+# `name = part`. A borrowed match binds what owns data by address instead, and a `match &mut`
+# binds everything by address, so that changes reach the subject.
+manual fn bind(e: &mut Emitter, name: &str, part: &str, ty: &Type):
+    const c: str = c_type(&mut e.types, ty)
+    if by_address(e, ty):
+        line(e, &f"{c}* {c_ident(name)} = &{part};")
+        return
+    line(e, &f"{c} {c_ident(name)} = {part};")
+    take_part(e, part, &c_ident(name), ty)
+
+# A binding that owns resources takes them from the subject, which is left empty there.
+manual fn take_part(e: &mut Emitter, part: &str, binding: &str, ty: &Type):
+    if e.types.table.needs_drop(ty):
+        line(e, &f"memset(&{part}, 0, sizeof {part});")
+        own(e, binding, ty)
+
+# Each operand gets a local register variable bound to its register, as gcc and clang define
+# for `asm` operands; outputs are written back after the instructions.
+manual fn emit_asm(e: &mut Emitter, operands: &vector[AsmOperand], lines: &vector[str]):
+    line(e, "{")
+    e.indent += 1
+    mut outputs: vector[str] = []
+    mut inputs: vector[str] = []
+    mut clobbers: vector[str] = []
+    mut write_back: vector[str] = []
+    for operand in operands:
+        const register: str = c_string(&operand.register)
+        const given: Optional[ExprId] = operand.value
+        if given is None:
+            clobbers.push(register.copy())
+            continue
+        const c: str = c_type(&mut e.types, &ety(e, given))
+        const name: str = temp(e, "asm")
+        const code: str = emit_expr(e, given)
+        mut init: str = f" = {code}"
+        mut is_in: bool = False
+        match operand.kind:
+            case AsmKind.Out:
+                init = ""
+                outputs.push(f"\"=r\"({name})")
+            case AsmKind.In:
+                is_in = True
+                inputs.push(f"\"r\"({name})")
+            case _:
+                outputs.push(f"\"+r\"({name})")
+        line(e, &f"register {c} {name} __asm__({register}){init};")
+        if not is_in:
+            write_back.push(f"{code} = {name};")
+    # `%` introduces operands in a template: written as `%%`.
+    mut escaped: vector[str] = []
+    for l in lines:
+        escaped.push(l.replace("%", "%%"))
+    const template: str = c_string(&"\n\t".join(&escaped))
+    line(e, &f"__asm__ volatile ({template} : {", ".join(&outputs)} : {", ".join(&inputs)} : {", ".join(&clobbers)});")
+    for back in &write_back:
+        line(e, back)
+    e.indent -= 1
+    line(e, "}")
+
+# --- values taken out ahead of a fallible call ---
+#
+# A fallible call inside a larger expression may leave it early, by `goto` or `return`. What
+# the expression computed before it would then be lost. So, before such a statement, every
+# call and owning value computed ahead of its last fallible call is moved into a variable of
+# the block, in the order the expression evaluates them.
+
+# Takes the early values out of the statement, declared first; the statement is rewritten in
+# place.
+manual fn hoist(e: &mut Emitter, id: StmtId):
+    match st(e, id):
+        case StmtKind.Expr(root) | StmtKind.Raise(root):
+            _ = hoist_expr(e, root)
+        case StmtKind.Return(value):
+            const root: Optional[ExprId] = value
+            if root is not None:
+                _ = hoist_expr(e, root)
+        case StmtKind.Var(_, _, _, _, root) | StmtKind.Assign(_, _, root):
+            _ = hoist_expr(e, root)
+        case StmtKind.If(branches, _):
+            if len(branches) > 0:
+                _ = hoist_expr(e, branches[0].cond)
+        case StmtKind.MatchBy(root, _, _):
+            _ = hoist_expr(e, root)
+        case StmtKind.For(_, root, _):
+            _ = hoist_expr(e, root)
+        case _:
+            pass
+
+# Declares the early values of `root` in the current block, and takes them out of it.
+# Returns whether there were any.
+manual fn hoist_expr(e: &mut Emitter, root: ExprId) -> bool:
+    const total: size = checks(e, root)
+    if total == 0:
+        return False
+    mut seen: size = 0
+    if not ordered(e, root, &mut seen, total):
+        return False
+    mut walk: Walk = Walk(total=total, seen=0, next=e.temps, dry=False, hoisted=[], count=0)
+    walk_children(e, &mut walk, root)
+    e.temps = walk.next
+    const any: bool = len(walk.hoisted) > 0
+    for taken in &walk.hoisted:
+        const ty: Type = ety(e, taken[1])
+        const code: str = emit_expr(e, taken[1])
+        const c: str = c_type(&mut e.types, &ty)
+        const name: str = c_ident(&taken[0])
+        line(e, &f"{c} {name} = {code};")
+        if e.types.table.needs_drop(&ty):
+            own(e, &name, &ty)
+    return any
+
+# `while cond:` whose condition needs early values: they are declared at the start of each
+# turn, and released with it, whichever way it ends.
+manual fn emit_hoisted_while(e: &mut Emitter, cond: ExprId, body: &vector[StmtId]) -> bool:
+    const total: size = checks(e, cond)
+    if total == 0:
+        return False
+    mut seen: size = 0
+    if not ordered(e, cond, &mut seen, total) or not needs_hoisting(e, cond, total):
+        return False
+    line(e, "while (1) {")
+    e.indent += 1
+    open_scope(e, True)
+    _ = hoist_expr(e, cond)
+    const test: str = emit_condition(e, cond)
+    line(e, &f"if (!({test})) {{")
+    drop_for_jump(e, True)
+    line(e, "    break;")
+    line(e, "}")
+    e.indent -= 1
+    emit_block(e, body, False)
+    e.indent += 1
+    close_scope(e, ends_with_jump(e, body))
+    e.indent -= 1
+    line(e, "}")
+    return True
+
+# `a and b` (or `or`) whose right side needs early values: `b` is computed in a block of its
+# own, run only when it has to be.
+manual fn emit_hoisted_logic(e: &mut Emitter, op: BinOp, left: ExprId, right: ExprId) -> Optional[str]:
+    const total: size = checks(e, right)
+    if total == 0:
+        return None
+    mut seen: size = 0
+    if not ordered(e, right, &mut seen, total) or not needs_hoisting(e, right, total):
+        return None
+    const out: str = e.out.take()
+    const indent: size = e.indent
+    e.indent = 0
+    const result: str = temp(e, "logic")
+    const left_code: str = emit_expr(e, left)
+    line(e, &f"bool {result} = {left_code};")
+    mut test: str = result.copy()
+    if op != BinOp.And:
+        test = "!" + result
+    line(e, &f"if ({test}) {{")
+    e.indent += 1
+    open_scope(e, False)
+    _ = hoist_expr(e, right)
+    const value: str = emit_expr(e, right)
+    line(e, &f"{result} = {value};")
+    close_scope(e, False)
+    e.indent -= 1
+    line(e, "}")
+    const body: str = e.out.take()
+    e.out = out
+    e.indent = indent
+    # Kept on separate lines: the body may carry `#line` directives.
+    return f"({{\n{body}{result}; }})"
+
+# Whether taking out early values would take out anything: a value computed before a fallible
+# call, or a fallible call that is not the whole expression.
+manual fn needs_hoisting(e: &mut Emitter, root: ExprId, total: size) -> bool:
+    mut walk: Walk = Walk(total=total, seen=0, next=0, dry=True, hoisted=[], count=0)
+    walk_children(e, &mut walk, root)
+    return walk.count > 0
+
+# The points where an expression may fail: its fallible calls, nested ones included, and each
+# `and` / `or` whose right side may fail, counted once.
+manual fn checks(e: &Emitter, id: ExprId) -> size:
+    mut total: size = 0
+    if fails_here(e, id):
+        total = 1
+    const listed3: vector[ExprId] = evaluated(e, id)
+    for part in &listed3:
+        total += checks(e, part)
+    return total
+
+# A fallible call, or an `and` / `or` whose right side holds one.
+manual fn fails_here(e: &Emitter, id: ExprId) -> bool:
+    match ex(e, id):
+        case ExprKind.CheckOf(_, _):
+            return True
+        case ExprKind.Binary(op, _, right):
+            if op == BinOp.And or op == BinOp.Or:
+                return checks(e, right) > 0
+            return False
+        case _:
+            return False
+
+# Whether the order of evaluation can be kept: no part evaluated only sometimes (the right side
+# of `and` / `or`) may come before the last fallible call.
+manual fn ordered(e: &Emitter, id: ExprId, seen: &mut size, total: size) -> bool:
+    match ex(e, id):
+        case ExprKind.Binary(op, left, right):
+            if op == BinOp.And or op == BinOp.Or:
+                const fine: bool = ordered(e, left, seen, total)
+                if fails_here(e, id):
+                    seen += 1
+                    return fine
+                return fine and (seen == total or not calls(e, right))
+        case _:
+            pass
+    mut fine: bool = True
+    const listed4: vector[ExprId] = evaluated(e, id)
+    for part in &listed4:
+        if not ordered(e, part, seen, total):
+            fine = False
+            break
+    if fails_here(e, id):
+        seen += 1
+    return fine
+
+# Whether an expression calls anything, where it may or may not be evaluated included.
+manual fn calls(e: &Emitter, id: ExprId) -> bool:
+    match ex(e, id):
+        case ExprKind.CallTo(_, _, _, _) | ExprKind.CallValue(_, _) | ExprKind.CheckOf(_, _) | ExprKind.Builtin(_, _):
+            return True
+        case ExprKind.Binary(_, left, right):
+            return calls(e, left) or calls(e, right)
+        case _:
+            const listed5: vector[ExprId] = evaluated(e, id)
+            for part in &listed5:
+                if calls(e, part):
+                    return True
+            return False
+
+# The parts of an expression evaluated every time it is, in order. A lambda's body and a
+# comprehension's loop are not among them.
+manual fn evaluated(e: &Emitter, id: ExprId) -> vector[ExprId]:
+    match ex(e, id):
+        case ExprKind.Unary(_, inner) | ExprKind.Convert(inner) | ExprKind.Field(inner, _) | ExprKind.Named(_, inner) | ExprKind.AddrOf(_, inner) | ExprKind.Deref(inner) | ExprKind.CopyOf(inner) | ExprKind.Cast(inner, _) | ExprKind.Wrap(inner) | ExprKind.Unwrap(inner) | ExprKind.Move(inner, _):
+            return [inner]
+        case ExprKind.Binary(op, a, b):
+            if op == BinOp.And or op == BinOp.Or:
+                return [a]
+            return [a, b]
+        case ExprKind.Index(a, b):
+            return [a, b]
+        case ExprKind.Range(start, end, step):
+            const by: Optional[ExprId] = step
+            if by is not None:
+                return [start, end, by]
+            return [start, end]
+        case ExprKind.CallTo(_, _, args, _) | ExprKind.Tuple(args) | ExprKind.List(args) | ExprKind.Construct(args) | ExprKind.Variant(_, args) | ExprKind.Format(args) | ExprKind.Builtin(_, args):
+            return args
+        case ExprKind.CallValue(callee, args):
+            mut all: vector[ExprId] = [callee]
+            for a in &args:
+                all.push(a)
+            return all
+        # The call itself is the check: only its arguments come first.
+        case ExprKind.CheckOf(called, _):
+            return evaluated(e, called)
+        case _:
+            return []
+
+manual struct Walk:
+    total: size
+    seen: size
+    # Numbers the variables, after the emitter's own temporaries.
+    next: size
+    # Counts what would be taken out, without taking it.
+    dry: bool
+    hoisted: vector[(str, ExprId)]
+    count: size
+
+manual fn walk_children(e: &mut Emitter, walk: &mut Walk, id: ExprId):
+    mut borrowed: bool = False
+    match ex(e, id):
+        case ExprKind.AddrOf(_, _):
+            borrowed = True
+        case _:
+            pass
+    const listed6: vector[ExprId] = evaluated(e, id)
+    for child in &listed6:
+        visit(e, walk, child, borrowed)
+
+# Takes out `id` if it is computed before a fallible call that follows it, or is itself one; a
+# borrowed value stays where it is, in its variable.
+manual fn visit(e: &mut Emitter, walk: &mut Walk, id: ExprId, borrowed: bool):
+    walk_children(e, walk, id)
+    const failing: bool = fails_here(e, id)
+    if failing:
+        walk.seen += 1
+    const ahead: bool = walk.seen < walk.total
+    const ty: Type = ety(e, id)
+    if not (failing or (ahead and produces(e, id, &ty))) or ty.kind == Kind.Void or ty.kind == Kind.Ref:
+        return
+    walk.next += 1
+    walk.count += 1
+    if walk.dry:
+        return
+    const name: str = f"hsy_early{walk.next}"
+    const span: Span = espan(e, id)
+    const taken: ExprId = add_node(e, ex(e, id), span, &ty)
+    if not borrowed and not e.types.table.is_copy(&ty):
+        const place: ExprId = add_node(e, ExprKind.Name(name.copy()), span, &ty)
+        set_node(e, id, ExprKind.Move(place, name.copy()))
+    else:
+        set_node(e, id, ExprKind.Name(name.copy()))
+    walk.hoisted.push((name, taken))
+
+# A value computed by a call, or owning what it builds.
+manual fn produces(e: &Emitter, id: ExprId, ty: &Type) -> bool:
+    match ex(e, id):
+        case ExprKind.CallTo(_, _, _, _) | ExprKind.CallValue(_, _) | ExprKind.Format(_) | ExprKind.Builtin(_, _) | ExprKind.Construct(_) | ExprKind.Tuple(_) | ExprKind.List(_) | ExprKind.Variant(_, _) | ExprKind.CopyOf(_):
+            return True
+        case ExprKind.Binary(op, _, _):
+            return op == BinOp.Add and ty.kind == Kind.Str
+        case _:
+            return False

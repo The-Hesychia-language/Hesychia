@@ -1,0 +1,553 @@
+# Expression emission: the port of `src/codegen/expr.rs`. Every compound expression is fully
+# parenthesized.
+
+from ast import ExprId, StmtId, ExprKind, UnOp, BinOp, CastKind, Level, Capture, Param, binop_text
+from types import Type, Kind, typed, simple, int_type, bits, signed
+from cg import Emitter, Signature, line, temp, ex, ety, global_c_name
+from cg_types import drop_of, c_type, drop_fn, copy_fn, eq_fn, closure, variant_name, is_pointer, is_aggregate, c_ident, int_c_name, unsigned_of, int_contains
+from cg_helpers import call, scalar_value, debug_float, ADD, SUB, MUL, DIV, MOD, NEG, POW, SHL, SHL_WRAP, SHR, INT_TO_INT, FLOAT_TO_INT, INT_TO_CHAR, INDEX
+from cg_parts import emit_format, emit_bytes, emit_check, emit_move, emit_builtin, emit_copy, emit_str_binary, read_operand, emit_closure, emit_lambda, emit_vector_literal, emit_vector_index
+from cg_stmt import emit_comprehension, emit_hoisted_logic
+
+# A C string literal holding the UTF-8 bytes of `text`.
+manual fn c_string(text: &str) -> str:
+    mut out: vector[str] = ["\""]
+    for byte in text.bytes():
+        if byte == 34:
+            out.push("\\\"")
+        elif byte == 92:
+            out.push("\\\\")
+        elif byte == 10:
+            out.push("\\n")
+        elif byte == 9:
+            out.push("\\t")
+        elif byte == 13:
+            out.push("\\r")
+        elif byte >= 32 and byte <= 126:
+            out.push(f"{char(byte)}")
+        else:
+            out.push(f"\\{octal(byte)}")
+    out.push("\"")
+    return "".join(&out)
+
+# A byte in three octal digits.
+manual fn octal(byte: u8) -> str:
+    return f"{byte // 64}{(byte // 8) % 8}{byte % 8}"
+
+# Whether an expression names storage, so that it can be read through a pointer.
+manual fn is_place(e: &Emitter, id: ExprId) -> bool:
+    match ex(e, id):
+        case ExprKind.Name(_) | ExprKind.Deref(_) | ExprKind.GlobalRef(_, _):
+            return True
+        case ExprKind.Index(base, _):
+            # What a pointer points to, such as the item `c[k]` finds through `Index`.
+            if ety(e, base).kind == Kind.Ptr:
+                return True
+            return is_place(e, base)
+        case ExprKind.Field(base, _) | ExprKind.Unwrap(base):
+            return is_place(e, base)
+        case _:
+            return False
+
+# `base.name`. The field of a temporary value, as in `make().age`, is taken out of it (copied,
+# when it owns memory) and the temporary is released.
+manual fn emit_field(e: &mut Emitter, id: ExprId, base: ExprId, name: &str) -> str:
+    const base_code: str = emit_expr(e, base)
+    mut drop: Optional[str] = None
+    if not is_place(e, base):
+        drop = drop_fn(&mut e.types, &ety(e, base))
+    # `as.Case.field` reaches into an enum: each part is a C name of its own.
+    mut parts: vector[str] = []
+    for part in name.split("."):
+        parts.push(c_ident(&part))
+    const path: str = ".".join(&parts)
+    if drop is None:
+        return f"{base_code}.{path}"
+    const whole: str = c_type(&mut e.types, &ety(e, base))
+    const part_ty: Type = ety(e, id)
+    const part: str = c_type(&mut e.types, &part_ty)
+    const held: str = temp(e, "whole")
+    const field: str = temp(e, "part")
+    mut taken: str = f"{held}.{c_ident(name)}"
+    if e.types.table.needs_drop(&part_ty):
+        taken = f"{copy_fn(&mut e.types, &part_ty)}(&{held}.{c_ident(name)})"
+    return f"({{ {whole} {held} = {base_code}; {part} {field} = {taken}; {drop}(&{held}); {field}; }})"
+
+manual fn emit_expr(e: &mut Emitter, id: ExprId) -> str:
+    const ty: Type = ety(e, id)
+    match ex(e, id):
+        case ExprKind.Int(value):
+            return int_literal(value, &ty)
+        case ExprKind.Float(text):
+            return float_literal(&text, &ty)
+        case ExprKind.Bool(value):
+            if value:
+                return "true"
+            return "false"
+        case ExprKind.Char(code):
+            return f"((uint32_t){code}u)"
+        case ExprKind.Str(text):
+            _ = c_type(&mut e.types, &simple(Kind.Str))
+            return f"((hsy_str){{(char*){c_string(&text)}, {byte_len(text)}, 0}})"
+        case ExprKind.Bytes(data):
+            return emit_bytes(e, &ty, &data)
+        case ExprKind.Format(parts):
+            return emit_format(e, &parts)
+        case ExprKind.FnRef(c_name):
+            return c_name.copy()
+        case ExprKind.LambdaOf(captures, params, _, body, c_name):
+            if ty.kind == Kind.Ref:
+                return emit_closure(e, &captures, &params, body, &c_name, &ty.args[0])
+            return emit_lambda(e, &params, body, &c_name, &ty)
+        case ExprKind.CallValue(callee, args):
+            mut values: vector[str] = []
+            for a in &args:
+                values.push(emit_expr(e, a))
+            match ex(e, callee):
+                # A borrowed function: its code gets its environment first.
+                case ExprKind.Deref(held):
+                    const code: str = emit_expr(e, held)
+                    mut all: vector[str] = [f"{code}.env"]
+                    for v in &values:
+                        all.push(v.copy())
+                    return f"{code}.code({", ".join(&all)})"
+                case _:
+                    return f"{emit_expr(e, callee)}({", ".join(&values)})"
+        case ExprKind.CheckOf(called, errors):
+            return emit_check(e, called, &errors)
+        case ExprKind.Move(value, root):
+            return emit_move(e, value, &root)
+        case ExprKind.Builtin(op, args):
+            return emit_builtin(e, op, &args, &ty)
+        case ExprKind.Name(name):
+            return c_ident(&name)
+        case ExprKind.Unary(op, operand):
+            return emit_unary(e, op, operand)
+        case ExprKind.Binary(op, left, right):
+            return emit_binary(e, op, left, right)
+        case ExprKind.CallTo(_, _, args, target):
+            const function: Optional[str] = target.copy()
+            if function is None:
+                panic("calls are resolved")
+            return emit_call(e, &function, &args, &ty)
+        case ExprKind.Convert(value):
+            return emit_conversion(e, value, &ty)
+        case ExprKind.Cast(value, kind):
+            return emit_cast(e, value, kind, &ty)
+        case ExprKind.Field(base, name):
+            return emit_field(e, id, base, &name)
+        case ExprKind.Index(base, index):
+            const base_ty: Type = ety(e, base)
+            if base_ty.kind == Kind.Vector:
+                return emit_vector_index(e, base, index)
+            if base_ty.kind == Kind.Ptr:
+                return f"({emit_expr(e, base)}[{emit_expr(e, index)}])"
+            return emit_index(e, base, index)
+        case ExprKind.GlobalRef(module, name):
+            return global_c_name(module, &c_ident(&name))
+        case ExprKind.AddrOf(_, inner):
+            const inner_ty: Type = ety(e, inner)
+            # A plain function lent as `&fn(...)`: called through the thunk, which reads it back.
+            if inner_ty.kind == Kind.Fn:
+                const made: (str, str) = closure(&mut e.types, &inner_ty)
+                const pointer: str = c_type(&mut e.types, &inner_ty)
+                return f"(({made[0]}){{{made[1]}, &({pointer}){{{emit_expr(e, inner)}}}}})"
+            # Places, and compound literals such as a `str` literal, have an address already.
+            mut literal: bool = False
+            match ex(e, inner):
+                case ExprKind.Str(_):
+                    literal = True
+                case _:
+                    pass
+            if is_place(e, inner) or literal:
+                return f"(&{emit_expr(e, inner)})"
+            # A one-item array takes any value as its item, a struct as well as a number.
+            const c: str = c_type(&mut e.types, &inner_ty)
+            return f"(&(({c}[1]){{{emit_expr(e, inner)}}})[0])"
+        case ExprKind.Deref(inner):
+            if ety(e, inner).kind == Kind.Shared:
+                return f"({emit_expr(e, inner)}->value)"
+            return f"(*{emit_expr(e, inner)})"
+        case ExprKind.CopyOf(inner):
+            return emit_copy(e, inner)
+        case ExprKind.ComprehensionOf(_, _, _, _, _, built) | ExprKind.CollectionOf(_, _, built):
+            const kept: Optional[(str, StmtId)] = built.copy()
+            if kept is None:
+                panic("built by the checker")
+            return emit_comprehension(e, &kept[0], kept[1], &ty)
+        case ExprKind.Tuple(items) | ExprKind.Construct(items):
+            return emit_aggregate(e, &ty, &items, False)
+        case ExprKind.List(items):
+            if ty.kind == Kind.Vector:
+                return emit_vector_literal(e, &ty, &items)
+            return emit_aggregate(e, &ty, &items, True)
+        case ExprKind.Variant(index, args):
+            return emit_variant(e, &ty, index, &args)
+        case ExprKind.NoneValue:
+            return emit_none(e, &ty)
+        case ExprKind.Wrap(inner):
+            return emit_wrap(e, &ty, inner)
+        case ExprKind.Unwrap(inner):
+            const code: str = emit_expr(e, inner)
+            if is_pointer(&ty):
+                return code
+            return code + ".value"
+        case _:
+            panic("rewritten by the type checker")
+
+# Operators on structs call their trait methods; `==` on other aggregates compares them part
+# by part.
+manual fn emit_composite_binary(e: &mut Emitter, op: BinOp, left: ExprId, right: ExprId) -> Optional[str]:
+    const ty: Type = ety(e, left)
+    mut composite: bool = is_aggregate(&ty) or ty.kind == Kind.Heap
+    if ty.kind == Kind.Enum:
+        composite = not ty.flag
+    if not composite:
+        return None
+    const negate: bool = op == BinOp.Ne
+    mut function: str = ""
+    mut result: str = "bool"
+    if op == BinOp.Eq or op == BinOp.Ne:
+        function = eq_fn(&mut e.types, &ty)
+    elif op == BinOp.Lt or op == BinOp.Le or op == BinOp.Gt or op == BinOp.Ge:
+        # `<` and the like on a struct or enum with `Order`: the sign of `compare`.
+        mut compare: str = ""
+        if ty.kind == Kind.Struct:
+            compare = e.types.table.structs[ty.id].operators["compare"].copy()
+        else:
+            compare = e.types.table.enums[ty.id].operators["compare"].copy()
+        const code: str = emit_str_binary(e, &compare, left, right, "int32_t")
+        return f"({code} {binop_text(op)} 0)"
+    else:
+        function = e.types.table.structs[ty.id].operators[operator_method(op)].copy()
+        result = c_type(&mut e.types, &ty)
+    const code: str = emit_str_binary(e, &function, left, right, &result)
+    if negate:
+        return f"(!{code})"
+    return code
+
+# The method of the built-in trait behind an arithmetic operator: `add` for `+`...
+manual fn operator_method(op: BinOp) -> str:
+    match op:
+        case BinOp.Add:
+            return "add"
+        case BinOp.Sub:
+            return "sub"
+        case BinOp.Mul:
+            return "mul"
+        case BinOp.Div:
+            return "div"
+        case BinOp.Mod:
+            return "mod"
+        case _:
+            panic("checked operator")
+
+# A compound literal; arrays wrap their items in one more pair of braces.
+manual fn emit_aggregate(e: &mut Emitter, ty: &Type, items: &vector[ExprId], array: bool) -> str:
+    const c: str = c_type(&mut e.types, ty)
+    mut values: vector[str] = []
+    for item in items:
+        values.push(emit_expr(e, item))
+    if ty.kind == Kind.Struct and "drop" in e.types.table.structs[ty.id].operators:
+        values.push("true")
+    mut listed: str = "0"
+    if len(values) > 0:
+        listed = ", ".join(&values)
+    if array:
+        return f"(({c}){{{{{listed}}}}})"
+    return f"(({c}){{{listed}}})"
+
+manual fn emit_variant(e: &mut Emitter, ty: &Type, index: size, args: &vector[ExprId]) -> str:
+    const c: str = c_type(&mut e.types, ty)
+    if len(args) == 0:
+        return f"(({c}){{.tag = {index}}})"
+    const variant: str = c_ident(&variant_name(&e.types, ty.id, index))
+    mut values: vector[str] = []
+    for a in args:
+        values.push(emit_expr(e, a))
+    return f"(({c}){{.tag = {index}, .as.{variant} = {{{", ".join(&values)}}}}})"
+
+manual fn emit_none(e: &mut Emitter, ty: &Type) -> str:
+    if is_pointer(&ty.args[0]):
+        return "NULL"
+    return f"(({c_type(&mut e.types, ty)}){{.has = false}})"
+
+manual fn emit_wrap(e: &mut Emitter, ty: &Type, inner: ExprId) -> str:
+    const code: str = emit_expr(e, inner)
+    if is_pointer(&ety(e, inner)):
+        return code
+    return f"(({c_type(&mut e.types, ty)}){{.has = true, .value = {code}}})"
+
+# Whether an `Optional` held in the C expression `code` has a value.
+manual fn has_value(ty: &Type, code: &str) -> str:
+    if ty.kind == Kind.Optional and is_pointer(&ty.args[0]):
+        return f"({code} != NULL)"
+    return code + ".has"
+
+# `a[i]` with the index checked against the length.
+manual fn emit_index(e: &mut Emitter, base: ExprId, index: ExprId) -> str:
+    const array: str = emit_expr(e, base)
+    const position: str = emit_expr(e, index)
+    const bound: str = call(&mut e.helpers, INDEX, "")
+    const base_ty: Type = ety(e, base)
+    if base_ty.kind == Kind.Simd:
+        return f"{array}[{bound}((__int128)({position}), {base_ty.n})]"
+    return f"{array}.items[{bound}((__int128)({position}), {base_ty.n})]"
+
+manual fn emit_unary(e: &mut Emitter, op: UnOp, operand: ExprId) -> str:
+    const value: str = emit_expr(e, operand)
+    const ty: Type = ety(e, operand)
+    match op:
+        case UnOp.Neg:
+            if ty.kind == Kind.Int:
+                return f"{call(&mut e.helpers, NEG, &ty.name)}({value})"
+            return f"(-{value})"
+        case UnOp.Not:
+            return f"(!{value})"
+        case UnOp.BitNot:
+            return f"(({c_type(&mut e.types, &ty)})~{value})"
+
+manual fn emit_binary(e: &mut Emitter, op: BinOp, left: ExprId, right: ExprId) -> str:
+    const left_ty: Type = ety(e, left)
+    if op == BinOp.Is or op == BinOp.IsNot:
+        # A temporary, `os.env("HOME") is None`, is released after the test.
+        if e.types.table.needs_drop(&left_ty) and not is_place(e, left):
+            const read: (str, str, str) = read_operand(e, left)
+            const has: str = has_value(&left_ty, &f"(*{read[1]})")
+            mut test: str = "!" + has
+            if op == BinOp.IsNot:
+                test = has.copy()
+            const name: str = temp(e, "has")
+            return f"({{ {read[0]}bool {name} = {test}; {read[2]}{name}; }})"
+        const has: str = has_value(&left_ty, &emit_expr(e, left))
+        if op == BinOp.IsNot:
+            return f"({has})"
+        return f"(!{has})"
+    if left_ty.kind == Kind.Str:
+        match op:
+            case BinOp.Add:
+                return emit_str_binary(e, "hsy_str_concat", left, right, "hsy_str")
+            case BinOp.Eq:
+                return emit_str_binary(e, "hsy_str_eq", left, right, "bool")
+            case BinOp.Ne:
+                return f"(!{emit_str_binary(e, "hsy_str_eq", left, right, "bool")})"
+            case _:
+                return f"({emit_str_binary(e, "hsy_str_cmp", left, right, "int")} {binop_text(op)} 0)"
+    const composite: Optional[str] = emit_composite_binary(e, op, left, right)
+    if composite is not None:
+        return composite
+    if op == BinOp.And or op == BinOp.Or:
+        const hoisted: Optional[str] = emit_hoisted_logic(e, op, left, right)
+        if hoisted is not None:
+            return hoisted
+    const a: str = emit_expr(e, left)
+    const b: str = emit_expr(e, right)
+    const symbol: str = binop_text(op)
+    if left_ty.kind == Kind.Enum:
+        return f"({a}.tag {symbol} {b}.tag)"
+    if left_ty.kind != Kind.Int:
+        match op:
+            case BinOp.And:
+                return f"({a} && {b})"
+            case BinOp.Or:
+                return f"({a} || {b})"
+            case BinOp.Pow:
+                return float_power(&left_ty, &a, &b)
+            case _:
+                return f"({a} {symbol} {b})"
+    const t: str = left_ty.name.copy()
+    mut which: size = 0
+    match op:
+        case BinOp.Add:
+            which = ADD
+        case BinOp.Sub:
+            which = SUB
+        case BinOp.Mul:
+            which = MUL
+        case BinOp.Div | BinOp.FloorDiv:
+            which = DIV
+        case BinOp.Mod:
+            which = MOD
+        case BinOp.Pow:
+            which = POW
+        case BinOp.Shl | BinOp.Shr:
+            return emit_shift(e, op, &t, &a, &b)
+        case BinOp.BitAnd | BinOp.BitOr | BinOp.BitXor:
+            return f"(({int_c_name(&t)})({a} {symbol} {b}))"
+        case _:
+            return f"({a} {symbol} {b})"
+    return f"{call(&mut e.helpers, which, &t)}({a}, {b})"
+
+manual fn emit_shift(e: &mut Emitter, op: BinOp, t: &str, value: &str, amount: &str) -> str:
+    # `<<` drops the bits that fall off the top in `manual`; in `managed` losing them is an
+    # overflow and stops the program. `>>` never overflows.
+    mut which: size = SHR
+    if op == BinOp.Shl and e.fn_level == Level.Managed:
+        which = SHL
+    elif op == BinOp.Shl:
+        which = SHL_WRAP
+    return f"{call(&mut e.helpers, which, t)}({value}, (unsigned __int128)({amount}))"
+
+manual fn emit_conversion(e: &mut Emitter, value: ExprId, target: &Type) -> str:
+    const code: str = emit_expr(e, value)
+    const source: Type = ety(e, value)
+    if source == target:
+        return code
+    mut helper: str = ""
+    if source.kind == Kind.Int and target.kind == Kind.Int:
+        if int_contains(&target.name, &source.name):
+            return f"(({int_c_name(&target.name)}){code})"
+        helper = call(&mut e.helpers, INT_TO_INT, &source.name, &target.name)
+    elif source.kind == Kind.Float and target.kind == Kind.Int:
+        helper = call(&mut e.helpers, FLOAT_TO_INT, &source.name, &target.name)
+    elif source.kind == Kind.Int and target.kind == Kind.Char:
+        helper = call(&mut e.helpers, INT_TO_CHAR, &source.name)
+    elif source.kind == Kind.Char and target.kind == Kind.Int:
+        # A `char` is a `u32` code point.
+        if int_contains(&target.name, "u32"):
+            return f"(({int_c_name(&target.name)}){code})"
+        helper = call(&mut e.helpers, INT_TO_INT, "u32", &target.name)
+    else:
+        return f"(({c_type(&mut e.types, target)}){code})"
+    return f"{helper}({code})"
+
+# A call. A temporary that owns resources and is lent to the callee lives in a variable for the
+# call, and is released after it.
+manual fn emit_call(e: &mut Emitter, function: &str, args: &vector[ExprId], ty: &Type) -> str:
+    mut setup: str = ""
+    mut cleanup: str = ""
+    mut values: vector[str] = []
+    for arg in args:
+        mut lent: bool = False
+        match ex(e, arg):
+            case ExprKind.AddrOf(_, inner):
+                if not is_place(e, inner) and drop_fn(&mut e.types, &ety(e, inner)) is not None:
+                    lent = True
+                    const inner_ty: Type = ety(e, inner)
+                    const c: str = c_type(&mut e.types, &inner_ty)
+                    const drop: str = drop_of(&mut e.types, &inner_ty)
+                    const name: str = temp(e, "lent")
+                    setup = setup + f"{c} {name} = {emit_expr(e, inner)}; "
+                    cleanup = cleanup + f"{drop}(&{name}); "
+                    values.push(f"&{name}")
+            case _:
+                pass
+        if not lent:
+            values.push(emit_expr(e, arg))
+    const code: str = f"{function}({", ".join(&values)})"
+    if byte_len(setup) == 0:
+        return code
+    mut fallible: bool = False
+    const sig: Optional[Signature] = e.signatures.get(function)
+    if sig is not None:
+        fallible = len(sig.errors) > 0
+    if ty.kind == Kind.Void and not fallible:
+        return f"({{ {setup}{code}; {cleanup}}})"
+    # `__typeof__`: a fallible callee gives its result struct, not `ty`.
+    const result: str = temp(e, "result")
+    return f"({{ {setup}__typeof__({code}) {result} = {code}; {cleanup}{result}; }})"
+
+# `T.checked(x)`, `T.truncate(x)`, `T.reinterpret(x)`.
+manual fn emit_cast(e: &mut Emitter, value: ExprId, kind: CastKind, ty: &Type) -> str:
+    const code: str = emit_expr(e, value)
+    const source: Type = ety(e, value)
+    const source_c: str = c_type(&mut e.types, &source)
+    mut target: Type = ty.copy()
+    if kind == CastKind.Checked and ty.kind == Kind.Optional:
+        target = ty.args[0].copy()
+    const to: str = c_type(&mut e.types, &target)
+    const v: str = temp(e, "cast")
+    if kind == CastKind.Reinterpret:
+        return f"({{ {source_c} {v} = {code}; {to} r; memcpy(&r, &{v}, sizeof r); r; }})"
+    if kind == CastKind.Truncate:
+        if source.kind == Kind.Float and target.kind == Kind.Int:
+            const b: IntBounds = bounds_of(&target.name)
+            return f"({{ double {v} = {code}; {v} != {v} ? ({to})0 : {v} <= {b.low} ? {b.min} : {v} >= {b.high} ? {b.max} : ({to}){v}; }})"
+        # Through the unsigned type of the target's width: the low bits, in two's complement.
+        if source.kind == Kind.Int and target.kind == Kind.Int and signed(&target.name):
+            return f"(({to})({int_c_name(&unsigned_of(&target.name))})({code}))"
+        return f"(({to})({code}))"
+    const optional: str = c_type(&mut e.types, ty)
+    mut fits: str = f"((r = ({to}){v}), 1)"
+    if (source.kind == Kind.Int or source.kind == Kind.Char) and target.kind == Kind.Int:
+        fits = f"!__builtin_add_overflow({v}, 0, &r)"
+    elif source.kind == Kind.Int and target.kind == Kind.Char:
+        fits = f"({scalar_value(&v)} && ((r = ({to}){v}), 1))"
+    elif source.kind == Kind.Float and target.kind == Kind.Int:
+        const b: IntBounds = bounds_of(&target.name)
+        fits = f"({v} == {v} && {v} > {b.low} - 1.0 && {v} < {b.high} && ((r = ({to}){v}), 1))"
+    return f"({{ {source_c} {v} = {code}; {to} r = 0; bool ok = {fits}; ({optional}){{.has = ok, .value = r}}; }})"
+
+# The range of an integer type, for converting floats: `low` and `high` as C doubles (`high`
+# excluded), `min` and `max` as values of the type.
+manual struct IntBounds:
+    low: str
+    high: str
+    min: str
+    max: str
+
+manual fn bounds_of(t: &str) -> IntBounds:
+    const c: str = int_c_name(t)
+    const width: u32 = bits(t)
+    const unsigned: str = int_c_name(&unsigned_of(t))
+    const all_ones: str = f"(({unsigned})~({unsigned})0)"
+    if signed(t):
+        const max: str = f"(({c})({all_ones} >> 1))"
+        return IntBounds(low=f"-0x1p{width - 1}", high=f"0x1p{width - 1}", min=f"(-{max} - 1)", max=max)
+    return IntBounds(low="0.0", high=f"0x1p{width}", min=f"(({c})0)", max=all_ones)
+
+manual fn float_power(ty: &Type, base: &str, exponent: &str) -> str:
+    if ty.kind == Kind.Float and ty.name == "f32":
+        return f"__builtin_powf({base}, {exponent})"
+    return f"__builtin_pow({base}, {exponent})"
+
+# Plain `i32` literals need no cast; other types are cast so variadic calls get the right width.
+manual fn int_literal(value: i128, ty: &Type) -> str:
+    if ty.kind == Kind.Int and ty.name == "i32":
+        return f"{value}"
+    if ty.kind == Kind.Int:
+        return f"(({int_c_name(&ty.name)}){c_int_constant(value)})"
+    return float_value(f64(value), ty)
+
+# C spells infinities and NaN with built-ins; `math.inf` and `math.nan` are constants.
+manual fn float_literal(text: &str, ty: &Type) -> str:
+    mut suffix: str = ""
+    if ty.kind == Kind.Float and ty.name == "f32":
+        suffix = "f"
+    # The checker writes these as the Rust compiler shows them.
+    if text == "NaN":
+        return f"__builtin_nan{suffix}(\"\")"
+    if text == "inf":
+        return f"(__builtin_inf{suffix}())"
+    if text == "-inf":
+        return f"(-__builtin_inf{suffix}())"
+    mut value: f64 = 0.0
+    try:
+        value = check f64(text)
+    except ParseError as _:
+        pass
+    return float_value(value, ty)
+
+manual fn float_value(value: f64, ty: &Type) -> str:
+    mut suffix: str = ""
+    if ty.kind == Kind.Float and ty.name == "f32":
+        suffix = "f"
+    if value != value:
+        return f"__builtin_nan{suffix}(\"\")"
+    if value > 1.7976931348623157e308 or value < -1.7976931348623157e308:
+        mut sign: str = ""
+        if value < 0.0:
+            sign = "-"
+        return f"({sign}__builtin_inf{suffix}())"
+    return debug_float(value) + suffix
+
+# Spells an integer constant that C parses with the right value.
+manual fn c_int_constant(value: i128) -> str:
+    if value == -9223372036854775808:
+        return "(-9223372036854775807LL - 1)"
+    if value >= -9223372036854775808 and value <= 9223372036854775807:
+        return f"{value}LL"
+    if value >= 0 and value <= 18446744073709551615:
+        return f"{value}ULL"
+    const bits128: u128 = u128.reinterpret(value)
+    return f"(((unsigned __int128){bits128 >> 64}ULL << 64) | {bits128 & 18446744073709551615}ULL)"

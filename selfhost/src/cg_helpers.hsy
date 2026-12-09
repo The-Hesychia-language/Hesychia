@@ -1,0 +1,255 @@
+# Checked runtime helpers, written out only when the program uses them: the port of
+# `src/codegen/helpers.rs`. They are written in the order of the Rust compiler's `Helper` enum,
+# then of the types each takes.
+
+from types import bits, signed
+from cg_types import int_c_name, unsigned_of
+
+# The helpers, in the order the Rust compiler writes them.
+comptime ADD: size = 0
+comptime SUB: size = 1
+comptime MUL: size = 2
+comptime DIV: size = 3
+comptime MOD: size = 4
+comptime NEG: size = 5
+comptime POW: size = 6
+comptime RANGE_NEXT: size = 7
+comptime SHL: size = 8
+comptime SHL_WRAP: size = 9
+comptime SHR: size = 10
+comptime INT_TO_INT: size = 11
+comptime FLOAT_TO_INT: size = 12
+comptime INT_TO_CHAR: size = 13
+comptime INDEX: size = 14
+
+# One helper: which, and the types it works on (`source` is a float type for `FLOAT_TO_INT`).
+manual struct Helper:
+    which: size
+    source: str
+    to: str
+
+manual struct Helpers:
+    used: vector[Helper]
+
+manual fn no_helpers() -> Helpers:
+    return Helpers(used=[])
+
+# The rank of a type among the Rust compiler's `IntTy` (and `FloatTy`) variants.
+manual fn type_rank(name: &str) -> size:
+    mut rank: size = 0
+    for each in "i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 size offset".split(" "):
+        if each == name:
+            return rank
+        rank += 1
+    if name == "f32":
+        return 0
+    return 1
+
+# Whether `a` comes before `b`, as the Rust compiler orders them.
+manual fn before(a: &Helper, b: &Helper) -> bool:
+    if a.which != b.which:
+        return a.which < b.which
+    if a.source != b.source:
+        return type_rank(&a.source) < type_rank(&b.source)
+    return type_rank(&a.to) < type_rank(&b.to)
+
+# Registers a helper and returns the C function name to call.
+manual fn call(h: &mut Helpers, which: size, source: &str, to: &str = "") -> str:
+    const helper: Helper = Helper(which=which, source=source.copy(), to=to.copy())
+    mut at: size = 0
+    while at < len(h.used) and before(&h.used[at], &helper):
+        at += 1
+    const known: bool = at < len(h.used) and h.used[at].which == which and h.used[at].source == source and h.used[at].to == to
+    if not known:
+        h.used.insert(at, helper.copy())
+    return name(&helper)
+
+manual fn render_helpers(h: &Helpers) -> str:
+    mut out: str = ""
+    for helper in &h.used:
+        out = out + definition(helper)
+    return out
+
+manual fn name(helper: &Helper) -> str:
+    const t: str = helper.source.copy()
+    match helper.which:
+        case 0:
+            return f"hsy_add_{t}"
+        case 1:
+            return f"hsy_sub_{t}"
+        case 2:
+            return f"hsy_mul_{t}"
+        case 3:
+            return f"hsy_div_{t}"
+        case 4:
+            return f"hsy_mod_{t}"
+        case 5:
+            return f"hsy_neg_{t}"
+        case 6:
+            return f"hsy_pow_{t}"
+        case 7:
+            return f"hsy_range_next_{t}"
+        case 8:
+            return f"hsy_shl_{t}"
+        case 9:
+            return f"hsy_shl_wrap_{t}"
+        case 10:
+            return f"hsy_shr_{t}"
+        case 11 | 12:
+            return f"hsy_conv_{t}_{helper.to}"
+        case 13:
+            return f"hsy_conv_{t}_char"
+        case _:
+            return "hsy_index"
+
+manual fn definition(helper: &Helper) -> str:
+    const fname: str = name(helper)
+    const t: str = helper.source.copy()
+    match helper.which:
+        case 0:
+            return overflow_op(&fname, &t, "add")
+        case 1:
+            return overflow_op(&fname, &t, "sub")
+        case 2:
+            return overflow_op(&fname, &t, "mul")
+        case 3:
+            return division(&fname, &t)
+        case 4:
+            return modulo(&fname, &t)
+        case 5:
+            return negation(&fname, &t)
+        case 6:
+            return power(&fname, &t)
+        case 7:
+            return range_next(&fname, &t)
+        case 8:
+            return left_shift(&fname, &t)
+        case 9:
+            return shift(&fname, &t, &f"({int_c_name(&t)})(({int_c_name(&unsigned_of(&t))})a << n)")
+        case 10:
+            return shift(&fname, &t, &f"({int_c_name(&t)})(a >> n)")
+        case 11:
+            return int_to_int(&fname, &t, &helper.to)
+        case 12:
+            return float_to_int(&fname, &t, &helper.to)
+        case 13:
+            const body: str = f"if (!{scalar_value("x")}) hsy_panic();\n    return (uint32_t)x;"
+            return function(&fname, "uint32_t", &f"{int_c_name(&t)} x", &body)
+        case _:
+            return function(&fname, "size_t", "__int128 i, size_t len", "if (i < 0 || i >= (__int128)len) hsy_panic();\n    return (size_t)i;")
+
+manual fn function(name: &str, ret: &str, params: &str, body: &str) -> str:
+    return f"static inline {ret} {name}({params}) {{\n    {body}\n}}\n\n"
+
+manual fn overflow_op(name: &str, t: &str, builtin: &str) -> str:
+    const c: str = int_c_name(t)
+    const body: str = f"{c} r;\n    if (__builtin_{builtin}_overflow(a, b, &r)) hsy_panic();\n    return r;"
+    return function(name, &c, &f"{c} a, {c} b", &body)
+
+manual fn negation(name: &str, t: &str) -> str:
+    const c: str = int_c_name(t)
+    const body: str = f"{c} r;\n    if (__builtin_sub_overflow(({c})0, a, &r)) hsy_panic();\n    return r;"
+    return function(name, &c, &f"{c} a", &body)
+
+# Exponentiation by squaring; a negative exponent stops the program.
+manual fn power(name: &str, t: &str) -> str:
+    const c: str = int_c_name(t)
+    mut negative_check: str = ""
+    if signed(t):
+        negative_check = "if (exp < 0) hsy_panic();\n    "
+    const body: str = f"{negative_check}{c} result = 1;\n    while (exp > 0) {{\n        if ((exp & 1) && __builtin_mul_overflow(result, base, &result)) hsy_panic();\n        exp >>= 1;\n        if (exp > 0 && __builtin_mul_overflow(base, base, &base)) hsy_panic();\n    }}\n    return result;"
+    return function(name, &c, &f"{c} base, {c} exp", &body)
+
+# The next value of a `range` loop; overflowing means the loop is over.
+manual fn range_next(name: &str, t: &str) -> str:
+    const c: str = int_c_name(t)
+    const body: str = f"{c} r;\n    if (__builtin_add_overflow(i, step, &r)) return end;\n    return r;"
+    return function(name, &c, &f"{c} i, {c} step, {c} end", &body)
+
+# Whether the integer `x` is a Unicode scalar value: at most 0x10FFFF, and not a surrogate.
+manual fn scalar_value(x: &str) -> str:
+    return f"((uint64_t)({x}) <= 0x10FFFF && ((uint64_t)({x}) < 0xD800 || (uint64_t)({x}) > 0xDFFF))"
+
+# The builtin computes `x + 0` exactly and reports whether it fits in the target type.
+manual fn int_to_int(name: &str, source: &str, to: &str) -> str:
+    const c: str = int_c_name(to)
+    const body: str = f"{c} r;\n    if (__builtin_add_overflow(x, 0, &r)) hsy_panic();\n    return r;"
+    return function(name, &c, &f"{int_c_name(source)} x", &body)
+
+# Truncating division; dividing the minimum signed value by -1 overflows.
+manual fn division(name: &str, t: &str) -> str:
+    const c: str = int_c_name(t)
+    mut body: str = "if (b == 0) hsy_panic();\n"
+    if signed(t):
+        body = body + f"    if (b == -1) {{\n        {c} r;\n        if (__builtin_mul_overflow(a, b, &r)) hsy_panic();\n        return r;\n    }}\n"
+    body = body + "    return a / b;"
+    return function(name, &c, &f"{c} a, {c} b", &body)
+
+manual fn modulo(name: &str, t: &str) -> str:
+    const c: str = int_c_name(t)
+    mut body: str = "if (b == 0) hsy_panic();\n"
+    if signed(t):
+        body = body + "    if (b == -1) return 0;\n"
+    body = body + "    return a % b;"
+    return function(name, &c, &f"{c} a, {c} b", &body)
+
+# Shifting by the width of the type or more stops the program.
+manual fn shift(name: &str, t: &str, result: &str) -> str:
+    const c: str = int_c_name(t)
+    const body: str = f"if (n >= {bits(t)}) hsy_panic();\n    return {result};"
+    return function(name, &c, &f"{c} a, unsigned __int128 n", &body)
+
+# Left shift that stops the program when a bit is lost: the result must shift back to the
+# original value.
+manual fn left_shift(name: &str, t: &str) -> str:
+    const c: str = int_c_name(t)
+    const u: str = int_c_name(&unsigned_of(t))
+    const body: str = f"if (n >= {bits(t)}) hsy_panic();\n    {c} r = ({c})(({u})a << n);\n    if (r >> n != a) hsy_panic();\n    return r;"
+    return function(name, &c, &f"{c} a, unsigned __int128 n", &body)
+
+# 2 to the power `n`, as Rust's `{:?}` writes it: `2147483648.0`, `1.8446744073709552e19`.
+manual fn power_of_two(n: u32) -> str:
+    mut value: f64 = 1.0
+    for _ in range(n):
+        value = value * 2.0
+    return debug_float(value)
+
+# A float as Rust's `{:?}` writes it.
+manual fn debug_float(value: f64) -> str:
+    const text: str = f"{value}"
+    const e: Optional[size] = text.find("e")
+    if e is None:
+        return text
+    mut exponent: str = text.byte_slice(e + 1, byte_len(text))
+    mut sign: str = ""
+    if exponent.starts_with("-"):
+        sign = "-"
+    if exponent.starts_with("-") or exponent.starts_with("+"):
+        exponent = exponent.byte_slice(1, byte_len(exponent))
+    while byte_len(exponent) > 1 and exponent.starts_with("0"):
+        exponent = exponent.byte_slice(1, byte_len(exponent))
+    return text.byte_slice(0, e) + "e" + sign + exponent
+
+# Stops the program when the truncated value does not fit, including NaN.
+manual fn float_to_int(name: &str, source: &str, to: &str) -> str:
+    const width: u32 = bits(to)
+    mut low: str = "x > -1.0"
+    mut high: str = power_of_two(width)
+    if signed(to):
+        # Below 64 bits, `low - 1` is exact, so values that truncate to `low` are accepted.
+        if width <= 32:
+            low = f"x > -{debug_float(power_of_two_value(width - 1) + 1.0)}"
+        else:
+            low = f"x >= -{power_of_two(width - 1)}"
+        high = power_of_two(width - 1)
+    mut c_from: str = "double"
+    if source == "f32":
+        c_from = "float"
+    const body: str = f"if (!({low} && x < {high})) hsy_panic();\n    return ({int_c_name(to)})x;"
+    return function(name, &int_c_name(to), &f"{c_from} x", &body)
+
+manual fn power_of_two_value(n: u32) -> f64:
+    mut value: f64 = 1.0
+    for _ in range(n):
+        value = value * 2.0
+    return value

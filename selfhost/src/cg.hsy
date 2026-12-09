@@ -1,0 +1,573 @@
+# C code generation from a checked program: the port of `src/codegen/mod.rs` and `reach.rs`.
+# The emitter writes C text; `cg_expr`, `cg_stmt` and `cg_parts` write expressions,
+# statements and the rest, and `cg_types` names and defines the C types.
+
+from diag import Span
+from ast import Ast, ExprId, StmtId, Expr, ExprKind, Stmt, StmtKind, FnDecl, ExternFn, GlobalDecl, Param, Level, MatchBy
+from types import Type, Kind, TypeTable, simple, typed
+from lowered import Lowered, LoweredItem
+from cg_types import TypeRegistry, new_registry, c_type, render, render_functions, drop_fn, show_fn, result_type, is_defined, c_ident
+from cg_helpers import Helpers, no_helpers, render_helpers
+from cg_stmt import emit_body, ends_with_jump
+from cg_expr import emit_expr
+from cg_parts import open_scope, close_scope, own, wrap_return
+
+manual struct Options:
+    # Emits `#line` directives that map C back to the `.hsy` sources.
+    debug: bool
+    # Source paths, indexed by file.
+    file_names: vector[str]
+    # The `@test` function the program runs: a failure says which of its lines it was on.
+    test: Optional[str]
+
+# Parameter types, return type and error types of a function.
+manual struct Signature:
+    params: vector[Type]
+    ret: Type
+    errors: vector[Type]
+
+# The variables to release at the end of a block, and whether it is a loop's body.
+manual struct Scope:
+    vars: vector[(str, Type)]
+    is_loop: bool
+
+# An open `try`: the variable holding the caught error, the label of its `except` clauses, the
+# errors it catches, and the scopes open outside it.
+manual struct TryFrame:
+    slot: str
+    label: str
+    errors: vector[Type]
+    depth: size
+
+manual struct Emitter:
+    out: str
+    indent: size
+    # Counter for compiler-made temporaries.
+    temps: size
+    helpers: Helpers
+    types: TypeRegistry
+    # Each statement records where the program is: in a debug build, or in the test it runs.
+    tracks_where: bool
+    # Variables to release at the end of each open block, innermost last.
+    scopes: vector[Scope]
+    # For each `match` being written, innermost last: how it reaches its subject.
+    borrowed_match: vector[MatchBy]
+    signatures: dict[str, Signature]
+    # The function being written: its return and error types, and its level.
+    fn_ret: Type
+    fn_raises: vector[Type]
+    fn_level: Level
+    # The open `try` blocks, innermost last.
+    tries: vector[TryFrame]
+    # The C functions made for lambdas.
+    lambdas: str
+    options: Options
+    # The checked program, and the module whose nodes are being read.
+    modules: vector[Lowered]
+    m: size
+
+manual fn generate(owned modules: vector[Lowered], owned table: TypeTable, owned signatures: dict[str, Signature], owned panic_handler: Optional[str], owned options: Options) -> str:
+    mut e: Emitter = Emitter(out="", indent=0, temps=0, helpers=no_helpers(), types=new_registry(table, panic_handler), tracks_where=False, scopes=[], borrowed_match=[], signatures=signatures, fn_ret=simple(Kind.Void), fn_raises=[], fn_level=Level.Manual, tries=[], lambdas="", options=options, modules=modules, m=0)
+    return emit_program(&mut e)
+
+# --- reading the checked program ---
+
+manual fn ex(e: &Emitter, id: ExprId) -> ExprKind:
+    return e.modules[e.m].ast.exprs[id.at].kind.copy()
+
+manual fn ety(e: &Emitter, id: ExprId) -> Type:
+    const found: Optional[Type] = e.modules[e.m].types.get(&id.at)
+    if found is None:
+        return simple(Kind.Void)
+    return found
+
+manual fn espan(e: &Emitter, id: ExprId) -> Span:
+    return e.modules[e.m].ast.exprs[id.at].span
+
+manual fn st(e: &Emitter, id: StmtId) -> StmtKind:
+    return e.modules[e.m].ast.stmts[id.at].kind.copy()
+
+manual fn sspan(e: &Emitter, id: StmtId) -> Span:
+    return e.modules[e.m].ast.stmts[id.at].span
+
+# A new node of the module being written, typed `ty`: what code generation rewrites itself.
+manual fn add_node(e: &mut Emitter, owned kind: ExprKind, span: Span, ty: &Type) -> ExprId:
+    const made: ExprId = e.modules[e.m].ast.add_expr(kind, span)
+    e.modules[e.m].types[made.at] = ty.copy()
+    return made
+
+manual fn set_node(e: &mut Emitter, id: ExprId, owned kind: ExprKind):
+    e.modules[e.m].ast.exprs[id.at].kind = kind
+
+manual fn add_stmt_node(e: &mut Emitter, owned kind: StmtKind, span: Span) -> StmtId:
+    return e.modules[e.m].ast.add_stmt(kind, span)
+
+manual fn fn_c_name(module: size, name: &str) -> str:
+    return f"hsy_m{module}_{name}"
+
+manual fn method_c_name(module: size, owner: &str, name: &str) -> str:
+    return f"hsy_m{module}_{owner}_{name}"
+
+manual fn global_c_name(module: size, name: &str) -> str:
+    return f"hsy_g{module}_{name}"
+
+# --- writing ---
+
+manual fn line(e: &mut Emitter, text: &str):
+    for _ in range(e.indent):
+        e.out = e.out + "    "
+    e.out = e.out + text + "\n"
+
+manual fn temp(e: &mut Emitter, purpose: &str) -> str:
+    e.temps += 1
+    # Shaped unlike type names (`hsy_tuple_3`), so the two never collide.
+    return f"hsy_v{e.temps}_{purpose}"
+
+# --- the program ---
+
+# A function with a body, where it lives: its module, its C name and its declaration.
+manual struct Body:
+    module: size
+    c_name: str
+    decl: FnDecl
+
+# Keeps the arguments for `os.args()`, and makes the module constants.
+comptime ARGS: str = "hsy_argc = argc;\n    hsy_argv = argv;\n    hsy_init_globals();\n    "
+
+manual fn emit_program(e: &mut Emitter) -> str:
+    # Operators the generated code calls by itself; `c[k]`, `x in c` and the like are calls in
+    # the program already. Each such method waits for its struct to be used.
+    mut waiting: dict[str, str] = dict[str, str]()
+    const table: TypeTable = e.types.table.copy()
+    for id in range(len(table.structs)):
+        const s_name: str = table.structs[id].name.copy()
+        const owner: str = owner_of(table.structs[id].module, &s_name, id)
+        for key in table.structs[id].operators.keys():
+            if implicit(&key):
+                waiting[table.structs[id].operators[key].copy()] = owner.copy()
+    for id in range(len(table.enums)):
+        const e_name: str = table.enums[id].name.copy()
+        const owner: str = owner_of(table.enums[id].module, &e_name, id)
+        for key in table.enums[id].operators.keys():
+            if implicit(&key):
+                waiting[table.enums[id].operators[key].copy()] = owner.copy()
+    mut roots: vector[str] = []
+    for key in waiting.keys():
+        roots.push(key.copy())
+    const handler: Optional[str] = e.types.panic_handler.copy()
+    if handler is not None:
+        roots.push(handler.copy())
+    # Everything any of them may need: the externs and module constants to declare.
+    const used: set[str] = reachable(e, &roots)
+    mut from_roots: vector[str] = []
+    if handler is not None:
+        from_roots.push(handler.copy())
+    const from_main: set[str] = reachable(e, &from_roots)
+    mut deferred: vector[Body] = []
+    mut bodies: vector[Body] = []
+    const listed1: vector[Body] = functions(e, &used)
+    for body in &listed1:
+        if body.c_name in waiting:
+            deferred.push(body.copy())
+        elif body.c_name in from_main:
+            bodies.push(body.copy())
+    for body in &bodies:
+        emit_fn(e, body)
+    const globals: str = emit_globals(e, &used)
+    const entry: str = c_main(e)
+    mut written: set[str] = set[str]()
+    for body in &bodies:
+        written.add(body.c_name.copy())
+    while True:
+        mut ready: vector[Body] = []
+        mut rest: vector[Body] = []
+        for body in &deferred:
+            if is_defined(&e.types, &waiting[body.c_name]):
+                ready.push(body.copy())
+            else:
+                rest.push(body.copy())
+        deferred = rest
+        if len(ready) == 0:
+            break
+        for body in &ready:
+            emit_fn(e, body)
+            written.add(body.c_name.copy())
+        mut names: vector[str] = []
+        for body in &ready:
+            names.push(body.c_name.copy())
+        const callees: set[str] = reachable_from(e, names)
+        mut more: vector[Body] = []
+        const listed2: vector[Body] = functions(e, &callees)
+        for body in &listed2:
+            if body.c_name not in written and body.c_name not in waiting:
+                more.push(body.copy())
+        for body in &more:
+            emit_fn(e, body)
+            written.add(body.c_name.copy())
+        for body in &ready:
+            bodies.push(body.copy())
+        for body in &more:
+            bodies.push(body.copy())
+    const declarations: str = emit_declarations(e, &bodies, &used)
+    const panic_code: str = panic_definition(e)
+    return embed("../../runtime/prelude.c") + render(&e.types) + render_helpers(&e.helpers) + declarations + globals + "\n" + render_functions(&e.types) + e.lambdas + e.out + entry + panic_code
+
+manual fn implicit(operator: &str) -> bool:
+    for each in "add sub mul div mod equal compare show drop".split(" "):
+        if each == operator:
+            return True
+    return False
+
+# As the type registry names a struct: `Pair[i32]` by its template and id. An enum made from a
+# template is named so too, as the Rust compiler does.
+manual fn owner_of(module: size, name: &str, id: size) -> str:
+    const at: Optional[size] = name.find("[")
+    if at is None:
+        return f"hsy_m{module}_{name}"
+    const base: str = name.byte_slice(0, at)
+    return f"hsy_m{module}_{base}__{id}"
+
+# Every used function and method with a body, by C name, in source order.
+manual fn functions(e: &Emitter, used: &set[str]) -> vector[Body]:
+    mut out: vector[Body] = []
+    for index in range(len(e.modules)):
+        for item in &e.modules[index].items:
+            match item:
+                case LoweredItem.Fn(f):
+                    const c_name: str = fn_c_name(index, &f.name)
+                    if c_name in used:
+                        out.push(Body(module=index, c_name=c_name, decl=f.copy()))
+                case LoweredItem.Methods(owner, decls):
+                    for m in decls:
+                        const c_name: str = method_c_name(index, &owner, &m.name)
+                        if c_name in used:
+                            out.push(Body(module=index, c_name=c_name, decl=m.copy()))
+                case _:
+                    pass
+    return out
+
+# The used module constants, and the function that makes them before `main`, in the order
+# modules were loaded backwards: a module's imports come first.
+manual fn emit_globals(e: &mut Emitter, used: &set[str]) -> str:
+    mut statics: str = ""
+    line(e, "static void hsy_init_globals(void) {")
+    e.indent += 1
+    mut index: size = len(e.modules)
+    while index > 0:
+        index -= 1
+        const items: vector[LoweredItem] = e.modules[index].items.copy()
+        for item in &items:
+            match item:
+                case LoweredItem.Global(g):
+                    if global_c_name(index, &g.name) in used:
+                        const c_name: str = global_c_name(index, &c_ident(&g.name))
+                        e.m = index
+                        statics = statics + f"static {c_type(&mut e.types, &ety(e, g.value))} {c_name};\n"
+                        const value: str = emit_expr(e, g.value)
+                        line(e, &f"{c_name} = {value};")
+                case _:
+                    pass
+    e.indent -= 1
+    line(e, "}")
+    return statics
+
+# Prototypes for the used functions, and one declaration per distinct used extern.
+manual fn emit_declarations(e: &mut Emitter, bodies: &vector[Body], used: &set[str]) -> str:
+    mut out: str = ""
+    mut externs: set[str] = set[str]()
+    for index in range(len(e.modules)):
+        const items: vector[LoweredItem] = e.modules[index].items.copy()
+        for item in &items:
+            match item:
+                case LoweredItem.Extern(x):
+                    if f"hsy_extern_{x.name}" in used and x.name not in externs:
+                        externs.add(x.name.copy())
+                        if x.symbol.starts_with("hsy_case_"):
+                            e.types.uses_case = True
+                        if x.symbol.starts_with("hsy_arena_"):
+                            e.types.uses_arena = True
+                        if x.symbol.starts_with("hsy_net_") or x.symbol.starts_with("hsy_tls_"):
+                            e.types.uses_net = True
+                            e.types.uses_alloc = True
+                        if x.symbol.starts_with("hsy_tls_"):
+                            e.types.uses_tls = True
+                        out = out + extern_declaration(e, &x)
+                case _:
+                    pass
+    for body in bodies:
+        out = out + fn_header(e, &body.c_name, &body.decl) + ";\n"
+    return out
+
+# The names of a function's parameters, `self` first for a method that takes it.
+manual fn param_names(f: &FnDecl, count: size) -> vector[str]:
+    mut names: vector[str] = []
+    if count > len(f.params):
+        names.push("self")
+    for p in &f.params:
+        names.push(p.name.copy())
+    return names
+
+manual fn emit_fn(e: &mut Emitter, body: &Body):
+    e.m = body.module
+    const c_name: str = body.c_name.copy()
+    const f: FnDecl = body.decl.copy()
+    const header: str = fn_header(e, &c_name, &f)
+    line(e, &f"{header} {{")
+    mut in_test: bool = False
+    const test: Optional[str] = e.options.test.copy()
+    if test is not None:
+        in_test = c_name == fn_c_name(0, &test)
+    # The standard library is not where a program goes wrong: its lines are not followed.
+    e.tracks_where = in_test or (e.options.debug and not e.modules[e.m].name.starts_with("<stdlib>"))
+    const sig: Signature = e.signatures[c_name].copy()
+    e.fn_ret = sig.ret.copy()
+    e.fn_raises = sig.errors.copy()
+    e.fn_level = f.level
+    const names: vector[str] = param_names(&f, len(sig.params))
+    e.indent += 1
+    # A parameter the body does not read is fine in Hesychia; C would warn about it.
+    mut unused: str = ""
+    for i in range(len(sig.params)):
+        unused = unused + f"(void){c_ident(&names[i])}; "
+    if byte_len(unused) > 0:
+        line(e, &unused.strip(side=Side.End))
+    open_scope(e, False)
+    for i in range(len(sig.params)):
+        own(e, &c_ident(&names[i]), &sig.params[i])
+    e.indent -= 1
+    emit_body(e, &f.body)
+    e.indent += 1
+    const jumped: bool = ends_with_jump(e, &f.body)
+    close_scope(e, jumped)
+    if not jumped and len(e.fn_raises) > 0 and e.fn_ret.kind == Kind.Void:
+        const ok: str = wrap_return(e, None)
+        line(e, &f"return {ok};")
+    # The checker proved that every path returns; C cannot always see it.
+    if not jumped and e.fn_ret.kind != Kind.Void:
+        line(e, "__builtin_unreachable();")
+    e.indent -= 1
+    line(e, "}\n")
+
+manual fn fn_header(e: &mut Emitter, c_name: &str, f: &FnDecl) -> str:
+    const sig: Signature = e.signatures[c_name].copy()
+    const names: vector[str] = param_names(f, len(sig.params))
+    mut ret: str = ""
+    if len(sig.errors) == 0:
+        ret = c_type(&mut e.types, &sig.ret)
+    else:
+        ret = result_type(&mut e.types, &sig.ret, &sig.errors)
+    return f"HSY_UNUSED static {ret} {c_name}({c_params(e, &sig.params, &names, False)})"
+
+# Declares a C function under our own name, bound to the real symbol with an asm label.
+manual fn extern_declaration(e: &mut Emitter, x: &ExternFn) -> str:
+    const c_name: str = f"hsy_extern_{x.name}"
+    const sig: Signature = e.signatures[c_name].copy()
+    mut names: vector[str] = []
+    for p in &x.params:
+        names.push(p.name.copy())
+    const ret: str = c_type(&mut e.types, &sig.ret)
+    const params: str = c_params(e, &sig.params, &names, x.variadic)
+    return f"{ret} {c_name}({params}) __asm__(HSY_SYMBOL(\"{x.symbol}\"));\n"
+
+manual fn c_params(e: &mut Emitter, types: &vector[Type], names: &vector[str], variadic: bool) -> str:
+    mut parts: vector[str] = []
+    for i in range(len(types)):
+        if i < len(names):
+            parts.push(f"{c_type(&mut e.types, &types[i])} {c_ident(&names[i])}")
+    if variadic:
+        parts.push("...")
+    if len(parts) == 0:
+        return "void"
+    return ", ".join(&parts)
+
+# What a fault does: call the `@panic_handler` with a message, if there is one, then stop.
+manual fn panic_definition(e: &Emitter) -> str:
+    mut call: str = "fflush(stdout);\n    fputs(\"panic: the program stopped on a fault, such as an index out of range\\n\", stderr);\n    hsy_where();\n    "
+    mut says: str = "fflush(stdout);\n    fprintf(stderr, \"panic: %s\\n\", text);\n    hsy_where();\n    "
+    const handler: Optional[str] = e.types.panic_handler.copy()
+    if handler is not None:
+        const text: str = "the program stopped on a fault"
+        call = f"hsy_str message = {{(char*)\"{text}\", {byte_len(text)}, 0}};\n    {handler}(&message);\n    fflush(stdout);\n    "
+        says = f"hsy_str message = {{(char*)text, strlen(text), 0}};\n    {handler}(&message);\n    fflush(stdout);\n    "
+    return f"\nstatic void hsy_panic(void) {{\n    {call}__builtin_trap();\n}}\n\nstatic void hsy_panic_says(const char* text) {{\n    {says}__builtin_trap();\n}}\n"
+
+# The C entry point calls the Hesychia `main` of the first module. An error escaping a `managed`
+# `main` stops the program, written with its fields.
+manual fn c_main(e: &mut Emitter) -> str:
+    mut returns_value: bool = False
+    for item in &e.modules[0].items:
+        match item:
+            case LoweredItem.Fn(f):
+                if f.name == "main" and f.ret is not None:
+                    returns_value = True
+            case _:
+                pass
+    const main: str = fn_c_name(0, "main")
+    const sig: Signature = e.signatures[main].copy()
+    # Cycles of `shared` values still alive are collected before the program ends.
+    mut exit: str = ""
+    if e.types.uses_shared:
+        exit = "hsy_shared_exit();\n    "
+    if len(sig.errors) == 0:
+        mut call: str = f"{main}();\n    {exit}return 0;"
+        if returns_value:
+            call = f"int r = {main}();\n    {exit}return r;"
+        return f"int main(int argc, char** argv) {{\n    {ARGS}{call}\n}}\n"
+    const result: str = result_type(&mut e.types, &sig.ret, &sig.errors)
+    # The error is written with its fields, as an f-string writes it.
+    mut cases: str = ""
+    for i in range(len(sig.errors)):
+        mut drop: str = ""
+        const d: Optional[str] = drop_fn(&mut e.types, &sig.errors[i])
+        if d is not None:
+            drop = f"{d}(&r.as.e{i}); "
+        cases = cases + f"case {i + 1}: {show_fn(&mut e.types, &sig.errors[i])}(&shown, &r.as.e{i}); {drop}break; "
+    mut value: str = "0"
+    if returns_value:
+        value = "r.value"
+    return f"int main(int argc, char** argv) {{\n    {ARGS}{result} r = {main}();\n    if (r.err) {{\n        hsy_str shown = {{0}};\n        switch (r.err) {{ {cases}}}\n        fprintf(stderr, \"error: %.*s was raised and not caught\\n\", (int)shown.len, shown.data);\n        hsy_str_drop(&shown);\n        hsy_where();\n        return 1;\n    }}\n    {exit}return {value};\n}}\n"
+
+# --- what `main` reaches ---
+
+# The functions reachable from `main` and from `roots`, which the generated code may call on
+# its own (operator and `Drop` methods).
+manual fn reachable(e: &Emitter, roots: &vector[str]) -> set[str]:
+    mut all: vector[str] = roots.copy()
+    all.push(fn_c_name(0, "main"))
+    return reachable_from(e, all)
+
+# The functions reachable from `roots` alone, `roots` included.
+manual fn reachable_from(e: &Emitter, owned roots: vector[str]) -> set[str]:
+    # Each function and module constant by C name: its module and its place in its items.
+    mut bodies: dict[str, (size, FnDecl)] = dict[str, (size, FnDecl)]()
+    mut globals: dict[str, (size, ExprId)] = dict[str, (size, ExprId)]()
+    for index in range(len(e.modules)):
+        for item in &e.modules[index].items:
+            match item:
+                case LoweredItem.Fn(f):
+                    bodies[fn_c_name(index, &f.name)] = (index, f.copy())
+                case LoweredItem.Methods(owner, decls):
+                    for m in decls:
+                        bodies[method_c_name(index, &owner, &m.name)] = (index, m.copy())
+                case LoweredItem.Global(g):
+                    globals[global_c_name(index, &g.name)] = (index, g.value)
+                case _:
+                    pass
+    mut seen: set[str] = set[str]()
+    mut pending: vector[str] = roots
+    while len(pending) > 0:
+        const name: Optional[str] = pending.pop()
+        if name is None:
+            break
+        if name in seen:
+            continue
+        seen.add(name.copy())
+        const body: Optional[(size, FnDecl)] = bodies.get(&name)
+        if body is not None:
+            calls_in_stmts(&e.modules[body[0]].ast, &body[1].body, &mut pending)
+        const value: Optional[(size, ExprId)] = globals.get(&name)
+        if value is not None:
+            calls_in(&e.modules[value[0]].ast, value[1], &mut pending)
+    return seen
+
+manual fn calls_in_stmts(ast: &Ast, stmts: &vector[StmtId], out: &mut vector[str]):
+    for s in stmts:
+        match &ast.stmts[s.at].kind:
+            case StmtKind.Var(_, _, _, _, value):
+                calls_in(ast, value, out)
+            case StmtKind.Expr(value):
+                calls_in(ast, value, out)
+            case StmtKind.Return(value):
+                if value is not None:
+                    calls_in(ast, value, out)
+            case StmtKind.Assign(target, _, value):
+                calls_in(ast, target, out)
+                calls_in(ast, value, out)
+            case StmtKind.If(branches, otherwise):
+                for b in branches:
+                    calls_in(ast, b.cond, out)
+                    calls_in_stmts(ast, &b.body, out)
+                const rest: Optional[vector[StmtId]] = otherwise.copy()
+                if rest is not None:
+                    calls_in_stmts(ast, &rest, out)
+            case StmtKind.While(cond, body):
+                calls_in(ast, cond, out)
+                calls_in_stmts(ast, body, out)
+            case StmtKind.For(_, iter, body):
+                calls_in(ast, iter, out)
+                calls_in_stmts(ast, body, out)
+            case StmtKind.Block(body):
+                calls_in_stmts(ast, body, out)
+            case StmtKind.With(value, _, body):
+                calls_in(ast, value, out)
+                calls_in_stmts(ast, body, out)
+            case StmtKind.Raise(value):
+                calls_in(ast, value, out)
+            case StmtKind.NestedFn(decl, _):
+                calls_in_stmts(ast, &decl.body, out)
+            case StmtKind.ParallelOf(_, iter, _, worker, _):
+                calls_in(ast, iter, out)
+                const kept: Optional[FnDecl] = worker.copy()
+                if kept is not None:
+                    calls_in_stmts(ast, &kept.body, out)
+            case StmtKind.Select(cases, otherwise):
+                for c in cases:
+                    calls_in(ast, c.wait, out)
+                    calls_in_stmts(ast, &c.body, out)
+                const rest: Optional[vector[StmtId]] = otherwise.copy()
+                if rest is not None:
+                    calls_in_stmts(ast, &rest, out)
+            case StmtKind.TryOf(body, handlers, _):
+                calls_in_stmts(ast, body, out)
+                for h in handlers:
+                    calls_in_stmts(ast, &h.body, out)
+            case StmtKind.MatchBy(subject, cases, _):
+                calls_in(ast, subject, out)
+                for c in cases:
+                    if c.guard is not None:
+                        calls_in(ast, c.guard, out)
+                    calls_in_stmts(ast, &c.body, out)
+            case _:
+                pass
+
+manual fn calls_in(ast: &Ast, id: ExprId, out: &mut vector[str]):
+    match &ast.exprs[id.at].kind:
+        case ExprKind.GlobalRef(module, name):
+            out.push(global_c_name(module, name))
+        case ExprKind.CallTo(_, _, args, target):
+            const kept: Optional[str] = target.copy()
+            if kept is not None:
+                out.push(kept)
+            for a in args:
+                calls_in(ast, a, out)
+        case ExprKind.Unary(_, inner) | ExprKind.Convert(inner) | ExprKind.Field(inner, _) | ExprKind.AddrOf(_, inner) | ExprKind.Deref(inner) | ExprKind.CopyOf(inner) | ExprKind.Cast(inner, _) | ExprKind.Wrap(inner) | ExprKind.Unwrap(inner) | ExprKind.Move(inner, _) | ExprKind.CheckOf(inner, _) | ExprKind.Named(_, inner):
+            calls_in(ast, inner, out)
+        case ExprKind.FnRef(c_name):
+            out.push(c_name.copy())
+        case ExprKind.LambdaOf(_, _, _, body, _):
+            calls_in(ast, body, out)
+        case ExprKind.CallValue(callee, args):
+            calls_in(ast, callee, out)
+            for a in args:
+                calls_in(ast, a, out)
+        case ExprKind.Binary(_, a, b) | ExprKind.Index(a, b):
+            calls_in(ast, a, out)
+            calls_in(ast, b, out)
+        case ExprKind.Tuple(items) | ExprKind.List(items) | ExprKind.Construct(items) | ExprKind.Variant(_, items) | ExprKind.Format(items) | ExprKind.Builtin(_, items):
+            for a in items:
+                calls_in(ast, a, out)
+        case ExprKind.Method(receiver, _, _, args):
+            calls_in(ast, receiver, out)
+            for a in args:
+                calls_in(ast, a, out)
+        case ExprKind.Range(start, end, step):
+            calls_in(ast, start, out)
+            calls_in(ast, end, out)
+            if step is not None:
+                calls_in(ast, step, out)
+        case ExprKind.ComprehensionOf(_, _, _, _, _, built) | ExprKind.CollectionOf(_, _, built):
+            const kept: Optional[(str, StmtId)] = built.copy()
+            if kept is not None:
+                calls_in_stmts(ast, &[kept[1]], out)
+        case _:
+            pass

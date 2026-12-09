@@ -1,0 +1,1152 @@
+# What expressions and statements share: owned values and their release, runtime operations,
+# errors, lambdas and nested functions, threads, `parallel for` and `select`. The port of
+# `src/codegen/owned.rs`, `errors.rs`, `lambda.rs`, `threads.rs` and `parallel.rs`.
+
+from diag import Span
+from ast import ExprId, StmtId, ExprKind, StmtKind, FnDecl, Param, Capture, Handler, Catch, Pattern, SelectCase, Builtin, Level
+from types import Type, Kind, typed, simple, int_type, signed, is_numeric
+from cg import Emitter, Scope, TryFrame, Signature, line, temp, ex, ety, espan, st, c_params
+from cg_types import drop_of, type_key, int_c_name, c_type, drop_fn, copy_fn, show_fn, result_type, release_fn, closure, thread_block, shared_block, shared_hooks, is_pointer, c_ident, fn_params, fn_ret, fn_type_of
+from cg_expr import emit_expr, emit_none, is_place, c_string
+from cg_stmt import emit_stmt, emit_body, emit_block, ends_with_jump, pattern_test, emit_bindings, take_part
+from cg_helpers import call, INDEX
+
+# --- owned values ---
+
+manual fn open_scope(e: &mut Emitter, is_loop: bool):
+    e.scopes.push(Scope(vars=[], is_loop=is_loop))
+
+# Ends a block; its variables are dropped unless the block already jumped away.
+manual fn close_scope(e: &mut Emitter, jumped: bool):
+    const scope: Optional[Scope] = e.scopes.pop()
+    if scope is None:
+        panic("a scope is open")
+    if not jumped:
+        drop_vars(e, &scope.vars)
+
+# Records a variable to drop when its block ends, if it owns anything. It is dropped through a
+# pointer taken now: an inner block may declare a variable of the same name.
+manual fn own(e: &mut Emitter, c_name: &str, ty: &Type):
+    if e.types.table.needs_drop(ty):
+        const alias: str = temp(e, "owned")
+        const c: str = c_type(&mut e.types, ty)
+        line(e, &f"HSY_UNUSED {c}* {alias} = &{c_name};")
+        const last: size = len(e.scopes) - 1
+        e.scopes[last].vars.push((f"(*{alias})", ty.copy()))
+
+manual fn has_owned(e: &Emitter) -> bool:
+    for s in &e.scopes:
+        if len(s.vars) > 0:
+            return True
+    return False
+
+# Drops before `return` (every block) or `break`/`continue` (up to the loop body).
+manual fn drop_for_jump(e: &mut Emitter, to_loop: bool):
+    mut depth: size = 0
+    if to_loop:
+        mut i: size = len(e.scopes)
+        while i > 0:
+            i -= 1
+            if e.scopes[i].is_loop:
+                depth = i
+                break
+    const code: str = drops_from(e, depth)
+    if byte_len(code) > 0:
+        line(e, &code.strip(side=Side.End))
+
+# Drop calls for the variables of every scope from `depth` inward, innermost first.
+manual fn drops_from(e: &mut Emitter, depth: size) -> str:
+    mut vars: vector[(str, Type)] = []
+    for i in range(depth, len(e.scopes)):
+        for v in &e.scopes[i].vars:
+            vars.push(v.copy())
+    return drops_code(e, &vars)
+
+# Threads are waited for last: one may be waiting for a sender of this block to go.
+manual fn waits(ty: &Type) -> bool:
+    match ty.kind:
+        case Kind.Thread | Kind.Scope:
+            return True
+        case Kind.Vector | Kind.Optional | Kind.Array:
+            return waits(&ty.args[0])
+        case Kind.Tuple:
+            for item in &ty.args:
+                if waits(item):
+                    return True
+            return False
+        case _:
+            return False
+
+manual fn drops_code(e: &mut Emitter, vars: &vector[(str, Type)]) -> str:
+    mut code: str = ""
+    for pass_waits in [False, True]:
+        mut i: size = len(vars)
+        while i > 0:
+            i -= 1
+            if waits(&vars[i][1]) == pass_waits:
+                const drop: str = drop_of(&mut e.types, &vars[i][1])
+                code = code + f"{drop}(&{vars[i][0]}); "
+    return code
+
+manual fn drop_vars(e: &mut Emitter, vars: &vector[(str, Type)]):
+    const code: str = drops_code(e, vars)
+    if byte_len(code) > 0:
+        line(e, &code.strip(side=Side.End))
+
+# Releases a value that was computed but not kept, such as the result of a call statement.
+manual fn drop_temporary(e: &mut Emitter, ty: &Type, code: &str) -> Optional[str]:
+    const drop: Optional[str] = drop_fn(&mut e.types, ty)
+    if drop is None:
+        return None
+    const c: str = c_type(&mut e.types, ty)
+    const name: str = temp(e, "discard")
+    return f"{{ {c} {name} = {code}; {drop}(&{name}); }}"
+
+manual fn emit_move(e: &mut Emitter, value: ExprId, root: &str) -> str:
+    const c: str = c_type(&mut e.types, &ety(e, value))
+    const code: str = emit_expr(e, value)
+    const name: str = temp(e, "moved")
+    const r: str = c_ident(root)
+    return f"({{ {c} {name} = {code}; memset(&{r}, 0, sizeof {r}); {name}; }})"
+
+manual fn emit_copy(e: &mut Emitter, value: ExprId) -> str:
+    const code: str = emit_expr(e, value)
+    const ty: Type = ety(e, value)
+    if not e.types.table.needs_drop(&ty):
+        return code
+    const copy: str = copy_fn(&mut e.types, &ty)
+    const c: str = c_type(&mut e.types, &ty)
+    const name: str = temp(e, "source")
+    return f"({{ {c} {name} = {code}; {copy}(&{name}); }})"
+
+# An operand that is only read: a place is used where it is, a temporary is stored and
+# released afterwards. Gives (setup, pointer, cleanup).
+manual fn read_operand(e: &mut Emitter, value: ExprId) -> (str, str, str):
+    match ex(e, value):
+        case ExprKind.AddrOf(_, _):
+            return ("", emit_expr(e, value), "")
+        case _:
+            pass
+    const code: str = emit_expr(e, value)
+    mut literal: bool = False
+    match ex(e, value):
+        case ExprKind.Str(_):
+            literal = True
+        case _:
+            pass
+    if is_place(e, value) or literal:
+        return ("", f"(&{code})", "")
+    const ty: Type = ety(e, value)
+    const c: str = c_type(&mut e.types, &ty)
+    const name: str = temp(e, "operand")
+    mut cleanup: str = ""
+    const d: Optional[str] = drop_fn(&mut e.types, &ty)
+    if d is not None:
+        cleanup = f"{d}(&{name}); "
+    return (f"{c} {name} = {code}; ", f"(&{name})", cleanup)
+
+# `a + b` and `a == b` on `str` values, and operator calls on two read-only operands.
+manual fn emit_str_binary(e: &mut Emitter, function: &str, left: ExprId, right: ExprId, result: &str) -> str:
+    const a: (str, str, str) = read_operand(e, left)
+    const b: (str, str, str) = read_operand(e, right)
+    const name: str = temp(e, "result")
+    return f"({{ {a[0]}{b[0]}{result} {name} = {function}({a[1]}, {b[1]}); {a[2]}{b[2]}{name}; }})"
+
+# `s += t` appends in place.
+manual fn emit_str_append(e: &mut Emitter, target: &str, value: ExprId) -> str:
+    const read: (str, str, str) = read_operand(e, value)
+    return f"{{ {read[0]}hsy_str_push_str(&{target}, {read[1]}); {read[2]}}}"
+
+# `f"..."`: each part is appended to a new string.
+manual fn emit_format(e: &mut Emitter, parts: &vector[ExprId]) -> str:
+    _ = c_type(&mut e.types, &simple(Kind.Str))
+    const out: str = temp(e, "format")
+    mut code: str = f"({{ hsy_str {out} = {{0}}; "
+    for part in parts:
+        const ty: Type = ety(e, part)
+        mut literal: Optional[str] = None
+        match ex(e, part):
+            case ExprKind.Str(text):
+                literal = text.copy()
+            case _:
+                pass
+        const text: Optional[str] = literal
+        if text is not None:
+            code = code + f"hsy_str_append(&{out}, {c_string(&text)}, {byte_len(text)}); "
+        elif ty.kind == Kind.Str:
+            const read: (str, str, str) = read_operand(e, part)
+            code = code + f"{read[0]}hsy_str_push_str(&{out}, {read[1]}); {read[2]}"
+        elif not is_numeric(&ty) and ty.kind != Kind.Bool and ty.kind != Kind.Char:
+            code = code + emit_shown(e, part, &out)
+        else:
+            const value: str = emit_expr(e, part)
+            if ty.kind == Kind.Int and signed(&ty.name):
+                code = code + f"hsy_str_push_int(&{out}, (__int128)({value})); "
+            elif ty.kind == Kind.Int:
+                code = code + f"hsy_str_push_uint(&{out}, (unsigned __int128)({value})); "
+            elif ty.kind == Kind.Float and ty.name == "f32":
+                code = code + f"hsy_str_push_float32(&{out}, {value}); "
+            elif ty.kind == Kind.Float:
+                code = code + f"hsy_str_push_float(&{out}, (double)({value})); "
+            elif ty.kind == Kind.Bool:
+                code = code + f"hsy_str_push_bool(&{out}, {value}); "
+            else:
+                code = code + f"hsy_str_push_char(&{out}, {value}); "
+    return code + f"{out}; }})"
+
+manual fn deref_ref(ty: &Type) -> Type:
+    if ty.kind == Kind.Ref:
+        return ty.args[0].copy()
+    return ty.copy()
+
+# A struct, an enum, a list... written into `out`; a temporary is released afterwards.
+manual fn emit_shown(e: &mut Emitter, part: ExprId, out: &str) -> str:
+    const held: Type = ety(e, part)
+    const ty: Type = deref_ref(&held)
+    const show: str = show_fn(&mut e.types, &ty)
+    const value: str = emit_expr(e, part)
+    if held.kind == Kind.Ref:
+        return f"{show}(&{out}, {value}); "
+    if is_place(e, part):
+        return f"{show}(&{out}, &{value}); "
+    const c: str = c_type(&mut e.types, &ty)
+    const name: str = temp(e, "shown")
+    mut drop: str = ""
+    const d: Optional[str] = drop_fn(&mut e.types, &ty)
+    if d is not None:
+        drop = f"{d}(&{name}); "
+    return f"{c} {name} = {value}; {show}(&{out}, &{name}); {drop}"
+
+# --- runtime operations ---
+
+manual fn emit_builtin(e: &mut Emitter, op: Builtin, args: &vector[ExprId], ty: &Type) -> str:
+    const text: Optional[str] = emit_text_builtin(e, op, args)
+    if text is not None:
+        return text
+    mut values: vector[str] = []
+    for a in args:
+        values.push(emit_expr(e, a))
+    const thread: Optional[str] = emit_thread_builtin(e, op, args, &values, ty)
+    if thread is not None:
+        return thread
+    const low: Optional[str] = emit_low_level_builtin(e, op, args, &values, ty)
+    if low is not None:
+        return low
+    match op:
+        case Builtin.Allocate:
+            const c: str = c_type(&mut e.types, &ety(e, args[0]))
+            const heap: str = temp(e, "heap")
+            return f"({{ {c}* {heap} = hsy_alloc(sizeof({c})); *{heap} = {values[0]}; {heap}; }})"
+        case Builtin.Deallocate:
+            const c: str = c_type(&mut e.types, ty)
+            const heap: str = temp(e, "heap")
+            const value: str = temp(e, "value")
+            return f"({{ {c}* {heap} = {values[0]}; {c} {value} = *{heap}; free({heap}); {value}; }})"
+        case Builtin.SharedNew:
+            return emit_shared_new(e, &ety(e, args[0]), &values[0])
+        case Builtin.StrToC:
+            return f"hsy_str_c({values[0]})"
+        case Builtin.StrFromC:
+            return f"hsy_str_from_c({values[0]})"
+        case Builtin.Hash:
+            return f"hsy_hash64((uint64_t)*({values[0]}))"
+        case Builtin.StrByte:
+            match ex(e, args[0]):
+                case ExprKind.AddrOf(_, inner):
+                    if not is_place(e, inner):
+                        # A temporary text, `s.rest().byte(0)`, released once read.
+                        const read: (str, str, str) = read_operand(e, inner)
+                        const byte: str = temp(e, "byte")
+                        return f"({{ {read[0]}uint8_t {byte} = hsy_str_byte({read[1]}, {values[1]}); {read[2]}{byte}; }})"
+                case _:
+                    pass
+            return f"hsy_str_byte({values[0]}, {values[1]})"
+        case Builtin.WrappingAdd | Builtin.WrappingSub | Builtin.WrappingMul:
+            const operand: Type = ety(e, args[1])
+            const c: str = c_type(&mut e.types, &operand)
+            # Unsigned arithmetic wraps in C; 64 bits keep small types from promoting to `int`.
+            mut wide: str = "uint64_t"
+            if operand.kind == Kind.Int and (operand.name == "i128" or operand.name == "u128"):
+                wide = "unsigned __int128"
+            mut sign: str = "*"
+            if op == Builtin.WrappingAdd:
+                sign = "+"
+            elif op == Builtin.WrappingSub:
+                sign = "-"
+            return f"(({c})(({wide})*({values[0]}) {sign} ({wide})({values[1]})))"
+        case Builtin.StrFromBytes:
+            const optional: str = c_type(&mut e.types, &typed(Kind.Optional, [simple(Kind.Str)]))
+            const ok: str = temp(e, "utf8")
+            const bytes: str = temp(e, "bytes")
+            const c: str = c_type(&mut e.types, &typed(Kind.Vector, [int_type("u8")]))
+            const text_code: str = f"hsy_str_from_bytes((const char*){bytes}->data, {bytes}->len, &{ok})"
+            # A temporary that `managed` lends is released after the call.
+            mut release: str = ""
+            match ex(e, args[0]):
+                case ExprKind.AddrOf(_, inner):
+                    if not is_place(e, inner):
+                        release = f"{drop_of(&mut e.types, &ety(e, inner))}({bytes}); "
+                case _:
+                    pass
+            return f"({{ {c}* {bytes} = {values[0]}; bool {ok}; hsy_str t = {text_code}; {release}({optional}){{{ok}, t}}; }})"
+        case Builtin.VecNew:
+            return f"(({c_type(&mut e.types, ty)}){{0}})"
+        case Builtin.VecLen:
+            return f"({values[0]}->len)"
+        case Builtin.Take:
+            return emit_take(e, ty, &values[0])
+        case _:
+            return emit_vector_method(e, op, args[0], &values)
+
+# `print`, `panic`, `len` and `byte_len` of a `str`, and `to_c()` of a literal: they read the
+# text where it is, a literal's at compile time.
+manual fn emit_text_builtin(e: &mut Emitter, op: Builtin, args: &vector[ExprId]) -> Optional[str]:
+    if len(args) > 0:
+        match ex(e, args[0]):
+            case ExprKind.Str(text):
+                if op == Builtin.StrLen:
+                    return f"((size_t){len(text)})"
+                if op == Builtin.StrBytes:
+                    return f"((size_t){byte_len(text)})"
+                if op == Builtin.StrToC:
+                    return f"((uint8_t*){c_string(&text)})"
+            case _:
+                pass
+    if op == Builtin.Print:
+        const text: (str, str, str) = read_operand(e, args[0])
+        const end: (str, str, str) = read_operand(e, args[1])
+        const to: str = emit_expr(e, args[2])
+        return f"({{ {text[0]}{end[0]}hsy_print({text[1]}, {end[1]}, ({to})->handle, ({to})->connection); {text[2]}{end[2]}}})"
+    if op == Builtin.Panic or op == Builtin.StrLen or op == Builtin.StrBytes:
+        const read: (str, str, str) = read_operand(e, args[0])
+        if op == Builtin.Panic:
+            return f"({{ {read[0]}hsy_panic_text({read[1]}); {read[2]}}})"
+        mut function: str = "hsy_str_bytes"
+        if op == Builtin.StrLen:
+            function = "hsy_str_chars"
+        const count: str = temp(e, "count")
+        return f"({{ {read[0]}size_t {count} = {function}({read[1]}); {read[2]}{count}; }})"
+    return None
+
+# `shared(x)`: a block with a count of one, and the hooks of the cycle collector.
+manual fn emit_shared_new(e: &mut Emitter, inner: &Type, value: &str) -> str:
+    const block: str = shared_block(&mut e.types, inner)
+    const hooks: (str, str) = shared_hooks(&mut e.types, inner)
+    const name: str = temp(e, "shared")
+    return f"({{ {block}* {name} = hsy_alloc(sizeof *{name}); {name}->rc = (hsy_rc){{1, 0, 0, {hooks[0]}, {hooks[1]}}}; {name}->value = {value}; {name}; }})"
+
+# `x.take()`: the value, and an empty one of the same type left behind.
+manual fn emit_take(e: &mut Emitter, ty: &Type, place: &str) -> str:
+    const c: str = c_type(&mut e.types, ty)
+    mut empty: str = f"(({c}){{0}})"
+    if ty.kind == Kind.Str:
+        empty = "((hsy_str){(char*)\"\", 0, 0})"
+    elif ty.kind == Kind.Optional:
+        empty = emit_none(e, ty)
+    const at: str = temp(e, "at")
+    const value: str = temp(e, "taken")
+    return f"({{ {c}* {at} = {place}; {c} {value} = *{at}; *{at} = {empty}; {value}; }})"
+
+# `v.push(x)` and the other methods of a vector, which take it by pointer.
+manual fn emit_vector_method(e: &mut Emitter, op: Builtin, receiver: ExprId, values: &vector[str]) -> str:
+    const lent: Type = ety(e, receiver)
+    const vector: str = c_type(&mut e.types, &lent.args[0])
+    mut name: str = "swap"
+    match op:
+        case Builtin.VecPush:
+            name = "push"
+        case Builtin.VecPop:
+            name = "pop"
+        case Builtin.VecInsert:
+            name = "insert"
+        case Builtin.VecRemove:
+            name = "remove"
+        case Builtin.VecClear:
+            name = "clear"
+        case _:
+            pass
+    return f"{vector}_{name}({", ".join(values)})"
+
+# Pointers, volatile accesses, arenas and SIMD vectors.
+manual fn emit_low_level_builtin(e: &mut Emitter, op: Builtin, args: &vector[ExprId], values: &vector[str], ty: &Type) -> Optional[str]:
+    match op:
+        case Builtin.PtrOf:
+            return values[0].copy()
+        case Builtin.PtrCast:
+            return f"(({c_type(&mut e.types, ty)})({values[0]}))"
+        case Builtin.VolatileRead:
+            return f"(*(volatile {c_type(&mut e.types, ty)}*)({values[0]}))"
+        case Builtin.VolatileWrite:
+            const target: str = c_type(&mut e.types, &ety(e, args[1]))
+            return f"((void)(*(volatile {target}*)({values[0]}) = {values[1]}))"
+        case Builtin.ArenaPut:
+            e.types.uses_arena = True
+            const item: Type = ety(e, args[1])
+            const c: str = c_type(&mut e.types, &item)
+            const value: str = temp(e, "put")
+            const at: str = temp(e, "at")
+            const arena: str = f"({values[0]}).handle"
+            mut keep: str = ""
+            const release: Optional[str] = release_fn(&mut e.types, &item)
+            if release is not None:
+                keep = f" hsy_arena_keep({arena}, {at}, {release});"
+            const reference: str = c_type(&mut e.types, ty)
+            return f"({{ {c} {value} = {values[1]}; {c}* {at} = ({c}*)hsy_arena_bytes({arena}, sizeof({c}), _Alignof({c})); *{at} = {value};{keep} ({reference}){{ .generation = hsy_arena_generation({arena}), .at = {at}, .count = 1 }}; }})"
+        case Builtin.ArenaAt:
+            e.types.uses_arena = True
+            const c: str = c_type(&mut e.types, &ty.args[0])
+            const reference: str = c_type(&mut e.types, &ety(e, args[1]))
+            const r: str = temp(e, "ref")
+            return f"({{ {reference} {r} = {values[1]}; ({c}*)hsy_arena_at(({values[0]}).handle, {r}.generation, {r}.at, {r}.count, (size_t)({values[2]}), sizeof({c})); }})"
+        case Builtin.SimdNew:
+            # One value for all lanes: the scalar spreads over a zero vector.
+            if len(values) == 1:
+                return f"((({c_type(&mut e.types, ty)}){{0}}) + ({c_type(&mut e.types, &ty.args[0])})({values[0]}))"
+            return f"(({c_type(&mut e.types, ty)}){{{", ".join(values)}}})"
+        case _:
+            return None
+
+# `[a, b]` building a vector: pushed one by one.
+manual fn emit_vector_literal(e: &mut Emitter, ty: &Type, items: &vector[ExprId]) -> str:
+    const c: str = c_type(&mut e.types, ty)
+    const name: str = temp(e, "vector")
+    mut code: str = f"({{ {c} {name} = {{0}}; "
+    for item in items:
+        const value: str = emit_expr(e, item)
+        code = code + f"{c}_push(&{name}, {value}); "
+    return code + f"{name}; }})"
+
+# The bytes of `embed_bytes(...)`: a fresh vector copied from data in the binary.
+manual fn emit_bytes(e: &mut Emitter, ty: &Type, bytes: &vector[u8]) -> str:
+    const c: str = c_type(&mut e.types, ty)
+    if len(bytes) == 0:
+        return f"(({c}){{0}})"
+    const data: str = temp(e, "bytes")
+    const name: str = temp(e, "vector")
+    mut listed: vector[str] = []
+    for b in bytes:
+        listed.push(f"{b}")
+    const n: size = len(bytes)
+    return f"({{ static const uint8_t {data}[] = {{{",".join(&listed)}}}; {c} {name} = {{0}}; {c}_reserve(&{name}, {n}); memcpy({name}.data, {data}, {n}); {name}.len = {n}; {name}; }})"
+
+# `v[i]` on a vector, checked against its current length.
+manual fn emit_vector_index(e: &mut Emitter, base: ExprId, index: ExprId) -> str:
+    const vector: str = emit_expr(e, base)
+    const position: str = emit_expr(e, index)
+    const bound: str = call(&mut e.helpers, INDEX, "")
+    return f"{vector}.data[{bound}((__int128)({position}), {vector}.len)]"
+
+# --- errors ---
+
+# Sends the error held in `source` (typed by `errors`) to the innermost `try`, or returns it.
+manual fn propagate(e: &mut Emitter, source: &str, errors: &vector[Type]) -> str:
+    mut target: str = "hsy_out"
+    mut targets: vector[Type] = e.fn_raises.copy()
+    mut depth: size = 0
+    mut label: Optional[str] = None
+    if len(e.tries) > 0:
+        const frame: TryFrame = e.tries[len(e.tries) - 1].copy()
+        target = frame.slot.copy()
+        targets = frame.errors.copy()
+        depth = frame.depth
+        label = frame.label.copy()
+    mut cases: str = ""
+    for i in range(len(errors)):
+        for j in range(len(targets)):
+            if targets[j] == errors[i]:
+                cases = cases + f"case {i + 1}: {target}.err = {j + 1}; {target}.as.e{j} = {source}.as.e{i}; break; "
+                break
+    const route: str = f"switch ({source}.err) {{ {cases}default: break; }} "
+    const drops: str = drops_from(e, depth)
+    const to: Optional[str] = label
+    if to is not None:
+        return f"{route}{drops}goto {to};"
+    const result: str = result_type(&mut e.types, &e.fn_ret.copy(), &targets)
+    return f"{{ {result} hsy_out = {{0}}; {route}{drops}return hsy_out; }}"
+
+# `check f(...)`: the call's value, or a jump with its error.
+manual fn emit_check(e: &mut Emitter, called: ExprId, errors: &vector[Type]) -> str:
+    const ty: Type = ety(e, called)
+    const result: str = result_type(&mut e.types, &ty, errors)
+    const code: str = emit_expr(e, called)
+    const name: str = temp(e, "call")
+    const on_error: str = propagate(e, &name, errors)
+    mut value: str = ""
+    if ty.kind != Kind.Void:
+        value = f" {name}.value;"
+    return f"({{ {result} {name} = {code}; if ({name}.err) {{ {on_error} }}{value} }})"
+
+manual fn emit_raise(e: &mut Emitter, value: ExprId):
+    const ty: Type = ety(e, value)
+    if ty.kind == Kind.Errors:
+        # `raise e` after `except e:`: `e` already has the shape of an error result.
+        const result: str = c_type(&mut e.types, &ty)
+        const code: str = emit_expr(e, value)
+        const on_error: str = propagate(e, "hsy_raised", &ty.args)
+        line(e, &f"{{ {result} hsy_raised = {code}; {on_error} }}")
+        return
+    const result: str = result_type(&mut e.types, &simple(Kind.Void), &[ty.copy()])
+    const code: str = emit_expr(e, value)
+    const on_error: str = propagate(e, "hsy_raised", &[ty.copy()])
+    line(e, &f"{{ {result} hsy_raised = {{.err = 1, .as.e0 = {code}}}; {on_error} }}")
+
+# What `return` gives back: the value itself, or wrapped in the result struct.
+manual fn wrap_return(e: &mut Emitter, owned value: Optional[str]) -> str:
+    if len(e.fn_raises) == 0:
+        if value is None:
+            return ""
+        return value.copy()
+    const result: str = result_type(&mut e.types, &e.fn_ret.copy(), &e.fn_raises.copy())
+    if value is None:
+        return f"(({result}){{0}})"
+    return f"(({result}){{.err = 0, .value = {value}}})"
+
+manual fn emit_try(e: &mut Emitter, body: &vector[StmtId], handlers: &vector[Handler], errors: &vector[Type]):
+    const result: str = result_type(&mut e.types, &simple(Kind.Void), errors)
+    const slot: str = temp(e, "caught")
+    const label: str = temp(e, "catch")
+    const done: str = temp(e, "done")
+    line(e, "{")
+    e.indent += 1
+    line(e, &f"{result} {slot} = {{0}};")
+    e.tries.push(TryFrame(slot=slot.copy(), label=label.copy(), errors=errors.copy(), depth=len(e.scopes)))
+    line(e, "{")
+    emit_body(e, body)
+    line(e, "}")
+    _ = e.tries.pop()
+    line(e, &f"goto {done};")
+    line(e, &f"{label}:;")
+    for i in range(len(handlers)):
+        const test: str = catch_test(e, &handlers[i].catch, errors, &slot)
+        mut opener: str = ""
+        if i > 0:
+            opener = "} else "
+        line(e, &f"{opener}if ({test}) {{")
+        emit_handler(e, &handlers[i], errors, &slot)
+    mut targets: vector[Type] = e.fn_raises.copy()
+    if len(e.tries) > 0:
+        targets = e.tries[len(e.tries) - 1].errors.copy()
+    mut reaches: bool = False
+    for error in errors:
+        for t in &targets:
+            if t == error:
+                reaches = True
+    if reaches:
+        const rest: str = propagate(e, &slot, errors)
+        line(e, &f"}} else {{ {rest} }}")
+    else:
+        line(e, "}")
+    line(e, &f"{done}:;")
+    e.indent -= 1
+    line(e, "}")
+
+# The position of the caught error type among the try's errors; none for `except e:` over
+# several types.
+manual fn caught_index(catch: &Catch) -> Optional[size]:
+    match catch:
+        case Catch.AllAt(_, error, _) | Catch.TypeAt(_, _, error) | Catch.VariantAt(_, error):
+            return error
+        case _:
+            panic("a caught error is resolved")
+
+manual fn catch_test(e: &mut Emitter, catch: &Catch, errors: &vector[Type], slot: &str) -> str:
+    const found: Optional[size] = caught_index(catch)
+    if found is None:
+        mut tests: vector[str] = []
+        match catch:
+            case Catch.AllAt(_, _, several):
+                for i in &several:
+                    tests.push(f"{slot}.err == {i + 1}")
+            case _:
+                pass
+        return f"({" || ".join(&tests)})"
+    const index: size = found
+    match catch:
+        case Catch.VariantAt(pattern, _):
+            const value: str = f"{slot}.as.e{index}"
+            return f"{slot}.err == {index + 1} && {pattern_test(e, &pattern, &errors[index], &value)}"
+        case _:
+            return f"{slot}.err == {index + 1}"
+
+# The clause owns the caught error: its bindings take parts of it, the rest is dropped.
+manual fn emit_handler(e: &mut Emitter, handler: &Handler, errors: &vector[Type], slot: &str):
+    const found: Optional[size] = caught_index(&handler.catch)
+    if found is None:
+        match &handler.catch:
+            case Catch.AllAt(name, _, several):
+                emit_union_handler(e, handler, &name, &several, errors, slot)
+            case _:
+                pass
+        return
+    const index: size = found
+    const ty: Type = errors[index].copy()
+    const value: str = f"{slot}.as.e{index}"
+    e.indent += 1
+    open_scope(e, False)
+    own(e, &value, &ty)
+    match &handler.catch:
+        case Catch.TypeAt(_, name, _) | Catch.AllAt(name, _, _):
+            const c: str = c_type(&mut e.types, &ty)
+            line(e, &f"{c} {c_ident(&name)} = {value};")
+            take_part(e, &value, &c_ident(&name), &ty)
+        case Catch.VariantAt(pattern, _):
+            emit_bindings(e, &pattern, &ty, &value)
+        case _:
+            pass
+    e.indent -= 1
+    emit_body(e, &handler.body)
+    e.indent += 1
+    close_scope(e, ends_with_jump(e, &handler.body))
+    e.indent -= 1
+
+# `except e:` over several types: `e` takes the caught error, renumbered among them.
+manual fn emit_union_handler(e: &mut Emitter, handler: &Handler, written: &str, several: &vector[size], errors: &vector[Type], slot: &str):
+    mut types: vector[Type] = []
+    for i in several:
+        types.push(errors[i].copy())
+    const ty: Type = typed(Kind.Errors, types)
+    const c: str = c_type(&mut e.types, &ty)
+    const name: str = c_ident(written)
+    mut cases: str = ""
+    for j in range(len(several)):
+        const i: size = several[j]
+        cases = cases + f"case {i + 1}: {name}.err = {j + 1}; {name}.as.e{j} = {slot}.as.e{i}; break; "
+    e.indent += 1
+    open_scope(e, False)
+    line(e, &f"{c} {name} = {{0}};")
+    line(e, &f"switch ({slot}.err) {{ {cases}default: break; }}")
+    line(e, &f"memset(&{slot}, 0, sizeof {slot});")
+    own(e, &name, &ty)
+    e.indent -= 1
+    emit_body(e, &handler.body)
+    e.indent += 1
+    close_scope(e, ends_with_jump(e, &handler.body))
+    e.indent -= 1
+
+# --- lambdas and nested functions ---
+
+# A lambda lent to a `&fn(...)` parameter: its function, and a closure value pointing to an
+# environment made of the addresses of its captures.
+manual fn emit_closure(e: &mut Emitter, captures: &vector[Capture], params: &vector[Param], body: ExprId, c_name: &str, function: &Type) -> str:
+    const prologue: str = environment(e, captures, c_name)
+    emit_lambda_with(e, params, body, c_name, function, prologue)
+    return closure_value(e, captures, c_name, function)
+
+# Defines the environment struct of `c_name` and gives the code that reads the captures back
+# from `hsy_env`, as local pointers.
+manual fn environment(e: &mut Emitter, captures: &vector[Capture], c_name: &str) -> str:
+    const env: str = f"{c_name}_env"
+    mut fields: str = ""
+    mut prologue: str = "(void)hsy_env; "
+    for capture in captures:
+        const captured: Optional[Type] = capture.ty.copy()
+        if captured is None:
+            panic("typed capture")
+        const c: str = c_type(&mut e.types, &captured)
+        const name: str = c_ident(&capture.name)
+        fields = fields + f"{c}* {name}; "
+        prologue = prologue + f"{c}* {name} = ((struct {env}*)hsy_env)->{name}; "
+    if len(captures) > 0:
+        e.lambdas = e.lambdas + f"struct {env} {{ {fields}}};\n\n"
+    return prologue
+
+# The borrowed function: the code, and the addresses of the captures in this frame.
+manual fn closure_value(e: &mut Emitter, captures: &vector[Capture], c_name: &str, function: &Type) -> str:
+    const made: (str, str) = closure(&mut e.types, function)
+    if len(captures) == 0:
+        return f"(({made[0]}){{{c_name}, NULL}})"
+    mut addresses: vector[str] = []
+    for capture in captures:
+        if capture.through_ref:
+            addresses.push(c_ident(&capture.name))
+        else:
+            addresses.push("&" + c_ident(&capture.name))
+    return f"(({made[0]}){{{c_name}, &(struct {c_name}_env){{{", ".join(&addresses)}}}}})"
+
+# What a nested function or a lambda takes from the function it is written in, given back after.
+manual struct Outer:
+    out: str
+    indent: size
+    scopes: vector[Scope]
+    fn_ret: Type
+    fn_raises: vector[Type]
+    tries: vector[TryFrame]
+
+# A nested function becomes a C function of its own; its name is a local variable holding it,
+# as a function pointer or, when it captures, as a borrowed function.
+manual fn emit_nested_fn(e: &mut Emitter, decl: &FnDecl, c_name: &str):
+    const sig: Signature = e.signatures[c_name].copy()
+    const function: Type = fn_type_of(&sig.params, &sig.ret)
+    const captures: bool = len(decl.captures) > 0
+    mut value_ty: Type = function.copy()
+    if captures:
+        value_ty = typed(Kind.Ref, [function.copy()], "", 0, 0, False)
+    const value_c: str = c_type(&mut e.types, &value_ty)
+    const name: str = c_ident(&decl.name)
+    mut prologue: Optional[str] = None
+    if captures:
+        prologue = environment(e, &decl.captures, c_name)
+    const outer: Outer = Outer(out=e.out.take(), indent=e.indent, scopes=e.scopes.take(), fn_ret=e.fn_ret.copy(), fn_raises=e.fn_raises.take(), tries=e.tries.take())
+    e.indent = 0
+    e.fn_ret = sig.ret.copy()
+    mut names: vector[str] = []
+    for p in &decl.params:
+        names.push(p.name.copy())
+    mut params_c: str = c_params(e, &sig.params, &names, False)
+    mut itself: str = c_name.copy()
+    const env: Optional[str] = prologue.copy()
+    if env is not None:
+        itself = f"{{{c_name}, hsy_env}}"
+        if params_c == "void":
+            params_c = "void* hsy_env"
+        else:
+            params_c = "void* hsy_env, " + params_c
+    const ret_c: str = c_type(&mut e.types, &sig.ret)
+    line(e, &f"HSY_UNUSED static {ret_c} {c_name}({params_c}) {{")
+    e.indent += 1
+    if env is not None:
+        line(e, &env.strip(side=Side.End))
+    line(e, &f"HSY_UNUSED {value_c} {name} = {itself};")
+    # The item of a `parallel for` may go unread.
+    mut unread: str = ""
+    for n in &names:
+        unread = unread + f"(void){c_ident(&n)}; "
+    if byte_len(unread) > 0:
+        line(e, &unread.strip(side=Side.End))
+    open_scope(e, False)
+    for i in range(len(names)):
+        if i < len(sig.params):
+            own(e, &c_ident(&names[i]), &sig.params[i])
+    e.indent -= 1
+    emit_body(e, &decl.body)
+    e.indent += 1
+    const jumped: bool = ends_with_jump(e, &decl.body)
+    close_scope(e, jumped)
+    if not jumped and sig.ret.kind != Kind.Void:
+        line(e, "__builtin_unreachable();")
+    e.indent -= 1
+    line(e, "}\n")
+    const function_c: str = e.out.take()
+    e.lambdas = e.lambdas + function_c
+    e.out = outer.out.copy()
+    e.indent = outer.indent
+    e.scopes = outer.scopes.copy()
+    e.fn_ret = outer.fn_ret.copy()
+    e.fn_raises = outer.fn_raises.copy()
+    e.tries = outer.tries.copy()
+    mut value: str = c_name.copy()
+    if captures:
+        value = closure_value(e, &decl.captures, c_name, &function)
+    line(e, &f"HSY_UNUSED {value_c} {name} = {value};")
+
+# Writes a lambda as a C function of its own, and gives its name as the value.
+manual fn emit_lambda(e: &mut Emitter, params: &vector[Param], body: ExprId, c_name: &str, ty: &Type) -> str:
+    emit_lambda_with(e, params, body, c_name, ty, None)
+    return c_name.copy()
+
+# The C function of a lambda; with `env`, it first takes its environment and runs `env`.
+manual fn emit_lambda_with(e: &mut Emitter, params: &vector[Param], body: ExprId, c_name: &str, ty: &Type, owned env: Optional[str]):
+    const types: vector[Type] = fn_params(ty)
+    const ret: Type = fn_ret(ty)
+    const saved_scopes: vector[Scope] = e.scopes.take()
+    const saved_ret: Type = e.fn_ret.copy()
+    const saved_raises: vector[Type] = e.fn_raises.take()
+    const saved_tries: vector[TryFrame] = e.tries.take()
+    e.fn_ret = ret.copy()
+    open_scope(e, False)
+    for i in range(len(params)):
+        if i < len(types):
+            own(e, &c_ident(&params[i].name), &types[i])
+    const code: str = emit_expr(e, body)
+    const drops: str = drops_from(e, 0)
+    const ret_c: str = c_type(&mut e.types, &ret)
+    mut inner: str = ""
+    if ret.kind == Kind.Void:
+        mut statement: str = code + ";"
+        const dropped: Optional[str] = drop_temporary(e, &ety(e, body), &code)
+        if dropped is not None:
+            statement = dropped
+        inner = f"{statement} {drops}"
+    else:
+        inner = f"{ret_c} hsy_result = {code}; {drops}return hsy_result;"
+    mut names: vector[str] = []
+    for p in params:
+        names.push(p.name.copy())
+    mut params_c: str = c_params(e, &types, &names, False)
+    const prologue: Optional[str] = env
+    if prologue is not None:
+        if params_c == "void":
+            params_c = "void* hsy_env"
+        else:
+            params_c = "void* hsy_env, " + params_c
+        inner = prologue + inner
+    e.lambdas = e.lambdas + f"HSY_UNUSED static {ret_c} {c_name}({params_c}) {{\n    {inner}\n}}\n\n"
+    e.scopes = saved_scopes.copy()
+    e.fn_ret = saved_ret.copy()
+    e.fn_raises = saved_raises.copy()
+    e.tries = saved_tries.copy()
+
+# --- threads, channels, atomics, scopes ---
+
+# Starts the thread: its arguments are moved into a frame that the thread frees.
+manual fn emit_spawn(e: &mut Emitter, args: &vector[ExprId], values: &vector[str], ty: &Type) -> str:
+    const result: Type = ty.args[0].copy()
+    const block: str = thread_block(&mut e.types, &result)
+    const site: size = e.temps
+    const frame: str = f"hsy_frame_{site}"
+    const run: str = f"hsy_run_{site}"
+    const function: str = c_type(&mut e.types, &ety(e, args[0]))
+    mut fields: str = ""
+    mut call_args: vector[str] = []
+    for i in range(1, len(args)):
+        fields = fields + f"    {c_type(&mut e.types, &ety(e, args[i]))} a{i - 1};\n"
+        call_args.push(f"f->a{i - 1}")
+    const call_code: str = f"f->function({", ".join(&call_args)})"
+    mut store: str = f"f->thread->result = {call_code};"
+    if result.kind == Kind.Void:
+        store = call_code + ";"
+    e.types.forwards = e.types.forwards + f"typedef struct {frame} {frame};\n"
+    e.types.blocks = e.types.blocks + f"struct {frame} {{\n    {block}* thread;\n    {function} function;\n{fields}}};\n\n"
+    e.types.functions = e.types.functions + f"static void* {run}(void* p) {{\n    {frame}* f = p;\n    {store}\n    free(f);\n    return NULL;\n}}\n\n"
+    const t: str = temp(e, "thread")
+    const f: str = temp(e, "frame")
+    mut moves: str = ""
+    for i in range(1, len(values)):
+        moves = moves + f"{f}->a{i - 1} = {values[i]}; "
+    return f"({{ {block}* {t} = hsy_alloc(sizeof *{t}); {t}->scoped = false; {t}->joined = false; {frame}* {f} = hsy_alloc(sizeof *{f}); {f}->thread = {t}; {f}->function = {values[0]}; {moves}if (pthread_create(&{t}->id, NULL, {run}, {f})) hsy_panic(); {t}; }})"
+
+# Threads, channels, atomics and scopes.
+manual fn emit_thread_builtin(e: &mut Emitter, op: Builtin, args: &vector[ExprId], values: &vector[str], ty: &Type) -> Optional[str]:
+    match op:
+        case Builtin.Spawn:
+            return emit_spawn(e, args, values, ty)
+        case Builtin.ScopedSpawn:
+            return emit_scoped_spawn(e, args, values, ty)
+        case Builtin.ThreadJoin:
+            return emit_join(e, &values[0], ty)
+        case Builtin.ScopeNew:
+            return "((hsy_scope){0})"
+        case Builtin.Channel:
+            return emit_channel(e, ty)
+        case Builtin.ChanSend:
+            const c: str = c_type(&mut e.types, &ety(e, args[1]))
+            const name: str = temp(e, "message")
+            return f"({{ {c} {name} = {values[1]}; hsy_chan_send({values[0]}, &{name}); }})"
+        case Builtin.ChanReceive:
+            const optional: str = c_type(&mut e.types, ty)
+            const c: str = c_type(&mut e.types, &ty.args[0])
+            const name: str = temp(e, "message")
+            return f"({{ {c} {name}; memset(&{name}, 0, sizeof {name}); bool ok = hsy_chan_receive({values[0]}, &{name}); ({optional}){{.has = ok, .value = {name}}}; }})"
+        case Builtin.AtomicNew:
+            return values[0].copy()
+        case Builtin.MutexNew:
+            return f"(({c_type(&mut e.types, ty)}){{PTHREAD_MUTEX_INITIALIZER, {values[0]}}})"
+        case Builtin.AtomicLoad:
+            return f"__atomic_load_n(&({values[0]}), __ATOMIC_SEQ_CST)"
+        case Builtin.AtomicStore:
+            return f"__atomic_store_n(&({values[0]}), {values[1]}, __ATOMIC_SEQ_CST)"
+        case Builtin.AtomicAdd:
+            return f"__atomic_fetch_add(&({values[0]}), {values[1]}, __ATOMIC_SEQ_CST)"
+        case Builtin.AtomicSub:
+            return f"__atomic_fetch_sub(&({values[0]}), {values[1]}, __ATOMIC_SEQ_CST)"
+        case Builtin.AtomicExchange:
+            return f"__atomic_exchange_n(&({values[0]}), {values[1]}, __ATOMIC_SEQ_CST)"
+        case Builtin.AtomicCompareExchange:
+            const item: str = c_type(&mut e.types, &ety(e, args[1]))
+            const name: str = temp(e, "expected")
+            return f"({{ {item} {name} = {values[1]}; __atomic_compare_exchange_n(&({values[0]}), &{name}, {values[2]}, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); }})"
+        case _:
+            return None
+
+# `channel[T]()`: one channel, seen from both ends.
+manual fn emit_channel(e: &mut Emitter, ty: &Type) -> str:
+    const item: Type = ty.args[0].args[0].copy()
+    const pair: str = c_type(&mut e.types, ty)
+    const item_c: str = c_type(&mut e.types, &item)
+    mut release: str = "NULL"
+    const drop: Optional[str] = drop_fn(&mut e.types, &item)
+    if drop is not None:
+        release = f"hsy_chan_drop_{e.temps}"
+        e.types.functions = e.types.functions + f"static void {release}(void* p) {{ {drop}(({item_c}*)p); }}\n\n"
+    const c: str = temp(e, "channel")
+    return f"({{ hsy_chan* {c} = hsy_chan_new(sizeof({item_c}), {release}); ({pair}){{{c}, {c}}}; }})"
+
+# `with scope() as s:`: a block whose `s` waits for its threads when it goes away.
+manual fn emit_with(e: &mut Emitter, name: &str, body: &vector[StmtId]):
+    const s: str = c_ident(name)
+    line(e, "{")
+    e.indent += 1
+    open_scope(e, False)
+    line(e, &f"hsy_scope {s} = {{0}};")
+    own(e, &s, &simple(Kind.Scope))
+    emit_block(e, body, True)
+    close_scope(e, ends_with_jump(e, body))
+    e.indent -= 1
+    line(e, "}")
+
+# `with m as x:`: the mutex is locked, `x` points to its value, and the lock is one more thing
+# the block releases, however it is left.
+manual fn emit_locked(e: &mut Emitter, value: ExprId, name: &str, body: &vector[StmtId]):
+    const held_ty: Type = ety(e, value)
+    mut mutex_ty: Type = held_ty.copy()
+    if held_ty.kind == Kind.Ref:
+        mutex_ty = held_ty.args[0].copy()
+    const item_c: str = c_type(&mut e.types, &mutex_ty.args[0])
+    const mutex: str = emit_expr(e, value)
+    mut pointer: str = f"&({mutex})"
+    if held_ty.kind == Kind.Ref:
+        pointer = mutex.copy()
+    const held: str = temp(e, "mutex")
+    const lock: str = temp(e, "lock")
+    line(e, "{")
+    e.indent += 1
+    open_scope(e, False)
+    line(e, &f"__typeof__({pointer}) {held} = {pointer};")
+    line(e, &f"pthread_mutex_t* {lock} = &{held}->lock;")
+    line(e, &f"pthread_mutex_lock({lock});")
+    own(e, &lock, &simple(Kind.Locked))
+    line(e, &f"HSY_UNUSED {item_c}* {c_ident(name)} = &{held}->value;")
+    emit_block(e, body, True)
+    close_scope(e, ends_with_jump(e, body))
+    e.indent -= 1
+    line(e, "}")
+
+# A literal lent to a scoped thread is kept in the frame: written in place, it would be gone
+# before the thread reads it. Its type, if so.
+manual fn kept_literal(e: &Emitter, arg: ExprId) -> Optional[Type]:
+    match ex(e, arg):
+        case ExprKind.AddrOf(_, inner):
+            match ex(e, inner):
+                case ExprKind.Int(_) | ExprKind.Float(_) | ExprKind.Str(_) | ExprKind.Bool(_) | ExprKind.Char(_) | ExprKind.Unary(_, _) | ExprKind.Convert(_):
+                    return ety(e, inner)
+                case _:
+                    return None
+        case _:
+            return None
+
+# `s.spawn(f, args...)`: as `spawn`, with the thread registered in the scope. A lambda's
+# environment is copied into the frame, so it lives as long as the thread.
+manual fn emit_scoped_spawn(e: &mut Emitter, args: &vector[ExprId], values: &vector[str], ty: &Type) -> str:
+    const result: Type = ty.args[0].copy()
+    const block: str = thread_block(&mut e.types, &result)
+    const finish: str = thread_finish(e, &result, &block)
+    const site: size = e.temps
+    const frame: str = f"hsy_frame_{site}"
+    const run: str = f"hsy_run_{site}"
+    const callable: ExprId = args[1]
+    const callable_ty: Type = ety(e, callable)
+    const function: str = c_type(&mut e.types, &callable_ty)
+    const is_closure: bool = callable_ty.kind == Kind.Ref
+    mut env: Optional[str] = None
+    match ex(e, callable):
+        case ExprKind.LambdaOf(captures, _, _, _, c_name):
+            if len(captures) > 0:
+                env = f"struct {c_name}_env"
+        case _:
+            pass
+    mut fields: str = ""
+    for i in range(2, len(args)):
+        fields = fields + f"    {c_type(&mut e.types, &ety(e, args[i]))} a{i - 2};\n"
+    const kept_env: Optional[str] = env.copy()
+    if kept_env is not None:
+        fields = fields + f"    {kept_env} env;\n"
+    mut call_args: vector[str] = []
+    for i in range(2, len(args)):
+        call_args.push(f"f->a{i - 2}")
+    mut call_code: str = f"f->function({", ".join(&call_args)})"
+    if is_closure:
+        call_args.insert(0, "f->function.env")
+        call_code = f"f->function.code({", ".join(&call_args)})"
+    mut store: str = f"f->thread->result = {call_code};"
+    if result.kind == Kind.Void:
+        store = call_code + ";"
+    for i in range(2, len(args)):
+        const literal: Optional[Type] = kept_literal(e, args[i])
+        if literal is not None:
+            fields = fields + f"    {c_type(&mut e.types, &literal)} t{i - 2};\n"
+    const t: str = temp(e, "thread")
+    const f: str = temp(e, "frame")
+    mut moves: str = ""
+    for i in range(2, len(values)):
+        if kept_literal(e, args[i]) is not None:
+            moves = moves + f"{f}->t{i - 2} = *{values[i]}; {f}->a{i - 2} = &{f}->t{i - 2}; "
+        else:
+            moves = moves + f"{f}->a{i - 2} = {values[i]}; "
+    e.types.forwards = e.types.forwards + f"typedef struct {frame} {frame};\n"
+    # After the lambdas: the frame may hold a lambda's environment.
+    e.lambdas = e.lambdas + f"struct {frame} {{\n    {block}* thread;\n    {function} function;\n{fields}}};\n\nstatic void* {run}(void* p) {{\n    {frame}* f = p;\n    {store}\n    free(f);\n    return NULL;\n}}\n\n"
+    if kept_env is not None:
+        moves = moves + f"{f}->env = *({kept_env}*){f}->function.env; {f}->function.env = &{f}->env; "
+    return f"({{ {block}* {t} = hsy_alloc(sizeof *{t}); {t}->scoped = true; {t}->joined = false; {frame}* {f} = hsy_alloc(sizeof *{f}); {f}->thread = {t}; {f}->function = {values[1]}; {moves}if (pthread_create(&{t}->id, NULL, {run}, {f})) hsy_panic(); hsy_scope_add(&{values[0]}, {t}, {finish}); {t}; }})"
+
+# What the end of a scope does with one of its threads: wait for it unless joined, release a
+# result nobody took, free the block.
+manual fn thread_finish(e: &mut Emitter, result: &Type, block: &str) -> str:
+    const name: str = "hsy_finish_" + block.byte_slice(byte_len("hsy_thread_"), byte_len(block))
+    const key: str = "finish " + type_key_of(result)
+    if key in e.types.made:
+        return name
+    e.types.made[key] = name.copy()
+    mut release: str = ""
+    const d: Optional[str] = drop_fn(&mut e.types, result)
+    if d is not None:
+        release = f" {d}(&t->result);"
+    e.types.functions = e.types.functions + f"static void {name}(void* p) {{\n    {block}* t = p;\n    if (!t->joined) {{ pthread_join(t->id, NULL);{release} }}\n    free(t);\n}}\n\n"
+    return name
+
+manual fn type_key_of(ty: &Type) -> str:
+    return type_key(ty)
+
+# Waits for the thread and takes its result.
+manual fn emit_join(e: &mut Emitter, handle: &str, result: &Type) -> str:
+    const block: str = thread_block(&mut e.types, result)
+    const t: str = temp(e, "joined")
+    mut take: str = ""
+    mut finish: str = ""
+    if result.kind != Kind.Void:
+        take = f"{c_type(&mut e.types, result)} r = {t}->result; "
+        finish = "r; "
+    return f"({{ {block}* {t} = {handle}; pthread_join({t}->id, NULL); {take}if ({t}->scoped) {t}->joined = true; else free({t}); {finish}}})"
+
+# --- `parallel for` and `select` ---
+
+manual fn emit_parallel_for(e: &mut Emitter, iter: ExprId, worker: &FnDecl, c_name: &str):
+    e.types.uses_threads = True
+    e.types.uses_parallel = True
+    line(e, "{")
+    e.indent += 1
+    emit_nested_fn(e, worker, c_name)
+    const item: Type = e.signatures[c_name].params[0].copy()
+    const function: Type = fn_type_of(&[item.copy()], &simple(Kind.Void))
+    const is_closure: bool = len(worker.captures) > 0
+    mut value_ty: Type = function.copy()
+    if is_closure:
+        value_ty = typed(Kind.Ref, [function.copy()], "", 0, 0, False)
+    const value_c: str = c_type(&mut e.types, &value_ty)
+    const site: str = temp(e, "parallel")
+    const frame: str = site + "_frame"
+    const run: str = site + "_run"
+    const f: str = c_ident(&worker.name)
+    mut fields: str = ""
+    mut item_of: str = ""
+    mut setup: str = ""
+    mut count: str = ""
+    match ex(e, iter):
+        case ExprKind.Range(start, end, step):
+            const t: str = int_c_name(&ety(e, iter).name)
+            const source: str = emit_expr(e, start)
+            const to: str = emit_expr(e, end)
+            mut by: str = "1"
+            if step is not None:
+                by = emit_expr(e, step)
+            fields = f"{t} start; {t} step;"
+            item_of = f"({t})((__int128)c->start + (__int128)k * c->step)"
+            setup = f"const {t} hsy_start = {source}; const {t} hsy_end = {to}; const {t} hsy_step = {by}; if (hsy_step == 0) hsy_panic(); {frame} hsy_frame = {{{f}, hsy_start, hsy_step}};"
+            count = "hsy_range_count((__int128)hsy_start, (__int128)hsy_end, (__int128)hsy_step)"
+        case _:
+            const vector: str = c_type(&mut e.types, &ety(e, iter))
+            const items: str = emit_expr(e, iter)
+            item_of = "c->items->data[k]"
+            if item.kind == Kind.Ref:
+                item_of = "&c->items->data[k]"
+            setup = f"{frame} hsy_frame = {{{f}, {items}}};"
+            fields = f"{vector} items;"
+            count = "hsy_frame.items->len"
+    mut body: str = f"c->f({item_of});"
+    if is_closure:
+        body = f"c->f.code(c->f.env, {item_of});"
+    e.types.forwards = e.types.forwards + f"typedef struct {frame} {frame};\n"
+    e.lambdas = e.lambdas + f"struct {frame} {{ {value_c} f; {fields} }};\n\nstatic void {run}(void* p, size_t lo, size_t hi) {{\n    {frame}* c = p;\n    for (size_t k = lo; k < hi; k++) {body}\n}}\n\n"
+    line(e, &setup)
+    line(e, &f"hsy_parallel({count}, {run}, &hsy_frame);")
+    e.indent -= 1
+    line(e, "}")
+
+# The receivers are read once; `hsy_select` gives the case that fired, which takes its message
+# as an `Optional`, released with the case's block.
+manual fn emit_select(e: &mut Emitter, cases: &vector[SelectCase], otherwise: &Optional[vector[StmtId]]):
+    e.types.uses_threads = True
+    e.types.uses_select = True
+    line(e, "{")
+    e.indent += 1
+    const chans: str = temp(e, "chans")
+    const outs: str = temp(e, "outs")
+    const got: str = temp(e, "got")
+    mut receivers: vector[str] = []
+    mut messages: vector[str] = []
+    mut limit: str = "-1"
+    if otherwise is not None:
+        limit = "0"
+    mut timed: Optional[size] = None
+    for k in range(len(cases)):
+        match ex(e, cases[k].wait):
+            case ExprKind.Builtin(op, args):
+                if op == Builtin.ChanReceive:
+                    const optional: Type = ety(e, cases[k].wait)
+                    const item_c: str = c_type(&mut e.types, &optional.args[0])
+                    const message: str = temp(e, "message")
+                    const value: str = emit_expr(e, args[0])
+                    line(e, &f"{item_c} {message}; memset(&{message}, 0, sizeof {message});")
+                    receivers.push(value)
+                    messages.push(message)
+                else:
+                    const duration: str = emit_expr(e, args[0])
+                    const unit: str = emit_expr(e, args[1])
+                    limit = f"hsy_select_limit({duration}, {unit})"
+                    timed = k
+            case _:
+                panic("checked")
+    const count: size = len(receivers)
+    line(e, &f"hsy_chan* {chans}[{count}] = {{{", ".join(&receivers)}}};")
+    mut addresses: vector[str] = []
+    for m in &messages:
+        addresses.push("&" + m)
+    line(e, &f"void* {outs}[{count}] = {{{", ".join(&addresses)}}};")
+    line(e, &f"bool {got} = false;")
+    const which: str = temp(e, "which")
+    line(e, &f"size_t {which} = hsy_select({chans}, {outs}, {count}, {limit}, &{got});")
+    mut index: size = 0
+    for c in cases:
+        mut receiving: bool = False
+        match ex(e, c.wait):
+            case ExprKind.Builtin(op, _):
+                receiving = op == Builtin.ChanReceive
+            case _:
+                pass
+        if not receiving:
+            continue
+        const ty: Type = ety(e, c.wait)
+        const optional: str = c_type(&mut e.types, &ty)
+        mut name: str = ""
+        const given: Optional[str] = c.name.copy()
+        if given is None:
+            name = temp(e, "unused")
+        else:
+            name = c_ident(&given)
+        mut keyword: str = "else if"
+        if index == 0:
+            keyword = "if"
+        line(e, &f"{keyword} ({which} == {index}) {{")
+        e.indent += 1
+        open_scope(e, False)
+        line(e, &f"HSY_UNUSED {optional} {name} = {{.has = {got}, .value = {messages[index]}}};")
+        own(e, &name, &ty)
+        for s in &c.body:
+            emit_stmt(e, s)
+        close_scope(e, ends_with_jump(e, &c.body))
+        e.indent -= 1
+        line(e, "}")
+        index += 1
+    const timed_case: Optional[size] = timed
+    if timed_case is not None:
+        line(e, "else {")
+        emit_block(e, &cases[timed_case].body, False)
+        line(e, "}")
+    else:
+        const rest: Optional[vector[StmtId]] = otherwise.copy()
+        if rest is not None:
+            line(e, "else {")
+            emit_block(e, &rest, False)
+            line(e, "}")
+    e.indent -= 1
+    line(e, "}")
