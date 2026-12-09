@@ -2321,6 +2321,76 @@ const CHECK_FIXTURES_11: &[(&str, &str)] = &[
     ("check/v_simd_type.hsy", "manual fn main():\n    const a: SIMD[i32, 2] = SIMD[i32, 2](\"a\", \"b\")\n"),
 ];
 
+/// Batch 12: `comptime for` over fields and cases.
+const CHECK_FIXTURES_12: &[(&str, &str)] = &[
+    (
+        "check/r_body_error.hsy",
+        "manual struct P:\n    x: i32\n    y: str\n\nmanual fn main():\n    const p: P = P(1, \"a\")\n    comptime for f in fields(P):\n        const n: i32 = field(p, f)\n",
+    ),
+    (
+        "check/r_case_wrong.hsy",
+        "manual enum E:\n    A(n: i32)\n\nmanual fn main():\n    comptime for f in fields(E, \"B\"):\n        pass\n",
+    ),
+    (
+        "check/r_comptime_if.hsy",
+        "manual struct P:\n    x: i32\n    y: str\n\nmanual fn main():\n    const p: P = P(1, \"a\")\n    comptime for f in fields(P):\n        comptime if f.name == \"x\":\n            const n: i32 = field(p, f)\n        else:\n            const s: str = field(p, f)\n",
+    ),
+    (
+        "check/r_decorator_bad.hsy",
+        "manual struct P:\n    x: i32\n\nmanual fn main():\n    comptime for f in fields(P):\n        _ = f.decorator(3)\n",
+    ),
+    (
+        "check/r_decorator_text.hsy",
+        "manual struct P:\n    @short(\"x\")\n    x: i32\n    y: i32\n\nmanual fn main():\n    comptime for f in fields(P):\n        comptime if f.decorator(\"short\") == \"x\":\n            const s: str = 3\n",
+    ),
+    (
+        "check/r_empty_struct.hsy",
+        "manual enum E:\n    A\n    B(n: i32)\n\nmanual fn none() -> str:\n    comptime for f in fields(E, \"A\"):\n        return f.name\n\nmanual fn main():\n    _ = none()\n",
+    ),
+    (
+        "check/r_field_fields.hsy",
+        "manual struct P:\n    x: i32\n\nmanual fn main():\n    comptime for f in fields(P):\n        comptime for g in fields(f):\n            pass\n",
+    ),
+    (
+        "check/r_fields.hsy",
+        "# A point.\nmanual struct P:\n    # Across\n    @short(\"x\")\n    x: i64 = 1\n    y: str\n\nmanual fn main():\n    mut out: str = \"\"\n    const p: P = P(y=\"a\")\n    comptime for f in fields(P):\n        out += f\"{f.name}:{f.doc}:{f.has_default}:{f.decorator(\"short\")}:{field(p, f)};\"\n    _ = out\n",
+    ),
+    (
+        "check/r_not_enum.hsy",
+        "manual struct P:\n    x: i32\n\nmanual fn main():\n    comptime for v in variants(P):\n        pass\n",
+    ),
+    ("check/r_not_struct.hsy", "manual fn main():\n    comptime for f in fields(i32):\n        pass\n"),
+    (
+        "check/r_private.hsy",
+        "from mem import Arena\n\nmanual fn main():\n    comptime for f in fields(Arena):\n        pass\n",
+    ),
+    (
+        "check/r_returns.hsy",
+        "manual struct P:\n    x: i32\n\nmanual fn first() -> str:\n    comptime for f in fields(P):\n        return f.name\n\nmanual fn main():\n    _ = first()\n",
+    ),
+    (
+        "check/r_two_misuses.hsy",
+        "manual struct P:\n    x: i32\n\nmanual fn main():\n    comptime for f in fields(P):\n        _ = f.kind\n        _ = f.size\n",
+    ),
+    (
+        "check/r_unknown_prop.hsy",
+        "manual struct P:\n    x: i32\n\nmanual fn main():\n    comptime for f in fields(P):\n        _ = f.kind\n",
+    ),
+    (
+        "check/r_unused_each.hsy",
+        "manual struct P:\n    x: i32\n    y: i32\n\nmanual fn main():\n    comptime for f in fields(P):\n        const unused: i32 = 1\n",
+    ),
+    (
+        "check/r_variant_default.hsy",
+        "manual enum E:\n    A\n    B\n\nmanual fn main():\n    comptime for v in variants(E):\n        _ = v.has_default\n",
+    ),
+    (
+        "check/r_variants.hsy",
+        "manual enum Shape:\n    # Round\n    Circle(r: f64 = 1.0)\n    Square(side: f64)\n    Dot\n\nmanual fn pick(wanted: &str) -> Optional[Shape]:\n    comptime for v in variants(Shape):\n        if wanted == v.name:\n            mut made: Shape = empty[Shape](v)\n            comptime for f in fields(v):\n                _ = f\"{f.name} {f.has_default} {field(made, f)}\"\n            return made\n    return None\n\nmanual fn main():\n    _ = pick(\"Circle\")\n",
+    ),
+    ("check/r_wrong_source.hsy", "manual fn main():\n    comptime for f in range(3):\n        pass\n"),
+];
+
 #[test]
 fn checker_matches_rust() {
     let fixtures = CHECK_FIXTURES
@@ -2335,6 +2405,7 @@ fn checker_matches_rust() {
         .chain(CHECK_FIXTURES_9)
         .chain(CHECK_FIXTURES_10)
         .chain(CHECK_FIXTURES_11)
+        .chain(CHECK_FIXTURES_12)
         .map(|(path, text)| (path.to_string(), *text))
         .collect::<Vec<_>>();
     partial_differential(

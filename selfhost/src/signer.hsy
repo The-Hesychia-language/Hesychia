@@ -79,7 +79,7 @@ manual fn instantiate(tables: &mut Tables, template: size, owned args: vector[Ty
         const ty: Type = check resolve_mut(tables, module, module, field.ty, &extra)
         if ty.kind == Kind.Ref:
             raise error(module, field.span, "a field cannot hold a reference")
-        fields.push(FieldDef(name=field.name.copy(), ty=ty, private=field.private, default=None))
+        fields.push(FieldDef(name=field.name.copy(), ty=ty, private=field.private, default=None, doc=field.doc.copy(), decorators=field.decorators.copy()))
     tables.types.structs[id].fields = fields
     tables.types.mark_copy(id)
     mut concrete: bool = True
@@ -223,8 +223,8 @@ manual fn instantiate_enum(tables: &mut Tables, template: size, owned args: vect
             const ty: Type = check resolve_mut(tables, module, module, field.ty, &extra)
             if ty.kind == Kind.Ref:
                 raise error(module, field.span, "a field cannot hold a reference")
-            fields.push(FieldDef(name=field.name.copy(), ty=ty, private=False, default=None))
-        variants.push(VariantDef(name=v.name.copy(), fields=fields))
+            fields.push(FieldDef(name=field.name.copy(), ty=ty, private=False, default=None, doc=field.doc.copy(), decorators=[]))
+        variants.push(VariantDef(name=v.name.copy(), fields=fields, doc=v.doc.copy()))
     tables.types.enums[id].variants = variants
     mut concrete: bool = True
     for a in &args:
@@ -636,7 +636,7 @@ manual fn sign_struct_fields(tables: &mut Tables, signer: &mut Signer, s: &Struc
         if s.level == Level.Managed:
             ty = boxed_self(ty, id)
         const default: Optional[Value] = check field_default(tables, module, field, &ty)
-        fields.push(FieldDef(name=field.name.copy(), ty=ty, private=field.private, default=default))
+        fields.push(FieldDef(name=field.name.copy(), ty=ty, private=field.private, default=default, doc=field.doc.copy(), decorators=field.decorators.copy()))
     tables.types.structs[id].fields = fields
     signer.self_type = None
 
@@ -656,8 +656,8 @@ manual fn sign_enum_variants(tables: &mut Tables, signer: &mut Signer, e: &EnumD
         for f in &v.fields:
             const ty: Type = check field_type(tables, signer, f.ty)
             const default: Optional[Value] = check field_default(tables, module, f, &ty)
-            fields.push(FieldDef(name=f.name.copy(), ty=ty, private=False, default=default))
-        variants.push(VariantDef(name=v.name.copy(), fields=fields))
+            fields.push(FieldDef(name=f.name.copy(), ty=ty, private=False, default=default, doc=f.doc.copy(), decorators=[]))
+        variants.push(VariantDef(name=v.name.copy(), fields=fields, doc=v.doc.copy()))
     tables.types.enums[id].variants = variants
 
 manual fn field_type(tables: &mut Tables, signer: &Signer, id: TypeId) -> Type raises Located:

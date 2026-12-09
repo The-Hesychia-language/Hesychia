@@ -143,8 +143,8 @@ manual fn register(tables: &mut Tables, module: size, item: &Item) raises Locate
                 # The names are known from here on; the fields' types come with the other types.
                 mut fields: vector[FieldDef] = []
                 for _ in range(len(v.fields)):
-                    fields.push(FieldDef(name="", ty=simple(Kind.Void), private=False, default=None))
-                variants.push(VariantDef(name=v.name.copy(), fields=fields))
+                    fields.push(FieldDef(name="", ty=simple(Kind.Void), private=False, default=None, doc="", decorators=[]))
+                variants.push(VariantDef(name=v.name.copy(), fields=fields, doc=v.doc.copy()))
             tables.types.enums.push(EnumDef(name=e.name.copy(), module=module, plain=plain, variants=variants, operators=dict[str, str](), doc=e.doc.copy()))
             const id: size = len(tables.types.enums) - 1
             for meth in &e.methods:

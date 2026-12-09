@@ -735,8 +735,8 @@ manual fn check_stmt(tables: &mut Tables, c: &mut Checker, id: StmtId) raises Lo
                     body = rest
             check check_block(tables, c, &body)
             c.expanded[f"{c.file}:{id.at}"] = body
-        case StmtKind.ComptimeFor(_, _, _):
-            raise Unsupported(what="`comptime for`")
+        case StmtKind.ComptimeFor(var, source, body):
+            check expand_comptime_for(tables, c, id, &var, source, &body)
         case StmtKind.Fn(decl):
             check check_nested_fn(tables, c, &decl, span)
         case StmtKind.With(value, name, body):
@@ -2277,6 +2277,17 @@ manual fn check_field(tables: &mut Tables, c: &mut Checker, id: ExprId, owned ex
         case _:
             pass
     const ty: Type = deref_heap(c, base, check check_expr(tables, c, base, None))
+    # `as.Case.field`, which `field(x, f)` makes in a `comptime for` over the cases of an enum:
+    # a field of the case that `x` is.
+    if ty.kind == Kind.Enum and name.starts_with("as."):
+        const parts: vector[str] = name.split(".")
+        if len(parts) >= 3:
+            const field_name: str = ".".join(&parts[2:])
+            for v in &tables.types.enums[ty.id].variants:
+                if v.name == parts[1]:
+                    for f in &v.fields:
+                        if f.name == field_name:
+                            return f.ty.copy()
     if ty.kind != Kind.Struct:
         raise error(c.file, span, f"`{shown(&ty)}` has no field `{name}`")
     mut field: Optional[FieldDef] = None
@@ -6253,3 +6264,329 @@ manual fn check_error_pattern(tables: &mut Tables, c: &mut Checker, pattern: &Pa
     if bound is not None:
         return [(bound, types[index].copy(), span)]
     return []
+
+# --- `comptime for` ---
+
+# What a `comptime for` goes over: a field, or a case of an enum.
+manual struct Part:
+    name: str
+    doc: str
+    has_default: bool
+    # The decorators above a field, by name, with their text.
+    decorators: vector[(str, str)]
+    # For a field of an enum's case: the name of the case.
+    case_name: Optional[str]
+    # For a case: the type as written, to name it in the copies of the body.
+    of: Optional[str]
+
+# Replaces a `comptime for` with one copy of its body for each field or case, each checked.
+manual fn expand_comptime_for(tables: &mut Tables, c: &mut Checker, id: StmtId, var: &str, source: ExprId, body: &vector[StmtId]) raises Located | Unsupported:
+    const parts: vector[Part] = check reflected(tables, c, source)
+    mut all: vector[StmtId] = []
+    for part in &parts:
+        mut misuse: Optional[Located] = None
+        mut copy: vector[StmtId] = []
+        for stmt in body:
+            copy.push(copy_stmt(tables, c, stmt, var, part, &mut misuse))
+        const problem: Optional[Located] = misuse
+        if problem is not None:
+            raise problem
+        check check_block(tables, c, &copy)
+        for stmt in &copy:
+            all.push(stmt)
+    c.expanded[f"{c.file}:{id.at}"] = all
+
+# The fields of `fields(T)`, or the cases of `variants(T)`.
+manual fn reflected(tables: &mut Tables, c: &mut Checker, source: ExprId) -> vector[Part] raises Located | Unsupported:
+    const at: Span = expr_span(tables, c, source)
+    mut callee: str = ""
+    mut args: vector[ExprId] = []
+    match expr_kind(tables, c, source):
+        case ExprKind.Call(name, _, given):
+            callee = name.copy()
+            args = given.copy()
+        case _:
+            raise wrong_source(c, at)
+    mut name: str = ""
+    mut case_name: Optional[str] = None
+    if len(args) == 0 or len(args) > 2:
+        raise wrong_source(c, at)
+    match expr_kind(tables, c, args[0]):
+        case ExprKind.Name(n):
+            name = n.copy()
+        case _:
+            raise wrong_source(c, at)
+    if len(args) == 2:
+        match expr_kind(tables, c, args[1]):
+            case ExprKind.Str(text):
+                case_name = text.copy()
+            case _:
+                raise wrong_source(c, at)
+    const span: Span = expr_span(tables, c, args[0])
+    const written: TypeId = tables.asts[c.file].add_type(TypeKind.Named(name.copy(), []), span)
+    const ty: Type = check resolve(tables, c, written)
+    mut parts: vector[Part] = []
+    const wanted: Optional[str] = case_name.copy()
+    if callee == "fields":
+        if ty.kind == Kind.Struct and wanted is None:
+            const def_module: size = tables.types.structs[ty.id].module
+            for f in &tables.types.structs[ty.id].fields:
+                if def_module != c.module and f.private:
+                    raise error(c.file, at, f"`{tables.types.structs[ty.id].name}` has private fields: only its module can go over them")
+            for f in &tables.types.structs[ty.id].fields:
+                parts.push(field_part(f, &None))
+            return parts
+        if ty.kind == Kind.Enum and wanted is not None:
+            for v in &tables.types.enums[ty.id].variants:
+                if v.name == wanted:
+                    for f in &v.fields:
+                        parts.push(field_part(f, &case_name))
+                    return parts
+            raise wrong_source(c, at)
+        raise error(c.file, span, f"`{shown(&ty)}` is not a struct: it has no fields to go over")
+    if callee == "variants":
+        if ty.kind == Kind.Enum and wanted is None:
+            for v in &tables.types.enums[ty.id].variants:
+                parts.push(Part(name=v.name.copy(), doc=v.doc.copy(), has_default=False, decorators=[], case_name=None, of=name.copy()))
+            return parts
+        raise error(c.file, span, f"`{shown(&ty)}` is not an enum: it has no cases to go over")
+    raise wrong_source(c, at)
+
+manual fn field_part(f: &FieldDef, case_name: &Optional[str]) -> Part:
+    return Part(name=f.name.copy(), doc=f.doc.copy(), has_default=f.default is not None, decorators=f.decorators.copy(), case_name=case_name.copy(), of=None)
+
+manual fn wrong_source(c: &Checker, span: Span) -> Located:
+    return error(c.file, span, "a `comptime for` goes over the fields of a struct or the cases of an enum", "write `comptime for f in fields(T):` or `comptime for v in variants(T):`")
+
+manual fn add_stmt_like(tables: &mut Tables, c: &Checker, stmt: StmtId, owned kind: StmtKind) -> StmtId:
+    const span: Span = tables.asts[c.file].stmts[stmt.at].span
+    return tables.asts[c.file].add_stmt(kind, span)
+
+manual fn copy_body(tables: &mut Tables, c: &Checker, body: &vector[StmtId], var: &str, part: &Part, misuse: &mut Optional[Located]) -> vector[StmtId]:
+    mut out: vector[StmtId] = []
+    for stmt in body:
+        out.push(copy_stmt(tables, c, stmt, var, part, misuse))
+    return out
+
+manual fn copy_maybe(tables: &mut Tables, c: &Checker, body: &Optional[vector[StmtId]], var: &str, part: &Part, misuse: &mut Optional[Located]) -> Optional[vector[StmtId]]:
+    const given: Optional[vector[StmtId]] = body.copy()
+    if given is None:
+        return None
+    return copy_body(tables, c, &given, var, part, misuse)
+
+# A copy of a statement for one field or case, with new nodes: what is said of the loop's
+# variable becomes what it is for that part.
+manual fn copy_stmt(tables: &mut Tables, c: &Checker, stmt: StmtId, var: &str, part: &Part, misuse: &mut Optional[Located]) -> StmtId:
+    match stmt_kind(tables, c, stmt):
+        case StmtKind.Var(mutable, names, tuple, ty, value):
+            const v: ExprId = copy_expr(tables, c, value, var, part, misuse)
+            return add_stmt_like(tables, c, stmt, StmtKind.Var(mutable, names.copy(), tuple, ty, v))
+        case StmtKind.Assign(target, op, value):
+            const t: ExprId = copy_expr(tables, c, target, var, part, misuse)
+            const v: ExprId = copy_expr(tables, c, value, var, part, misuse)
+            return add_stmt_like(tables, c, stmt, StmtKind.Assign(t, op, v))
+        case StmtKind.Expr(value):
+            const v: ExprId = copy_expr(tables, c, value, var, part, misuse)
+            return add_stmt_like(tables, c, stmt, StmtKind.Expr(v))
+        case StmtKind.Raise(value):
+            const v: ExprId = copy_expr(tables, c, value, var, part, misuse)
+            return add_stmt_like(tables, c, stmt, StmtKind.Raise(v))
+        case StmtKind.Return(value):
+            if value is None:
+                return add_stmt_like(tables, c, stmt, StmtKind.Return(None))
+            const v: ExprId = copy_expr(tables, c, value, var, part, misuse)
+            return add_stmt_like(tables, c, stmt, StmtKind.Return(v))
+        case StmtKind.If(branches, otherwise):
+            mut copied: vector[Branch] = []
+            for b in &branches:
+                const cond: ExprId = copy_expr(tables, c, b.cond, var, part, misuse)
+                copied.push(Branch(cond=cond, body=copy_body(tables, c, &b.body, var, part, misuse)))
+            const rest: Optional[vector[StmtId]] = copy_maybe(tables, c, &otherwise, var, part, misuse)
+            return add_stmt_like(tables, c, stmt, StmtKind.If(copied, rest))
+        case StmtKind.ComptimeIf(branches, otherwise):
+            mut copied: vector[Branch] = []
+            for b in &branches:
+                const cond: ExprId = copy_expr(tables, c, b.cond, var, part, misuse)
+                copied.push(Branch(cond=cond, body=copy_body(tables, c, &b.body, var, part, misuse)))
+            const rest: Optional[vector[StmtId]] = copy_maybe(tables, c, &otherwise, var, part, misuse)
+            return add_stmt_like(tables, c, stmt, StmtKind.ComptimeIf(copied, rest))
+        case StmtKind.While(cond, body):
+            const e: ExprId = copy_expr(tables, c, cond, var, part, misuse)
+            return add_stmt_like(tables, c, stmt, StmtKind.While(e, copy_body(tables, c, &body, var, part, misuse)))
+        case StmtKind.For(name, iter, body):
+            const e: ExprId = copy_expr(tables, c, iter, var, part, misuse)
+            return add_stmt_like(tables, c, stmt, StmtKind.For(name.copy(), e, copy_body(tables, c, &body, var, part, misuse)))
+        case StmtKind.ParallelFor(name, iter, body):
+            const e: ExprId = copy_expr(tables, c, iter, var, part, misuse)
+            return add_stmt_like(tables, c, stmt, StmtKind.ParallelFor(name.copy(), e, copy_body(tables, c, &body, var, part, misuse)))
+        case StmtKind.With(value, name, body):
+            const e: ExprId = copy_expr(tables, c, value, var, part, misuse)
+            return add_stmt_like(tables, c, stmt, StmtKind.With(e, name.copy(), copy_body(tables, c, &body, var, part, misuse)))
+        case StmtKind.ComptimeFor(name, source, body):
+            const e: ExprId = copy_expr(tables, c, source, var, part, misuse)
+            return add_stmt_like(tables, c, stmt, StmtKind.ComptimeFor(name.copy(), e, copy_body(tables, c, &body, var, part, misuse)))
+        case StmtKind.Match(subject, cases):
+            const e: ExprId = copy_expr(tables, c, subject, var, part, misuse)
+            mut copied: vector[Case] = []
+            for arm in &cases:
+                mut guard: Optional[ExprId] = None
+                const given: Optional[ExprId] = arm.guard
+                if given is not None:
+                    guard = copy_expr(tables, c, given, var, part, misuse)
+                copied.push(Case(pattern=arm.pattern.copy(), guard=guard, body=copy_body(tables, c, &arm.body, var, part, misuse), span=arm.span))
+            return add_stmt_like(tables, c, stmt, StmtKind.Match(e, copied))
+        case StmtKind.Try(body, handlers):
+            const inner: vector[StmtId] = copy_body(tables, c, &body, var, part, misuse)
+            mut copied: vector[Handler] = []
+            for h in &handlers:
+                copied.push(Handler(catch=h.catch.copy(), body=copy_body(tables, c, &h.body, var, part, misuse), span=h.span))
+            return add_stmt_like(tables, c, stmt, StmtKind.Try(inner, copied))
+        case StmtKind.Select(cases, otherwise):
+            mut copied: vector[SelectCase] = []
+            for arm in &cases:
+                const wait: ExprId = copy_expr(tables, c, arm.wait, var, part, misuse)
+                copied.push(SelectCase(name=arm.name.copy(), wait=wait, body=copy_body(tables, c, &arm.body, var, part, misuse), span=arm.span))
+            const rest: Optional[vector[StmtId]] = copy_maybe(tables, c, &otherwise, var, part, misuse)
+            return add_stmt_like(tables, c, stmt, StmtKind.Select(copied, rest))
+        case StmtKind.Fn(decl):
+            mut copied: FnDecl = decl.copy()
+            copied.body = copy_body(tables, c, &decl.body, var, part, misuse)
+            return add_stmt_like(tables, c, stmt, StmtKind.Fn(copied))
+        case other:
+            return add_stmt_like(tables, c, stmt, other)
+
+manual fn copy_exprs(tables: &mut Tables, c: &Checker, items: &vector[ExprId], var: &str, part: &Part, misuse: &mut Optional[Located]) -> vector[ExprId]:
+    mut out: vector[ExprId] = []
+    for item in items:
+        out.push(copy_expr(tables, c, item, var, part, misuse))
+    return out
+
+manual fn copy_opt(tables: &mut Tables, c: &Checker, item: Optional[ExprId], var: &str, part: &Part, misuse: &mut Optional[Located]) -> Optional[ExprId]:
+    if item is None:
+        return None
+    return copy_expr(tables, c, item, var, part, misuse)
+
+# A copy of an expression, the inner ones first, each then changed by `use_part`.
+manual fn copy_expr(tables: &mut Tables, c: &Checker, id: ExprId, var: &str, part: &Part, misuse: &mut Optional[Located]) -> ExprId:
+    const span: Span = expr_span(tables, c, id)
+    mut kind: ExprKind = expr_kind(tables, c, id)
+    match expr_kind(tables, c, id):
+        case ExprKind.Unary(op, a):
+            kind = ExprKind.Unary(op, copy_expr(tables, c, a, var, part, misuse))
+        case ExprKind.Field(a, name):
+            kind = ExprKind.Field(copy_expr(tables, c, a, var, part, misuse), name.copy())
+        case ExprKind.Named(name, a):
+            kind = ExprKind.Named(name.copy(), copy_expr(tables, c, a, var, part, misuse))
+        case ExprKind.AddrOf(m, a):
+            kind = ExprKind.AddrOf(m, copy_expr(tables, c, a, var, part, misuse))
+        case ExprKind.Check(a):
+            kind = ExprKind.Check(copy_expr(tables, c, a, var, part, misuse))
+        case ExprKind.Formatted(a, spec):
+            kind = ExprKind.Formatted(copy_expr(tables, c, a, var, part, misuse), spec.copy())
+        case ExprKind.Lambda(captures, params, ret, a):
+            kind = ExprKind.Lambda(captures.copy(), params.copy(), ret, copy_expr(tables, c, a, var, part, misuse))
+        case ExprKind.Binary(op, a, b):
+            const left: ExprId = copy_expr(tables, c, a, var, part, misuse)
+            kind = ExprKind.Binary(op, left, copy_expr(tables, c, b, var, part, misuse))
+        case ExprKind.Index(a, b):
+            const base: ExprId = copy_expr(tables, c, a, var, part, misuse)
+            kind = ExprKind.Index(base, copy_expr(tables, c, b, var, part, misuse))
+        case ExprKind.Call(callee, type_args, args):
+            kind = ExprKind.Call(callee.copy(), type_args.copy(), copy_exprs(tables, c, &args, var, part, misuse))
+        case ExprKind.Tuple(items):
+            kind = ExprKind.Tuple(copy_exprs(tables, c, &items, var, part, misuse))
+        case ExprKind.List(items):
+            kind = ExprKind.List(copy_exprs(tables, c, &items, var, part, misuse))
+        case ExprKind.Format(items):
+            kind = ExprKind.Format(copy_exprs(tables, c, &items, var, part, misuse))
+        case ExprKind.Method(receiver, name, type_args, args):
+            const r: ExprId = copy_expr(tables, c, receiver, var, part, misuse)
+            kind = ExprKind.Method(r, name.copy(), type_args.copy(), copy_exprs(tables, c, &args, var, part, misuse))
+        case ExprKind.Slice(base, start, end):
+            const b: ExprId = copy_expr(tables, c, base, var, part, misuse)
+            const s0: Optional[ExprId] = copy_opt(tables, c, start, var, part, misuse)
+            kind = ExprKind.Slice(b, s0, copy_opt(tables, c, end, var, part, misuse))
+        case ExprKind.Comprehension(value, name, names, iter, filter):
+            const v: ExprId = copy_expr(tables, c, value, var, part, misuse)
+            const i: ExprId = copy_expr(tables, c, iter, var, part, misuse)
+            kind = ExprKind.Comprehension(v, name.copy(), names.copy(), i, copy_opt(tables, c, filter, var, part, misuse))
+        case ExprKind.Collection(keys, values):
+            const k: vector[ExprId] = copy_exprs(tables, c, &keys, var, part, misuse)
+            mut vs: Optional[vector[ExprId]] = None
+            if values is not None:
+                vs = copy_exprs(tables, c, &values, var, part, misuse)
+            kind = ExprKind.Collection(k, vs)
+        case _:
+            pass
+    const copy: ExprId = add_expr(tables, c, kind, span)
+    const problem: Optional[Located] = use_part(tables, c, copy, var, part)
+    if problem is not None and misuse is None:
+        misuse = problem
+    return copy
+
+manual fn is_var(tables: &Tables, c: &Checker, id: ExprId, var: &str) -> bool:
+    match expr_kind(tables, c, id):
+        case ExprKind.Name(n):
+            return n == var
+        case _:
+            return False
+
+# In one copy of the body, what is said of the loop's variable becomes what it is for this
+# field or case.
+manual fn use_part(tables: &mut Tables, c: &Checker, id: ExprId, var: &str, part: &Part) -> Optional[Located]:
+    const span: Span = expr_span(tables, c, id)
+    match expr_kind(tables, c, id):
+        case ExprKind.Field(base, name):
+            if is_var(tables, c, base, var):
+                if name == "name":
+                    tables.asts[c.file].exprs[id.at].kind = ExprKind.Str(part.name.copy())
+                elif name == "doc":
+                    tables.asts[c.file].exprs[id.at].kind = ExprKind.Str(part.doc.copy())
+                elif name == "has_default" and part.of is None:
+                    tables.asts[c.file].exprs[id.at].kind = ExprKind.Bool(part.has_default)
+                else:
+                    mut known: str = "`name`, `doc` and `has_default`"
+                    if part.of is not None:
+                        known = "`name` and `doc`"
+                    return error(c.file, span, f"`{var}` has {known}, not `{name}`")
+        case ExprKind.Method(receiver, name, _, args):
+            # `f.decorator("short")`: the text of `@short("v")` above the field, "" without one.
+            if is_var(tables, c, receiver, var) and name == "decorator" and part.of is None:
+                mut wanted: Optional[str] = None
+                if len(args) == 1:
+                    match expr_kind(tables, c, args[0]):
+                        case ExprKind.Str(text):
+                            wanted = text.copy()
+                        case _:
+                            pass
+                const asked: Optional[str] = wanted
+                if asked is None:
+                    return error(c.file, span, f"write `{var}.decorator(\"name\")`")
+                mut text: str = ""
+                for d in &part.decorators:
+                    if d[0] == asked:
+                        text = d[1].copy()
+                        break
+                tables.asts[c.file].exprs[id.at].kind = ExprKind.Str(text)
+        case ExprKind.Call(callee, type_args, args):
+            if callee == "field" and len(args) == 2 and is_var(tables, c, args[1], var) and part.of is None:
+                # `field(x, f)`: the field of a struct, or of the case of an enum that `x` is.
+                mut name: str = part.name.copy()
+                const case_name: Optional[str] = part.case_name.copy()
+                if case_name is not None:
+                    name = f"as.{case_name}.{part.name}"
+                tables.asts[c.file].exprs[id.at].kind = ExprKind.Field(args[0], name)
+            elif callee == "fields" and len(args) == 1 and is_var(tables, c, args[0], var):
+                # `fields(v)` names the case for the copies made later.
+                const of: Optional[str] = part.of.copy()
+                if of is None:
+                    return error(c.file, span, f"`{var}` is a field: it has no fields")
+                const at: Span = expr_span(tables, c, args[0])
+                const type_name: ExprId = add_expr(tables, c, ExprKind.Name(of), at)
+                const case_name: ExprId = add_expr(tables, c, ExprKind.Str(part.name.copy()), at)
+                tables.asts[c.file].exprs[id.at].kind = ExprKind.Call(callee.copy(), type_args.copy(), [type_name, case_name])
+            elif callee == "empty" and len(args) == 1 and is_var(tables, c, args[0], var) and part.of is not None:
+                tables.asts[c.file].exprs[args[0].at].kind = ExprKind.Str(part.name.copy())
+        case _:
+            pass
+    return None

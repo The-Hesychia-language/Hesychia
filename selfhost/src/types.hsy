@@ -254,6 +254,9 @@ manual struct FieldDef:
     private: bool
     # The value given when the field is left out, known when compiling.
     default: Optional[Value]
+    # The comment above the field, and its decorators with their text, for `comptime for`.
+    doc: str
+    decorators: vector[(str, str)]
 
 manual struct StructDef:
     name: str
@@ -272,6 +275,7 @@ manual struct StructDef:
 manual struct VariantDef:
     name: str
     fields: vector[FieldDef]
+    doc: str
 
 manual struct EnumDef:
     name: str
