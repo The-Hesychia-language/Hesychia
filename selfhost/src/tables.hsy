@@ -207,6 +207,8 @@ manual struct Tables:
     # Whether every struct's fields and every variant's fields are resolved: module-level
     # `comptime` code runs before.
     fields_known: bool
+    # A debug build, as `target.debug` reports.
+    debug: bool = True
 
     # A name as seen from inside `module`: its namespace once built, its own items before.
     method symbol(&self, module: size, name: &str) -> Optional[Symbol]:
@@ -451,7 +453,7 @@ manual fn eval(tables: &Tables, frame: &mut Frame, run: &mut Run, id: ExprId) ->
             match &tables.asts[file].exprs[base.at].kind:
                 case ExprKind.Name(base_name):
                     if base_name == "target":
-                        return check target_property(file, name, span)
+                        return check target_property(file, name, tables.debug, span)
                     return check name_value(tables, frame, run, &f"{base_name}.{name}", span)
                 case _:
                     raise not_compile_time(file, span)
@@ -495,7 +497,7 @@ manual fn not_compile_time(file: size, span: Span) -> Located:
     return error(file, span, "this expression cannot be evaluated at compile time")
 
 # What `target.*` reports: the machine the program is built for, here the one this compiler was.
-manual fn target_property(file: size, name: &str, span: Span) -> Value raises Located:
+manual fn target_property(file: size, name: &str, debug: bool, span: Span) -> Value raises Located:
     if name == "os":
         return Value.Str(target.os)
     if name == "arch":
@@ -507,7 +509,7 @@ manual fn target_property(file: size, name: &str, span: Span) -> Value raises Lo
     if name == "endian":
         return Value.Str("little")
     if name == "debug":
-        return Value.Bool(target.debug)
+        return Value.Bool(debug)
     raise error(file, span, f"`target` has no property `{name}`")
 
 # `size_of[T]()` and `align_of[T]()`, given the layout of `T`.

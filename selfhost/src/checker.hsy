@@ -1227,6 +1227,7 @@ manual fn assign_to_variable(tables: &mut Tables, c: &mut Checker, target: ExprI
             raise error(c.file, span, f"cannot write through `{name}`, a `&` reference", "take the parameter as `&mut`")
         mark_used(c, name)
         c.marks[c.file][target.at] = Mark.Deref
+        rewrite(c, target, ExprKind.Deref(hold(tables, c, target, &var.ty)))
         const inner: Type = var.ty.args[0].copy()
         set_type(c, target, &inner)
         return inner
@@ -2388,7 +2389,7 @@ manual fn check_field(tables: &mut Tables, c: &mut Checker, id: ExprId, owned ex
         case ExprKind.Name(b):
             if b == "target" and find(c, &b) is None:
                 # `target.os`: what the machine the program is built for reports, as a literal.
-                const value: Value = check target_property(c.file, &name, span)
+                const value: Value = check target_property(c.file, &name, tables.debug, span)
                 match value:
                     case Value.Str(text):
                         tables.asts[c.file].exprs[id.at].kind = ExprKind.Str(text)
@@ -2429,6 +2430,7 @@ manual fn check_field(tables: &mut Tables, c: &mut Checker, id: ExprId, owned ex
         const place: Optional[Place] = place_of(tables, c, id)
         if place is not None and is_narrowed(c, place.var, &place.text):
             c.marks[c.file][id.at] = Mark.Unwrap
+            rewrite(c, id, ExprKind.Unwrap(hold(tables, c, id, &field.ty)))
             return field.ty.args[0].copy()
     return field.ty.copy()
 
@@ -2476,6 +2478,7 @@ manual fn check_index(tables: &mut Tables, c: &mut Checker, id: ExprId) -> Type 
         if position < 0 or position >= i128(len(ty.args)):
             raise error(c.file, expr_span(tables, c, index), f"index {position} is out of bounds for `{shown(&ty)}`")
         c.marks[c.file][id.at] = Mark.Tuple(position)
+        rewrite(c, id, ExprKind.Field(base, f"f{position}"))
         return ty.args[size(position)].copy()
     if ty.kind != Kind.Array and ty.kind != Kind.Simd:
         raise error(c.file, span, f"`{shown(&ty)}` cannot be indexed")
