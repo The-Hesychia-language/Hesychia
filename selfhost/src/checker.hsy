@@ -1891,6 +1891,7 @@ manual fn check_name(tables: &mut Tables, c: &mut Checker, id: ExprId, name: &st
             if len(sig.generics) > 0 or len(sig.errors) > 0 or sig.variadic:
                 raise error(c.file, span, f"`{name}` cannot be used as a value yet", "only functions without type parameters, `raises` or `...` can")
             c.marks[c.file][id.at] = Mark.Constant
+            rewrite(c, id, ExprKind.FnRef(sig.c_name.copy()))
             return fn_type(&sig)
         case Symbol.Builtin(_) | Symbol.ComptimeFn(_):
             raise error(c.file, span, f"`{name}` is a function; call it with `{name}(...)`")
@@ -2909,13 +2910,21 @@ manual fn check_text(tables: &mut Tables, c: &mut Checker, arg: ExprId) raises L
 # A function of the standard library that the runtime implements.
 manual fn check_library_call(tables: &mut Tables, c: &mut Checker, call: ExprId, op: &str, type_args: &vector[TypeId], args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
     if op == "Spawn":
-        return check check_spawn(tables, c, args, span)
+        const thread: Type = check check_spawn(tables, c, args, span)
+        rewrite(c, call, ExprKind.Builtin(Builtin.Spawn, args.copy()))
+        return thread
     if op == "Channel":
-        return check check_channel(tables, c, type_args, args, span, expected)
+        const ends: Type = check check_channel(tables, c, type_args, args, span, expected)
+        rewrite(c, call, ExprKind.Builtin(Builtin.Channel, []))
+        return ends
     if op == "AtomicNew":
-        return check check_atomic(tables, c, args, span, expected)
+        const atomic: Type = check check_atomic(tables, c, args, span, expected)
+        rewrite(c, call, ExprKind.Builtin(Builtin.AtomicNew, args.copy()))
+        return atomic
     if op == "MutexNew":
-        return check check_mutex(tables, c, args, span, expected)
+        const mutex: Type = check check_mutex(tables, c, args, span, expected)
+        rewrite(c, call, ExprKind.Builtin(Builtin.MutexNew, args.copy()))
+        return mutex
     if op == "ScopeNew":
         if len(args) > 0:
             raise error(c.file, span, "`scope()` takes no value")
@@ -3533,7 +3542,14 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
                             break
                 const cast: Optional[Type] = target
                 if cast is not None:
-                    return check check_cast(tables, c, cast, &name, &args, span)
+                    const cast_ty: Type = check check_cast(tables, c, cast, &name, &args, span)
+                    mut kind: CastKind = CastKind.Checked
+                    if name == "truncate":
+                        kind = CastKind.Truncate
+                    elif name == "reinterpret":
+                        kind = CastKind.Reinterpret
+                    rewrite(c, id, ExprKind.Cast(args[0], kind))
+                    return cast_ty
                 str_static = type_name == "str"
         case _:
             pass
@@ -3780,14 +3796,42 @@ manual fn method_sig(ty: &Type, name: &str) -> Optional[MethodSig]:
 
 # `x.len()`, `v.push(x)`, `"...".to_c()` and the other methods of `str` and `vector`.
 manual fn check_builtin_method(tables: &mut Tables, c: &mut Checker, call: ExprId, receiver: ExprId, ty: &Type, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+    mut with_receiver: vector[ExprId] = [receiver]
+    for arg in args:
+        with_receiver.push(arg)
     if ty.kind == Kind.Ptr:
-        return check check_volatile(tables, c, ty, name, args, span)
+        const read: Type = check check_volatile(tables, c, ty, name, args, span)
+        mut op: Builtin = Builtin.VolatileWrite
+        if name == "volatile_read":
+            op = Builtin.VolatileRead
+        rewrite(c, call, ExprKind.Builtin(op, with_receiver))
+        return read
     if ty.kind == Kind.Scope:
-        return check check_scoped_spawn(tables, c, name, args, span)
+        const thread: Type = check check_scoped_spawn(tables, c, name, args, span)
+        rewrite(c, call, ExprKind.Builtin(Builtin.ScopedSpawn, with_receiver))
+        return thread
     if ty.kind == Kind.Atomic:
-        return check check_atomic_method(tables, c, receiver, &ty.args[0], name, args, span)
+        const result: Type = check check_atomic_method(tables, c, receiver, &ty.args[0], name, args, span)
+        mut op: Builtin = Builtin.AtomicLoad
+        if name == "store":
+            op = Builtin.AtomicStore
+        elif name == "add":
+            op = Builtin.AtomicAdd
+        elif name == "sub":
+            op = Builtin.AtomicSub
+        elif name == "exchange":
+            op = Builtin.AtomicExchange
+        elif name == "compare_exchange":
+            op = Builtin.AtomicCompareExchange
+        rewrite(c, call, ExprKind.Builtin(op, with_receiver))
+        return result
     if ty.kind == Kind.Sender or ty.kind == Kind.Receiver:
-        return check check_channel_method(tables, c, ty, name, args, span)
+        const sent: Type = check check_channel_method(tables, c, ty, name, args, span)
+        mut op: Builtin = Builtin.ChanReceive
+        if ty.kind == Kind.Sender:
+            op = Builtin.ChanSend
+        rewrite(c, call, ExprKind.Builtin(op, with_receiver))
+        return sent
     if ty.kind == Kind.Thread and name == "join" and len(args) == 0:
         check consume(tables, c, receiver)
         rewrite(c, call, ExprKind.Builtin(Builtin.ThreadJoin, [receiver]))
