@@ -12,16 +12,26 @@ use crate::project::Project;
 
 /// The checker's verdict on the program whose main file is `path`, a lone file.
 pub fn dump(path: &Path) -> String {
+    on_big_stack(path, None)
+}
+
+/// As `dump`, but a program that checks is written by `show` after its warnings, in place of
+/// `ok`: the checked program as code generation reads it.
+pub fn checked(path: &Path, show: fn(&crate::ast::Program) -> String) -> String {
+    on_big_stack(path, Some(show))
+}
+
+fn on_big_stack(path: &Path, show: Option<fn(&crate::ast::Program) -> String>) -> String {
     let path = path.to_path_buf();
     std::thread::Builder::new()
         .stack_size(64 << 20)
-        .spawn(move || verdict(&path))
+        .spawn(move || verdict(&path, show))
         .expect("a thread")
         .join()
         .expect("the check dump")
 }
 
-fn verdict(path: &Path) -> String {
+fn verdict(path: &Path, show: Option<fn(&crate::ast::Program) -> String>) -> String {
     let Ok(text) = std::fs::read_to_string(path) else { return "error the file is not UTF-8 text\n".into() };
     let bin = path.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
     let mut sources = SourceMap::default();
@@ -39,7 +49,10 @@ fn verdict(path: &Path) -> String {
             for w in &checked.warnings {
                 out += &format!("warning{}", error(w, &sources).trim_start_matches("error"));
             }
-            out + "ok\n"
+            match show {
+                Some(show) => out + &show(&program),
+                None => out + "ok\n",
+            }
         }
         Err(diag) => without_system(&error(&diag, &sources)),
     }

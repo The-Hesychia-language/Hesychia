@@ -57,7 +57,7 @@ manual fn check_text(path: &str, owned text: str) -> str:
         mut items: vector[vector[Item]] = named.items.take()
         check sign_all(&mut named.tables, &mut items)
         check check_main(&named.tables)
-        const warnings: vector[Located] = check check_program(&mut named.tables, &items, &stdlib)
+        const warnings: vector[Located] = check check_program(&mut named.tables, &items, &stdlib).warnings
         mut out: str = ""
         for w in &warnings:
             out = out + diagnostic_text("warning", &module_path(&program.modules[w.module]), &w.diagnostic)

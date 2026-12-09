@@ -2,13 +2,18 @@
 # `kind line:col details`. `src/selfhost/parse_dump.rs` writes the Rust parser's the same way.
 
 from diag import Span
-from ast import Ast, ExprId, StmtId, TypeId, ParsedFile, Import, Level, Item, ItemBranch, Receiver, FnDecl, Decorator, Param, StructDecl, GenericParam, Capture, FieldDecl, EnumDecl, ComptimeConst, ComptimeAssert, TypeKind, StmtKind, Branch, AsmKind, Handler, Catch, Case, Pattern, ExprKind, UnOp, FormatSpec, binop_text
+from ast import Ast, ExprId, StmtId, TypeId, ParsedFile, Import, Level, Item, ItemBranch, Receiver, FnDecl, Decorator, Param, StructDecl, GenericParam, Capture, FieldDecl, EnumDecl, ComptimeConst, ComptimeAssert, TypeKind, StmtKind, Branch, AsmKind, Handler, Catch, Case, Pattern, ExprKind, UnOp, FormatSpec, MatchBy, CastKind, binop_text, builtin_name
+from types import Type, shown
+from lowered import Lowered, LoweredItem
 from text import char_text
 
-# Lines written so far, and how deep the next one goes.
+# Lines written so far, and how deep the next one goes. A checked program also says the type of
+# every expression, and the checker's rewrites.
 manual struct Out:
     lines: vector[str]
     depth: size
+    checked: bool = False
+    types: dict[size, Type]
 
     method line(&mut self, text: &str):
         mut indent: str = ""
@@ -25,10 +30,37 @@ manual struct Out:
         self.depth -= 1
 
 manual fn dump(file: &ParsedFile) -> str:
-    mut out: Out = Out(lines=[], depth=0)
+    mut out: Out = Out(lines=[], depth=0, types=dict[size, Type]())
     for each in &file.imports:
         dump_import(&mut out, each)
     dump_items(&mut out, &file.ast, &file.items)
+    if len(out.lines) == 0:
+        return ""
+    return "\n".join(&out.lines) + "\n"
+
+# A checked program, as code generation reads it: each module and the declarations it gives
+# code for.
+manual fn dump_checked(modules: &vector[Lowered]) -> str:
+    mut out: Out = Out(lines=[], depth=0, checked=True, types=dict[size, Type]())
+    mut index: size = 0
+    for m in modules:
+        out.types = m.types.copy()
+        out.open(f"module {index} {m.name}")
+        index += 1
+        for item in &m.items:
+            match item:
+                case LoweredItem.Fn(f):
+                    dump_fn(&mut out, &m.ast, f)
+                case LoweredItem.Methods(owner, decls):
+                    out.open(f"methods {owner}")
+                    for f in decls:
+                        dump_fn(&mut out, &m.ast, f)
+                    out.close()
+                case LoweredItem.Global(g):
+                    dump_item(&mut out, &m.ast, &Item.Global(g.copy()))
+                case LoweredItem.Extern(e):
+                    dump_item(&mut out, &m.ast, &Item.Extern(e.copy()))
+        out.close()
     if len(out.lines) == 0:
         return ""
     return "\n".join(&out.lines) + "\n"
@@ -165,7 +197,27 @@ manual fn dump_generics(out: &mut Out, ast: &Ast, generics: &vector[GenericParam
 
 manual fn dump_captures(out: &mut Out, captures: &vector[Capture]):
     for capture in captures:
-        out.line(f"capture {at(capture.span)} {capture.name}{flag(capture.mutable, "mut")}")
+        mut line: str = f"capture {at(capture.span)} {capture.name}{flag(capture.mutable, "mut")}"
+        if out.checked:
+            line = line + f"{flag(capture.through_ref, "through-ref")} : {optional_shown(&capture.ty)}"
+        out.line(&line)
+
+manual fn optional_shown(ty: &Optional[Type]) -> str:
+    const kept: Optional[Type] = ty.copy()
+    if kept is None:
+        return "-"
+    return shown(&kept)
+
+manual fn optional_index(word: &str, index: Optional[size]) -> str:
+    if index is None:
+        return f" {word}=-"
+    return f" {word}={index}"
+
+manual fn shown_list(types: &vector[Type]) -> str:
+    mut parts: vector[str] = []
+    for t in types:
+        parts.push(shown(t))
+    return " | ".join(&parts)
 
 manual fn dump_params(out: &mut Out, ast: &Ast, params: &vector[Param]):
     for p in params:
@@ -387,6 +439,42 @@ manual fn dump_stmt(out: &mut Out, ast: &Ast, id: StmtId):
             out.close()
         case StmtKind.ParallelFor(var, iter, body):
             dump_headed_body(out, ast, f"parallel-for {here} {var}", iter, body)
+        case StmtKind.Block(body):
+            out.open(f"block {here}")
+            dump_stmts(out, ast, body)
+            out.close()
+        case StmtKind.MatchBy(subject, cases, by):
+            mut how: str = " by=value"
+            if by == MatchBy.Ref:
+                how = " by=ref"
+            elif by == MatchBy.MutRef:
+                how = " by=mut-ref"
+            out.open(f"match {here}{how}")
+            dump_expr(out, ast, subject)
+            for c in cases:
+                dump_case(out, ast, c)
+            out.close()
+        case StmtKind.NestedFn(decl, c_name):
+            out.open(f"nested {here} {c_name}")
+            dump_fn(out, ast, decl)
+            out.close()
+        case StmtKind.TryOf(body, handlers, errors):
+            out.open(f"try {here}")
+            out.line(f"errors {shown_list(errors)}")
+            dump_stmts(out, ast, body)
+            for h in handlers:
+                dump_handler(out, ast, h)
+            out.close()
+        case StmtKind.ParallelOf(var, iter, body, worker, c_name):
+            out.open(f"parallel-for {here} {var} {c_name}")
+            dump_expr(out, ast, iter)
+            dump_stmts(out, ast, body)
+            const kept: Optional[FnDecl] = worker.copy()
+            if kept is not None:
+                out.open("worker")
+                dump_fn(out, ast, &kept)
+                out.close()
+            out.close()
         case StmtKind.Select(cases, otherwise):
             out.open(f"select {here}")
             for c in cases:
@@ -431,6 +519,20 @@ manual fn dump_handler(out: &mut Out, ast: &Ast, h: &Handler):
             out.close()
         case Catch.All(name):
             out.line(f"catch-all {name}")
+        case Catch.TypeAt(path, name, error):
+            out.line(f"catch-type {".".join(path)} as {name}{optional_index("error", error)}")
+        case Catch.VariantAt(pattern, error):
+            out.open(f"catch-variant{optional_index("error", error)}")
+            dump_pattern(out, ast, pattern)
+            out.close()
+        case Catch.AllAt(name, error, several):
+            mut listed: str = ""
+            if len(several) > 0:
+                mut parts: vector[str] = []
+                for i in several:
+                    parts.push(f"{i}")
+                listed = " several=[" + ", ".join(&parts) + "]"
+            out.line(f"catch-all {name}{optional_index("error", error)}{listed}")
     dump_stmts(out, ast, &h.body)
     out.close()
 
@@ -462,6 +564,17 @@ manual fn dump_pattern(out: &mut Out, ast: &Ast, p: &Pattern):
             out.close()
         case Pattern.ErrorType(path, name, span):
             out.line(f"pattern-error {at(span)} {".".join(path)}{alias(name)}")
+        case Pattern.VariantAt(path, fields, variant, span):
+            const found: Optional[vector[Pattern]] = fields.copy()
+            if found is None:
+                out.line(f"pattern-variant {at(span)} {".".join(path)}{optional_index("variant", variant)}")
+            else:
+                out.open(f"pattern-variant {at(span)} {".".join(path)} ({len(found)}){optional_index("variant", variant)}")
+                for field in &found:
+                    dump_pattern(out, ast, field)
+                out.close()
+        case Pattern.ErrorAt(path, name, index, span):
+            out.line(f"pattern-error {at(span)} {".".join(path)}{alias(name)}{optional_index("index", index)}")
 
 # --- expressions ---
 
@@ -489,7 +602,9 @@ manual fn unop_text(op: UnOp) -> str:
             return "~"
 
 manual fn dump_expr(out: &mut Out, ast: &Ast, id: ExprId):
-    const here: str = at(ast.exprs[id.at].span)
+    mut here: str = at(ast.exprs[id.at].span)
+    if out.checked:
+        here = here + " : " + optional_shown(&out.types.get(&id.at))
     match &ast.exprs[id.at].kind:
         case ExprKind.Int(value):
             out.line(f"int {here} {value}")
@@ -589,6 +704,117 @@ manual fn dump_expr(out: &mut Out, ast: &Ast, id: ExprId):
             dump_optional_type(out, ast, "ret", ret)
             dump_expr(out, ast, body)
             out.close()
+        case _:
+            dump_lowered(out, ast, &here, id)
+
+# The expressions the checker makes.
+manual fn dump_lowered(out: &mut Out, ast: &Ast, here: &str, id: ExprId):
+    match &ast.exprs[id.at].kind:
+        case ExprKind.CallTo(callee, type_args, args, target):
+            mut to: str = " target=-"
+            const kept: Optional[str] = target.copy()
+            if kept is not None:
+                to = " target=" + kept
+            out.open(f"call {here} {callee}{to}")
+            dump_types(out, ast, type_args)
+            dump_exprs(out, ast, args)
+            out.close()
+        case ExprKind.Convert(inner):
+            dump_wrapper(out, ast, f"convert {here}", inner)
+        case ExprKind.Range(start, end, step):
+            out.open(f"range {here}")
+            dump_expr(out, ast, start)
+            dump_expr(out, ast, end)
+            dump_optional_expr(out, ast, "step", step)
+            out.close()
+        case ExprKind.Deref(inner):
+            dump_wrapper(out, ast, f"deref {here}", inner)
+        case ExprKind.GlobalRef(module, name):
+            out.line(f"global-ref {here} {module} {name}")
+        case ExprKind.Bytes(data):
+            mut hex: str = ""
+            for b in data:
+                hex = hex + f"{b:02x}"
+            out.line(f"bytes {here} {hex}")
+        case ExprKind.Construct(items):
+            out.open(f"construct {here}")
+            dump_exprs(out, ast, items)
+            out.close()
+        case ExprKind.CopyOf(inner):
+            dump_wrapper(out, ast, f"copy {here}", inner)
+        case ExprKind.Cast(inner, kind):
+            mut word: str = "checked"
+            if kind == CastKind.Truncate:
+                word = "truncate"
+            elif kind == CastKind.Reinterpret:
+                word = "reinterpret"
+            dump_wrapper(out, ast, f"cast {here} {word}", inner)
+        case ExprKind.Variant(index, args):
+            out.open(f"variant {here} {index}")
+            dump_exprs(out, ast, args)
+            out.close()
+        case ExprKind.Wrap(inner):
+            dump_wrapper(out, ast, f"wrap {here}", inner)
+        case ExprKind.Unwrap(inner):
+            dump_wrapper(out, ast, f"unwrap {here}", inner)
+        case ExprKind.FnRef(c_name):
+            out.line(f"fn-ref {here} {c_name}")
+        case ExprKind.CallValue(callee, args):
+            out.open(f"call-value {here}")
+            dump_expr(out, ast, callee)
+            dump_exprs(out, ast, args)
+            out.close()
+        case ExprKind.Move(value, root):
+            dump_wrapper(out, ast, f"move {here} {root}", value)
+        case ExprKind.Builtin(op, args):
+            out.open(f"builtin {here} {builtin_name(op)}")
+            dump_exprs(out, ast, args)
+            out.close()
+        case ExprKind.CheckOf(call, errors):
+            out.open(f"check {here}")
+            out.line(f"errors {shown_list(errors)}")
+            dump_expr(out, ast, call)
+            out.close()
+        case ExprKind.ComprehensionOf(value, var, names, iter, filter, built):
+            mut listed: str = ""
+            if len(names) > 0:
+                listed = " (" + ", ".join(names) + ")"
+            out.open(f"comprehension {here} {var}{listed}")
+            dump_expr(out, ast, value)
+            dump_expr(out, ast, iter)
+            dump_optional_expr(out, ast, "filter", filter)
+            dump_built(out, ast, built)
+            out.close()
+        case ExprKind.CollectionOf(keys, values, built):
+            const kept: Optional[(str, StmtId)] = built.copy()
+            if kept is None:
+                dump_collection(out, ast, here, keys, values)
+            else:
+                out.open(f"collection {here}")
+                dump_built(out, ast, built)
+                out.close()
+        case ExprKind.LambdaOf(captures, params, ret, body, c_name):
+            out.open(f"lambda {here} {c_name}")
+            dump_captures(out, captures)
+            dump_params(out, ast, params)
+            dump_optional_type(out, ast, "ret", ret)
+            dump_expr(out, ast, body)
+            out.close()
+        case _:
+            pass
+
+manual fn dump_wrapper(out: &mut Out, ast: &Ast, owned line: str, inner: ExprId):
+    out.open(&line)
+    dump_expr(out, ast, inner)
+    out.close()
+
+# The hidden collection a comprehension or a `dict` or `set` literal fills, and its filling.
+manual fn dump_built(out: &mut Out, ast: &Ast, built: &Optional[(str, StmtId)]):
+    const kept: Optional[(str, StmtId)] = built.copy()
+    if kept is not None:
+        out.open(f"built {kept[0]}")
+        dump_stmt(out, ast, kept[1])
+        out.close()
 
 manual fn dump_collection(out: &mut Out, ast: &Ast, here: &str, keys: &vector[ExprId], values: &Optional[vector[ExprId]]):
     const kept: Optional[vector[ExprId]] = values.copy()
@@ -623,6 +849,6 @@ manual fn bool_text(value: bool) -> str:
 
 # One declaration as text, its lines `depth` levels deep.
 manual fn item_lines(ast: &Ast, item: &Item, depth: size) -> vector[str]:
-    mut out: Out = Out(lines=[], depth=depth)
+    mut out: Out = Out(lines=[], depth=depth, types=dict[size, Type]())
     dump_item(&mut out, ast, item)
     return out.lines.take()

@@ -2,6 +2,7 @@
 # `Ast`, and refer to each other by index: an `ExprId`, `StmtId` or `TypeId`.
 
 from diag import Span
+from types import Type
 
 manual struct ExprId:
     at: size
@@ -140,11 +141,14 @@ manual struct GenericParam:
     default: Optional[TypeId]
     span: Span
 
-# `&name` or `&mut name` in a capture list.
+# `&name` or `&mut name` in a capture list. The checker says whether the variable is reached
+# through a reference, and the type of the captured value.
 manual struct Capture:
     name: str
     mutable: bool
     span: Span
+    through_ref: bool = False
+    ty: Optional[Type] = None
 
 manual struct TraitDecl:
     private: bool
@@ -248,6 +252,25 @@ manual enum StmtKind:
     Try(body: vector[StmtId], handlers: vector[Handler])
     ParallelFor(var: str, iter: ExprId, body: vector[StmtId])
     Select(cases: vector[SelectCase], otherwise: Optional[vector[StmtId]])
+    # What the checker makes of statements, for code generation; the parser makes none.
+    # The branch a `comptime if` keeps.
+    Block(body: vector[StmtId])
+    # A `match` and how its cases reach the subject.
+    MatchBy(subject: ExprId, cases: vector[Case], by: MatchBy)
+    # A function defined inside another one, and its C name.
+    NestedFn(decl: FnDecl, c_name: str)
+    # A `try` and every error type that can reach its handlers, in order.
+    TryOf(body: vector[StmtId], handlers: vector[Handler], errors: vector[Type])
+    # A `parallel for` whose body became `worker`, a nested function named `c_name`.
+    ParallelOf(var: str, iter: ExprId, body: vector[StmtId], worker: Optional[FnDecl], c_name: str)
+
+# How a `match` reaches its subject: takes it apart, reads it through `&`, or changes it
+# through `&mut`.
+@derive(Equal)
+manual enum MatchBy:
+    Value
+    Ref
+    MutRef
 
 manual struct Branch:
     cond: ExprId
@@ -283,6 +306,11 @@ manual enum Catch:
     Variant(pattern: Pattern)
     # `except e:`
     All(name: str)
+    # The same, once checked: the index of the error type in the try's errors; for `All`, the
+    # indices of several types held together in a hidden enum.
+    TypeAt(path: vector[str], name: str, error: Optional[size])
+    VariantAt(pattern: Pattern, error: Optional[size])
+    AllAt(name: str, error: Optional[size], several: vector[size])
 
 manual struct Case:
     pattern: Pattern
@@ -300,6 +328,9 @@ manual enum Pattern:
     Or(options: vector[Pattern], span: Span)
     # `IoError as e` (or `IoError`) on a caught error.
     ErrorType(path: vector[str], name: Optional[str], span: Span)
+    # Once checked: the variant's index, and the error type's position among those caught.
+    VariantAt(path: vector[str], fields: Optional[vector[Pattern]], variant: Optional[size], span: Span)
+    ErrorAt(path: vector[str], name: Optional[str], index: Optional[size], span: Span)
 
 manual struct Expr:
     kind: ExprKind
@@ -334,6 +365,108 @@ manual enum ExprKind:
     Format(parts: vector[ExprId])
     Formatted(value: ExprId, spec: FormatSpec)
     Lambda(captures: vector[Capture], params: vector[Param], ret: Optional[TypeId], body: ExprId)
+    # What the checker rewrites expressions into, for code generation; the parser makes none.
+    # A call, once checked: the C function it calls, if it is one.
+    CallTo(callee: str, type_args: vector[TypeId], args: vector[ExprId], target: Optional[str])
+    # `i64(x)`.
+    Convert(inner: ExprId)
+    # `range(...)` in a `for` loop.
+    Range(start: ExprId, end: ExprId, step: Optional[ExprId])
+    # Reading through a reference.
+    Deref(inner: ExprId)
+    # A module constant: its module and its name.
+    GlobalRef(module: size, name: str)
+    # The bytes of a file, from `embed_bytes`.
+    Bytes(data: vector[u8])
+    # A struct value, one expression per field in declaration order.
+    Construct(items: vector[ExprId])
+    # `x.copy()`.
+    CopyOf(inner: ExprId)
+    # `T.checked(x)`, `T.truncate(x)`, `T.reinterpret(x)`.
+    Cast(inner: ExprId, kind: CastKind)
+    # A value of the enum variant `index`.
+    Variant(index: size, args: vector[ExprId])
+    # A value placed into an `Optional`, and the value of one known to hold one.
+    Wrap(inner: ExprId)
+    Unwrap(inner: ExprId)
+    # A function used as a value, by its C name.
+    FnRef(c_name: str)
+    # A call through a value of type `fn(A) -> R`.
+    CallValue(callee: ExprId, args: vector[ExprId])
+    # A value moved out of the variable `root`.
+    Move(value: ExprId, root: str)
+    # An operation of the language runtime.
+    Builtin(op: Builtin, args: vector[ExprId])
+    # `check f(...)`, with the callee's error types in its order.
+    CheckOf(call: ExprId, errors: vector[Type])
+    # A comprehension, or a `dict` or `set` literal, and the hidden collection that `fill` fills.
+    ComprehensionOf(value: ExprId, var: str, names: vector[str], iter: ExprId, filter: Optional[ExprId], built: Optional[(str, StmtId)])
+    CollectionOf(keys: vector[ExprId], values: Optional[vector[ExprId]], built: Optional[(str, StmtId)])
+    # A lambda and the C function made for it.
+    LambdaOf(captures: vector[Capture], params: vector[Param], ret: Optional[TypeId], body: ExprId, c_name: str)
+
+# The conversions that are not `T(x)`.
+@derive(Equal)
+manual enum CastKind:
+    Checked
+    Truncate
+    Reinterpret
+
+# The operations of the language runtime, as the Rust compiler names them.
+@derive(Equal, Show)
+manual enum Builtin:
+    Print
+    Panic
+    Allocate
+    Deallocate
+    SharedNew
+    PtrOf
+    SimdNew
+    Spawn
+    ThreadJoin
+    Channel
+    ChanSend
+    ChanReceive
+    SelectSleep
+    AtomicNew
+    MutexNew
+    ScopeNew
+    ScopedSpawn
+    AtomicLoad
+    AtomicStore
+    AtomicAdd
+    AtomicSub
+    AtomicExchange
+    AtomicCompareExchange
+    PtrCast
+    VolatileRead
+    VolatileWrite
+    ArenaPut
+    ArenaAt
+    StrLen
+    StrBytes
+    StrToC
+    StrFromC
+    Hash
+    WrappingAdd
+    WrappingSub
+    WrappingMul
+    StrByte
+    StrFromBytes
+    VecNew
+    VecPush
+    VecPop
+    VecLen
+    VecInsert
+    VecRemove
+    VecClear
+    VecSwap
+    Take
+
+# The name of a runtime operation: `StrByte`.
+manual fn builtin_name(op: Builtin) -> str:
+    const shown: str = f"{op}"
+    return shown.byte_slice(8, byte_len(shown))
 
 manual enum UnOp:
     Neg

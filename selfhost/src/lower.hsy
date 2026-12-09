@@ -1,0 +1,332 @@
+# The checker's rewrites, and the copy of a checked declaration into its module's `Lowered`
+# arenas, where code generation reads it. The checker leaves the syntax tree as the parser
+# made it and records, beside a node, what the Rust checker writes in its place: the copy
+# takes the rewrite where there is one.
+
+from diag import Span
+from ast import Ast, ExprId, StmtId, TypeId, Expr, ExprKind, Stmt, StmtKind, TypeKind, FnDecl, Param, Capture, Decorator, Branch, Case, Pattern, Handler, Catch, SelectCase, AsmOperand, ComptimeConst, ComptimeAssert, GlobalDecl, ExternFn, FormatSpec
+from types import Type
+from lowered import Lowered, LoweredItem
+
+# What the checker writes in place of nodes of one file, by their index.
+manual struct Rewrites:
+    exprs: dict[size, ExprKind]
+    stmts: dict[size, StmtKind]
+
+manual fn no_rewrites() -> Rewrites:
+    return Rewrites(exprs=dict[size, ExprKind](), stmts=dict[size, StmtKind]())
+
+manual fn empty_lowered(name: &str) -> Lowered:
+    return Lowered(name=name.copy(), ast=Ast(exprs=[], stmts=[], types=[]), types=dict[size, Type](), items=[])
+
+# Where a copy reads from: a file's arenas, its expressions' types and the rewrites made.
+manual fn copy_fn(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, f: &FnDecl) -> FnDecl:
+    mut params: vector[Param] = []
+    for p in &f.params:
+        params.push(copy_param(ast, types, rw, d, p))
+    mut errors: vector[TypeId] = []
+    for t in &f.errors:
+        errors.push(copy_type(ast, d, t))
+    mut decorators: vector[Decorator] = []
+    for dec in &f.decorators:
+        decorators.push(Decorator(name=dec.name.copy(), args=copy_exprs(ast, types, rw, d, &dec.args), span=dec.span))
+    return FnDecl(level=f.level, private=f.private, name=f.name.copy(), generics=[], captures=f.captures.copy(), receiver=f.receiver, params=params, ret=copy_optional_type(ast, d, f.ret), errors=errors, body=copy_stmts(ast, types, rw, d, &f.body), decorators=decorators, span=f.span)
+
+manual fn copy_param(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, p: &Param) -> Param:
+    return Param(is_owned=p.is_owned, name=p.name.copy(), ty=copy_type(ast, d, p.ty), default=copy_optional_expr(ast, types, rw, d, p.default), span=p.span)
+
+manual fn copy_global(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, g: &GlobalDecl) -> GlobalDecl:
+    return GlobalDecl(private=g.private, name=g.name.copy(), ty=copy_type(ast, d, g.ty), value=copy_expr(ast, types, rw, d, g.value), span=g.span)
+
+manual fn copy_extern(ast: &Ast, d: &mut Lowered, e: &ExternFn) -> ExternFn:
+    const none: dict[size, Type] = dict[size, Type]()
+    const rw: Rewrites = no_rewrites()
+    mut params: vector[Param] = []
+    for p in &e.params:
+        params.push(copy_param(ast, &none, &rw, d, p))
+    return ExternFn(private=e.private, name=e.name.copy(), symbol=e.symbol.copy(), params=params, variadic=e.variadic, ret=copy_optional_type(ast, d, e.ret), span=e.span)
+
+# --- types as written ---
+
+manual fn copy_type(ast: &Ast, d: &mut Lowered, t: TypeId) -> TypeId:
+    const span: Span = ast.types[t.at].span
+    match &ast.types[t.at].kind:
+        case TypeKind.Named(name, args):
+            return d.ast.add_type(TypeKind.Named(name.copy(), copy_types(ast, d, args)), span)
+        case TypeKind.Ref(mutable, inner):
+            return d.ast.add_type(TypeKind.Ref(mutable, copy_type(ast, d, inner)), span)
+        case TypeKind.Tuple(items):
+            return d.ast.add_type(TypeKind.Tuple(copy_types(ast, d, items)), span)
+        case TypeKind.Size(value):
+            return d.ast.add_type(TypeKind.Size(value), span)
+        case TypeKind.Fn(params, ret):
+            return d.ast.add_type(TypeKind.Fn(copy_types(ast, d, params), copy_optional_type(ast, d, ret)), span)
+        case TypeKind.Call(name, args):
+            return d.ast.add_type(TypeKind.Call(name.copy(), copy_types(ast, d, args)), span)
+
+manual fn copy_types(ast: &Ast, d: &mut Lowered, list: &vector[TypeId]) -> vector[TypeId]:
+    mut out: vector[TypeId] = []
+    for t in list:
+        out.push(copy_type(ast, d, t))
+    return out
+
+manual fn copy_optional_type(ast: &Ast, d: &mut Lowered, t: Optional[TypeId]) -> Optional[TypeId]:
+    if t is None:
+        return None
+    return copy_type(ast, d, t)
+
+# --- statements ---
+
+manual fn copy_stmts(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, body: &vector[StmtId]) -> vector[StmtId]:
+    mut out: vector[StmtId] = []
+    for s in body:
+        out.push(copy_stmt(ast, types, rw, d, s))
+    return out
+
+manual fn copy_optional_stmts(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, body: &Optional[vector[StmtId]]) -> Optional[vector[StmtId]]:
+    const kept: Optional[vector[StmtId]] = body.copy()
+    if kept is None:
+        return None
+    return copy_stmts(ast, types, rw, d, &kept)
+
+manual fn copy_branches(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, branches: &vector[Branch]) -> vector[Branch]:
+    mut out: vector[Branch] = []
+    for b in branches:
+        out.push(Branch(cond=copy_expr(ast, types, rw, d, b.cond), body=copy_stmts(ast, types, rw, d, &b.body)))
+    return out
+
+manual fn copy_const(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, c: &ComptimeConst) -> ComptimeConst:
+    return ComptimeConst(private=c.private, name=c.name.copy(), ty=copy_optional_type(ast, d, c.ty), value=copy_expr(ast, types, rw, d, c.value), span=c.span)
+
+manual fn copy_assert(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, a: &ComptimeAssert) -> ComptimeAssert:
+    return ComptimeAssert(cond=copy_expr(ast, types, rw, d, a.cond), message=a.message.copy(), span=a.span)
+
+manual fn copy_cases(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, cases: &vector[Case]) -> vector[Case]:
+    mut out: vector[Case] = []
+    for c in cases:
+        out.push(Case(pattern=copy_pattern(ast, types, rw, d, &c.pattern), guard=copy_optional_expr(ast, types, rw, d, c.guard), body=copy_stmts(ast, types, rw, d, &c.body), span=c.span))
+    return out
+
+manual fn copy_handlers(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, handlers: &vector[Handler]) -> vector[Handler]:
+    mut out: vector[Handler] = []
+    for h in handlers:
+        mut catch: Catch = h.catch.copy()
+        match &h.catch:
+            case Catch.Variant(pattern):
+                catch = Catch.Variant(copy_pattern(ast, types, rw, d, pattern))
+            case Catch.VariantAt(pattern, error):
+                catch = Catch.VariantAt(copy_pattern(ast, types, rw, d, pattern), error)
+            case _:
+                pass
+        out.push(Handler(catch=catch, body=copy_stmts(ast, types, rw, d, &h.body), span=h.span))
+    return out
+
+manual fn copy_stmt(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, id: StmtId) -> StmtId:
+    const span: Span = ast.stmts[id.at].span
+    mut kind: StmtKind = ast.stmts[id.at].kind.copy()
+    const rewritten: Optional[StmtKind] = rw.stmts.get(&id.at)
+    if rewritten is not None:
+        kind = rewritten
+    match &kind:
+        case StmtKind.Var(mutable, names, tuple, ty, value):
+            kind = StmtKind.Var(mutable, names.copy(), tuple, copy_optional_type(ast, d, ty), copy_expr(ast, types, rw, d, value))
+        case StmtKind.Assign(target, op, value):
+            kind = StmtKind.Assign(copy_expr(ast, types, rw, d, target), op, copy_expr(ast, types, rw, d, value))
+        case StmtKind.Expr(value):
+            kind = StmtKind.Expr(copy_expr(ast, types, rw, d, value))
+        case StmtKind.If(branches, otherwise):
+            kind = StmtKind.If(copy_branches(ast, types, rw, d, branches), copy_optional_stmts(ast, types, rw, d, otherwise))
+        case StmtKind.While(cond, body):
+            kind = StmtKind.While(copy_expr(ast, types, rw, d, cond), copy_stmts(ast, types, rw, d, body))
+        case StmtKind.For(var, iter, body):
+            kind = StmtKind.For(var.copy(), copy_expr(ast, types, rw, d, iter), copy_stmts(ast, types, rw, d, body))
+        case StmtKind.Return(value):
+            kind = StmtKind.Return(copy_optional_expr(ast, types, rw, d, value))
+        case StmtKind.Break | StmtKind.Continue | StmtKind.Pass:
+            pass
+        case StmtKind.Comptime(c):
+            kind = StmtKind.Comptime(copy_const(ast, types, rw, d, c))
+        case StmtKind.ComptimeIf(branches, otherwise):
+            kind = StmtKind.ComptimeIf(copy_branches(ast, types, rw, d, branches), copy_optional_stmts(ast, types, rw, d, otherwise))
+        case StmtKind.ComptimeFor(var, source, body):
+            kind = StmtKind.ComptimeFor(var.copy(), copy_expr(ast, types, rw, d, source), copy_stmts(ast, types, rw, d, body))
+        case StmtKind.ComptimeAssert(a):
+            kind = StmtKind.ComptimeAssert(copy_assert(ast, types, rw, d, a))
+        case StmtKind.Match(subject, cases):
+            kind = StmtKind.Match(copy_expr(ast, types, rw, d, subject), copy_cases(ast, types, rw, d, cases))
+        case StmtKind.Raise(value):
+            kind = StmtKind.Raise(copy_expr(ast, types, rw, d, value))
+        case StmtKind.Fn(decl):
+            kind = StmtKind.Fn(copy_fn(ast, types, rw, d, decl))
+        case StmtKind.With(value, name, body):
+            kind = StmtKind.With(copy_expr(ast, types, rw, d, value), name.copy(), copy_stmts(ast, types, rw, d, body))
+        case StmtKind.Asm(operands, lines):
+            mut copied: vector[AsmOperand] = []
+            for o in operands:
+                copied.push(AsmOperand(kind=o.kind, register=o.register.copy(), value=copy_optional_expr(ast, types, rw, d, o.value), span=o.span))
+            kind = StmtKind.Asm(copied, lines.copy())
+        case StmtKind.Try(body, handlers):
+            kind = StmtKind.Try(copy_stmts(ast, types, rw, d, body), copy_handlers(ast, types, rw, d, handlers))
+        case StmtKind.ParallelFor(var, iter, body):
+            kind = StmtKind.ParallelFor(var.copy(), copy_expr(ast, types, rw, d, iter), copy_stmts(ast, types, rw, d, body))
+        case StmtKind.Select(cases, otherwise):
+            mut copied: vector[SelectCase] = []
+            for c in cases:
+                copied.push(SelectCase(name=c.name.copy(), wait=copy_expr(ast, types, rw, d, c.wait), body=copy_stmts(ast, types, rw, d, &c.body), span=c.span))
+            kind = StmtKind.Select(copied, copy_optional_stmts(ast, types, rw, d, otherwise))
+        case StmtKind.Block(body):
+            kind = StmtKind.Block(copy_stmts(ast, types, rw, d, body))
+        case StmtKind.MatchBy(subject, cases, by):
+            kind = StmtKind.MatchBy(copy_expr(ast, types, rw, d, subject), copy_cases(ast, types, rw, d, cases), by)
+        case StmtKind.NestedFn(decl, c_name):
+            kind = StmtKind.NestedFn(copy_fn(ast, types, rw, d, decl), c_name.copy())
+        case StmtKind.TryOf(body, handlers, errors):
+            kind = StmtKind.TryOf(copy_stmts(ast, types, rw, d, body), copy_handlers(ast, types, rw, d, handlers), errors.copy())
+        case StmtKind.ParallelOf(var, iter, body, worker, c_name):
+            mut copied: Optional[FnDecl] = None
+            const kept: Optional[FnDecl] = worker.copy()
+            if kept is not None:
+                copied = copy_fn(ast, types, rw, d, &kept)
+            kind = StmtKind.ParallelOf(var.copy(), copy_expr(ast, types, rw, d, iter), copy_stmts(ast, types, rw, d, body), copied, c_name.copy())
+    return d.ast.add_stmt(kind, span)
+
+# --- patterns ---
+
+manual fn copy_pattern(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, p: &Pattern) -> Pattern:
+    match p:
+        case Pattern.Literal(value):
+            return Pattern.Literal(copy_expr(ast, types, rw, d, value))
+        case Pattern.Variant(path, fields, span):
+            return Pattern.Variant(path.copy(), copy_fields(ast, types, rw, d, fields), span)
+        case Pattern.VariantAt(path, fields, variant, span):
+            return Pattern.VariantAt(path.copy(), copy_fields(ast, types, rw, d, fields), variant, span)
+        case Pattern.Or(options, span):
+            mut out: vector[Pattern] = []
+            for o in options:
+                out.push(copy_pattern(ast, types, rw, d, o))
+            return Pattern.Or(out, span)
+        case _:
+            return p.copy()
+
+manual fn copy_fields(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, fields: &Optional[vector[Pattern]]) -> Optional[vector[Pattern]]:
+    const kept: Optional[vector[Pattern]] = fields.copy()
+    if kept is None:
+        return None
+    mut out: vector[Pattern] = []
+    for f in &kept:
+        out.push(copy_pattern(ast, types, rw, d, f))
+    return out
+
+# --- expressions ---
+
+manual fn copy_exprs(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, list: &vector[ExprId]) -> vector[ExprId]:
+    mut out: vector[ExprId] = []
+    for e in list:
+        out.push(copy_expr(ast, types, rw, d, e))
+    return out
+
+manual fn copy_optional_expr(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, e: Optional[ExprId]) -> Optional[ExprId]:
+    if e is None:
+        return None
+    return copy_expr(ast, types, rw, d, e)
+
+manual fn copy_built(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, built: &Optional[(str, StmtId)]) -> Optional[(str, StmtId)]:
+    const kept: Optional[(str, StmtId)] = built.copy()
+    if kept is None:
+        return None
+    return (kept[0].copy(), copy_stmt(ast, types, rw, d, kept[1]))
+
+manual fn copy_lambda_params(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, params: &vector[Param]) -> vector[Param]:
+    mut out: vector[Param] = []
+    for p in params:
+        out.push(copy_param(ast, types, rw, d, p))
+    return out
+
+manual fn copy_expr(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, id: ExprId) -> ExprId:
+    const span: Span = ast.exprs[id.at].span
+    mut kind: ExprKind = ast.exprs[id.at].kind.copy()
+    const rewritten: Optional[ExprKind] = rw.exprs.get(&id.at)
+    if rewritten is not None:
+        kind = rewritten
+    match &kind:
+        case ExprKind.Unary(op, inner):
+            kind = ExprKind.Unary(op, copy_expr(ast, types, rw, d, inner))
+        case ExprKind.Binary(op, left, right):
+            kind = ExprKind.Binary(op, copy_expr(ast, types, rw, d, left), copy_expr(ast, types, rw, d, right))
+        case ExprKind.Call(callee, type_args, args):
+            kind = ExprKind.Call(callee.copy(), copy_types(ast, d, type_args), copy_exprs(ast, types, rw, d, args))
+        case ExprKind.Method(receiver, name, type_args, args):
+            kind = ExprKind.Method(copy_expr(ast, types, rw, d, receiver), name.copy(), copy_types(ast, d, type_args), copy_exprs(ast, types, rw, d, args))
+        case ExprKind.Field(base, name):
+            kind = ExprKind.Field(copy_expr(ast, types, rw, d, base), name.copy())
+        case ExprKind.Named(name, value):
+            kind = ExprKind.Named(name.copy(), copy_expr(ast, types, rw, d, value))
+        case ExprKind.AddrOf(mutable, inner):
+            kind = ExprKind.AddrOf(mutable, copy_expr(ast, types, rw, d, inner))
+        case ExprKind.Slice(base, start, end):
+            kind = ExprKind.Slice(copy_expr(ast, types, rw, d, base), copy_optional_expr(ast, types, rw, d, start), copy_optional_expr(ast, types, rw, d, end))
+        case ExprKind.Index(base, index):
+            kind = ExprKind.Index(copy_expr(ast, types, rw, d, base), copy_expr(ast, types, rw, d, index))
+        case ExprKind.Tuple(items):
+            kind = ExprKind.Tuple(copy_exprs(ast, types, rw, d, items))
+        case ExprKind.List(items):
+            kind = ExprKind.List(copy_exprs(ast, types, rw, d, items))
+        case ExprKind.Comprehension(value, var, names, iter, filter):
+            kind = ExprKind.Comprehension(copy_expr(ast, types, rw, d, value), var.copy(), names.copy(), copy_expr(ast, types, rw, d, iter), copy_optional_expr(ast, types, rw, d, filter))
+        case ExprKind.Collection(keys, values):
+            kind = ExprKind.Collection(copy_exprs(ast, types, rw, d, keys), copy_optional_list(ast, types, rw, d, values))
+        case ExprKind.Check(call):
+            kind = ExprKind.Check(copy_expr(ast, types, rw, d, call))
+        case ExprKind.Format(parts):
+            kind = ExprKind.Format(copy_exprs(ast, types, rw, d, parts))
+        case ExprKind.Formatted(value, spec):
+            kind = ExprKind.Formatted(copy_expr(ast, types, rw, d, value), spec)
+        case ExprKind.Lambda(captures, params, ret, body):
+            kind = ExprKind.Lambda(captures.copy(), copy_lambda_params(ast, types, rw, d, params), copy_optional_type(ast, d, ret), copy_expr(ast, types, rw, d, body))
+        case ExprKind.CallTo(callee, type_args, args, target):
+            kind = ExprKind.CallTo(callee.copy(), copy_types(ast, d, type_args), copy_exprs(ast, types, rw, d, args), target.copy())
+        case ExprKind.Convert(inner):
+            kind = ExprKind.Convert(copy_expr(ast, types, rw, d, inner))
+        case ExprKind.Range(start, end, step):
+            kind = ExprKind.Range(copy_expr(ast, types, rw, d, start), copy_expr(ast, types, rw, d, end), copy_optional_expr(ast, types, rw, d, step))
+        case ExprKind.Deref(inner):
+            kind = ExprKind.Deref(copy_expr(ast, types, rw, d, inner))
+        case ExprKind.Construct(items):
+            kind = ExprKind.Construct(copy_exprs(ast, types, rw, d, items))
+        case ExprKind.CopyOf(inner):
+            kind = ExprKind.CopyOf(copy_expr(ast, types, rw, d, inner))
+        case ExprKind.Cast(inner, cast):
+            kind = ExprKind.Cast(copy_expr(ast, types, rw, d, inner), cast)
+        case ExprKind.Variant(index, args):
+            kind = ExprKind.Variant(index, copy_exprs(ast, types, rw, d, args))
+        case ExprKind.Wrap(inner):
+            kind = ExprKind.Wrap(copy_expr(ast, types, rw, d, inner))
+        case ExprKind.Unwrap(inner):
+            kind = ExprKind.Unwrap(copy_expr(ast, types, rw, d, inner))
+        case ExprKind.CallValue(callee, args):
+            kind = ExprKind.CallValue(copy_expr(ast, types, rw, d, callee), copy_exprs(ast, types, rw, d, args))
+        case ExprKind.Move(value, root):
+            kind = ExprKind.Move(copy_expr(ast, types, rw, d, value), root.copy())
+        case ExprKind.Builtin(op, args):
+            kind = ExprKind.Builtin(op, copy_exprs(ast, types, rw, d, args))
+        case ExprKind.CheckOf(call, errors):
+            kind = ExprKind.CheckOf(copy_expr(ast, types, rw, d, call), errors.copy())
+        case ExprKind.ComprehensionOf(value, var, names, iter, filter, built):
+            kind = ExprKind.ComprehensionOf(copy_expr(ast, types, rw, d, value), var.copy(), names.copy(), copy_expr(ast, types, rw, d, iter), copy_optional_expr(ast, types, rw, d, filter), copy_built(ast, types, rw, d, built))
+        case ExprKind.CollectionOf(keys, values, built):
+            kind = ExprKind.CollectionOf(copy_exprs(ast, types, rw, d, keys), copy_optional_list(ast, types, rw, d, values), copy_built(ast, types, rw, d, built))
+        case ExprKind.LambdaOf(captures, params, ret, body, c_name):
+            kind = ExprKind.LambdaOf(captures.copy(), copy_lambda_params(ast, types, rw, d, params), copy_optional_type(ast, d, ret), copy_expr(ast, types, rw, d, body), c_name.copy())
+        case _:
+            pass
+    const copied: ExprId = d.ast.add_expr(kind, span)
+    const ty: Optional[Type] = types.get(&id.at)
+    if ty is not None:
+        d.types[copied.at] = ty
+    return copied
+
+manual fn copy_optional_list(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, list: &Optional[vector[ExprId]]) -> Optional[vector[ExprId]]:
+    const kept: Optional[vector[ExprId]] = list.copy()
+    if kept is None:
+        return None
+    return copy_exprs(ast, types, rw, d, &kept)

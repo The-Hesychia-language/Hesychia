@@ -2698,3 +2698,25 @@ fn selfhost_stdlib_is_the_same() {
         "selfhost/src/stdlib.hsy lists other modules than src/stdlib.rs"
     );
 }
+
+/// The checked program, as code generation reads it, in the format of `selfhost/src/checked.hsy`.
+fn rust_lower_dump(path: &Path) -> String {
+    crate::typeck::check_dump::checked(path, parse_dump::checked)
+}
+
+/// Writes the Rust checked dump of the file `HSY_LOWER` to standard output, to compare by
+/// hand: `HSY_LOWER=file.hsy cargo test lower_dump_of -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn lower_dump_of() {
+    let path = std::env::var("HSY_LOWER").expect("HSY_LOWER names a file");
+    print!("{}", rust_lower_dump(Path::new(&path)));
+}
+
+/// The checker's rewrites, compared with the Rust checker's on every file of the repository: the
+/// tree code generation reads. Not yet run by default: the rewrites are being ported.
+#[test]
+#[ignore]
+fn lowering_matches_rust() {
+    differential("checked", &[], PARSER_PIECES, rust_lower_dump);
+}

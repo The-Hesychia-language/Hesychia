@@ -1,0 +1,20 @@
+# The checked program, as code generation reads it: for each module, the declarations it gives
+# code for, in their own arenas, with the checker's rewrites made and the type of every
+# expression. `src/selfhost/parse_dump.rs` writes the Rust compiler's the same way.
+
+from ast import Ast, FnDecl, GlobalDecl, ExternFn
+from types import Type
+
+manual struct Lowered:
+    name: str
+    ast: Ast
+    # The type of each expression, by its index in `ast`.
+    types: dict[size, Type]
+    items: vector[LoweredItem]
+
+manual enum LoweredItem:
+    Fn(decl: FnDecl)
+    # The methods of a struct or an enum without type parameters.
+    Methods(owner: str, decls: vector[FnDecl])
+    Global(decl: GlobalDecl)
+    Extern(decl: ExternFn)

@@ -3,9 +3,9 @@
 
 use super::quoted;
 use crate::ast::{
-    AsmKind, Case, Catch, ComptimeAssert, ComptimeConst, Decorator, EnumDecl, Expr, ExprKind, FieldDecl,
-    FnDecl, FormatSpec, GenericParam, Handler, ImportKind, Item, Level, Param, ParsedFile, Pattern, Receiver,
-    Stmt, StmtKind, StructDecl, TypeExpr, UnOp, VarTarget,
+    AsmKind, Case, CastKind, Catch, ComptimeAssert, ComptimeConst, Decorator, EnumDecl, Expr, ExprKind,
+    FieldDecl, FnDecl, FormatSpec, GenericParam, Handler, ImportKind, Item, Level, MatchBy, Param, ParsedFile,
+    Pattern, Program, Receiver, Stmt, StmtKind, StructDecl, TypeExpr, UnOp, VarTarget,
 };
 use crate::diag::Span;
 
@@ -13,6 +13,8 @@ use crate::diag::Span;
 struct Out {
     text: String,
     depth: usize,
+    /// A checked program: each expression says its type, and the checker's rewrites are shown.
+    checked: bool,
 }
 
 impl Out {
@@ -66,9 +68,37 @@ pub fn dump(file: &ParsedFile) -> String {
     out.text
 }
 
+/// A checked program, as code generation reads it: each module and the declarations it
+/// gives code for, the checker's rewrites included, with the type of every expression.
+pub fn checked(program: &Program) -> String {
+    let mut out = Out { checked: true, ..Out::default() };
+    for (index, module) in program.modules.iter().enumerate() {
+        out.node(&format!("module {index} {}", module.name), |out| {
+            for item in &module.items {
+                match item {
+                    Item::Fn(f) if f.generics.is_empty() => function(out, f),
+                    Item::Struct(s) if s.generics.is_empty() => {
+                        out.node(&format!("methods {}", s.name), |out| {
+                            s.methods.iter().filter(|m| m.generics.is_empty()).for_each(|m| function(out, m))
+                        })
+                    }
+                    Item::Enum(e) if e.generics.is_empty() => {
+                        out.node(&format!("methods {}", e.name), |out| {
+                            e.methods.iter().filter(|m| m.generics.is_empty()).for_each(|m| function(out, m))
+                        })
+                    }
+                    Item::Global(_) | Item::Extern(_) => self::item(out, item),
+                    _ => {}
+                }
+            }
+        });
+    }
+    out.text
+}
+
 /// One declaration as text, its lines `depth` levels deep.
 pub(super) fn item_lines(item: &Item, depth: usize) -> String {
-    let mut out = Out { text: String::new(), depth };
+    let mut out = Out { text: String::new(), depth, checked: false };
     self::item(&mut out, item);
     out.text
 }
@@ -147,14 +177,7 @@ fn function(out: &mut Out, f: &FnDecl) {
     out.node(&line, |out| {
         decorators(out, &f.decorators);
         generics(out, &f.generics);
-        for capture in &f.captures {
-            out.line(&format!(
-                "capture {} {}{}",
-                at(capture.span),
-                capture.name,
-                flag(capture.mutable, "mut")
-            ));
-        }
+        captures(out, &f.captures);
         params(out, &f.params);
         optional_type(out, "ret", f.ret.as_ref());
         for raised in &f.raises {
@@ -162,6 +185,17 @@ fn function(out: &mut Out, f: &FnDecl) {
         }
         out.node("body", |out| stmts(out, &f.body));
     });
+}
+
+fn captures(out: &mut Out, captures: &[crate::ast::Capture]) {
+    for capture in captures {
+        let mut line = format!("capture {} {}{}", at(capture.span), capture.name, flag(capture.mutable, "mut"));
+        if out.checked {
+            let ty = capture.ty.as_ref().map_or("-".to_string(), |t| t.to_string());
+            line += &format!("{} : {ty}", flag(capture.through_ref, "through-ref"));
+        }
+        out.line(&line);
+    }
 }
 
 fn decorators(out: &mut Out, decorators: &[Decorator]) {
@@ -369,12 +403,15 @@ fn stmt(out: &mut Out, s: &Stmt) {
             })
         }
         StmtKind::ComptimeAssert(a) => comptime_assert(out, a),
-        StmtKind::Match { subject, cases, .. } => out.node(&format!("match {here}"), |out| {
+        StmtKind::Match { subject, cases, by } => out.node(&format!("match {here}{}", by_text(out, *by)), |out| {
             expr(out, subject);
             cases.iter().for_each(|c| case(out, c));
         }),
         StmtKind::Raise(e) => out.node(&format!("raise {here}"), |out| expr(out, e)),
-        StmtKind::Fn { decl, .. } => out.node(&format!("nested {here}"), |out| function(out, decl)),
+        StmtKind::Fn { decl, c_name } => {
+            let c_name = if out.checked { format!(" {c_name}") } else { String::new() };
+            out.node(&format!("nested {here}{c_name}"), |out| function(out, decl))
+        }
         StmtKind::With { value, name, body } => out.node(&format!("with {here} {name}"), |out| {
             expr(out, value);
             stmts(out, body);
@@ -397,14 +434,21 @@ fn stmt(out: &mut Out, s: &Stmt) {
                 out.line(&format!("line {}", quoted(line)));
             }
         }),
-        StmtKind::Try { body, handlers, .. } => out.node(&format!("try {here}"), |out| {
+        StmtKind::Try { body, handlers, errors } => out.node(&format!("try {here}"), |out| {
+            if out.checked {
+                out.line(&format!("errors {}", type_list(errors)));
+            }
             stmts(out, body);
             handlers.iter().for_each(|h| handler(out, h));
         }),
-        StmtKind::ParallelFor { var, iter, body, .. } => {
-            out.node(&format!("parallel-for {here} {var}"), |out| {
+        StmtKind::ParallelFor { var, iter, body, worker, c_name } => {
+            let c_name = if out.checked { format!(" {c_name}") } else { String::new() };
+            out.node(&format!("parallel-for {here} {var}{c_name}"), |out| {
                 expr(out, iter);
                 stmts(out, body);
+                if let Some(worker) = worker {
+                    out.node("worker", |out| function(out, worker));
+                }
             })
         }
         StmtKind::Select { cases, otherwise } => out.node(&format!("select {here}"), |out| {
@@ -419,7 +463,7 @@ fn stmt(out: &mut Out, s: &Stmt) {
                 out.node("else", |out| stmts(out, body));
             }
         }),
-        StmtKind::Block(_) => unreachable!("made by the checker"),
+        StmtKind::Block(body) => out.node(&format!("block {here}"), |out| stmts(out, body)),
     }
 }
 
@@ -433,10 +477,26 @@ fn case(out: &mut Out, c: &Case) {
 
 fn handler(out: &mut Out, h: &Handler) {
     out.node(&format!("except {}", at(h.span)), |out| {
+        let index = |out: &Out, error: &Option<usize>| match (out.checked, error) {
+            (false, _) => String::new(),
+            (true, Some(e)) => format!(" error={e}"),
+            (true, None) => " error=-".into(),
+        };
         match &h.catch {
-            Catch::Type { path, name, .. } => out.line(&format!("catch-type {} as {name}", path.join("."))),
-            Catch::Variant { pattern: p, .. } => out.node("catch-variant", |out| pattern(out, p)),
-            Catch::All { name, .. } => out.line(&format!("catch-all {name}")),
+            Catch::Type { path, name, error } => {
+                out.line(&format!("catch-type {} as {name}{}", path.join("."), index(out, error)))
+            }
+            Catch::Variant { pattern: p, error } => {
+                out.node(&format!("catch-variant{}", index(out, error)), |out| pattern(out, p))
+            }
+            Catch::All { name, error, several } => {
+                let several = if out.checked && !several.is_empty() {
+                    format!(" several={several:?}")
+                } else {
+                    String::new()
+                };
+                out.line(&format!("catch-all {name}{}{several}", index(out, error)))
+            }
         }
         stmts(out, &h.body);
     });
@@ -447,9 +507,14 @@ fn pattern(out: &mut Out, p: &Pattern) {
         Pattern::Wildcard(span) => out.line(&format!("pattern-wildcard {}", at(*span))),
         Pattern::Bind(name, span) => out.line(&format!("pattern-bind {} {name}", at(*span))),
         Pattern::Literal(e) => out.node("pattern-literal", |out| expr(out, e)),
-        Pattern::Variant { path, fields, span, .. } => {
+        Pattern::Variant { path, fields, span, variant } => {
             let count = fields.as_ref().map(|f| format!(" ({})", f.len())).unwrap_or_default();
-            out.node(&format!("pattern-variant {} {}{count}", at(*span), path.join(".")), |out| {
+            let variant = match (out.checked, variant) {
+                (false, _) => String::new(),
+                (true, Some(v)) => format!(" variant={v}"),
+                (true, None) => " variant=-".into(),
+            };
+            out.node(&format!("pattern-variant {} {}{count}{variant}", at(*span), path.join(".")), |out| {
                 fields.iter().flatten().for_each(|f| pattern(out, f));
             });
         }
@@ -457,9 +522,14 @@ fn pattern(out: &mut Out, p: &Pattern) {
         Pattern::Or(options, span) => out.node(&format!("pattern-or {}", at(*span)), |out| {
             options.iter().for_each(|o| pattern(out, o));
         }),
-        Pattern::ErrorType { path, name, span, .. } => {
+        Pattern::ErrorType { path, name, span, index } => {
             let name = name.as_ref().map(|n| format!(" as {n}")).unwrap_or_default();
-            out.line(&format!("pattern-error {} {}{name}", at(*span), path.join(".")));
+            let index = match (out.checked, index) {
+                (false, _) => String::new(),
+                (true, Some(i)) => format!(" index={i}"),
+                (true, None) => " index=-".into(),
+            };
+            out.line(&format!("pattern-error {} {}{name}{index}", at(*span), path.join(".")));
         }
     }
 }
@@ -481,7 +551,11 @@ fn types(out: &mut Out, list: &[TypeExpr]) {
 }
 
 fn expr(out: &mut Out, e: &Expr) {
-    let here = at(e.span);
+    let here = if out.checked {
+        format!("{} : {}", at(e.span), e.ty.as_ref().map_or("-".to_string(), |t| t.to_string()))
+    } else {
+        at(e.span)
+    };
     match &e.kind {
         ExprKind::Int(v) => out.line(&format!("int {here} {v}")),
         ExprKind::Float(v) => out.line(&format!("float {here} {v:?}")),
@@ -502,10 +576,17 @@ fn expr(out: &mut Out, e: &Expr) {
             expr(out, left);
             expr(out, right);
         }),
-        ExprKind::Call { callee, type_args, args, .. } => out.node(&format!("call {here} {callee}"), |out| {
-            types(out, type_args);
-            exprs(out, args);
-        }),
+        ExprKind::Call { callee, type_args, args, target } => {
+            let target = match (out.checked, target) {
+                (false, _) => String::new(),
+                (true, Some(t)) => format!(" target={t}"),
+                (true, None) => " target=-".into(),
+            };
+            out.node(&format!("call {here} {callee}{target}"), |out| {
+                types(out, type_args);
+                exprs(out, args);
+            })
+        }
         ExprKind::Method { receiver, name, type_args, args } => {
             out.node(&format!("method {here} {name}"), |out| {
                 expr(out, receiver);
@@ -529,13 +610,17 @@ fn expr(out: &mut Out, e: &Expr) {
         }),
         ExprKind::Tuple(items) => out.node(&format!("tuple {here}"), |out| exprs(out, items)),
         ExprKind::ArrayLit(items) => out.node(&format!("list {here}"), |out| exprs(out, items)),
-        ExprKind::Comprehension { value, var, names, iter, filter, .. } => {
+        ExprKind::Comprehension { value, var, names, iter, filter, built } => {
             let names = if names.is_empty() { String::new() } else { format!(" ({})", names.join(", ")) };
             out.node(&format!("comprehension {here} {var}{names}"), |out| {
                 expr(out, value);
                 expr(out, iter);
                 optional_expr(out, "filter", filter.as_deref());
+                built_fill(out, built);
             });
+        }
+        ExprKind::Collection { built: built @ Some(_), .. } if out.checked => {
+            out.node(&format!("collection {here}"), |out| built_fill(out, built))
         }
         ExprKind::Collection { keys, values, .. } => match values {
             Some(values) => out.node(&format!("dict {here}"), |out| {
@@ -548,28 +633,78 @@ fn expr(out: &mut Out, e: &Expr) {
             }),
             None => out.node(&format!("set {here}"), |out| exprs(out, keys)),
         },
-        ExprKind::Check { call, .. } => out.node(&format!("check {here}"), |out| expr(out, call)),
+        ExprKind::Check { call, errors } => out.node(&format!("check {here}"), |out| {
+            if out.checked {
+                out.line(&format!("errors {}", type_list(errors)));
+            }
+            expr(out, call)
+        }),
         ExprKind::Format(parts) => out.node(&format!("format {here}"), |out| exprs(out, parts)),
         ExprKind::Formatted { value, spec } => {
             out.node(&format!("formatted {here} {}", spec_text(spec)), |out| expr(out, value));
         }
-        ExprKind::Lambda { captures, params: p, ret, body, .. } => {
-            out.node(&format!("lambda {here}"), |out| {
-                for capture in captures {
-                    out.line(&format!(
-                        "capture {} {}{}",
-                        at(capture.span),
-                        capture.name,
-                        flag(capture.mutable, "mut")
-                    ));
-                }
+        ExprKind::Lambda { captures: c, params: p, ret, body, c_name } => {
+            let c_name = if out.checked { format!(" {c_name}") } else { String::new() };
+            out.node(&format!("lambda {here}{c_name}"), |out| {
+                captures(out, c);
                 params(out, p);
                 optional_type(out, "ret", ret.as_ref());
                 expr(out, body);
             })
         }
-        _ => unreachable!("made by the checker"),
+        ExprKind::Convert(inner) => out.node(&format!("convert {here}"), |out| expr(out, inner)),
+        ExprKind::Range { start, end, step } => out.node(&format!("range {here}"), |out| {
+            expr(out, start);
+            expr(out, end);
+            optional_expr(out, "step", step.as_deref());
+        }),
+        ExprKind::Deref(inner) => out.node(&format!("deref {here}"), |out| expr(out, inner)),
+        ExprKind::Global { module, name } => out.line(&format!("global-ref {here} {module} {name}")),
+        ExprKind::Bytes(bytes) => {
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            out.line(&format!("bytes {here} {hex}"))
+        }
+        ExprKind::Construct(items) => out.node(&format!("construct {here}"), |out| exprs(out, items)),
+        ExprKind::CopyOf(inner) => out.node(&format!("copy {here}"), |out| expr(out, inner)),
+        ExprKind::Cast(inner, kind) => {
+            let kind = match kind {
+                CastKind::Checked => "checked",
+                CastKind::Truncate => "truncate",
+                CastKind::Reinterpret => "reinterpret",
+            };
+            out.node(&format!("cast {here} {kind}"), |out| expr(out, inner))
+        }
+        ExprKind::Variant { index, args } => out.node(&format!("variant {here} {index}"), |out| exprs(out, args)),
+        ExprKind::Wrap(inner) => out.node(&format!("wrap {here}"), |out| expr(out, inner)),
+        ExprKind::Unwrap(inner) => out.node(&format!("unwrap {here}"), |out| expr(out, inner)),
+        ExprKind::FnRef(c_name) => out.line(&format!("fn-ref {here} {c_name}")),
+        ExprKind::CallValue { callee, args } => out.node(&format!("call-value {here}"), |out| {
+            expr(out, callee);
+            exprs(out, args);
+        }),
+        ExprKind::Move { value, root } => out.node(&format!("move {here} {root}"), |out| expr(out, value)),
+        ExprKind::Builtin { op, args } => out.node(&format!("builtin {here} {op:?}"), |out| exprs(out, args)),
     }
+}
+
+/// The hidden collection a comprehension or a `dict` or `set` literal fills, and its filling.
+fn built_fill(out: &mut Out, built: &Option<(String, Box<Stmt>)>) {
+    if let Some((name, fill)) = built {
+        out.node(&format!("built {name}"), |out| stmt(out, fill));
+    }
+}
+
+fn by_text(out: &Out, by: MatchBy) -> &'static str {
+    match (out.checked, by) {
+        (false, _) => "",
+        (true, MatchBy::Value) => " by=value",
+        (true, MatchBy::Ref) => " by=ref",
+        (true, MatchBy::MutRef) => " by=mut-ref",
+    }
+}
+
+fn type_list(types: &[crate::types::Type]) -> String {
+    types.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(" | ")
 }
 
 fn spec_text(spec: &FormatSpec) -> String {

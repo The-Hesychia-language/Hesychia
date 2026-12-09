@@ -15,6 +15,8 @@ import fs
 from tables import type_call as tables_type_call
 from tables import Tables, Symbol, Export, Located, Constant, Frame, Run, Missing, TExpr, TypeForm, eval, start, finish, tree, check_fits, MethodInstance, GenericMethod, display, FnSig, ParamSig, error, located, layout_query, target_property
 from diag import Diagnostic
+from lowered import Lowered, LoweredItem
+from lower import Rewrites, no_rewrites, empty_lowered, copy_fn, copy_global, copy_extern
 from signer import resolve_mut, home, make, check_binding_mode, called, instantiate, instantiate_enum, satisfies, fn_c_name
 
 # Where the checker stops: what it meets that is not ported yet.
@@ -165,13 +167,26 @@ manual struct Checker:
     # specialization's index; then those waiting to be checked.
     instances: vector[(size, vector[Type], size)]
     waiting: vector[Instance]
+    # What the Rust checker writes in place of nodes, by file; and the checked program, by
+    # module, as code generation reads it. `methods_open`: the methods checked now go in the
+    # last item of their module.
+    rewrites: vector[Rewrites]
+    out: vector[Lowered]
+    methods_open: bool
+
+# What checking a program gives: its warnings, and each module as code generation reads it.
+manual struct Checked:
+    warnings: vector[Located]
+    modules: vector[Lowered]
 
 # Checks every body of the program. `items` are the modules' items after resolution.
-manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdlib: &vector[bool]) -> vector[Located] raises Located | Unsupported:
-    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), lambda_bounds=[], comprehensions=0, heaped=dict[str, bool](), allocated=dict[str, bool](), lending=[], lend_error=None, locked=[], parallel_reads=[], workers=0, modes_forced=False, values=[], tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), mut_loops=dict[str, bool](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[])
+manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdlib: &vector[bool]) -> Checked raises Located | Unsupported:
+    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), lambda_bounds=[], comprehensions=0, heaped=dict[str, bool](), allocated=dict[str, bool](), lending=[], lend_error=None, locked=[], parallel_reads=[], workers=0, modes_forced=False, values=[], tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), mut_loops=dict[str, bool](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[], rewrites=[], out=[], methods_open=False)
     for _ in range(len(items)):
         c.types.push(dict[size, Type]())
         c.marks.push(dict[size, Mark]())
+        c.rewrites.push(no_rewrites())
+        c.out.push(empty_lowered(""))
     collect_generics(tables, &mut c, items)
     check infer_modes(tables, &mut c, items)
     for module in range(len(items)):
@@ -182,12 +197,21 @@ manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdli
                     check check_fn(tables, &mut c, f)
                 case Item.Struct(s):
                     if len(s.generics) == 0:
+                        open_methods(&mut c, &s.name)
                         check check_methods(tables, &mut c, &s.methods, &s.name)
+                        c.methods_open = False
                 case Item.Enum(e):
                     if len(e.generics) == 0:
+                        open_methods(&mut c, &e.name)
                         check check_methods(tables, &mut c, &e.methods, &e.name)
+                        c.methods_open = False
                 case Item.Global(g):
                     check check_global(tables, &mut c, &g)
+                    export_global(tables, &mut c, &g)
+                case Item.Extern(e):
+                    mut out: vector[Lowered] = c.out.take()
+                    out[module].items.push(LoweredItem.Extern(copy_extern(&tables.asts[module], &mut out[module], e)))
+                    c.out = out
                 case _:
                     pass
     check check_instances(tables, &mut c)
@@ -201,7 +225,32 @@ manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdli
                 break
         if not seen:
             said.push(w.copy())
-    return said
+    return Checked(warnings=said, modules=c.out.take())
+
+# The methods of `owner` checked next go together in an item of its module.
+manual fn open_methods(c: &mut Checker, owner: &str):
+    c.out[c.module].items.push(LoweredItem.Methods(owner.copy(), []))
+    c.methods_open = True
+
+# A body just checked, copied with its rewrites into its module's checked program.
+manual fn export_fn(tables: &Tables, c: &mut Checker, f: &FnDecl):
+    mut out: vector[Lowered] = c.out.take()
+    const decl: FnDecl = copy_fn(&tables.asts[c.file], &c.types[c.file], &c.rewrites[c.file], &mut out[c.module], f)
+    if c.methods_open:
+        const last: size = len(out[c.module].items) - 1
+        match &mut out[c.module].items[last]:
+            case LoweredItem.Methods(_, decls):
+                decls.push(decl)
+            case _:
+                panic("methods open")
+    else:
+        out[c.module].items.push(LoweredItem.Fn(decl))
+    c.out = out
+
+manual fn export_global(tables: &Tables, c: &mut Checker, g: &GlobalDecl):
+    mut out: vector[Lowered] = c.out.take()
+    out[c.module].items.push(LoweredItem.Global(copy_global(&tables.asts[c.file], &c.types[c.file], &c.rewrites[c.file], &mut out[c.module], g)))
+    c.out = out
 
 # A module constant's value, checked as `manual` code against its type.
 manual fn check_global(tables: &mut Tables, c: &mut Checker, g: &GlobalDecl) raises Located | Unsupported:
@@ -226,6 +275,8 @@ manual fn check_fn(tables: &mut Tables, c: &mut Checker, f: &FnDecl) raises Loca
     const generics: vector[(str, vector[size])] = tables.fns[index].generics.copy()
     if len(generics) == 0:
         check check_real_body(tables, c, f, index)
+        c.file = home(f, c.module)
+        export_fn(tables, c, f)
         return
     const deferred: i32 = checked_per_call(tables, c.module, f, &generics)
     if deferred > 0:
@@ -271,6 +322,8 @@ manual fn check_methods(tables: &mut Tables, c: &mut Checker, methods: &vector[F
         const generics: vector[(str, vector[size])] = tables.fns[index].generics.copy()
         if len(generics) == 0:
             check check_real_body(tables, c, m, index)
+            c.file = home(m, c.module)
+            export_fn(tables, c, m)
             continue
         const deferred: i32 = checked_per_call(tables, c.module, m, &generics)
         if deferred > 0:
@@ -311,18 +364,20 @@ manual struct Snapshot:
     stmts: vector[Stmt]
     types: dict[size, Type]
     marks: dict[size, Mark]
+    rewrites: Rewrites
     expanded: dict[str, vector[StmtId]]
     heaped: dict[str, bool]
     allocated: dict[str, bool]
 
 manual fn snapshot(tables: &Tables, c: &Checker) -> Snapshot:
-    return Snapshot(exprs=tables.asts[c.file].exprs.copy(), stmts=tables.asts[c.file].stmts.copy(), types=c.types[c.file].copy(), marks=c.marks[c.file].copy(), expanded=c.expanded.copy(), heaped=c.heaped.copy(), allocated=c.allocated.copy())
+    return Snapshot(exprs=tables.asts[c.file].exprs.copy(), stmts=tables.asts[c.file].stmts.copy(), types=c.types[c.file].copy(), marks=c.marks[c.file].copy(), rewrites=c.rewrites[c.file].copy(), expanded=c.expanded.copy(), heaped=c.heaped.copy(), allocated=c.allocated.copy())
 
 manual fn restore(tables: &mut Tables, c: &mut Checker, saved: &Snapshot):
     tables.asts[c.file].exprs = saved.exprs.copy()
     tables.asts[c.file].stmts = saved.stmts.copy()
     c.types[c.file] = saved.types.copy()
     c.marks[c.file] = saved.marks.copy()
+    c.rewrites[c.file] = saved.rewrites.copy()
     c.expanded = saved.expanded.copy()
     c.heaped = saved.heaped.copy()
     c.allocated = saved.allocated.copy()
@@ -3510,7 +3565,7 @@ manual fn check_builtin_method(tables: &mut Tables, c: &mut Checker, receiver: E
 
 manual fn pattern_span(pattern: &Pattern) -> Span:
     match pattern:
-        case Pattern.Wildcard(span) | Pattern.Bind(_, span) | Pattern.Variant(_, _, span) | Pattern.NoneValue(span) | Pattern.Or(_, span) | Pattern.ErrorType(_, _, span):
+        case Pattern.Wildcard(span) | Pattern.Bind(_, span) | Pattern.Variant(_, _, span) | Pattern.NoneValue(span) | Pattern.Or(_, span) | Pattern.ErrorType(_, _, span) | Pattern.VariantAt(_, _, _, span) | Pattern.ErrorAt(_, _, _, span):
             return span
         case Pattern.Literal(_):
             panic("a literal pattern's span is its value's")
@@ -3641,6 +3696,8 @@ manual fn check_pattern(tables: &mut Tables, c: &mut Checker, pattern: &Pattern,
             raise error(c.file, span, f"a `{shown(ty)}` value is never `None`")
         case Pattern.ErrorType(_, _, _):
             raise error(c.file, span, f"`as` names the type of a caught error, but this is a `{shown(ty)}`")
+        case Pattern.VariantAt(_, _, _, _) | Pattern.ErrorAt(_, _, _, _):
+            panic("made by the checker")
         case Pattern.Literal(value):
             if ty.kind != Kind.Int and ty.kind != Kind.Float and ty.kind != Kind.Bool and ty.kind != Kind.Char:
                 raise error(c.file, span, f"a `{shown(ty)}` value cannot be matched against a literal")
@@ -3996,6 +4053,8 @@ manual fn check_try(tables: &mut Tables, c: &mut Checker, body: &vector[StmtId],
 # Resolves one `except` clause, records what it covers and returns its bindings.
 manual fn check_catch(tables: &mut Tables, c: &mut Checker, catch: &Catch, reached: &vector[Type], coverage: &mut Coverage, span: Span) -> vector[(str, Type, Span)] raises Located | Unsupported:
     match catch:
+        case Catch.TypeAt(_, _, _) | Catch.VariantAt(_, _) | Catch.AllAt(_, _, _):
+            panic("made by the checker")
         case Catch.Type(path, name):
             const index: size = check caught_type(c, &path, reached, span)
             cover(c, coverage, index, span)
@@ -4268,6 +4327,7 @@ manual fn check_copy(tables: &mut Tables, c: &mut Checker, decl: &FnDecl, sig: s
     const saved: Snapshot = snapshot(tables, c)
     check check_body(tables, c, decl, sig)
     c.file = home(decl, c.module)
+    export_fn(tables, c, decl)
     restore(tables, c, &saved)
 
 # Whether `ty` meets the trait `trait_id`: a type parameter by its bounds.
