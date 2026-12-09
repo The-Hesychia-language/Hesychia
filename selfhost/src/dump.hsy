@@ -783,14 +783,11 @@ manual fn dump_lowered(out: &mut Out, ast: &Ast, here: &str, id: ExprId):
             out.line(f"errors {shown_list(errors)}")
             dump_expr(out, ast, call)
             out.close()
-        case ExprKind.ComprehensionOf(value, var, names, iter, filter, built):
+        case ExprKind.ComprehensionOf(_, var, names, _, _, built):
             mut listed: str = ""
             if len(names) > 0:
                 listed = " (" + ", ".join(names) + ")"
             out.open(f"comprehension {here} {var}{listed}")
-            dump_expr(out, ast, value)
-            dump_expr(out, ast, iter)
-            dump_optional_expr(out, ast, "filter", filter)
             dump_built(out, ast, built)
             out.close()
         case ExprKind.CollectionOf(keys, values, built):

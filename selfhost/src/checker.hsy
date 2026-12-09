@@ -1812,9 +1812,9 @@ manual fn infer(tables: &mut Tables, c: &mut Checker, id: ExprId, owned expected
         case ExprKind.Slice(base, start, end):
             return check check_slice(tables, c, id, base, start, end, span)
         case ExprKind.Comprehension(value, var, names, iter, filter):
-            return check check_comprehension(tables, c, value, &var, &names, iter, filter, span)
+            return check check_comprehension(tables, c, id, value, &var, &names, iter, filter, span)
         case ExprKind.Collection(keys, values):
-            return check check_collection(tables, c, &keys, &values, &expected, span)
+            return check check_collection(tables, c, id, &keys, &values, &expected, span)
         case ExprKind.Formatted(value, spec):
             return check check_formatted(tables, c, id, value, &spec, span)
         case ExprKind.Lambda(_, _, _, _):
@@ -2684,7 +2684,9 @@ manual fn check_call(tables: &mut Tables, c: &mut Checker, id: ExprId, owned exp
         return check check_conversion(tables, c, id, target, &args, span)
     if callee == "str" and len(args) == 1 and symbol is None:
         # `str(x)` writes `x` as `f"{x}"` does.
-        return check check_format(tables, c, &args)
+        const written: Type = check check_format(tables, c, &args)
+        rewrite(c, id, ExprKind.Format(args.copy()))
+        return written
     if callee == "empty" and len(type_args) == 1 and len(args) <= 1 and symbol is None:
         return check check_empty(tables, c, id, type_args[0], &args, span)
     if (callee == "size_of" or callee == "align_of") and len(type_args) == 1 and len(args) == 0:
@@ -3229,6 +3231,8 @@ manual fn check_arg_as_written(tables: &mut Tables, c: &mut Checker, arg: ExprId
                 mark_used(c, &name)
                 # Passing a reference on: same target, at most the same rights.
                 if var.ty.kind == Kind.Ref and var.ty.args[0] == target and (var.ty.flag or not mutable):
+                    # Passed as it is, even when an earlier look read it through `Deref`.
+                    _ = c.rewrites[c.file].exprs.remove(&arg.at)
                     set_type(c, arg, &var.ty)
                     if mutable:
                         forget_narrowing(c, var.id)
@@ -5593,7 +5597,7 @@ manual fn add_stmt(tables: &mut Tables, c: &Checker, owned kind: StmtKind, span:
     return tables.asts[c.file].add_stmt(kind, span)
 
 # `[v for x in items if cond]`: a hidden vector filled by `result.push(v)` in a loop.
-manual fn check_comprehension(tables: &mut Tables, c: &mut Checker, value: ExprId, var: &str, names: &vector[str], iter: ExprId, filter: Optional[ExprId], span: Span) -> Type raises Located | Unsupported:
+manual fn check_comprehension(tables: &mut Tables, c: &mut Checker, id: ExprId, value: ExprId, var: &str, names: &vector[str], iter: ExprId, filter: Optional[ExprId], span: Span) -> Type raises Located | Unsupported:
     if not c.is_managed:
         raise error(c.file, span, "list comprehensions are only for `managed` code", "they allocate a vector without showing it; write the loop")
     const item: Type = check comprehension_item(tables, c, value, var, names, iter, span)
@@ -5613,6 +5617,7 @@ manual fn check_comprehension(tables: &mut Tables, c: &mut Checker, value: ExprI
         body = all
     const fill: StmtId = add_stmt(tables, c, StmtKind.For(var.copy(), iter, body), span)
     check fill_hidden(tables, c, &result, &ty, &[fill])
+    rewrite(c, id, ExprKind.ComprehensionOf(value, var.copy(), names.copy(), iter, None, (result.copy(), fill)))
     return ty
 
 # `a, b = item`, the names a comprehension's item is taken apart into.
@@ -5668,7 +5673,7 @@ manual fn comprehension_item(tables: &mut Tables, c: &mut Checker, value: ExprId
     return found
 
 # `{k: v, ...}` and `{a, b}`: a `dict` or a `set` filled by `result[k] = v` or `result.add(a)`.
-manual fn check_collection(tables: &mut Tables, c: &mut Checker, keys: &vector[ExprId], values: &Optional[vector[ExprId]], expected: &Optional[Type], span: Span) -> Type raises Located | Unsupported:
+manual fn check_collection(tables: &mut Tables, c: &mut Checker, id: ExprId, keys: &vector[ExprId], values: &Optional[vector[ExprId]], expected: &Optional[Type], span: Span) -> Type raises Located | Unsupported:
     mut name: str = "set"
     if values is not None:
         name = "dict"
@@ -5705,6 +5710,8 @@ manual fn check_collection(tables: &mut Tables, c: &mut Checker, keys: &vector[E
             const add: ExprId = add_expr(tables, c, ExprKind.Method(target, "add", [], [keys[i]]), span)
             fill.push(add_stmt(tables, c, StmtKind.Expr(add), span))
     check fill_hidden(tables, c, &result, &ty, &fill)
+    const block: StmtId = add_stmt(tables, c, StmtKind.Block(fill.copy()), span)
+    rewrite(c, id, ExprKind.CollectionOf([], None, (result.copy(), block)))
     return ty
 
 # `empty[T]()`, or `empty[E]("Case")` for an enum: the value a type starts with.

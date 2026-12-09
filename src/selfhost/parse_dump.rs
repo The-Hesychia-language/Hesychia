@@ -612,11 +612,14 @@ fn expr(out: &mut Out, e: &Expr) {
         ExprKind::ArrayLit(items) => out.node(&format!("list {here}"), |out| exprs(out, items)),
         ExprKind::Comprehension { value, var, names, iter, filter, built } => {
             let names = if names.is_empty() { String::new() } else { format!(" ({})", names.join(", ")) };
+            // Once checked, the hidden vector and its filling: the rest is left as written.
             out.node(&format!("comprehension {here} {var}{names}"), |out| {
+                if built.is_some() {
+                    return built_fill(out, built);
+                }
                 expr(out, value);
                 expr(out, iter);
                 optional_expr(out, "filter", filter.as_deref());
-                built_fill(out, built);
             });
         }
         ExprKind::Collection { built: built @ Some(_), .. } if out.checked => {
