@@ -1910,6 +1910,138 @@ const CHECK_FIXTURES_8: &[(&str, &str)] = &[
     ),
 ];
 
+/// Batch 9: heaps, `shared`, pointer arithmetic, volatile accesses, arenas.
+const CHECK_FIXTURES_9: &[(&str, &str)] = &[
+    (
+        "check/a_arena.hsy",
+        "import mem\n\nmanual struct P:\n    x: i32\n    name: str\n\nmanual fn main():\n    mut a: mem.Arena = mem.arena()\n    const r: mem.Ref[P] = a.put(P(1, \"a\"))\n    a[r].x = 4\n    const words: mem.Ref[vector[str]] = a.put([\"a\"])\n    a[words].push(\"b\")\n    _ = (a[r].x, len(a[words]))\n",
+    ),
+    (
+        "check/a_arena_const.hsy",
+        "import mem\n\nmanual fn main():\n    const a: mem.Arena = mem.arena()\n    _ = a.put(1)\n",
+    ),
+    (
+        "check/a_arena_index_type.hsy",
+        "import mem\n\nmanual fn main():\n    mut a: mem.Arena = mem.arena()\n    _ = a[3]\n",
+    ),
+    (
+        "check/a_arena_managed.hsy",
+        "import mem\n\nmanaged fn main():\n    a = mem.arena()\n    r = a.put(1)\n",
+    ),
+    (
+        "check/a_arena_moved.hsy",
+        "import mem\n\nmanual fn main():\n    mut a: mem.Arena = mem.arena()\n    const s: str = \"x\"\n    _ = a.put(s)\n    _ = s\n",
+    ),
+    (
+        "check/a_arena_position.hsy",
+        "import mem\n\nmanual fn main():\n    mut a: mem.Arena = mem.arena()\n    const r: mem.Ref[i32] = a.put(1)\n    _ = a[r, \"x\"]\n",
+    ),
+    (
+        "check/a_arena_put_args.hsy",
+        "import mem\n\nmanual fn main():\n    mut a: mem.Arena = mem.arena()\n    _ = a.put()\n",
+    ),
+    (
+        "check/a_arena_triple.hsy",
+        "import mem\n\nmanual fn main():\n    mut a: mem.Arena = mem.arena()\n    const r: mem.Ref[i32] = a.put(1)\n    _ = a[r, 0, 1]\n",
+    ),
+    (
+        "check/a_arena_write_const.hsy",
+        "import mem\n\nmanual fn main():\n    mut a: mem.Arena = mem.arena()\n    const r: mem.Ref[i64] = a.put(i64(1))\n    const b: mem.Arena = a\n    b[r] = 2\n",
+    ),
+    (
+        "check/h_alloc.hsy",
+        "manual struct Node:\n    value: i32\n    next: Optional[heap[Node]]\n\nmanual fn main():\n    const box: heap[Node] = allocate(Node(1, None))\n    const n: i32 = box.value\n    const back: Node = deallocate(box)\n    _ = (n, back.value)\n",
+    ),
+    ("check/h_alloc_args.hsy", "manual fn main():\n    const b: heap[i32] = allocate(1, 2)\n"),
+    (
+        "check/h_alloc_used.hsy",
+        "manual struct Node:\n    value: i32\n\nmanual fn main():\n    const box: heap[Node] = allocate(Node(1))\n    const back: Node = deallocate(box)\n    _ = box.value\n",
+    ),
+    ("check/h_alloc_wrong.hsy", "manual fn main():\n    const b: heap[i32] = allocate(\"a\")\n"),
+    ("check/h_dealloc_value.hsy", "manual fn main():\n    const n: i32 = deallocate(3)\n"),
+    (
+        "check/h_heap_field_mut.hsy",
+        "manual struct P:\n    x: i32\n\nmanual fn main():\n    mut box: heap[P] = allocate(P(1))\n    box.x = 3\n    _ = box.x\n",
+    ),
+    (
+        "check/h_heap_field_write.hsy",
+        "manual struct P:\n    x: i32\n\nmanual fn main():\n    const box: heap[P] = allocate(P(1))\n    box.x = 3\n",
+    ),
+    (
+        "check/h_heap_lend.hsy",
+        "manual struct P:\n    x: i32\n\nmanual fn show(p: &P) -> i32:\n    return p.x\n\nmanual fn main():\n    const box: heap[P] = allocate(P(1))\n    _ = show(&box)\n",
+    ),
+    (
+        "check/h_heap_move_part.hsy",
+        "manual struct P:\n    name: str\n\nmanual fn main():\n    const box: heap[P] = allocate(P(\"a\"))\n    const s: str = box.name\n",
+    ),
+    (
+        "check/h_heap_vector.hsy",
+        "manual fn main():\n    mut box: heap[vector[i32]] = allocate([1, 2])\n    box.push(3)\n    _ = len(box)\n    _ = box[0]\n",
+    ),
+    (
+        "check/h_managed_alloc_moved.hsy",
+        "manual struct R(Drop):\n    n: i64\n\n    method drop(&mut self):\n        pass\n\nmanual struct Holder:\n    item: heap[R]\n\nmanaged fn main():\n    r = R(1)\n    h = Holder(r)\n    _ = r.n\n",
+    ),
+    (
+        "check/h_managed_drop.hsy",
+        "manual struct R(Drop):\n    n: i64\n\n    method drop(&mut self):\n        pass\n\nmanual struct Holder:\n    item: heap[R]\n\nmanaged fn take(r: R) -> i64:\n    return r.n\n\nmanaged fn main():\n    box = allocate(R(1))\n    _ = take(box)\n",
+    ),
+    (
+        "check/h_managed_heap.hsy",
+        "managed struct Node:\n    value: i64\n    next: Optional[heap[Node]]\n\nmanaged fn main():\n    tail = Node(2, None)\n    head = Node(1, tail)\n    nxt = head.next\n    if nxt is not None:\n        _ = nxt.value\n    head.next = Node(3, None)\n",
+    ),
+    (
+        "check/h_managed_own.hsy",
+        "manual struct R(Drop):\n    n: i64\n\n    method drop(&mut self):\n        pass\n\nmanaged fn keep(r: R) -> R:\n    return r\n\nmanaged fn main():\n    box = allocate(R(1))\n    kept = keep(box)\n",
+    ),
+    (
+        "check/h_managed_read.hsy",
+        "managed struct P:\n    x: i64\n\nmanaged struct Holder:\n    item: heap[P]\n\nmanaged fn take(p: P) -> i64:\n    return p.x\n\nmanaged fn main():\n    h = Holder(P(1))\n    _ = take(h.item)\n",
+    ),
+    (
+        "check/h_probe.hsy",
+        "manual struct P:\n    x: i32\n\nmanual fn same[T](a: &T, owned b: T) -> bool:\n    return True\n\nmanual fn main():\n    const box: heap[P] = allocate(P(1))\n    _ = same(&box, P(2))\n",
+    ),
+    (
+        "check/h_shared.hsy",
+        "managed struct P:\n    x: i64\n\nmanaged fn bump(p: shared[P]):\n    p.x += 1\n\nmanaged fn main():\n    a = shared(P(1))\n    b = a\n    bump(a)\n    _ = b.x\n",
+    ),
+    (
+        "check/h_shared_change.hsy",
+        "managed struct P:\n    x: i64\n\nmanaged fn main():\n    a = shared(P(1))\n    b = a\n    a.x = 2\n    _ = b.x\n",
+    ),
+    ("check/h_shared_manual.hsy", "manual fn main():\n    const a: i32 = 1\n    _ = shared(a)\n"),
+    (
+        "check/p_arith.hsy",
+        "manual fn main():\n    mut v: vector[i32] = [1, 2, 3]\n    const p: ptr[i32] = ptr(&mut v[0])\n    const q: ptr[i32] = p + 2\n    const d: offset = q - p\n    _ = (q - 1, d)\n",
+    ),
+    (
+        "check/p_arith_bad.hsy",
+        "manual fn main():\n    mut x: i32 = 1\n    const p: ptr[i32] = ptr(&mut x)\n    _ = p + 1.5\n",
+    ),
+    (
+        "check/p_arith_mul.hsy",
+        "manual fn main():\n    mut x: i32 = 1\n    const p: ptr[i32] = ptr(&mut x)\n    const q: ptr[i32] = ptr(&mut x)\n    _ = p + q\n",
+    ),
+    (
+        "check/p_arith_scale.hsy",
+        "manual fn main():\n    mut x: i32 = 1\n    const p: ptr[i32] = ptr(&mut x)\n    _ = p * 2\n",
+    ),
+    (
+        "check/p_volatile.hsy",
+        "manual fn main():\n    mut x: i32 = 1\n    const p: ptr[i32] = ptr(&mut x)\n    p.volatile_write(3)\n    const n: i32 = p.volatile_read()\n    _ = n\n",
+    ),
+    (
+        "check/p_volatile_bad.hsy",
+        "manual fn main():\n    mut x: i32 = 1\n    const p: ptr[i32] = ptr(&mut x)\n    p.volatile_write(\"a\")\n",
+    ),
+    (
+        "check/p_volatile_other.hsy",
+        "manual fn main():\n    mut x: i32 = 1\n    const p: ptr[i32] = ptr(&mut x)\n    _ = p.volatile_read(1)\n",
+    ),
+];
+
 #[test]
 fn checker_matches_rust() {
     let fixtures = CHECK_FIXTURES
@@ -1921,6 +2053,7 @@ fn checker_matches_rust() {
         .chain(CHECK_FIXTURES_6)
         .chain(CHECK_FIXTURES_7)
         .chain(CHECK_FIXTURES_8)
+        .chain(CHECK_FIXTURES_9)
         .map(|(path, text)| (path.to_string(), *text))
         .collect::<Vec<_>>();
     partial_differential(
