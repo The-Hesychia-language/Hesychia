@@ -1,9 +1,19 @@
 #!/bin/sh
 # Builds the Hesychia compiler from the C it was translated to, with nothing but a C compiler:
 # `bootstrap/hsy` (`hsy.exe` on Windows), from the C file of this machine, `<triple>.c`. `CC`
-# picks the C compiler (`cc` by default).
+# picks the C compiler (`cc` by default); `HSY_TRIPLE` picks another file, to build with a cross
+# compiler for instance.
 set -e
 cd "$(dirname "$0")"
+if [ -n "$HSY_TRIPLE" ]; then
+    case "$HSY_TRIPLE" in
+        *-windows-*) out=hsy.exe; flags="-static -Wl,--stack,8388608" ;;
+        *) out=hsy; flags="" ;;
+    esac
+    ${CC:-cc} -std=c11 -O2 -o "$out" "$HSY_TRIPLE.c" $flags -lm
+    echo "built $(pwd)/$out"
+    exit 0
+fi
 case "$(uname -m)" in
     x86_64 | amd64) arch=x86_64 ;;
     aarch64 | arm64) arch=aarch64 ;;

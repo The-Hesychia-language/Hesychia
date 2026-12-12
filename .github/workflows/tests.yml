@@ -55,31 +55,74 @@ jobs:
         shell: bash
         run: cargo test --release
 
-  # The self-hosted compiler built from bootstrap/, with a C compiler alone: it must write its
-  # own C again (the fixed point) and pass the tests the Rust compiler passes.
+  # The self-hosted compiler built from bootstrap/, with a C compiler alone, on each target of
+  # bootstrap/targets.txt: it must write its own C again (the fixed point) and pass the tests the
+  # Rust compiler passes. RISC-V has no runner: QEMU runs it on x86-64 Linux, cross-compiled.
   bootstrap:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        include:
+          - { name: x86_64-linux-gnu, os: ubuntu-latest }
+          - { name: aarch64-linux-gnu, os: ubuntu-24.04-arm }
+          - { name: riscv64-linux-gnu, os: ubuntu-latest, triple: riscv64-linux-gnu, cc: riscv64-linux-gnu-gcc }
+          - { name: x86_64-macos, os: macos-15-intel }
+          - { name: aarch64-macos, os: macos-latest }
+          - { name: x86_64-windows-gnu, os: windows-latest }
+          - { name: aarch64-windows-gnu, os: windows-11-arm, triple: aarch64-windows-gnu }
+    name: bootstrap (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    env:
+      HSY_TRIPLE: ${{ matrix.triple }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Rust's GNU toolchain (Windows)
-        if: runner.os == 'Windows'
+      # RISC-V: a cross compiler, and QEMU registered to run RISC-V binaries as any other.
+      - name: Cross compiler and QEMU (RISC-V)
+        if: matrix.name == 'riscv64-linux-gnu'
+        shell: bash
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gcc-riscv64-linux-gnu qemu-user-binfmt
+          echo "CC=${{ matrix.cc }}" >> "$GITHUB_ENV"
+          echo "QEMU_LD_PREFIX=/usr/riscv64-linux-gnu" >> "$GITHUB_ENV"
+
+      - name: Rust's GNU toolchain (Windows x86_64)
+        if: matrix.name == 'x86_64-windows-gnu'
         shell: bash
         run: |
           rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
           rustup default stable-x86_64-pc-windows-gnu
 
-      - name: cc (Windows)
-        if: runner.os == 'Windows'
+      - name: cc (Windows x86_64)
+        if: matrix.name == 'x86_64-windows-gnu'
         shell: bash
         run: |
           /c/msys64/usr/bin/pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl
           [ -e /c/msys64/mingw64/bin/cc.exe ] || cp /c/msys64/mingw64/bin/gcc.exe /c/msys64/mingw64/bin/cc.exe
           echo 'C:\msys64\mingw64\bin' >> "$GITHUB_PATH"
+
+      # Windows on Arm: MSYS2's LLVM MinGW for AArch64, under the name `cc`.
+      - name: MSYS2 (Windows AArch64)
+        if: matrix.name == 'aarch64-windows-gnu'
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANGARM64
+          update: false
+          install: mingw-w64-clang-aarch64-clang mingw-w64-clang-aarch64-openssl
+
+      - name: cc (Windows AArch64)
+        if: matrix.name == 'aarch64-windows-gnu'
+        shell: bash
+        run: |
+          BIN="$(cygpath -u '${{ steps.msys2.outputs.msys2-location }}')/clangarm64/bin"
+          cp "$BIN/clang.exe" "$BIN/cc.exe"
+          cygpath -w "$BIN" >> "$GITHUB_PATH"
+
+      - name: Rust (Windows AArch64)
+        if: matrix.name == 'aarch64-windows-gnu'
+        uses: dtolnay/rust-toolchain@stable
 
       - name: OpenSSL (macOS)
         if: runner.os == 'macOS'
@@ -101,14 +144,12 @@ jobs:
         shell: bash
         run: |
           "$HSY_COMPILER" build selfhost/src/hsy.hsy --release --emit-c -o again
-          for triple in $(cat bootstrap/targets.txt); do
-              if cmp -s "bootstrap/$triple.c" again.c; then
-                  echo "writes bootstrap/$triple.c again"
-                  exit 0
-              fi
-          done
-          echo "the compiler built from bootstrap/ writes C of its own"
-          exit 1
+          if cmp -s "bootstrap/${{ matrix.name }}.c" again.c; then
+              echo "writes bootstrap/${{ matrix.name }}.c again"
+          else
+              echo "the compiler built from bootstrap/${{ matrix.name }}.c writes other C"
+              exit 1
+          fi
 
       - name: Tests with the self-hosted compiler
         shell: bash
