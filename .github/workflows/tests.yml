@@ -77,8 +77,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # RISC-V: a cross compiler, OpenSSL and the C library for RISC-V from Ubuntu's ports
-      # (multiarch, beside the host's), and QEMU registered to run RISC-V binaries as any other.
+      # RISC-V: a cross compiler, and QEMU registered to run RISC-V binaries as any other. OpenSSL
+      # for RISC-V, from Ubuntu's ports, goes into the cross compiler's own root: installed as a
+      # package, it would ask for RISC-V copies of the runner's newer libraries.
       - name: Cross compiler and QEMU (RISC-V)
         if: matrix.name == 'riscv64-linux-gnu'
         shell: bash
@@ -88,8 +89,15 @@ jobs:
           release="$(. /etc/os-release && echo "$VERSION_CODENAME")"
           printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: %s %s-updates %s-security\nComponents: main universe\nArchitectures: riscv64\n' "$release" "$release" "$release" | sudo tee /etc/apt/sources.list.d/riscv64.sources
           sudo apt-get update -q
-          sudo apt-get install -y -q gcc-riscv64-linux-gnu qemu-user-binfmt libssl-dev:riscv64
+          sudo apt-get install -y -q gcc-riscv64-linux-gnu qemu-user-binfmt
+          mkdir -p /tmp/ssl && cd /tmp/ssl
+          apt-get download libssl-dev:riscv64 libssl3t64:riscv64
+          for deb in *.deb; do dpkg -x "$deb" root; done
+          ROOT=/usr/riscv64-linux-gnu
+          sudo cp -r root/usr/include/openssl root/usr/include/riscv64-linux-gnu/openssl "$ROOT/include/"
+          sudo cp -a root/usr/lib/riscv64-linux-gnu/. "$ROOT/lib/"
           echo "CC=${{ matrix.cc }}" >> "$GITHUB_ENV"
+          echo "QEMU_LD_PREFIX=$ROOT" >> "$GITHUB_ENV"
 
       - name: Rust's GNU toolchain (Windows x86_64)
         if: matrix.name == 'x86_64-windows-gnu'
