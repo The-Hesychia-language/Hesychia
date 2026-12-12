@@ -391,7 +391,7 @@ manual fn build(input: &Input, options: &BuildOptions, platform: &Platform, only
         check fs.write_bytes(&c_path, &c_code.bytes())
     except IoError as e:
         raise Failure(message=f"cannot write {c_path}: {e.reason}")
-    const flags: CFlags = CFlags(release=options.release, intel_asm=contains(&c_code, "__asm__ volatile"), threads=contains(&c_code, "#include <pthread.h>"), net=contains(&c_code, "#include <winsock2.h>"), tls=contains(&c_code, "#include <openssl/ssl.h>"), links=input.project.links.copy())
+    const flags: CFlags = CFlags(release=options.release, intel_asm=has_line(&c_code, "__asm__ volatile"), threads=has_line(&c_code, "#include <pthread.h>"), net=has_line(&c_code, "#include <winsock2.h>"), tls=has_line(&c_code, "#include <openssl/ssl.h>"), links=input.project.links.copy())
     mut failed: Optional[Failure] = None
     try:
         check run_c_compiler(&compiler, platform, &c_path, &output, &flags)
@@ -407,8 +407,12 @@ manual fn build(input: &Input, options: &BuildOptions, platform: &Platform, only
         raise stopped
     return output
 
-manual fn contains(text: &str, part: &str) -> bool:
-    return text.find(part) is not None
+# Whether a line of the C starts with `start`: code, not a string that holds it.
+manual fn has_line(c_code: &str, start: &str) -> bool:
+    for line in c_code.split("\n"):
+        if line.strip(side=Side.Start).starts_with(start):
+            return True
+    return False
 
 # `path` with its extension replaced, or added.
 manual fn with_extension(path: &str, ext: &str) -> str:

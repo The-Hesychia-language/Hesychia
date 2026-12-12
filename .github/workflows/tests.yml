@@ -100,10 +100,15 @@ jobs:
       - name: Fixed point
         shell: bash
         run: |
-          "$HSY_COMPILER" build selfhost/src/hsy.hsy --release --emit-c -o bootstrap/again
-          triple="$(ls bootstrap/*.c | while read f; do cmp -s "$f" bootstrap/again.c && basename "$f" .c; done)"
-          [ -n "$triple" ] || { echo "the bootstrap compiler writes C of its own"; exit 1; }
-          echo "writes bootstrap/$triple.c again"
+          "$HSY_COMPILER" build selfhost/src/hsy.hsy --release --emit-c -o again
+          for triple in $(cat bootstrap/targets.txt); do
+              if cmp -s "bootstrap/$triple.c" again.c; then
+                  echo "writes bootstrap/$triple.c again"
+                  exit 0
+              fi
+          done
+          echo "the compiler built from bootstrap/ writes C of its own"
+          exit 1
 
       - name: Tests with the self-hosted compiler
         shell: bash

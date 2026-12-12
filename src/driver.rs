@@ -190,10 +190,10 @@ pub fn build(input: &Input, options: &BuildOptions, build: &Build) -> Result<Pat
         std::env::temp_dir().join(format!("hsy-{stem}-{}.c", std::process::id()))
     };
     fs::write(&c_path, &c_code).map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
-    let intel = c_code.contains("__asm__ volatile");
-    let threads = c_code.contains("#include <pthread.h>");
-    let net = c_code.contains("#include <winsock2.h>");
-    let tls = c_code.contains("#include <openssl/ssl.h>");
+    let intel = has_line(&c_code, "__asm__ volatile");
+    let threads = has_line(&c_code, "#include <pthread.h>");
+    let net = has_line(&c_code, "#include <winsock2.h>");
+    let tls = has_line(&c_code, "#include <openssl/ssl.h>");
     let flags =
         CFlags { release: options.release, intel_asm: intel, threads, net, tls, links: &input.project.links };
     let result = run_c_compiler(&compiler, build.platform, &c_path, &output, &flags);
@@ -243,6 +243,11 @@ fn compile_to_c(input: &Input, options: &BuildOptions, platform: &Platform) -> R
         &checked,
         &codegen::Options { debug, file_names, test: options.test.clone() },
     ))
+}
+
+/// Whether a line of the C starts with `start`: code, not a string that holds it.
+fn has_line(c_code: &str, start: &str) -> bool {
+    c_code.lines().any(|line| line.trim_start().starts_with(start))
 }
 
 struct CFlags<'a> {

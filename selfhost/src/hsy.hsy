@@ -13,7 +13,14 @@ comptime VERSION: str = "0.1.0"
 
 comptime USAGE: str = "usage:\n  hsy new <name>\n  hsy build [<file.hsy>] [--bin <name>] [--release] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]\n  hsy run [<file.hsy>] [--bin <name>] [--release] [--warn-copies]\n  hsy test [<file.hsy>] [<part of a test name>]\n  hsy --version\n\n  Without a file, hsy builds the project whose hesychia.toml is in this folder or above,\n  for each target of its [settings] targets (the host by default), and each of its\n  [[bin]] binaries (src/main.hsy without any).\n\n  --bin          build or run only this [[bin]] of the project\n\n  --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu\n  --warn-copies  show each copy that `managed` code inserts"
 
+@symbol("_setmode")
+priv extern fn c_setmode(fd: i32, mode: i32) -> i32
+
 manual fn main():
+    # What the compiler says is written as is: no `\r` before each `\n` on Windows.
+    comptime if target.os == "windows":
+        _ = c_setmode(1, 32768)
+        _ = c_setmode(2, 32768)
     const words: vector[str] = os.args()
     mut args: vector[str] = []
     for i in range(1, len(words)):
