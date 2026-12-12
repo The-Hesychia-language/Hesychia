@@ -18,6 +18,13 @@ chmod +x install.sh && ./install.sh
 
 The script puts `hsy` in `~/.hesychia/bin`, which it adds to `PATH` in `~/.bashrc` and `~/.zshrc` (and `~/.bash_profile` on macOS); a build from the sources keeps them in `~/.hesychia/src`. Run it again to update: it replaces the old `hsy` with the latest one. `HESYCHIA_HOME` installs elsewhere than `~/.hesychia`, and `HESYCHIA_FROM_SOURCE=1` builds from the sources even where a release has a binary. To remove Hesychia, delete `~/.hesychia` and the two lines under `# Hesychia` in those files.
 
+Without Rust, the compiler builds from the C it was translated to, `bootstrap/hsy.c`, with a C compiler alone (x86-64 Linux; the language server is not in it yet):
+
+```sh
+bootstrap/build.sh
+bootstrap/hsy run examples/milestone.hsy
+```
+
 Pushing a tag `v*` publishes a release: `.github/workflows/release.yml` builds `hsy` for Linux (a static binary), macOS and Windows and attaches them, with their SHA-256 sums.
 
 ## Learn
@@ -413,6 +420,7 @@ manual fn main():
 | `src/diag.rs` | Error and warning rendering |
 | `src/lsp/` | `hsy lsp`: each open file loaded and checked as in a build; `typeck/refs.rs` records, while checking, what each name leads to |
 | `tests/run/`, `tests/fail/`, `tests/panic/` | Programs that must run, be rejected, or stop at runtime |
+| `bootstrap/` | `hsy.c`, the self-hosted compiler as C; `build.sh` builds it with a C compiler, `update.sh` writes it again from `selfhost/` and checks the fixed point |
 | `selfhost/` | The compiler written in Hesychia: lexer, parser, loader, resolver, type checker, code generator and driver; the language server is still Rust's (see [Self-hosting](#self-hosting)) |
 | `src/selfhost.rs`, `src/selfhost/` | The differential test that compares each stage of `selfhost/` with this compiler, and the Rust side of its dumps |
 | `runtime/` | The C runtime that programs carry, in plain C: allocation, `str`, `vector` (a template the compiler fills in per item type), `shared`, channels, threads, `net`, TLS, arenas, Unicode case tables. The compiler writes out only the pieces a program uses |
@@ -488,3 +496,5 @@ In `selfhost/`, `hsy build` then `target/debug/lex <file.hsy>` prints the tokens
 ```sh
 HSY_COMPILER=$PWD/selfhost/target/debug/hsy cargo test --test programs --test projects --test test_command
 ```
+
+The self-hosted compiler builds itself to a fixed point: the C it writes for its own sources is the C the Rust compiler writes, and the compiler built from that C writes it again. That C is committed as `bootstrap/hsy.c`, so a C compiler is enough to build Hesychia. After a change to `selfhost/`, `bootstrap/update.sh` writes it again and checks the fixed point; `cargo test` fails while it is out of date (`bootstrap_is_current`).

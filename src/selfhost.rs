@@ -2746,6 +2746,18 @@ fn codegen_matches_rust() {
     differential("cgen", &check_fixtures(), PARSER_PIECES, rust_c_code);
 }
 
+/// `bootstrap/hsy.c`, the self-hosted compiler as C, is the C of `selfhost/` as it is now.
+#[test]
+fn bootstrap_is_current() {
+    let compiler = root().join("selfhost/src/hsy.hsy");
+    let expected = rust_c_code(&compiler);
+    let committed = fs::read_to_string(root().join("bootstrap/hsy.c")).unwrap_or_default();
+    assert!(
+        expected == committed,
+        "bootstrap/hsy.c is not the C of selfhost/ any more: run bootstrap/update.sh, and commit it"
+    );
+}
+
 /// The same for debug builds, which map each statement back to its line.
 #[test]
 fn debug_codegen_matches_rust() {
