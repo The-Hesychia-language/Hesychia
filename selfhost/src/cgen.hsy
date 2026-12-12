@@ -7,7 +7,6 @@ from io import print, IoError
 import os
 import fs
 from loader import Program, LoadError, load
-from loader import shown as module_path
 from project import single_file
 from ast import Item
 from types import Type
@@ -38,7 +37,7 @@ manual fn main():
         os.exit(1)
 
 manual fn c_text(path: &str, owned text: str, debug: bool) -> str:
-    mut program: Program = Program(modules=[], files=[], derived=[])
+    mut program: Program = Program(modules=[], files=[], sources=[], module_files=[])
     try:
         program = check load(&single_file(path), path, text, &fs.stem(path))
     except LoadError as _:
@@ -61,13 +60,7 @@ manual fn c_text(path: &str, owned text: str, debug: bool) -> str:
         const at: Optional[size] = named.tables.panic_handler
         if at is not None:
             handler = named.tables.fns[at].c_name.copy()
-        # Each module's file, then each source `@derive` wrote, as the Rust compiler numbers them.
-        mut file_names: vector[str] = []
-        for m in &program.modules:
-            file_names.push(module_path(m))
-        for name in &program.derived:
-            file_names.push(f"<derived {name}>")
-        const options: Options = Options(debug=debug, file_names=file_names, test=None)
+        const options: Options = Options(debug=debug, file_names=program.sources.copy(), module_files=program.module_files.copy(), test=None)
         return generate(checked.modules.take(), named.tables.types.copy(), signatures(&named.tables), handler, options)
     except Located as _:
         return "error\n"

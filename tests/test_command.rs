@@ -3,13 +3,17 @@
 use std::path::Path;
 use std::process::Command;
 
-const HSY: &str = env!("CARGO_BIN_EXE_hsy");
+/// The compiler under test: this crate's, or the one `HSY_COMPILER` names, such as the
+/// self-hosted compiler.
+fn compiler() -> String {
+    std::env::var("HSY_COMPILER").unwrap_or_else(|_| env!("CARGO_BIN_EXE_hsy").to_string())
+}
 
 #[test]
 fn reports_each_test() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testing");
     let output =
-        Command::new(HSY).arg("test").arg("checks.hsy").current_dir(&dir).output().expect("hsy runs");
+        Command::new(compiler()).arg("test").arg("checks.hsy").current_dir(&dir).output().expect("hsy runs");
     let out = String::from_utf8_lossy(&output.stdout);
     let expected = [
         "ok    parses_numbers",
@@ -44,11 +48,11 @@ fn reports_each_test() {
 fn filters_by_name_and_leaves_tests_out_of_programs() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testing");
     let output =
-        Command::new(HSY).args(["test", "checks.hsy", "doub"]).current_dir(&dir).output().expect("hsy runs");
+        Command::new(compiler()).args(["test", "checks.hsy", "doub"]).current_dir(&dir).output().expect("hsy runs");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "ok    doubles\n1 test, 0 failed\n");
     assert!(output.status.success());
     // `hsy run` builds the program without its tests, the broken one included.
-    let output = Command::new(HSY).args(["run", "checks.hsy"]).current_dir(&dir).output().expect("hsy runs");
+    let output = Command::new(compiler()).args(["run", "checks.hsy"]).current_dir(&dir).output().expect("hsy runs");
     // The program prints in Windows' text mode there, which ends lines with \r\n.
     assert_eq!(String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"), "8\n");
 }

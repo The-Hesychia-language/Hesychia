@@ -17,6 +17,8 @@ manual struct Options:
     debug: bool
     # Source paths, indexed by file.
     file_names: vector[str]
+    # The file of each module, by module.
+    module_files: vector[size]
     # The `@test` function the program runs: a failure says which of its lines it was on.
     test: Optional[str]
 
@@ -309,16 +311,19 @@ manual fn param_names(f: &FnDecl, count: size) -> vector[str]:
         names.push(p.name.copy())
     return names
 
-# The file a function was written in: its module's, the trait's for a default method, or the
-# source `@derive` wrote; those come after the modules.
+# The file a function was written in: the source the compiler wrote it in, the trait's module
+# for a default method, or its module's.
 manual fn source_file(e: &Emitter, body: &Body) -> size:
-    const derived: Optional[size] = body.decl.derived
-    if derived is not None:
-        return len(e.modules) + derived
+    const written: Optional[size] = body.decl.source
+    if written is not None:
+        return written
+    mut module: size = body.module
     const home: Optional[size] = body.decl.home
     if home is not None:
-        return home
-    return body.module
+        module = home
+    if module < len(e.options.module_files):
+        return e.options.module_files[module]
+    return module
 
 manual fn emit_fn(e: &mut Emitter, body: &Body):
     e.m = body.module

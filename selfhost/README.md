@@ -21,6 +21,7 @@ The Hesychia compiler, written in Hesychia, one stage at a time. Each stage give
 | `src/cg.hsy` | Code generation: the C of a checked program, byte for byte the C the Rust compiler writes, compared with it on every file of the repository and their damaged copies, in release and debug builds. The port of `src/codegen/mod.rs` and `reach.rs` |
 | `src/cg_expr.hsy`, `src/cg_stmt.hsy`, `src/cg_parts.hsy` | The C of expressions, of statements, and of what both share: owned values, errors, lambdas, threads, `parallel for` and `select`; the port of the rest of `src/codegen/` |
 | `src/cg_types.hsy`, `src/cg_helpers.hsy`, `src/cg_runtime.hsy` | The C types and the functions made for them (drop, copy, equality, show), the checked-arithmetic helpers, and the C runtime taken in from `runtime/` |
+| `src/hsy.hsy`, `src/driver.hsy`, `src/platform.hsy` | The compiler's commands (`hsy build`, `run`, `test`, `new`), the pipeline from a file or a project to a binary through the system C compiler, and the machines it builds for: the port of `src/main.rs`, `src/driver.rs` and `src/platform.rs` |
 | `src/tables.hsy` | The tables of names, how a written type resolves through them, and compile-time evaluation, `comptime fn` calls included: the port of `src/comptime.rs` and `src/typeck/comptime_fn.rs` |
 | `src/types.hsy` | Types once resolved, as messages show them, and their size and alignment: the port of `src/types.rs` |
 | `src/stdlib.hsy` | The standard library, built in: the files of `stdlib/`, taken in with `embed` |
@@ -38,6 +39,7 @@ target/debug/load ../examples/milestone.hsy
 target/debug/load .
 target/debug/names ../examples/milestone.hsy
 target/debug/cgen ../examples/milestone.hsy
+target/debug/hsy run ../examples/milestone.hsy
 ```
 
 A float keeps its digits as written (`2.5e3`); the value is read where it is used.

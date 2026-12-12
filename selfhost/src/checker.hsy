@@ -14,7 +14,7 @@ from paths import parent, join
 import fs
 from text import float_text
 from tables import type_call as tables_type_call
-from tables import Tables, Symbol, Export, Located, Constant, Frame, Run, Missing, TExpr, TypeForm, eval, start, finish, tree, check_fits, MethodInstance, GenericMethod, display, FnSig, ParamSig, error, located, layout_query, target_property
+from tables import Tables, Symbol, Export, Located, Constant, Frame, Run, Missing, TExpr, TypeForm, eval, start, finish, tree, check_fits, MethodInstance, GenericMethod, display, FnSig, ParamSig, error, note, located, layout_query, target_property
 from diag import Diagnostic
 from lowered import Lowered, LoweredItem
 from lower import Rewrites, no_rewrites, empty_lowered, copy_fn, copy_global, copy_extern
@@ -184,6 +184,8 @@ manual struct Checker:
 # What checking a program gives: its warnings, and each module as code generation reads it.
 manual struct Checked:
     warnings: vector[Located]
+    # The copies `managed` code inserted, for `--warn-copies`.
+    copies: vector[Located]
     modules: vector[Lowered]
 
 # Checks every body of the program. `items` are the modules' items after resolution.
@@ -232,7 +234,14 @@ manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdli
                 break
         if not seen:
             said.push(w.copy())
-    return Checked(warnings=said, modules=c.out.take())
+    mut warnings: vector[Located] = []
+    mut copies: vector[Located] = []
+    for w in &said:
+        if w.note:
+            copies.push(w.copy())
+        else:
+            warnings.push(w.copy())
+    return Checked(warnings=warnings, copies=copies, modules=c.out.take())
 
 # The methods of `owner` checked next go together in an item of its module.
 manual fn open_methods(c: &mut Checker, owner: &str):
@@ -928,7 +937,7 @@ manual fn declare_inferred(tables: &mut Tables, c: &mut Checker, name: &str, val
         ty = check check_expr(tables, c, value, None)
         check consume(tables, c, value)
     const layout: Optional[(u64, u64)] = tables.types.layout(&ty)
-    const large: bool = layout is not None and layout[0] > u64(64 * 1024)
+    const large: bool = layout is not None and layout[0] > tables.heap_threshold
     if large:
         # A value too large for the stack goes to the heap: `allocate(value)`.
         rewrite(c, value, ExprKind.Builtin(Builtin.Allocate, [hold(tables, c, value, &ty)]))
@@ -1309,6 +1318,7 @@ manual fn check_for(tables: &mut Tables, c: &mut Checker, var: &str, iter: ExprI
         if not c.is_managed:
             raise error(c.file, expr_span(tables, c, iter), "this loop changes the vector it iterates", "copy it into a variable first, or use a `range` loop")
         # `managed` iterates on a copy taken first.
+        c.warnings.push(note(c.file, expr_span(tables, c, iter), "this vector is copied before the loop, which changes it"))
         mut vector: Type = iter_ty.copy()
         if iter_ty.kind == Kind.Ref:
             vector = iter_ty.args[0].copy()
@@ -2274,6 +2284,7 @@ manual fn consume(tables: &mut Tables, c: &mut Checker, id: ExprId) raises Locat
     if place.var == GLOBAL:
         # `managed` owns a copy of a constant, as `manual` writes `NAME.copy()`.
         if c.is_managed and not tables.types.has_drop_impl(&ty):
+            c.warnings.push(note(c.file, span, f"`{place.text}` is copied here: it is a constant"))
             c.marks[c.file][id.at] = Mark.Copied
             rewrite(c, id, ExprKind.CopyOf(hold(tables, c, id, &ty)))
             return
@@ -2285,6 +2296,13 @@ manual fn consume(tables: &mut Tables, c: &mut Checker, id: ExprId) raises Locat
     const refused: bool = not place.whole or (place.depth < c.loop_depth and not c.returning)
     if c.is_managed and (again or refused) and not tables.types.has_drop_impl(&ty):
         # A `shared` value is not copied: one more owner holds it.
+        if ty.kind != Kind.Shared:
+            mut why: str = "it is part of another value"
+            if again:
+                why = "it is used again later"
+            elif place.whole:
+                why = "it is moved in a loop"
+            c.warnings.push(note(c.file, span, f"`{place.text}` is copied here: {why}"))
         if again and ty.kind != Kind.Shared:
             c.copied[place.var] = span
         c.marks[c.file][id.at] = Mark.Copied
@@ -2410,7 +2428,7 @@ manual fn check_field(tables: &mut Tables, c: &mut Checker, id: ExprId, owned ex
         case ExprKind.Name(b):
             if b == "target" and find(c, &b) is None:
                 # `target.os`: what the machine the program is built for reports, as a literal.
-                const value: Value = check target_property(c.file, &name, tables.debug, span)
+                const value: Value = check target_property(c.file, &name, tables, span)
                 match value:
                     case Value.Str(text):
                         tables.asts[c.file].exprs[id.at].kind = ExprKind.Str(text)

@@ -9,7 +9,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const HSY: &str = env!("CARGO_BIN_EXE_hsy");
+/// The compiler under test: this crate's, or the one `HSY_COMPILER` names, such as the
+/// self-hosted compiler.
+fn compiler() -> String {
+    std::env::var("HSY_COMPILER").unwrap_or_else(|_| env!("CARGO_BIN_EXE_hsy").to_string())
+}
 
 fn programs(dir: &str) -> Vec<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(dir);
@@ -37,7 +41,7 @@ fn build(path: &Path, release: bool) -> (Output, PathBuf) {
     let stem = path.file_stem().unwrap().to_string_lossy();
     let mode = if release { "release" } else { "debug" };
     let binary = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{stem}-{mode}"));
-    let mut command = Command::new(HSY);
+    let mut command = Command::new(compiler());
     command.arg("build").arg(path).arg("-o").arg(&binary).arg("--emit-c");
     if release {
         command.arg("--release");
@@ -149,7 +153,7 @@ fn valid_programs_run_on_windows() {
     for path in programs("run") {
         let stem = path.file_stem().unwrap().to_string_lossy();
         let binary = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{stem}.exe"));
-        let output = Command::new(HSY)
+        let output = Command::new(compiler())
             .args(["build", "--target", "x86_64-windows-gnu", "-o"])
             .arg(&binary)
             .arg(&path)

@@ -4,7 +4,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const HSY: &str = env!("CARGO_BIN_EXE_hsy");
+/// The compiler under test: this crate's, or the one `HSY_COMPILER` names, such as the
+/// self-hosted compiler.
+fn compiler() -> String {
+    std::env::var("HSY_COMPILER").unwrap_or_else(|_| env!("CARGO_BIN_EXE_hsy").to_string())
+}
 
 /// A fresh folder under `target/tmp`.
 fn workspace(name: &str) -> PathBuf {
@@ -20,7 +24,7 @@ fn write(path: &Path, text: &str) {
 }
 
 fn hsy(dir: &Path, args: &[&str]) -> Output {
-    Command::new(HSY).args(args).current_dir(dir).output().expect("hsy runs")
+    Command::new(compiler()).args(args).current_dir(dir).output().expect("hsy runs")
 }
 
 fn stdout(output: &Output) -> String {
@@ -212,7 +216,7 @@ fn settings_link_c_libraries() {
         &app.join("src/main.hsy"),
         "from io import print\nimport greeting\n\nmanaged fn main():\n    print(f\"{greeting.twice(21)}\")\n",
     );
-    let run = Command::new(HSY).arg("run").current_dir(&app).env("LIBRARY_PATH", &libs).output();
+    let run = Command::new(compiler()).arg("run").current_dir(&app).env("LIBRARY_PATH", &libs).output();
     assert_eq!(stdout(&run.expect("hsy runs")), "42\n");
 
     // `:file` names the library's file, as installed without its development files: GNU ld's
@@ -222,7 +226,7 @@ fn settings_link_c_libraries() {
             &dir.join("greeting/hesychia.toml"),
             &format!("{manifest}\n[settings]\nlinks = [\":libgreet.a\"]\n"),
         );
-        let run = Command::new(HSY).arg("run").current_dir(&app).env("LIBRARY_PATH", &libs).output();
+        let run = Command::new(compiler()).arg("run").current_dir(&app).env("LIBRARY_PATH", &libs).output();
         assert_eq!(stdout(&run.expect("hsy runs")), "42\n");
     }
 

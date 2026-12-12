@@ -93,8 +93,9 @@ manual struct FnDecl:
     # The module whose syntax tree holds this declaration's nodes, when it was copied into
     # another one: a trait's default method in a struct.
     home: Optional[size] = None
-    # The source `@derive` wrote this method in, by number among those of the program.
-    derived: Optional[size] = None
+    # The source the compiler wrote this function in (methods `@derive` adds, the `main` that
+    # runs a test), by its number among the program's sources.
+    source: Optional[size] = None
 
 manual struct Decorator:
     name: str

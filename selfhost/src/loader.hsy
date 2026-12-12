@@ -5,9 +5,9 @@
 import fs
 from diag import Span, Diagnostic
 from lexer import lex
-from parser import parse
+from parser import parse, parse_with
 from token import Token
-from ast import ParsedFile, Import, Item, FnDecl, ExprKind
+from ast import Ast, ParsedFile, Import, Item, FnDecl, ExprKind
 from derive import expand, Generated
 from sources import Own, Files, collect
 from stdlib import PRELUDE, stdlib_source
@@ -34,8 +34,11 @@ manual struct Module:
 manual struct Program:
     modules: vector[Module]
     files: vector[(str, vector[u8])]
-    # The types `@derive` wrote methods for, in order: each source of methods is a file of its own.
-    derived: vector[str]
+    # Every source of the program, as errors and panics name it, in the order they were read:
+    # the modules' files, the `main` that runs a test, and what `@derive` wrote.
+    sources: vector[str]
+    # The source of each module, by module.
+    module_files: vector[size]
 
 # An error in one of the program's files: its path, as errors show it.
 manual struct LoadError:
@@ -50,6 +53,14 @@ manual struct Pending:
     text: str
     # Its package; None in the standard library.
     package: Optional[size]
+    # Its number among the program's sources.
+    source: size = 0
+
+# The modules found, and the sources read for them, numbered as they were read.
+manual struct Graph:
+    modules: vector[Module]
+    sources: vector[str]
+    module_files: vector[size]
 
 # Where an import leads.
 manual struct Found:
@@ -61,9 +72,11 @@ manual struct Found:
     package: Optional[size]
 
 # The program whose main file, at `main_path` in the first package of `project`, holds `text`,
-# built as the binary `bin`: its modules, its files, and the methods `@derive` adds.
-manual fn load(project: &Project, main_path: &str, owned text: str, bin: &str) -> Program raises LoadError:
-    mut modules: vector[Module] = check graph(project, main_path, text)
+# built as the binary `bin`: its modules, its files, and the methods `@derive` adds. With `test`,
+# the program runs that `@test` function of the main file instead of its `main`.
+manual fn load(project: &Project, main_path: &str, owned text: str, bin: &str, owned test: Optional[str] = None) -> Program raises LoadError:
+    mut graph: Graph = check graph(project, main_path, text, &test)
+    mut modules: vector[Module] = graph.modules.take()
     mut own: vector[Own] = []
     mut indexes: vector[size] = []
     for i in range(len(modules)):
@@ -79,15 +92,15 @@ manual fn load(project: &Project, main_path: &str, owned text: str, bin: &str) -
         raise LoadError(path=main_path.copy(), diagnostic=Diagnostic(span=Span(line=1, col=1), message=e.message.copy()))
     for k in range(len(indexes)):
         modules[indexes[k]].key = files.keys[k].copy()
-    mut derived: vector[str] = []
+    mut sources: vector[str] = graph.sources.take()
     for m in &mut modules:
         try:
-            check expand(&mut m.file, &mut derived)
+            check expand(&mut m.file, &mut sources)
         except Diagnostic as e:
             raise LoadError(path=shown(m), diagnostic=e)
         except Generated as g:
             raise LoadError(path=f"<derived {g.name}>", diagnostic=g.diagnostic.copy())
-    return Program(modules=modules, files=files.list.take(), derived=derived)
+    return Program(modules=modules, files=files.list.take(), sources=sources, module_files=graph.module_files.take())
 
 # The path errors in a module show: its file's, or `<stdlib>/name.hsy`.
 manual fn shown(m: &Module) -> str:
@@ -117,14 +130,16 @@ manual fn embedded_paths(file: &ParsedFile) -> vector[str]:
 # The modules of the program whose main file, at `main_path` in the first package of
 # `project`, holds `text`, in the order they are found: the main module, the prelude, then what
 # they import.
-manual fn graph(project: &Project, main_path: &str, owned text: str) -> vector[Module] raises LoadError:
+manual fn graph(project: &Project, main_path: &str, owned text: str, test: &Optional[str]) -> Graph raises LoadError:
     mut seen: set[str] = set[str]()
     seen.add("main")
     seen.add(PRELUDE.copy())
     const prelude: Optional[str] = stdlib_source(&PRELUDE)
     if prelude is None:
         panic("the prelude is built in")
-    mut queue: vector[Pending] = [Pending(name="main", shown=main_path.copy(), text=text, package=0), Pending(name=PRELUDE.copy(), shown=stdlib_path(&PRELUDE), text=prelude, package=None)]
+    mut queue: vector[Pending] = [Pending(name="main", shown=main_path.copy(), text=text, package=0, source=0), Pending(name=PRELUDE.copy(), shown=stdlib_path(&PRELUDE), text=prelude, package=None, source=1)]
+    mut sources: vector[str] = [main_path.copy(), stdlib_path(&PRELUDE)]
+    mut module_files: vector[size] = []
     mut modules: vector[Module] = []
     mut next: size = 0
     while next < len(queue):
@@ -137,15 +152,61 @@ manual fn graph(project: &Project, main_path: &str, owned text: str) -> vector[M
             const full: str = ".".join(&found.name)
             if not seen.contains(&full):
                 seen.add(full.copy())
-                queue.push(check read(&found, full, each.span, &pending.shown))
+                mut next_module: Pending = check read(&found, full, each.span, &pending.shown)
+                next_module.source = len(sources)
+                sources.push(next_module.shown.copy())
+                queue.push(next_module)
         const stdlib: bool = pending.package is None
         if not stdlib:
-            check drop_tests(&mut file, &pending.shown)
+            const root: bool = len(modules) == 0
+            mut kept: Optional[str] = None
+            if root:
+                kept = test.copy()
+            check keep_tests(&mut file, &pending.shown, &kept)
+            const name: Optional[str] = kept
+            if root and name is not None:
+                add_runner(&mut file, &name, &mut sources)
+        module_files.push(pending.source)
         mut path: Optional[str] = None
         if not stdlib:
             path = pending.shown.copy()
         modules.push(Module(name=pending.name.copy(), stdlib=stdlib, path=path, file=file, package=pending.package, text=pending.text.copy()))
-    return modules
+    return Graph(modules=modules, sources=sources, module_files=module_files)
+
+# The program that runs the test `name`: the main file without its `main`, and a `main` that calls
+# the test, written in a source of its own.
+manual fn add_runner(file: &mut ParsedFile, name: &str, sources: &mut vector[str]):
+    mut kept: vector[Item] = []
+    const items: vector[Item] = file.items.take()
+    for item in &items:
+        mut is_main: bool = False
+        match item:
+            case Item.Fn(f):
+                is_main = f.name == "main"
+            case _:
+                pass
+        if not is_main:
+            kept.push(item.copy())
+    const source: str = f"managed fn main():\n    {name}()\n"
+    try:
+        const tokens: vector[Token] = check lex(&source)
+        const into: Ast = Ast(exprs=file.ast.exprs.take(), stmts=file.ast.stmts.take(), types=file.ast.types.take())
+        mut runner: ParsedFile = check parse_with(tokens, into)
+        file.ast.exprs = runner.ast.exprs.take()
+        file.ast.stmts = runner.ast.stmts.take()
+        file.ast.types = runner.ast.types.take()
+        for item in &runner.items:
+            match item:
+                case Item.Fn(f):
+                    mut main: FnDecl = f.copy()
+                    main.source = len(sources)
+                    kept.push(Item.Fn(main))
+                case _:
+                    pass
+    except Diagnostic as _:
+        panic("the runner is valid source")
+    sources.push(f"<test {name}>")
+    file.items = kept
 
 manual fn parse_file(pending: &Pending) -> ParsedFile raises LoadError:
     try:
@@ -233,24 +294,28 @@ manual fn read(found: &Found, owned full: str, span: Span, importer: &str) -> Pe
         raise LoadError(path=importer.copy(), diagnostic=missing)
     return Pending(name=full, shown=path, text=text, package=found.package)
 
-# A program leaves its `@test` functions out, once checked to take and give nothing.
-manual fn drop_tests(file: &mut ParsedFile, shown: &str) raises LoadError:
+# A program leaves its `@test` functions out, once checked to take and give nothing; the one
+# named `test` stays, as a plain function, in the program that runs it.
+manual fn keep_tests(file: &mut ParsedFile, shown: &str, test: &Optional[str]) raises LoadError:
     mut kept: vector[Item] = []
     const items: vector[Item] = file.items.take()
     for item in &items:
-        mut test: bool = False
         match item:
             case Item.Fn(f):
                 if is_test(f):
-                    test = True
                     try:
                         check check_test(f)
                     except Diagnostic as e:
                         raise LoadError(path=shown.copy(), diagnostic=e)
+                    const wanted: Optional[str] = test.copy()
+                    if wanted is not None and wanted == f.name:
+                        mut plain: FnDecl = f.copy()
+                        plain.decorators = []
+                        kept.push(Item.Fn(plain))
+                    continue
             case _:
                 pass
-        if not test:
-            kept.push(item.copy())
+        kept.push(item.copy())
     file.items = kept
 
 manual fn is_test(f: &FnDecl) -> bool:

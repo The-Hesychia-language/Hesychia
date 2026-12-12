@@ -34,6 +34,8 @@ manual enum Symbol:
 manual struct Located:
     module: size
     diagnostic: Diagnostic
+    # A copy `managed` inserted, said with `--warn-copies`, rather than a warning.
+    note: bool = False
 
 manual struct Export:
     symbol: Symbol
@@ -209,6 +211,13 @@ manual struct Tables:
     fields_known: bool
     # A debug build, as `target.debug` reports.
     debug: bool = True
+    # The machine the program is built for: the one this compiler was built for, unless the
+    # build says otherwise.
+    os: str
+    arch: str
+    env: str
+    # `[settings] heap_threshold`: a `managed` variable larger than this many bytes lives on the heap.
+    heap_threshold: u64 = 65536
 
     # A name as seen from inside `module`: its namespace once built, its own items before.
     method symbol(&self, module: size, name: &str) -> Optional[Symbol]:
@@ -383,6 +392,10 @@ manual fn type_expr(ast: &Ast, file: size, id: ExprId) -> Optional[TExpr]:
 manual fn error(module: size, span: Span, owned message: str, owned hint: Optional[str] = None) -> Located:
     return Located(module=module, diagnostic=Diagnostic(span=span, message=message, hint=hint))
 
+# A copy `managed` inserted, at `span`.
+manual fn note(module: size, span: Span, owned message: str) -> Located:
+    return Located(module=module, diagnostic=Diagnostic(span=span, message=message), note=True)
+
 manual fn located(module: size, owned diagnostic: Diagnostic) -> Located:
     return Located(module=module, diagnostic=diagnostic)
 
@@ -453,7 +466,7 @@ manual fn eval(tables: &Tables, frame: &mut Frame, run: &mut Run, id: ExprId) ->
             match &tables.asts[file].exprs[base.at].kind:
                 case ExprKind.Name(base_name):
                     if base_name == "target":
-                        return check target_property(file, name, tables.debug, span)
+                        return check target_property(file, name, tables, span)
                     return check name_value(tables, frame, run, &f"{base_name}.{name}", span)
                 case _:
                     raise not_compile_time(file, span)
@@ -497,19 +510,19 @@ manual fn not_compile_time(file: size, span: Span) -> Located:
     return error(file, span, "this expression cannot be evaluated at compile time")
 
 # What `target.*` reports: the machine the program is built for, here the one this compiler was.
-manual fn target_property(file: size, name: &str, debug: bool, span: Span) -> Value raises Located:
+manual fn target_property(file: size, name: &str, tables: &Tables, span: Span) -> Value raises Located:
     if name == "os":
-        return Value.Str(target.os)
+        return Value.Str(tables.os.copy())
     if name == "arch":
-        return Value.Str(target.arch)
+        return Value.Str(tables.arch.copy())
     if name == "env":
-        return Value.Str(target.env)
+        return Value.Str(tables.env.copy())
     if name == "pointer_bits":
         return Value.Int(64)
     if name == "endian":
         return Value.Str("little")
     if name == "debug":
-        return Value.Bool(debug)
+        return Value.Bool(tables.debug)
     raise error(file, span, f"`target` has no property `{name}`")
 
 # `size_of[T]()` and `align_of[T]()`, given the layout of `T`.

@@ -2558,7 +2558,7 @@ fn partial_differential(
             continue;
         }
         compared += 1;
-        let expected = rust(path);
+        let expected = normalize(&rust(path));
         if !output.status.success() {
             failures
                 .push(format!("{name}: selfhost {bin} stopped\n{}", String::from_utf8_lossy(&output.stderr)));
@@ -2566,7 +2566,9 @@ fn partial_differential(
             failures.push(format!("{name}: {diff}"));
         }
     }
-    let _ = fs::remove_dir_all(&scratch);
+    if std::env::var("HSY_KEEP").is_err() {
+        let _ = fs::remove_dir_all(&scratch);
+    }
     if skip.is_some() {
         eprintln!("`{bin}`: {compared} files compared, {skipped} not handled yet");
     }
@@ -2597,7 +2599,8 @@ fn first_difference(expected: &str, actual: &str) -> Option<String> {
 
 /// The Hesychia compiler keeps a float as its written digits; the value is compared here, on
 /// lines whose first word, after the indentation, is `float` (`float L:C text`, an expression),
-/// or whose second is (`L:C float text`, a token).
+/// or whose second is (`L:C float text`, a token). Both sides go through it: a name such as
+/// `float` can start a line too.
 fn normalize(dump: &str) -> String {
     let mut out = String::new();
     for line in dump.lines() {
