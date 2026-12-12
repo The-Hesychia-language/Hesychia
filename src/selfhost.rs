@@ -2746,16 +2746,21 @@ fn codegen_matches_rust() {
     differential("cgen", &check_fixtures(), PARSER_PIECES, rust_c_code);
 }
 
-/// `bootstrap/hsy.c`, the self-hosted compiler as C, is the C of `selfhost/` as it is now.
+/// `bootstrap/<triple>.c`, the self-hosted compiler as C for each target of
+/// `bootstrap/targets.txt`, is the C of `selfhost/` as it is now.
 #[test]
 fn bootstrap_is_current() {
     let compiler = root().join("selfhost/src/hsy.hsy");
-    let expected = rust_c_code(&compiler);
-    let committed = fs::read_to_string(root().join("bootstrap/hsy.c")).unwrap_or_default();
-    assert!(
-        expected == committed,
-        "bootstrap/hsy.c is not the C of selfhost/ any more: run bootstrap/update.sh, and commit it"
-    );
+    let targets = fs::read_to_string(root().join("bootstrap/targets.txt")).expect("bootstrap/targets.txt");
+    for triple in targets.lines().filter(|line| !line.trim().is_empty()) {
+        let platform = crate::platform::Platform::parse(triple).expect("a target");
+        let expected = crate::typeck::check_dump::c_code_for(&compiler, platform);
+        let committed = fs::read_to_string(root().join(format!("bootstrap/{triple}.c"))).unwrap_or_default();
+        assert!(
+            expected == committed,
+            "bootstrap/{triple}.c is not the C of selfhost/ any more: run bootstrap/update.sh, and commit it"
+        );
+    }
 }
 
 /// The same for debug builds, which map each statement back to its line.

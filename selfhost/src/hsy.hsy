@@ -208,14 +208,22 @@ manual fn test(args: &vector[str]) -> i32 raises Failure:
         return 0
     return 1
 
+@symbol("system")
+priv extern fn c_system(command: ptr[u8]) -> i32
+
 # Runs `binary` with its output and errors sent to a file, and gives its exit code and what it said.
 manual fn run_capturing(binary: &str) -> (i32, str) raises Failure:
     const said: str = binary + ".out"
     mut code: i32 = 0
-    try:
-        code = check os.run(&["sh", "-c", f"exec '{binary}' >'{said}' 2>&1"])
-    except IoError as e:
-        raise Failure(message=f"cannot run the test: {e.reason}")
+    comptime if target.os == "windows":
+        # `cmd` takes the whole line in one more pair of quotes.
+        const line: str = f"\"\"{binary}\" >\"{said}\" 2>&1\""
+        code = c_system(line.to_c())
+    else:
+        try:
+            code = check os.run(&["sh", "-c", f"exec '{binary}' >'{said}' 2>&1"])
+        except IoError as e:
+            raise Failure(message=f"cannot run the test: {e.reason}")
     mut text: str = ""
     try:
         const bytes: vector[u8] = check fs.read_bytes(&said)

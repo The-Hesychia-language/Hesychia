@@ -54,3 +54,57 @@ jobs:
       - name: Tests
         shell: bash
         run: cargo test --release
+
+  # The self-hosted compiler built from bootstrap/, with a C compiler alone: it must write its
+  # own C again (the fixed point) and pass the tests the Rust compiler passes.
+  bootstrap:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust's GNU toolchain (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+          rustup default stable-x86_64-pc-windows-gnu
+
+      - name: cc (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          /c/msys64/usr/bin/pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl
+          [ -e /c/msys64/mingw64/bin/cc.exe ] || cp /c/msys64/mingw64/bin/gcc.exe /c/msys64/mingw64/bin/cc.exe
+          echo 'C:\msys64\mingw64\bin' >> "$GITHUB_PATH"
+
+      - name: OpenSSL (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          PREFIX="$(brew --prefix openssl@3)"
+          echo "CPATH=$PREFIX/include" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$PREFIX/lib" >> "$GITHUB_ENV"
+
+      - name: Build from bootstrap C
+        shell: bash
+        run: |
+          bootstrap/build.sh
+          exe=""; [ "${{ runner.os }}" = Windows ] && exe=".exe"
+          echo "HSY_COMPILER=$PWD/bootstrap/hsy$exe" >> "$GITHUB_ENV"
+          "bootstrap/hsy$exe" --version
+
+      - name: Fixed point
+        shell: bash
+        run: |
+          "$HSY_COMPILER" build selfhost/src/hsy.hsy --release --emit-c -o bootstrap/again
+          triple="$(ls bootstrap/*.c | while read f; do cmp -s "$f" bootstrap/again.c && basename "$f" .c; done)"
+          [ -n "$triple" ] || { echo "the bootstrap compiler writes C of its own"; exit 1; }
+          echo "writes bootstrap/$triple.c again"
+
+      - name: Tests with the self-hosted compiler
+        shell: bash
+        run: cargo test --release --test programs --test projects --test test_command

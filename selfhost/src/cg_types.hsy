@@ -130,6 +130,10 @@ manual fn c_ident(name: &str) -> str:
     for word in "auto char default do double extern float goto inline int long register restrict short signed sizeof static switch typedef union unsigned void volatile bool true false NULL".split(" "):
         if word == name:
             return name + "_"
+    # Names the C library defines as macros on some systems (`stdout` is a call on Windows).
+    for word in "stdin stdout stderr errno EOF BUFSIZ FILENAME_MAX FOPEN_MAX TMP_MAX L_tmpnam SEEK_SET SEEK_CUR SEEK_END EXIT_SUCCESS EXIT_FAILURE RAND_MAX MB_CUR_MAX NAN INFINITY HUGE_VAL CHAR_BIT".split(" "):
+        if word == name:
+            return name + "_"
     if name.starts_with("hsy_") or name.ends_with("_t"):
         return name + "_"
     return name.copy()

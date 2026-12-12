@@ -12,9 +12,16 @@ const C_KEYWORDS: &[&str] = &[
     "void", "volatile", "bool", "true", "false", "NULL",
 ];
 
+/// Names the C library defines as macros on some systems (`stdout` is a call on Windows).
+const C_MACROS: &[&str] = &[
+    "stdin", "stdout", "stderr", "errno", "EOF", "BUFSIZ", "FILENAME_MAX", "FOPEN_MAX", "TMP_MAX",
+    "L_tmpnam", "SEEK_SET", "SEEK_CUR", "SEEK_END", "EXIT_SUCCESS", "EXIT_FAILURE", "RAND_MAX", "MB_CUR_MAX",
+    "NAN", "INFINITY", "HUGE_VAL", "CHAR_BIT",
+];
+
 /// A C-safe spelling of a Hesychia identifier; `_t` names would clash with C types.
 pub(super) fn c_ident(name: &str) -> String {
-    let reserved = C_KEYWORDS.contains(&name) || name.starts_with("hsy_") || name.ends_with("_t");
+    let reserved = C_KEYWORDS.contains(&name) || C_MACROS.contains(&name) || name.starts_with("hsy_") || name.ends_with("_t");
     if reserved { format!("{name}_") } else { name.to_string() }
 }
 

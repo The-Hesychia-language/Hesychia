@@ -24,16 +24,25 @@ pub fn checked(path: &Path, show: fn(&crate::ast::Program) -> String) -> String 
 /// The C code of the release (or debug) build of the program whose main file is `path`, or
 /// `error` when it does not load or check.
 pub fn c_code(path: &Path, debug: bool) -> String {
+    on_big_stack_c(path, debug, Platform::host())
+}
+
+/// The C code of the release build for `platform`.
+pub fn c_code_for(path: &Path, platform: Platform) -> String {
+    on_big_stack_c(path, false, platform)
+}
+
+fn on_big_stack_c(path: &Path, debug: bool, platform: Platform) -> String {
     let path = path.to_path_buf();
     std::thread::Builder::new()
         .stack_size(64 << 20)
-        .spawn(move || build_c(&path, debug))
+        .spawn(move || build_c(&path, debug, platform))
         .expect("a thread")
         .join()
         .expect("the C code")
 }
 
-fn build_c(path: &Path, debug: bool) -> String {
+fn build_c(path: &Path, debug: bool, platform: Platform) -> String {
     let Ok(text) = std::fs::read_to_string(path) else { return "error\n".into() };
     let bin = path.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
     let mut sources = SourceMap::default();
@@ -42,7 +51,7 @@ fn build_c(path: &Path, debug: bool) -> String {
     let Ok(mut program) = loader::load_with(main, &project, &mut sources, &Mode::Build { test: None }, bin) else {
         return "error\n".into();
     };
-    let target = Target { platform: Platform::host(), debug, heap_threshold: HEAP_THRESHOLD };
+    let target = Target { platform, debug, heap_threshold: HEAP_THRESHOLD };
     match super::check(&mut program, &target) {
         Ok(checked) => {
             let file_names = (0..sources.len()).map(|file| sources.path(file).to_string()).collect();
