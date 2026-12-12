@@ -85,7 +85,8 @@ jobs:
         run: |
           sudo dpkg --add-architecture riscv64
           sudo sed -i '/^Types:/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
-          printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates noble-security\nComponents: main universe\nArchitectures: riscv64\n' | sudo tee /etc/apt/sources.list.d/riscv64.sources
+          release="$(. /etc/os-release && echo "$VERSION_CODENAME")"
+          printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: %s %s-updates %s-security\nComponents: main universe\nArchitectures: riscv64\n' "$release" "$release" "$release" | sudo tee /etc/apt/sources.list.d/riscv64.sources
           sudo apt-get update -q
           sudo apt-get install -y -q gcc-riscv64-linux-gnu qemu-user-binfmt libssl-dev:riscv64
           echo "CC=${{ matrix.cc }}" >> "$GITHUB_ENV"
