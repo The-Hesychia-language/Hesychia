@@ -629,7 +629,7 @@ manual struct Parser:
         mut name: str = check self.expect_ident()
         # `fs.Stat`: a type reached through its module.
         while self.eat_sym(Sym.Dot):
-            name = name + "." + check self.expect_ident()
+            name += "." + check self.expect_ident()
         if self.eat_sym(Sym.LParen):
             mut args: vector[TypeId] = []
             while not self.eat_sym(Sym.RParen):

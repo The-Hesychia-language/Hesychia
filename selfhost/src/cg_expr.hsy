@@ -427,8 +427,8 @@ manual fn emit_call(e: &mut Emitter, function: &str, args: &vector[ExprId], ty: 
                     const c: str = c_type(&mut e.types, &inner_ty)
                     const drop: str = drop_of(&mut e.types, &inner_ty)
                     const name: str = temp(e, "lent")
-                    setup = setup + f"{c} {name} = {emit_expr(e, inner)}; "
-                    cleanup = cleanup + f"{drop}(&{name}); "
+                    setup += f"{c} {name} = {emit_expr(e, inner)}; "
+                    cleanup += f"{drop}(&{name}); "
                     values.push(f"&{name}")
             case _:
                 pass

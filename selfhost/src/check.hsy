@@ -36,7 +36,7 @@ manual fn diagnostic_text(word: &str, path: &str, d: &Diagnostic) -> str:
     mut out: str = f"{word} {path} {d.span.line}:{d.span.col} {without_system(&d.message)}\n"
     const hint: Optional[str] = d.hint.copy()
     if hint is not None:
-        out = out + "hint " + hint + "\n"
+        out += "hint " + hint + "\n"
     return out
 
 manual fn check_text(path: &str, owned text: str) -> str:
@@ -61,7 +61,7 @@ manual fn check_text(path: &str, owned text: str) -> str:
         const warnings: vector[Located] = checked.warnings.take()
         mut out: str = ""
         for w in &warnings:
-            out = out + diagnostic_text("warning", &module_path(&program.modules[w.module]), &w.diagnostic)
+            out += diagnostic_text("warning", &module_path(&program.modules[w.module]), &w.diagnostic)
         return out + "ok\n"
     except Located as e:
         return diagnostic_text("error", &module_path(&program.modules[e.module]), &e.diagnostic)

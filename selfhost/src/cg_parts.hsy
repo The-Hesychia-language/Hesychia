@@ -85,7 +85,7 @@ manual fn drops_code(e: &mut Emitter, vars: &vector[(str, Type)]) -> str:
             i -= 1
             if waits(&vars[i][1]) == pass_waits:
                 const drop: str = drop_of(&mut e.types, &vars[i][1])
-                code = code + f"{drop}(&{vars[i][0]}); "
+                code += f"{drop}(&{vars[i][0]}); "
     return code
 
 manual fn drop_vars(e: &mut Emitter, vars: &vector[(str, Type)]):
@@ -172,26 +172,26 @@ manual fn emit_format(e: &mut Emitter, parts: &vector[ExprId]) -> str:
                 pass
         const text: Optional[str] = literal
         if text is not None:
-            code = code + f"hsy_str_append(&{out}, {c_string(&text)}, {byte_len(text)}); "
+            code += f"hsy_str_append(&{out}, {c_string(&text)}, {byte_len(text)}); "
         elif ty.kind == Kind.Str:
             const read: (str, str, str) = read_operand(e, part)
-            code = code + f"{read[0]}hsy_str_push_str(&{out}, {read[1]}); {read[2]}"
+            code += f"{read[0]}hsy_str_push_str(&{out}, {read[1]}); {read[2]}"
         elif not is_numeric(&ty) and ty.kind != Kind.Bool and ty.kind != Kind.Char:
-            code = code + emit_shown(e, part, &out)
+            code += emit_shown(e, part, &out)
         else:
             const value: str = emit_expr(e, part)
             if ty.kind == Kind.Int and signed(&ty.name):
-                code = code + f"hsy_str_push_int(&{out}, (__int128)({value})); "
+                code += f"hsy_str_push_int(&{out}, (__int128)({value})); "
             elif ty.kind == Kind.Int:
-                code = code + f"hsy_str_push_uint(&{out}, (unsigned __int128)({value})); "
+                code += f"hsy_str_push_uint(&{out}, (unsigned __int128)({value})); "
             elif ty.kind == Kind.Float and ty.name == "f32":
-                code = code + f"hsy_str_push_float32(&{out}, {value}); "
+                code += f"hsy_str_push_float32(&{out}, {value}); "
             elif ty.kind == Kind.Float:
-                code = code + f"hsy_str_push_float(&{out}, (double)({value})); "
+                code += f"hsy_str_push_float(&{out}, (double)({value})); "
             elif ty.kind == Kind.Bool:
-                code = code + f"hsy_str_push_bool(&{out}, {value}); "
+                code += f"hsy_str_push_bool(&{out}, {value}); "
             else:
-                code = code + f"hsy_str_push_char(&{out}, {value}); "
+                code += f"hsy_str_push_char(&{out}, {value}); "
     return code + f"{out}; }})"
 
 manual fn deref_ref(ty: &Type) -> Type:
@@ -413,7 +413,7 @@ manual fn emit_vector_literal(e: &mut Emitter, ty: &Type, items: &vector[ExprId]
     mut code: str = f"({{ {c} {name} = {{0}}; "
     for item in items:
         const value: str = emit_expr(e, item)
-        code = code + f"{c}_push(&{name}, {value}); "
+        code += f"{c}_push(&{name}, {value}); "
     return code + f"{name}; }})"
 
 # The bytes of `embed_bytes(...)`: a fresh vector copied from data in the binary.
@@ -454,7 +454,7 @@ manual fn propagate(e: &mut Emitter, source: &str, errors: &vector[Type]) -> str
     for i in range(len(errors)):
         for j in range(len(targets)):
             if targets[j] == errors[i]:
-                cases = cases + f"case {i + 1}: {target}.err = {j + 1}; {target}.as.e{j} = {source}.as.e{i}; break; "
+                cases += f"case {i + 1}: {target}.err = {j + 1}; {target}.as.e{j} = {source}.as.e{i}; break; "
                 break
     const route: str = f"switch ({source}.err) {{ {cases}default: break; }} "
     const drops: str = drops_from(e, depth)
@@ -610,7 +610,7 @@ manual fn emit_union_handler(e: &mut Emitter, handler: &Handler, written: &str, 
     mut cases: str = ""
     for j in range(len(several)):
         const i: size = several[j]
-        cases = cases + f"case {i + 1}: {name}.err = {j + 1}; {name}.as.e{j} = {slot}.as.e{i}; break; "
+        cases += f"case {i + 1}: {name}.err = {j + 1}; {name}.as.e{j} = {slot}.as.e{i}; break; "
     e.indent += 1
     open_scope(e, False)
     line(e, &f"{c} {name} = {{0}};")
@@ -644,10 +644,10 @@ manual fn environment(e: &mut Emitter, captures: &vector[Capture], c_name: &str)
             panic("typed capture")
         const c: str = c_type(&mut e.types, &captured)
         const name: str = c_ident(&capture.name)
-        fields = fields + f"{c}* {name}; "
-        prologue = prologue + f"{c}* {name} = ((struct {env}*)hsy_env)->{name}; "
+        fields += f"{c}* {name}; "
+        prologue += f"{c}* {name} = ((struct {env}*)hsy_env)->{name}; "
     if len(captures) > 0:
-        e.lambdas = e.lambdas + f"struct {env} {{ {fields}}};\n\n"
+        e.lambdas += f"struct {env} {{ {fields}}};\n\n"
     return prologue
 
 # The borrowed function: the code, and the addresses of the captures in this frame.
@@ -710,7 +710,7 @@ manual fn emit_nested_fn(e: &mut Emitter, decl: &FnDecl, c_name: &str):
     # The item of a `parallel for` may go unread.
     mut unread: str = ""
     for n in &names:
-        unread = unread + f"(void){c_ident(&n)}; "
+        unread += f"(void){c_ident(&n)}; "
     if byte_len(unread) > 0:
         line(e, &unread.strip(side=Side.End))
     open_scope(e, False)
@@ -727,7 +727,7 @@ manual fn emit_nested_fn(e: &mut Emitter, decl: &FnDecl, c_name: &str):
     e.indent -= 1
     line(e, "}\n")
     const function_c: str = e.out.take()
-    e.lambdas = e.lambdas + function_c
+    e.lambdas += function_c
     e.out = outer.out.copy()
     e.indent = outer.indent
     e.scopes = outer.scopes.copy()
@@ -780,7 +780,7 @@ manual fn emit_lambda_with(e: &mut Emitter, params: &vector[Param], body: ExprId
         else:
             params_c = "void* hsy_env, " + params_c
         inner = prologue + inner
-    e.lambdas = e.lambdas + f"HSY_UNUSED static {ret_c} {c_name}({params_c}) {{\n    {inner}\n}}\n\n"
+    e.lambdas += f"HSY_UNUSED static {ret_c} {c_name}({params_c}) {{\n    {inner}\n}}\n\n"
     e.scopes = saved_scopes.copy()
     e.fn_ret = saved_ret.copy()
     e.fn_raises = saved_raises.copy()
@@ -799,20 +799,20 @@ manual fn emit_spawn(e: &mut Emitter, args: &vector[ExprId], values: &vector[str
     mut fields: str = ""
     mut call_args: vector[str] = []
     for i in range(1, len(args)):
-        fields = fields + f"    {c_type(&mut e.types, &ety(e, args[i]))} a{i - 1};\n"
+        fields += f"    {c_type(&mut e.types, &ety(e, args[i]))} a{i - 1};\n"
         call_args.push(f"f->a{i - 1}")
     const call_code: str = f"f->function({", ".join(&call_args)})"
     mut store: str = f"f->thread->result = {call_code};"
     if result.kind == Kind.Void:
         store = call_code + ";"
-    e.types.forwards = e.types.forwards + f"typedef struct {frame} {frame};\n"
-    e.types.blocks = e.types.blocks + f"struct {frame} {{\n    {block}* thread;\n    {function} function;\n{fields}}};\n\n"
-    e.types.functions = e.types.functions + f"static void* {run}(void* p) {{\n    {frame}* f = p;\n    {store}\n    free(f);\n    return NULL;\n}}\n\n"
+    e.types.forwards += f"typedef struct {frame} {frame};\n"
+    e.types.blocks += f"struct {frame} {{\n    {block}* thread;\n    {function} function;\n{fields}}};\n\n"
+    e.types.functions += f"static void* {run}(void* p) {{\n    {frame}* f = p;\n    {store}\n    free(f);\n    return NULL;\n}}\n\n"
     const t: str = temp(e, "thread")
     const f: str = temp(e, "frame")
     mut moves: str = ""
     for i in range(1, len(values)):
-        moves = moves + f"{f}->a{i - 1} = {values[i]}; "
+        moves += f"{f}->a{i - 1} = {values[i]}; "
     return f"({{ {block}* {t} = hsy_alloc(sizeof *{t}); {t}->scoped = false; {t}->joined = false; {frame}* {f} = hsy_alloc(sizeof *{f}); {f}->thread = {t}; {f}->function = {values[0]}; {moves}if (pthread_create(&{t}->id, NULL, {run}, {f})) hsy_panic(); {t}; }})"
 
 # Threads, channels, atomics and scopes.
@@ -867,7 +867,7 @@ manual fn emit_channel(e: &mut Emitter, ty: &Type) -> str:
     const drop: Optional[str] = drop_fn(&mut e.types, &item)
     if drop is not None:
         release = f"hsy_chan_drop_{e.temps}"
-        e.types.functions = e.types.functions + f"static void {release}(void* p) {{ {drop}(({item_c}*)p); }}\n\n"
+        e.types.functions += f"static void {release}(void* p) {{ {drop}(({item_c}*)p); }}\n\n"
     const c: str = temp(e, "channel")
     return f"({{ hsy_chan* {c} = hsy_chan_new(sizeof({item_c}), {release}); ({pair}){{{c}, {c}}}; }})"
 
@@ -946,10 +946,10 @@ manual fn emit_scoped_spawn(e: &mut Emitter, args: &vector[ExprId], values: &vec
             pass
     mut fields: str = ""
     for i in range(2, len(args)):
-        fields = fields + f"    {c_type(&mut e.types, &ety(e, args[i]))} a{i - 2};\n"
+        fields += f"    {c_type(&mut e.types, &ety(e, args[i]))} a{i - 2};\n"
     const kept_env: Optional[str] = env.copy()
     if kept_env is not None:
-        fields = fields + f"    {kept_env} env;\n"
+        fields += f"    {kept_env} env;\n"
     mut call_args: vector[str] = []
     for i in range(2, len(args)):
         call_args.push(f"f->a{i - 2}")
@@ -963,20 +963,20 @@ manual fn emit_scoped_spawn(e: &mut Emitter, args: &vector[ExprId], values: &vec
     for i in range(2, len(args)):
         const literal: Optional[Type] = kept_literal(e, args[i])
         if literal is not None:
-            fields = fields + f"    {c_type(&mut e.types, &literal)} t{i - 2};\n"
+            fields += f"    {c_type(&mut e.types, &literal)} t{i - 2};\n"
     const t: str = temp(e, "thread")
     const f: str = temp(e, "frame")
     mut moves: str = ""
     for i in range(2, len(values)):
         if kept_literal(e, args[i]) is not None:
-            moves = moves + f"{f}->t{i - 2} = *{values[i]}; {f}->a{i - 2} = &{f}->t{i - 2}; "
+            moves += f"{f}->t{i - 2} = *{values[i]}; {f}->a{i - 2} = &{f}->t{i - 2}; "
         else:
-            moves = moves + f"{f}->a{i - 2} = {values[i]}; "
-    e.types.forwards = e.types.forwards + f"typedef struct {frame} {frame};\n"
+            moves += f"{f}->a{i - 2} = {values[i]}; "
+    e.types.forwards += f"typedef struct {frame} {frame};\n"
     # After the lambdas: the frame may hold a lambda's environment.
-    e.lambdas = e.lambdas + f"struct {frame} {{\n    {block}* thread;\n    {function} function;\n{fields}}};\n\nstatic void* {run}(void* p) {{\n    {frame}* f = p;\n    {store}\n    free(f);\n    return NULL;\n}}\n\n"
+    e.lambdas += f"struct {frame} {{\n    {block}* thread;\n    {function} function;\n{fields}}};\n\nstatic void* {run}(void* p) {{\n    {frame}* f = p;\n    {store}\n    free(f);\n    return NULL;\n}}\n\n"
     if kept_env is not None:
-        moves = moves + f"{f}->env = *({kept_env}*){f}->function.env; {f}->function.env = &{f}->env; "
+        moves += f"{f}->env = *({kept_env}*){f}->function.env; {f}->function.env = &{f}->env; "
     return f"({{ {block}* {t} = hsy_alloc(sizeof *{t}); {t}->scoped = true; {t}->joined = false; {frame}* {f} = hsy_alloc(sizeof *{f}); {f}->thread = {t}; {f}->function = {values[1]}; {moves}if (pthread_create(&{t}->id, NULL, {run}, {f})) hsy_panic(); hsy_scope_add(&{values[0]}, {t}, {finish}); {t}; }})"
 
 # What the end of a scope does with one of its threads: wait for it unless joined, release a
@@ -991,7 +991,7 @@ manual fn thread_finish(e: &mut Emitter, result: &Type, block: &str) -> str:
     const d: Optional[str] = drop_fn(&mut e.types, result)
     if d is not None:
         release = f" {d}(&t->result);"
-    e.types.functions = e.types.functions + f"static void {name}(void* p) {{\n    {block}* t = p;\n    if (!t->joined) {{ pthread_join(t->id, NULL);{release} }}\n    free(t);\n}}\n\n"
+    e.types.functions += f"static void {name}(void* p) {{\n    {block}* t = p;\n    if (!t->joined) {{ pthread_join(t->id, NULL);{release} }}\n    free(t);\n}}\n\n"
     return name
 
 manual fn type_key_of(ty: &Type) -> str:
@@ -1055,8 +1055,8 @@ manual fn emit_parallel_for(e: &mut Emitter, iter: ExprId, worker: &FnDecl, c_na
     mut body: str = f"c->f({item_of});"
     if is_closure:
         body = f"c->f.code(c->f.env, {item_of});"
-    e.types.forwards = e.types.forwards + f"typedef struct {frame} {frame};\n"
-    e.lambdas = e.lambdas + f"struct {frame} {{ {value_c} f; {fields} }};\n\nstatic void {run}(void* p, size_t lo, size_t hi) {{\n    {frame}* c = p;\n    for (size_t k = lo; k < hi; k++) {body}\n}}\n\n"
+    e.types.forwards += f"typedef struct {frame} {frame};\n"
+    e.lambdas += f"struct {frame} {{ {value_c} f; {fields} }};\n\nstatic void {run}(void* p, size_t lo, size_t hi) {{\n    {frame}* c = p;\n    for (size_t k = lo; k < hi; k++) {body}\n}}\n\n"
     line(e, &setup)
     line(e, &f"hsy_parallel({count}, {run}, &hsy_frame);")
     e.indent -= 1

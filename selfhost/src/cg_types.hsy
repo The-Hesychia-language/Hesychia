@@ -95,7 +95,7 @@ manual fn type_key(ty: &Type) -> str:
         mut parts: vector[str] = []
         for a in &ty.args:
             parts.push(type_key(a))
-        out = out + "[" + ",".join(&parts) + "]"
+        out += "[" + ",".join(&parts) + "]"
     return out
 
 manual fn is_pointer(ty: &Type) -> bool:
@@ -177,8 +177,8 @@ manual fn name_of(r: &mut TypeRegistry, ty: &Type) -> str:
             if not r.uses_str:
                 r.uses_str = True
                 r.uses_alloc = True
-                r.forwards = r.forwards + "typedef struct hsy_str hsy_str;\n"
-                r.definitions = r.definitions + "struct hsy_str {\n    char* data;\n    size_t len;\n    size_t cap;\n};\n\n"
+                r.forwards += "typedef struct hsy_str hsy_str;\n"
+                r.definitions += "struct hsy_str {\n    char* data;\n    size_t len;\n    size_t cap;\n};\n\n"
             return "hsy_str"
         case Kind.Heap:
             r.uses_alloc = True
@@ -201,7 +201,7 @@ manual fn name_of(r: &mut TypeRegistry, ty: &Type) -> str:
             return "hsy_scope"
         case Kind.Sender | Kind.Receiver:
             if not r.uses_channels:
-                r.forwards = r.forwards + "typedef struct hsy_chan hsy_chan;\n"
+                r.forwards += "typedef struct hsy_chan hsy_chan;\n"
             r.uses_channels = True
             r.uses_threads = True
             r.uses_alloc = True
@@ -259,7 +259,7 @@ manual fn aggregate_name(r: &mut TypeRegistry, ty: &Type) -> str:
             name = f"hsy_mutex_{count}"
         case _:
             panic(f"`{shown(ty)}` has no C representation yet")
-    r.forwards = r.forwards + f"typedef struct {name} {name};\n"
+    r.forwards += f"typedef struct {name} {name};\n"
     r.names[key] = name.copy()
     r.defined[name.copy()] = False
     return name
@@ -283,7 +283,7 @@ manual fn closure(r: &mut TypeRegistry, function: &Type) -> (str, str):
     mut code_params: vector[str] = ["void*"]
     for p in &params_c:
         code_params.push(p.copy())
-    r.definitions = r.definitions + f"typedef struct {name} {{ {ret_c} (*code)({", ".join(&code_params)}); void* env; }} {name};\n\n"
+    r.definitions += f"typedef struct {name} {{ {ret_c} (*code)({", ".join(&code_params)}); void* env; }} {name};\n\n"
     mut args: vector[str] = []
     mut typed_args: vector[str] = ["void* env"]
     for i in range(len(params)):
@@ -293,7 +293,7 @@ manual fn closure(r: &mut TypeRegistry, function: &Type) -> (str, str):
     mut body: str = f"return {call};"
     if ret.kind == Kind.Void:
         body = call + ";"
-    r.functions = r.functions + f"HSY_UNUSED static {ret_c} {name}_thunk({", ".join(&typed_args)}) {{ {body} }}\n\n"
+    r.functions += f"HSY_UNUSED static {ret_c} {name}_thunk({", ".join(&typed_args)}) {{ {body} }}\n\n"
     return (name.copy(), name + "_thunk")
 
 # A typedef for a pointer to functions of this shape.
@@ -310,7 +310,7 @@ manual fn fn_pointer(r: &mut TypeRegistry, params: &vector[Type], ret: &Type) ->
     if len(params_c) > 0:
         listed = ", ".join(&params_c)
     const name: str = f"hsy_fn_{len(r.names)}"
-    r.definitions = r.definitions + f"typedef {ret_c} (*{name})({listed});\n\n"
+    r.definitions += f"typedef {ret_c} (*{name})({listed});\n\n"
     r.names[key] = name.copy()
     return name
 
@@ -351,7 +351,7 @@ manual fn define(r: &mut TypeRegistry, ty: &Type, name: &str):
         r.waiting_vectors.push((name.copy(), ty.args[0].copy()))
     mut body: str = ""
     for m in &members:
-        body = body + f"    {m[0]} {m[1]};\n"
+        body += f"    {m[0]} {m[1]};\n"
     if byte_len(body) == 0:
         body = "    char hsy_empty;\n"
     mut attributes: str = ""
@@ -360,8 +360,8 @@ manual fn define(r: &mut TypeRegistry, ty: &Type, name: &str):
             attributes = " __attribute__((packed))"
         const align: Optional[u64] = r.table.structs[ty.id].align
         if align is not None:
-            attributes = attributes + f" __attribute__((aligned({align})))"
-    r.definitions = r.definitions + f"struct{attributes} {name} {{\n{body}}};\n\n"
+            attributes += f" __attribute__((aligned({align})))"
+    r.definitions += f"struct{attributes} {name} {{\n{body}}};\n\n"
 
 # `uint32_t tag;` then a union with one struct per variant that has fields.
 manual fn enum_members(r: &mut TypeRegistry, id: size) -> vector[(str, str)]:
@@ -376,8 +376,8 @@ manual fn enum_members(r: &mut TypeRegistry, id: size) -> vector[(str, str)]:
     for v in &variants:
         mut fields: str = ""
         for f in &v[1]:
-            fields = fields + f"{c_type(r, &f.ty)} {c_ident(&f.name)}; "
-        union = union + f"        struct {{ {fields}}} {c_ident(&v[0])};\n"
+            fields += f"{c_type(r, &f.ty)} {c_ident(&f.name)}; "
+        union += f"        struct {{ {fields}}} {c_ident(&v[0])};\n"
     members.push((union + "    }", "as"))
     return members
 
@@ -386,21 +386,21 @@ manual fn enum_members(r: &mut TypeRegistry, id: size) -> vector[(str, str)]:
 manual fn result_type(r: &mut TypeRegistry, ret: &Type, errors: &vector[Type]) -> str:
     mut key: str = type_key(ret) + " raises"
     for e in errors:
-        key = key + " " + type_key(e)
+        key += " " + type_key(e)
     const known: Optional[str] = r.names.get(&key)
     if known is not None:
         return known
     const name: str = f"hsy_result_{len(r.names)}"
-    r.forwards = r.forwards + f"typedef struct {name} {name};\n"
+    r.forwards += f"typedef struct {name} {name};\n"
     r.names[key] = name.copy()
     mut body: str = "    uint32_t err;\n"
     if ret.kind != Kind.Void:
-        body = body + f"    {c_type(r, ret)} value;\n"
+        body += f"    {c_type(r, ret)} value;\n"
     mut members: str = ""
     for i in range(len(errors)):
-        members = members + f"{c_type(r, &errors[i])} e{i}; "
-    body = body + f"    union {{ {members}}} as;\n"
-    r.definitions = r.definitions + f"struct {name} {{\n{body}}};\n\n"
+        members += f"{c_type(r, &errors[i])} e{i}; "
+    body += f"    union {{ {members}}} as;\n"
+    r.definitions += f"struct {name} {{\n{body}}};\n\n"
     return name
 
 manual fn variant_fields(r: &TypeRegistry, id: size, index: size) -> vector[(str, Type)]:
@@ -420,35 +420,35 @@ manual fn render(r: &TypeRegistry) -> str:
         threads = "#include <pthread.h>\n\n"
     mut header: str = threads
     if r.uses_shared:
-        header = header + runtime_shared_header()
+        header += runtime_shared_header()
     mut out: str = f"{header}{r.forwards}\n{r.definitions}{r.blocks}"
     const handler: Optional[str] = r.panic_handler.copy()
     if handler is not None:
-        out = out + f"#define HSY_PANIC_HANDLER {handler}\nHSY_UNUSED static void {handler}(hsy_str* message);\n\n"
+        out += f"#define HSY_PANIC_HANDLER {handler}\nHSY_UNUSED static void {handler}(hsy_str* message);\n\n"
     if r.uses_alloc:
-        out = out + runtime_alloc()
+        out += runtime_alloc()
     if r.uses_shared:
-        out = out + runtime_shared()
+        out += runtime_shared()
     if r.uses_channels:
-        out = out + runtime_channel()
+        out += runtime_channel()
     if r.uses_scope:
-        out = out + runtime_scope()
+        out += runtime_scope()
     if r.uses_parallel:
-        out = out + runtime_parallel()
+        out += runtime_parallel()
     if r.uses_select:
-        out = out + runtime_select()
+        out += runtime_select()
     if r.uses_str:
-        out = out + runtime_str()
+        out += runtime_str()
     if r.uses_case:
-        out = out + runtime_case()
+        out += runtime_case()
     if r.uses_arena:
-        out = out + runtime_arena()
+        out += runtime_arena()
     if r.uses_net:
-        out = out + runtime_net()
+        out += runtime_net()
         if r.uses_tls:
-            out = out + runtime_tls()
+            out += runtime_tls()
     elif r.uses_str:
-        out = out + runtime_conn_stub()
+        out += runtime_conn_stub()
     return out
 
 # Drop, copy, equality and vector functions; they may call user functions, so they come after
@@ -465,7 +465,7 @@ manual fn vector_functions(r: &mut TypeRegistry, v: &str, item: &Type):
     if not is_pointer(item):
         some = f"(({optional}){{.has = true, .value = x}})"
         none = f"(({optional}){{.has = false}})"
-    r.functions = r.functions + vector_functions_text(v, &item_c, &drop, &optional, &some, &none)
+    r.functions += vector_functions_text(v, &item_c, &drop, &optional, &some, &none)
 
 # The function that releases a value of `ty`, or None when nothing needs releasing.
 manual fn drop_fn(r: &mut TypeRegistry, ty: &Type) -> Optional[str]:
@@ -481,9 +481,9 @@ manual fn drop_fn(r: &mut TypeRegistry, ty: &Type) -> Optional[str]:
     const c: str = c_type(r, ty)
     const name: str = f"hsy_drop_{len(r.made)}"
     r.made[key] = name.copy()
-    r.prototypes = r.prototypes + f"static void {name}({c}* v);\n"
+    r.prototypes += f"static void {name}({c}* v);\n"
     const body: str = drop_body(r, ty)
-    r.functions = r.functions + f"static void {name}({c}* v) {{\n{body}}}\n\n"
+    r.functions += f"static void {name}({c}* v) {{\n{body}}}\n\n"
     return name
 
 # The release of `ty` behind an untyped pointer, as `mem.Arena` keeps it: None when there is
@@ -506,8 +506,8 @@ manual fn release_fn(r: &mut TypeRegistry, ty: &Type) -> Optional[str]:
     const c: str = c_type(r, ty)
     const name: str = f"hsy_release_{len(r.made)}"
     r.made[key] = name.copy()
-    r.prototypes = r.prototypes + f"static void {name}(void* v);\n"
-    r.functions = r.functions + f"static void {name}(void* v) {{\n    {drop}(({c}*)v);\n}}\n\n"
+    r.prototypes += f"static void {name}(void* v);\n"
+    r.functions += f"static void {name}(void* v) {{\n    {drop}(({c}*)v);\n}}\n\n"
     return name
 
 manual fn drop_body(r: &mut TypeRegistry, ty: &Type) -> str:
@@ -516,73 +516,73 @@ manual fn drop_body(r: &mut TypeRegistry, ty: &Type) -> str:
         case Kind.Vector:
             const d: Optional[str] = drop_fn(r, &ty.args[0])
             if d is not None:
-                out = out + indented(f"for (size_t i = 0; i < v->len; i++) {d}(&v->data[i]);")
-            out = out + indented("free(v->data);")
+                out += indented(f"for (size_t i = 0; i < v->len; i++) {d}(&v->data[i]);")
+            out += indented("free(v->data);")
         case Kind.Shared:
-            out = out + indented("if (*v) hsy_rc_dec(&(*v)->rc);")
+            out += indented("if (*v) hsy_rc_dec(&(*v)->rc);")
         case Kind.Scope:
-            out = out + indented("hsy_scope_end(v);")
+            out += indented("hsy_scope_end(v);")
         case Kind.Locked:
-            out = out + indented("pthread_mutex_unlock(*v);")
+            out += indented("pthread_mutex_unlock(*v);")
         case Kind.Mutex:
-            out = out + indented("pthread_mutex_destroy(&v->lock);")
+            out += indented("pthread_mutex_destroy(&v->lock);")
             const d: Optional[str] = drop_fn(r, &ty.args[0])
             if d is not None:
-                out = out + indented(f"{d}(&v->value);")
+                out += indented(f"{d}(&v->value);")
         case Kind.Sender:
-            out = out + indented("if (*v) hsy_chan_drop_sender(*v);")
+            out += indented("if (*v) hsy_chan_drop_sender(*v);")
         case Kind.Receiver:
-            out = out + indented("if (*v) hsy_chan_drop_receiver(*v);")
+            out += indented("if (*v) hsy_chan_drop_receiver(*v);")
         case Kind.Thread:
             # A thread not joined is waited for when its handle goes away.
             mut release: str = ""
             const d: Optional[str] = drop_fn(r, &ty.args[0])
             if d is not None:
                 release = f"{d}(&(*v)->result); "
-            out = out + indented(f"if (*v && !(*v)->scoped) {{ pthread_join((*v)->id, NULL); {release}free(*v); }}")
+            out += indented(f"if (*v && !(*v)->scoped) {{ pthread_join((*v)->id, NULL); {release}free(*v); }}")
         case Kind.Heap:
             mut inner_drop: str = ""
             const d: Optional[str] = drop_fn(r, &ty.args[0])
             if d is not None:
                 inner_drop = f"{d}(*v); "
-            out = out + indented(f"if (*v) {{ {inner_drop}free(*v); }}")
+            out += indented(f"if (*v) {{ {inner_drop}free(*v); }}")
         case Kind.Array:
             const d: str = drop_of(r, &ty.args[0])
-            out = out + indented(f"for (size_t i = 0; i < {ty.n}; i++) {d}(&v->items[i]);")
+            out += indented(f"for (size_t i = 0; i < {ty.n}; i++) {d}(&v->items[i]);")
         case Kind.Optional:
             const d: str = drop_of(r, &ty.args[0])
-            out = out + indented(f"if (v->has) {d}(&v->value);")
+            out += indented(f"if (v->has) {d}(&v->value);")
         case Kind.Errors:
             mut cases: str = ""
             for i in range(len(ty.args)):
                 const d: Optional[str] = drop_fn(r, &ty.args[i])
                 if d is not None:
-                    cases = cases + f"case {i + 1}: {d}(&v->as.e{i}); break; "
-            out = out + indented(f"switch (v->err) {{ {cases}default: break; }}")
+                    cases += f"case {i + 1}: {d}(&v->as.e{i}); break; "
+            out += indented(f"switch (v->err) {{ {cases}default: break; }}")
         case Kind.Enum:
-            out = out + indented("switch (v->tag) {")
+            out += indented("switch (v->tag) {")
             const variants: vector[(str, vector[(str, Type)])] = variants_of(r, ty.id)
             for index in range(len(variants)):
                 mut drops: str = ""
                 for f in &variants[index][1]:
                     const d: Optional[str] = drop_fn(r, &f[1])
                     if d is not None:
-                        drops = drops + f"{d}(&v->as.{variants[index][0]}.{f[0]}); "
+                        drops += f"{d}(&v->as.{variants[index][0]}.{f[0]}); "
                 if byte_len(drops) > 0:
-                    out = out + indented(f"case {index}: {drops}break;")
-            out = out + indented("default: break;")
-            out = out + indented("}")
+                    out += indented(f"case {index}: {drops}break;")
+            out += indented("default: break;")
+            out += indented("}")
         case _:
             # A moved-from value is zeroed, live flag included: its `Drop` code does not run.
             if ty.kind == Kind.Struct:
                 const user: Optional[str] = r.table.structs[ty.id].operators.get("drop")
                 if user is not None:
-                    out = out + indented(f"if (v->hsy_live) {user}(v);")
+                    out += indented(f"if (v->hsy_live) {user}(v);")
             const parts: vector[(str, Type)] = members(r, ty)
             for m in &parts:
                 const d: Optional[str] = drop_fn(r, &m[1])
                 if d is not None:
-                    out = out + indented(f"{d}(&v->{m[0]});")
+                    out += indented(f"{d}(&v->{m[0]});")
     return out
 
 # The function that duplicates a value of `ty` that owns resources.
@@ -597,9 +597,9 @@ manual fn copy_fn(r: &mut TypeRegistry, ty: &Type) -> str:
     const c: str = c_type(r, ty)
     const name: str = f"hsy_copy_{len(r.made)}"
     r.made[key] = name.copy()
-    r.prototypes = r.prototypes + f"static {c} {name}({c} const* v);\n"
+    r.prototypes += f"static {c} {name}({c} const* v);\n"
     const body: str = copy_body(r, ty)
-    r.functions = r.functions + f"static {c} {name}({c} const* v) {{\n    {c} r = *v;\n{body}    return r;\n}}\n\n"
+    r.functions += f"static {c} {name}({c} const* v) {{\n    {c} r = *v;\n{body}    return r;\n}}\n\n"
     return name
 
 # `typedef float hsy_simd_N __attribute__((vector_size(16)));`
@@ -615,7 +615,7 @@ manual fn simd(r: &mut TypeRegistry, item: &Type, lanes: u64) -> str:
     if layout is not None:
         size = layout[0] * lanes
     const c: str = c_type(r, item)
-    r.forwards = r.forwards + f"typedef {c} {name} __attribute__((vector_size({size})));\n"
+    r.forwards += f"typedef {c} {name} __attribute__((vector_size({size})));\n"
     return name
 
 # A copy of the part `v->place` of type `ty`.
@@ -630,46 +630,46 @@ manual fn copy_body(r: &mut TypeRegistry, ty: &Type) -> str:
     match ty.kind:
         case Kind.Shared:
             # Another owner of the same value.
-            out = out + indented("if (r) hsy_rc_inc(&r->rc);")
+            out += indented("if (r) hsy_rc_inc(&r->rc);")
         case Kind.Sender:
             # One more sender on the same channel.
-            out = out + indented("if (r) hsy_chan_add_sender(r);")
+            out += indented("if (r) hsy_chan_add_sender(r);")
         case Kind.Vector:
             const item_c: str = c_type(r, &ty.args[0])
-            out = out + indented("r.cap = v->len;")
-            out = out + indented(f"r.data = hsy_alloc(v->len * sizeof({item_c}));")
+            out += indented("r.cap = v->len;")
+            out += indented(f"r.data = hsy_alloc(v->len * sizeof({item_c}));")
             const value: str = copied(r, "data[i]", &ty.args[0])
-            out = out + indented(f"for (size_t i = 0; i < v->len; i++) r.data[i] = {value};")
+            out += indented(f"for (size_t i = 0; i < v->len; i++) r.data[i] = {value};")
         case Kind.Heap:
             mut value: str = "**v"
             if r.table.needs_drop(&ty.args[0]):
                 value = f"{copy_fn(r, &ty.args[0])}(*v)"
-            out = out + indented(f"if (*v) {{ r = hsy_alloc(sizeof **v); *r = {value}; }}")
+            out += indented(f"if (*v) {{ r = hsy_alloc(sizeof **v); *r = {value}; }}")
         case Kind.Array:
             const value: str = copied(r, "items[i]", &ty.args[0])
-            out = out + indented(f"for (size_t i = 0; i < {ty.n}; i++) r.items[i] = {value};")
+            out += indented(f"for (size_t i = 0; i < {ty.n}; i++) r.items[i] = {value};")
         case Kind.Optional:
             const value: str = copied(r, "value", &ty.args[0])
-            out = out + indented(f"if (v->has) r.value = {value};")
+            out += indented(f"if (v->has) r.value = {value};")
         case Kind.Enum:
-            out = out + indented("switch (v->tag) {")
+            out += indented("switch (v->tag) {")
             const variants: vector[(str, vector[(str, Type)])] = variants_of(r, ty.id)
             for index in range(len(variants)):
                 mut copies: str = ""
                 const variant: str = variants[index][0].copy()
                 for f in &variants[index][1]:
                     if r.table.needs_drop(&f[1]):
-                        copies = copies + f"r.as.{variant}.{f[0]} = {copy_fn(r, &f[1])}(&v->as.{variant}.{f[0]}); "
+                        copies += f"r.as.{variant}.{f[0]} = {copy_fn(r, &f[1])}(&v->as.{variant}.{f[0]}); "
                 if byte_len(copies) > 0:
-                    out = out + indented(f"case {index}: {copies}break;")
-            out = out + indented("default: break;")
-            out = out + indented("}")
+                    out += indented(f"case {index}: {copies}break;")
+            out += indented("default: break;")
+            out += indented("}")
         case _:
             const parts: vector[(str, Type)] = members(r, ty)
             for m in &parts:
                 if r.table.needs_drop(&m[1]):
                     const value: str = copied(r, &m[0], &m[1])
-                    out = out + indented(f"r.{m[0]} = {value};")
+                    out += indented(f"r.{m[0]} = {value};")
     return out
 
 # The function that compares two values of an aggregate type, part by part, or with the
@@ -686,9 +686,9 @@ manual fn eq_fn(r: &mut TypeRegistry, ty: &Type) -> str:
     const c: str = c_type(r, ty)
     const name: str = f"hsy_eq_{len(r.made)}"
     r.made[key] = name.copy()
-    r.prototypes = r.prototypes + f"static bool {name}({c}* a, {c}* b);\n"
+    r.prototypes += f"static bool {name}({c}* a, {c}* b);\n"
     const body: str = eq_body(r, ty)
-    r.functions = r.functions + f"static bool {name}({c}* a, {c}* b) {{\n{body}}}\n\n"
+    r.functions += f"static bool {name}({c}* a, {c}* b) {{\n{body}}}\n\n"
     return name
 
 # `a` and `b` are pointers to the values to compare.
@@ -696,24 +696,24 @@ manual fn eq_body(r: &mut TypeRegistry, ty: &Type) -> str:
     mut out: str = ""
     match ty.kind:
         case Kind.Vector:
-            out = out + indented("if (a->len != b->len) return false;")
+            out += indented("if (a->len != b->len) return false;")
             const test: str = part_eq(r, &ty.args[0], "a->data[i]", "b->data[i]")
-            out = out + indented(f"for (size_t i = 0; i < a->len; i++) if (!{test}) return false;")
+            out += indented(f"for (size_t i = 0; i < a->len; i++) if (!{test}) return false;")
         case Kind.Array:
             const test: str = part_eq(r, &ty.args[0], "a->items[i]", "b->items[i]")
-            out = out + indented(f"for (size_t i = 0; i < {ty.n}; i++) if (!{test}) return false;")
+            out += indented(f"for (size_t i = 0; i < {ty.n}; i++) if (!{test}) return false;")
         case Kind.Heap:
             const test: str = part_eq(r, &ty.args[0], "(**a)", "(**b)")
-            out = out + indented("if (!*a || !*b) return *a == *b;")
-            out = out + indented(f"return {test};")
+            out += indented("if (!*a || !*b) return *a == *b;")
+            out += indented(f"return {test};")
             return out
         case Kind.Optional:
-            out = out + indented("if (a->has != b->has) return false;")
+            out += indented("if (a->has != b->has) return false;")
             const test: str = part_eq(r, &ty.args[0], "a->value", "b->value")
-            out = out + indented(f"if (a->has && !{test}) return false;")
+            out += indented(f"if (a->has && !{test}) return false;")
         case Kind.Enum:
-            out = out + indented("if (a->tag != b->tag) return false;")
-            out = out + indented("switch (a->tag) {")
+            out += indented("if (a->tag != b->tag) return false;")
+            out += indented("switch (a->tag) {")
             const variants: vector[(str, vector[(str, Type)])] = variants_of(r, ty.id)
             for index in range(len(variants)):
                 mut tests: vector[str] = []
@@ -721,15 +721,15 @@ manual fn eq_body(r: &mut TypeRegistry, ty: &Type) -> str:
                 for f in &variants[index][1]:
                     tests.push(part_eq(r, &f[1], &f"a->as.{variant}.{f[0]}", &f"b->as.{variant}.{f[0]}"))
                 if len(tests) > 0:
-                    out = out + indented(f"case {index}: return {" && ".join(&tests)};")
-            out = out + indented("default: break;")
-            out = out + indented("}")
+                    out += indented(f"case {index}: return {" && ".join(&tests)};")
+            out += indented("default: break;")
+            out += indented("}")
         case _:
             const parts: vector[(str, Type)] = members(r, ty)
             for m in &parts:
                 const test: str = part_eq(r, &m[1], &f"a->{m[0]}", &f"b->{m[0]}")
-                out = out + indented(f"if (!{test}) return false;")
-    out = out + indented("return true;")
+                out += indented(f"if (!{test}) return false;")
+    out += indented("return true;")
     return out
 
 # A C test that two places of type `ty` hold equal values.
@@ -809,9 +809,9 @@ manual fn shared_block(r: &mut TypeRegistry, inner: &Type) -> str:
         return known
     const name: str = f"hsy_shared_{len(r.made)}"
     r.made[key] = name.copy()
-    r.forwards = r.forwards + f"typedef struct {name} {name};\n"
+    r.forwards += f"typedef struct {name} {name};\n"
     const value: str = c_type(r, inner)
-    r.blocks = r.blocks + f"struct {name} {{\n    hsy_rc rc;\n    {value} value;\n}};\n\n"
+    r.blocks += f"struct {name} {{\n    hsy_rc rc;\n    {value} value;\n}};\n\n"
     return name
 
 # The functions a new block of `shared[T]` points to: visit its `shared` children, and release
@@ -827,14 +827,14 @@ manual fn shared_hooks(r: &mut TypeRegistry, inner: &Type) -> (str, str):
     const visit: Optional[str] = visit_fn(r, inner)
     if visit is not None:
         children = f"hsy_children_{len(r.made)}"
-        r.functions = r.functions + f"static void {children}(hsy_rc* s, void (*f)(hsy_rc*)) {{ {visit}(&(({block}*)s)->value, f); }}\n\n"
-        r.prototypes = r.prototypes + f"static void {children}(hsy_rc* s, void (*f)(hsy_rc*));\n"
+        r.functions += f"static void {children}(hsy_rc* s, void (*f)(hsy_rc*)) {{ {visit}(&(({block}*)s)->value, f); }}\n\n"
+        r.prototypes += f"static void {children}(hsy_rc* s, void (*f)(hsy_rc*));\n"
     mut release: str = "hsy_rc_no_release"
     const drop: Optional[str] = drop_fn(r, inner)
     if drop is not None:
         release = f"hsy_release_{len(r.made)}"
-        r.functions = r.functions + f"static void {release}(hsy_rc* s) {{ {drop}(&(({block}*)s)->value); }}\n\n"
-        r.prototypes = r.prototypes + f"static void {release}(hsy_rc* s);\n"
+        r.functions += f"static void {release}(hsy_rc* s) {{ {drop}(&(({block}*)s)->value); }}\n\n"
+        r.prototypes += f"static void {release}(hsy_rc* s);\n"
     r.made[key] = f"{children} {release}"
     return (children, release)
 
@@ -857,9 +857,9 @@ manual fn visit_fn(r: &mut TypeRegistry, ty: &Type) -> Optional[str]:
     const c: str = c_type(r, ty)
     const name: str = f"hsy_visit_{len(r.made)}"
     r.made[key] = name.copy()
-    r.prototypes = r.prototypes + f"static void {name}({c}* v, void (*f)(hsy_rc*));\n"
+    r.prototypes += f"static void {name}({c}* v, void (*f)(hsy_rc*));\n"
     const body: str = visit_body(r, ty)
-    r.functions = r.functions + f"static void {name}({c}* v, void (*f)(hsy_rc*)) {{\n{body}}}\n\n"
+    r.functions += f"static void {name}({c}* v, void (*f)(hsy_rc*)) {{\n{body}}}\n\n"
     return name
 
 manual fn visit_body(r: &mut TypeRegistry, ty: &Type) -> str:
@@ -886,9 +886,9 @@ manual fn visit_body(r: &mut TypeRegistry, ty: &Type) -> str:
                 for f in &variants[index][1]:
                     const v: Optional[str] = visit_fn(r, &f[1])
                     if v is not None:
-                        calls = calls + f"{v}(&v->as.{variants[index][0]}.{f[0]}, f); "
+                        calls += f"{v}(&v->as.{variants[index][0]}.{f[0]}, f); "
                 if byte_len(calls) > 0:
-                    cases = cases + f"case {index}: {calls}break; "
+                    cases += f"case {index}: {calls}break; "
             return f"    switch (v->tag) {{ {cases}default: break; }}\n"
         case _:
             pass
@@ -897,7 +897,7 @@ manual fn visit_body(r: &mut TypeRegistry, ty: &Type) -> str:
     for m in &parts:
         const v: Optional[str] = visit_fn(r, &m[1])
         if v is not None:
-            out = out + f"    {v}(&v->{m[0]}, f);\n"
+            out += f"    {v}(&v->{m[0]}, f);\n"
     return out
 
 # --- `thread[T]` ---
@@ -912,11 +912,11 @@ manual fn thread_block(r: &mut TypeRegistry, result: &Type) -> str:
         return known
     const name: str = f"hsy_thread_{len(r.made)}"
     r.made[key] = name.copy()
-    r.forwards = r.forwards + f"typedef struct {name} {name};\n"
+    r.forwards += f"typedef struct {name} {name};\n"
     mut value: str = ""
     if result.kind != Kind.Void:
         value = f"    {c_type(r, result)} result;\n"
-    r.blocks = r.blocks + f"struct {name} {{\n    pthread_t id;\n{value}    bool scoped;\n    bool joined;\n}};\n\n"
+    r.blocks += f"struct {name} {{\n    pthread_t id;\n{value}    bool scoped;\n    bool joined;\n}};\n\n"
     return name
 
 # --- values written in f-strings, as Python writes them ---
@@ -935,9 +935,9 @@ manual fn show_fn(r: &mut TypeRegistry, ty: &Type) -> str:
     const value: str = c_type(r, ty)
     const name: str = f"hsy_show_{len(r.made)}"
     r.made[key] = name.copy()
-    r.prototypes = r.prototypes + f"static void {name}(hsy_str* out, {value}* v);\n"
+    r.prototypes += f"static void {name}(hsy_str* out, {value}* v);\n"
     const body: str = show_body(r, ty)
-    r.functions = r.functions + f"static void {name}(hsy_str* out, {value}* v) {{\n{body}}}\n\n"
+    r.functions += f"static void {name}(hsy_str* out, {value}* v) {{\n{body}}}\n\n"
     return name
 
 manual fn show_body(r: &mut TypeRegistry, ty: &Type) -> str:
@@ -971,19 +971,19 @@ manual fn show_body(r: &mut TypeRegistry, ty: &Type) -> str:
             if ty.kind == Kind.Array:
                 count = f"{ty.n}"
                 items = "items"
-            out = out + append_text("[")
-            out = out + f"    for (size_t i = 0; i < {count}; i++) {{ if (i) hsy_str_append(out, \", \", 2); {show}(out, &v->{items}[i]); }}\n"
-            out = out + append_text("]")
+            out += append_text("[")
+            out += f"    for (size_t i = 0; i < {count}; i++) {{ if (i) hsy_str_append(out, \", \", 2); {show}(out, &v->{items}[i]); }}\n"
+            out += append_text("]")
             return out
         case Kind.Tuple:
-            out = out + append_text("(")
+            out += append_text("(")
             for i in range(len(ty.args)):
                 if i > 0:
-                    out = out + append_text(", ")
-                out = out + f"    {show_fn(r, &ty.args[i])}(out, &v->f{i});\n"
+                    out += append_text(", ")
+                out += f"    {show_fn(r, &ty.args[i])}(out, &v->f{i});\n"
             if len(ty.args) == 1:
-                out = out + append_text(",")
-            out = out + append_text(")")
+                out += append_text(",")
+            out += append_text(")")
             return out
         case Kind.Struct:
             # A struct with `Show` writes itself.
@@ -992,37 +992,37 @@ manual fn show_body(r: &mut TypeRegistry, ty: &Type) -> str:
                 return f"    hsy_str t = {user}(v);\n    hsy_str_push_str(out, &t);\n    hsy_str_drop(&t);\n"
             const name: str = r.table.structs[ty.id].name.split("[")[0].copy()
             const fields: vector[FieldDef] = r.table.structs[ty.id].fields.copy()
-            out = out + append_text(f"{name}(")
+            out += append_text(f"{name}(")
             for i in range(len(fields)):
                 mut separator: str = ""
                 if i > 0:
                     separator = ", "
-                out = out + append_text(f"{separator}{fields[i].name}=")
-                out = out + f"    {show_fn(r, &fields[i].ty)}(out, &v->{c_ident(&fields[i].name)});\n"
-            out = out + append_text(")")
+                out += append_text(f"{separator}{fields[i].name}=")
+                out += f"    {show_fn(r, &fields[i].ty)}(out, &v->{c_ident(&fields[i].name)});\n"
+            out += append_text(")")
             return out
         case Kind.Enum:
             const name: str = r.table.enums[ty.id].name.split("[")[0].copy()
             mut variants: vector[(str, vector[FieldDef])] = []
             for v in &r.table.enums[ty.id].variants:
                 variants.push((v.name.copy(), v.fields.copy()))
-            out = out + "    switch (v->tag) {\n"
+            out += "    switch (v->tag) {\n"
             for index in range(len(variants)):
                 const variant: str = variants[index][0].copy()
                 const fields: vector[FieldDef] = variants[index][1].copy()
                 mut case_code: str = append_text(f"{name}.{variant}")
                 if len(fields) > 0:
-                    case_code = case_code + append_text("(")
+                    case_code += append_text("(")
                     for i in range(len(fields)):
                         mut separator: str = ""
                         if i > 0:
                             separator = ", "
-                        case_code = case_code + append_text(f"{separator}{fields[i].name}=")
+                        case_code += append_text(f"{separator}{fields[i].name}=")
                         const show: str = show_fn(r, &fields[i].ty)
-                        case_code = case_code + f"    {show}(out, &v->as.{c_ident(&variant)}.{c_ident(&fields[i].name)});\n"
-                    case_code = case_code + append_text(")")
-                out = out + f"    case {index}: {{\n{case_code}    break; }}\n"
-            out = out + "    default: break;\n    }\n"
+                        case_code += f"    {show}(out, &v->as.{c_ident(&variant)}.{c_ident(&fields[i].name)});\n"
+                    case_code += append_text(")")
+                out += f"    case {index}: {{\n{case_code}    break; }}\n"
+            out += "    default: break;\n    }\n"
             return out
         case _:
             panic("only writable types are shown")

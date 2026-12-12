@@ -571,7 +571,7 @@ manual struct Lock:
             return
         mut text: str = "# Written by hsy: the commit of each Git dependency.\n"
         for e in &self.used:
-            text = text + f"\n[[package]]\nname = {quoted(&e.name)}\nsource = {quoted(&e.source)}\ncommit = {quoted(&e.commit)}\n"
+            text += f"\n[[package]]\nname = {quoted(&e.name)}\nsource = {quoted(&e.source)}\ncommit = {quoted(&e.commit)}\n"
         const bytes: vector[u8] = text.bytes()
         try:
             check fs.write_bytes(&join(dir, &LOCKFILE), &bytes)

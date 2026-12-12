@@ -68,13 +68,13 @@ manual fn expand_struct(s: &mut StructDecl, ast: &mut Ast, sources: &mut vector[
     mut body: str = ""
     for w in &want:
         if w[0] == "Equal":
-            body = body + struct_equal(&s.name, &s.fields)
+            body += struct_equal(&s.name, &s.fields)
         elif w[0] == "Order":
-            body = body + struct_order(&s.name, &s.fields)
+            body += struct_order(&s.name, &s.fields)
         elif w[0] == "Hash":
-            body = body + struct_hash(&s.fields)
+            body += struct_hash(&s.fields)
         else:
-            body = body + struct_show(&s.name, &s.fields)
+            body += struct_show(&s.name, &s.fields)
         s.traits.push((w[0].copy(), w[1]))
     if len(want) > 0:
         for m in check parse_methods(&s.name, body, ast, sources):
@@ -87,13 +87,13 @@ manual fn expand_enum(e: &mut EnumDecl, ast: &mut Ast, sources: &mut vector[str]
     mut body: str = ""
     for w in &want:
         if w[0] == "Equal":
-            body = body + enum_equal(&e.name, &e.variants)
+            body += enum_equal(&e.name, &e.variants)
         elif w[0] == "Order":
-            body = body + enum_order(&e.name, &e.variants)
+            body += enum_order(&e.name, &e.variants)
         elif w[0] == "Hash":
-            body = body + enum_hash(&e.name, &e.variants)
+            body += enum_hash(&e.name, &e.variants)
         else:
-            body = body + enum_show(&e.name, &e.variants)
+            body += enum_show(&e.name, &e.variants)
         e.traits.push((w[0].copy(), w[1]))
     if len(want) > 0:
         for m in check parse_methods(&e.name, body, ast, sources):
@@ -122,15 +122,15 @@ manual fn struct_equal(name: &str, fields: &vector[FieldDecl]) -> str:
 manual fn struct_order(name: &str, fields: &vector[FieldDecl]) -> str:
     mut body: str = ""
     for f in fields:
-        body = body + f"        if self.{f.name} < other.{f.name}:\n            return -1\n        if self.{f.name} > other.{f.name}:\n            return 1\n"
-    body = body + "        return 0\n"
+        body += f"        if self.{f.name} < other.{f.name}:\n            return -1\n        if self.{f.name} > other.{f.name}:\n            return 1\n"
+    body += "        return 0\n"
     return f"    method compare(&self, other: &{name}) -> i32:\n{body}"
 
 manual fn struct_hash(fields: &vector[FieldDecl]) -> str:
     mut body: str = f"        mut h: u64 = {SEED}\n"
     for f in fields:
-        body = body + f"        h = (h ^ self.{f.name}.hash()).wrapping_mul({PRIME})\n"
-    body = body + "        return h\n"
+        body += f"        h = (h ^ self.{f.name}.hash()).wrapping_mul({PRIME})\n"
+    body += "        return h\n"
     return f"    method hash(&self) -> u64:\n{body}"
 
 manual fn struct_show(name: &str, fields: &vector[FieldDecl]) -> str:
@@ -177,7 +177,7 @@ manual fn enum_equal(name: &str, variants: &vector[VariantDecl]) -> str:
             inner = f"                        return {cond}\n"
         const mine: str = bound(name, v, "")
         const theirs: str = bound(name, v, "o_")
-        arms = arms + f"            case {mine}:\n                match other:\n                    case {theirs}:\n{inner}                    case _:\n                        return False\n"
+        arms += f"            case {mine}:\n                match other:\n                    case {theirs}:\n{inner}                    case _:\n                        return False\n"
     return f"    method equal(&self, other: &{name}) -> bool:\n        match self:\n{arms}"
 
 manual fn enum_hash(name: &str, variants: &vector[VariantDecl]) -> str:
@@ -186,10 +186,10 @@ manual fn enum_hash(name: &str, variants: &vector[VariantDecl]) -> str:
         # Fields are bound with an `f_` prefix so they never clash with `acc`.
         mut b: str = f"                mut acc: u64 = {SEED}\n                acc = (acc ^ u64({i})).wrapping_mul({PRIME})\n"
         for f in &variants[i].fields:
-            b = b + f"                acc = (acc ^ f_{f.name}.hash()).wrapping_mul({PRIME})\n"
-        b = b + "                return acc\n"
+            b += f"                acc = (acc ^ f_{f.name}.hash()).wrapping_mul({PRIME})\n"
+        b += "                return acc\n"
         const pattern: str = bound(name, &variants[i], "f_")
-        arms = arms + f"            case {pattern}:\n{b}"
+        arms += f"            case {pattern}:\n{b}"
     return f"    method hash(&self) -> u64:\n        match self:\n{arms}"
 
 manual fn enum_show(name: &str, variants: &vector[VariantDecl]) -> str:
@@ -203,7 +203,7 @@ manual fn enum_show(name: &str, variants: &vector[VariantDecl]) -> str:
             const inside: str = ", ".join(&parts)
             text = f"f\"{name}.{v.name}({inside})\""
         const pattern: str = bound(name, v, "")
-        arms = arms + f"            case {pattern}:\n                return {text}\n"
+        arms += f"            case {pattern}:\n                return {text}\n"
     return f"    method show(&self) -> str:\n        match self:\n{arms}"
 
 # By variant first, in the order they are declared, then by the fields of the same variant.
@@ -220,12 +220,12 @@ manual fn enum_order(name: &str, variants: &vector[VariantDecl]) -> str:
                 body = "                        return 1\n"
             else:
                 for f in &variants[i].fields:
-                    body = body + f"                        if {f.name} < o_{f.name}:\n                            return -1\n                        if {f.name} > o_{f.name}:\n                            return 1\n"
-                body = body + "                        return 0\n"
+                    body += f"                        if {f.name} < o_{f.name}:\n                            return -1\n                        if {f.name} > o_{f.name}:\n                            return 1\n"
+                body += "                        return 0\n"
                 other = bound(name, &variants[j], "o_")
-            inner = inner + f"                    case {other}:\n{body}"
+            inner += f"                    case {other}:\n{body}"
         const pattern: str = bound(name, &variants[i], "")
-        arms = arms + f"            case {pattern}:\n                match other:\n{inner}"
+        arms += f"            case {pattern}:\n                match other:\n{inner}"
     return f"    method compare(&self, other: &{name}) -> i32:\n        match self:\n{arms}"
 
 # Parses the methods written in `body`, inside a struct of their own, into `ast`; each is marked

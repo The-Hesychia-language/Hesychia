@@ -34,5 +34,5 @@ manual fn text_of_file(bytes: &vector[u8]) -> str:
     except Diagnostic as e:
         mut out: str = f"error {e.span.line}:{e.span.col} {e.message}\n"
         if e.hint is not None:
-            out = out + "hint " + e.hint + "\n"
+            out += "hint " + e.hint + "\n"
         return out

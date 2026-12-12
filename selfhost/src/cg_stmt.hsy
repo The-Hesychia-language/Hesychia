@@ -38,7 +38,7 @@ manual fn emit_stmt(e: &mut Emitter, id: StmtId):
         const file: str = c_string(&e.options.file_names[e.file])
         const at: u32 = sspan(e, id).line
         if e.options.debug:
-            e.out = e.out + f"#line {at} {file}\n"
+            e.out += f"#line {at} {file}\n"
         if e.tracks_where:
             line(e, &f"hsy_where_file = {file}; hsy_where_line = {at};")
     hoist(e, id)

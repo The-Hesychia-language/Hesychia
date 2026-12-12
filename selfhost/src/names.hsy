@@ -37,7 +37,7 @@ manual fn error_text(path: &str, d: &Diagnostic) -> str:
     mut out: str = f"error {path} {d.span.line}:{d.span.col} {d.message}\n"
     const hint: Optional[str] = d.hint.copy()
     if hint is not None:
-        out = out + "hint " + hint + "\n"
+        out += "hint " + hint + "\n"
     return out
 
 manual fn names_text(path: &str, owned text: str) -> str:
@@ -53,9 +53,9 @@ manual fn names_text(path: &str, owned text: str) -> str:
         mut out: str = tables_text(&named.tables, &program.modules)
         try:
             check check_main(&named.tables)
-            out = out + "main ok\n"
+            out += "main ok\n"
         except Located as e:
-            out = out + "main " + error_text(&module_path(&program.modules[e.module]), &e.diagnostic)
+            out += "main " + error_text(&module_path(&program.modules[e.module]), &e.diagnostic)
         return out
     except Located as e:
         return error_text(&module_path(&program.modules[e.module]), &e.diagnostic)
@@ -156,9 +156,9 @@ manual fn fn_lines(lines: &mut vector[str], tables: &Tables, i: size):
     const sig: FnSig = tables.fns[i].copy()
     mut flags: str = ""
     if sig.variadic:
-        flags = flags + " variadic"
+        flags += " variadic"
     if i in tables.managed_fns:
-        flags = flags + " managed"
+        flags += " managed"
     lines.push(f"fn {i} {sig.c_name} {receiver_text(sig.receiver)} -> {shown(&sig.ret)} raises ({types_text(&sig.errors)}){flags}")
     for p in &sig.params:
         mut default: str = ""

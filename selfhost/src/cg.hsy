@@ -119,8 +119,8 @@ manual fn global_c_name(module: size, name: &str) -> str:
 
 manual fn line(e: &mut Emitter, text: &str):
     for _ in range(e.indent):
-        e.out = e.out + "    "
-    e.out = e.out + text + "\n"
+        e.out += "    "
+    e.out += text + "\n"
 
 manual fn temp(e: &mut Emitter, purpose: &str) -> str:
     e.temps += 1
@@ -266,7 +266,7 @@ manual fn emit_globals(e: &mut Emitter, used: &set[str]) -> str:
                     if global_c_name(index, &g.name) in used:
                         const c_name: str = global_c_name(index, &c_ident(&g.name))
                         e.m = index
-                        statics = statics + f"static {c_type(&mut e.types, &ety(e, g.value))} {c_name};\n"
+                        statics += f"static {c_type(&mut e.types, &ety(e, g.value))} {c_name};\n"
                         const value: str = emit_expr(e, g.value)
                         line(e, &f"{c_name} = {value};")
                 case _:
@@ -295,11 +295,11 @@ manual fn emit_declarations(e: &mut Emitter, bodies: &vector[Body], used: &set[s
                             e.types.uses_alloc = True
                         if x.symbol.starts_with("hsy_tls_"):
                             e.types.uses_tls = True
-                        out = out + extern_declaration(e, &x)
+                        out += extern_declaration(e, &x)
                 case _:
                     pass
     for body in bodies:
-        out = out + fn_header(e, &body.c_name, &body.decl) + ";\n"
+        out += fn_header(e, &body.c_name, &body.decl) + ";\n"
     return out
 
 # The names of a function's parameters, `self` first for a method that takes it.
@@ -350,7 +350,7 @@ manual fn emit_fn(e: &mut Emitter, body: &Body):
     # A parameter the body does not read is fine in Hesychia; C would warn about it.
     mut unused: str = ""
     for i in range(len(sig.params)):
-        unused = unused + f"(void){c_ident(&names[i])}; "
+        unused += f"(void){c_ident(&names[i])}; "
     if byte_len(unused) > 0:
         line(e, &unused.strip(side=Side.End))
     open_scope(e, False)
@@ -443,7 +443,7 @@ manual fn c_main(e: &mut Emitter) -> str:
         const d: Optional[str] = drop_fn(&mut e.types, &sig.errors[i])
         if d is not None:
             drop = f"{d}(&r.as.e{i}); "
-        cases = cases + f"case {i + 1}: {show_fn(&mut e.types, &sig.errors[i])}(&shown, &r.as.e{i}); {drop}break; "
+        cases += f"case {i + 1}: {show_fn(&mut e.types, &sig.errors[i])}(&shown, &r.as.e{i}); {drop}break; "
     mut value: str = "0"
     if returns_value:
         value = "r.value"

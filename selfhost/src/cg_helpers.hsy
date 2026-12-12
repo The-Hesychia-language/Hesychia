@@ -67,7 +67,7 @@ manual fn call(h: &mut Helpers, which: size, source: &str, to: &str = "") -> str
 manual fn render_helpers(h: &Helpers) -> str:
     mut out: str = ""
     for helper in &h.used:
-        out = out + definition(helper)
+        out += definition(helper)
     return out
 
 manual fn name(helper: &Helper) -> str:
@@ -181,16 +181,16 @@ manual fn division(name: &str, t: &str) -> str:
     const c: str = int_c_name(t)
     mut body: str = "if (b == 0) hsy_panic();\n"
     if signed(t):
-        body = body + f"    if (b == -1) {{\n        {c} r;\n        if (__builtin_mul_overflow(a, b, &r)) hsy_panic();\n        return r;\n    }}\n"
-    body = body + "    return a / b;"
+        body += f"    if (b == -1) {{\n        {c} r;\n        if (__builtin_mul_overflow(a, b, &r)) hsy_panic();\n        return r;\n    }}\n"
+    body += "    return a / b;"
     return function(name, &c, &f"{c} a, {c} b", &body)
 
 manual fn modulo(name: &str, t: &str) -> str:
     const c: str = int_c_name(t)
     mut body: str = "if (b == 0) hsy_panic();\n"
     if signed(t):
-        body = body + "    if (b == -1) return 0;\n"
-    body = body + "    return a % b;"
+        body += "    if (b == -1) return 0;\n"
+    body += "    return a % b;"
     return function(name, &c, &f"{c} a, {c} b", &body)
 
 # Shifting by the width of the type or more stops the program.

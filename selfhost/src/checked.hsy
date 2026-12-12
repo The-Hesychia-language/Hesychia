@@ -36,7 +36,7 @@ manual fn diagnostic_text(word: &str, path: &str, d: &Diagnostic) -> str:
     mut out: str = f"{word} {path} {d.span.line}:{d.span.col} {without_system(&d.message)}\n"
     const hint: Optional[str] = d.hint.copy()
     if hint is not None:
-        out = out + "hint " + hint + "\n"
+        out += "hint " + hint + "\n"
     return out
 
 manual fn check_text(path: &str, owned text: str) -> str:
@@ -60,7 +60,7 @@ manual fn check_text(path: &str, owned text: str) -> str:
         mut checked: Checked = check check_program(&mut named.tables, &items, &stdlib)
         mut out: str = ""
         for w in &checked.warnings:
-            out = out + diagnostic_text("warning", &module_path(&program.modules[w.module]), &w.diagnostic)
+            out += diagnostic_text("warning", &module_path(&program.modules[w.module]), &w.diagnostic)
         for i in range(len(checked.modules)):
             checked.modules[i].name = program.modules[i].name.copy()
         return out + dump_checked(&checked.modules)

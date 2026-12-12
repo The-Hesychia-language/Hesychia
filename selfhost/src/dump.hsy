@@ -18,7 +18,7 @@ manual struct Out:
     method line(&mut self, text: &str):
         mut indent: str = ""
         for _ in range(self.depth):
-            indent = indent + "  "
+            indent += "  "
         self.lines.push(indent + text)
 
     # A line whose parts come next, one level deeper, until `close`.
@@ -199,7 +199,7 @@ manual fn dump_captures(out: &mut Out, captures: &vector[Capture]):
     for capture in captures:
         mut line: str = f"capture {at(capture.span)} {capture.name}{flag(capture.mutable, "mut")}"
         if out.checked:
-            line = line + f"{flag(capture.through_ref, "through-ref")} : {optional_shown(&capture.ty)}"
+            line += f"{flag(capture.through_ref, "through-ref")} : {optional_shown(&capture.ty)}"
         out.line(&line)
 
 manual fn optional_shown(ty: &Optional[Type]) -> str:
@@ -319,7 +319,7 @@ manual fn type_text(ast: &Ast, t: TypeId) -> str:
         case TypeKind.Fn(params, ret):
             mut text: str = f"fn({type_list(ast, params)})"
             if ret is not None:
-                text = text + " -> " + type_text(ast, ret)
+                text += " -> " + type_text(ast, ret)
             return text
         case TypeKind.Call(name, args):
             return f"{name}({type_list(ast, args)})"
@@ -604,7 +604,7 @@ manual fn unop_text(op: UnOp) -> str:
 manual fn dump_expr(out: &mut Out, ast: &Ast, id: ExprId):
     mut here: str = at(ast.exprs[id.at].span)
     if out.checked:
-        here = here + " : " + optional_shown(&out.types.get(&id.at))
+        here += " : " + optional_shown(&out.types.get(&id.at))
     match &ast.exprs[id.at].kind:
         case ExprKind.Int(value):
             out.line(f"int {here} {value}")
@@ -742,7 +742,7 @@ manual fn dump_lowered(out: &mut Out, ast: &Ast, here: &str, id: ExprId):
         case ExprKind.Bytes(data):
             mut hex: str = ""
             for b in data:
-                hex = hex + f"{b:02x}"
+                hex += f"{b:02x}"
             out.line(f"bytes {here} {hex}")
         case ExprKind.Construct(items):
             out.open(f"construct {here}")

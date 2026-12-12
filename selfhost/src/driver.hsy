@@ -253,17 +253,17 @@ manual fn render(label: &str, path: &str, source: &str, d: &Diagnostic) -> str:
     if d.span.col > 1:
         caret = spaces(size(d.span.col - 1))
     mut out: str = f"{label}: {d.message}\n"
-    out = out + f"{gutter}--> {path}:{d.span.line}:{d.span.col}\n"
-    out = out + f"{gutter} |\n{number} | {line_text}\n{gutter} | {caret}^\n"
+    out += f"{gutter}--> {path}:{d.span.line}:{d.span.col}\n"
+    out += f"{gutter} |\n{number} | {line_text}\n{gutter} | {caret}^\n"
     const hint: Optional[str] = d.hint.copy()
     if hint is not None:
-        out = out + f"{gutter} = hint: {hint}\n"
+        out += f"{gutter} = hint: {hint}\n"
     return out
 
 manual fn spaces(n: size) -> str:
     mut out: str = ""
     for _ in range(n):
-        out = out + " "
+        out += " "
     return out
 
 # The text of the source errors name by `path`: a file of the program, or a standard module.

@@ -178,7 +178,7 @@ manual fn keep_bin(text: &str, bin: &str) -> str:
     mut section: vector[str] = []
     for line in lines_of(text):
         if line.strip(side=Side.Start).starts_with("["):
-            out = out + kept_section(&section, bin)
+            out += kept_section(&section, bin)
             section = []
         section.push(line)
     return out + kept_section(&section, bin)
@@ -189,7 +189,7 @@ manual fn kept_section(section: &vector[str], bin: &str) -> str:
     const header: str = bare(&section[0]).strip()
     mut body: str = ""
     for i in range(1, len(section)):
-        body = body + bare(&section[i]) + "\n"
+        body += bare(&section[i]) + "\n"
     mut named: bool = False
     try:
         const table: Value = check toml.parse(&body)
@@ -221,12 +221,12 @@ manual fn repoint(text: &str, name: &str, old: &str, new: &str) -> str:
                 const quoted: str = f"{quote}{old}{quote}"
                 const at: Optional[size] = line.find(&quoted)
                 if at is not None:
-                    out = out + line.byte_slice(0, at) + f"{quote}{new}{quote}" + line.byte_slice(at + byte_len(quoted), byte_len(line))
+                    out += line.byte_slice(0, at) + f"{quote}{new}{quote}" + line.byte_slice(at + byte_len(quoted), byte_len(line))
                     done = True
                     break
             if done:
                 continue
-        out = out + line
+        out += line
     return out
 
 # `text` without the `[` and `]` at its ends.

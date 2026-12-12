@@ -36,7 +36,7 @@ manual fn dump(bytes: &vector[u8]) -> str:
     except Diagnostic as e:
         mut out: str = f"error {place(e.span)} {e.message}"
         if e.hint is not None:
-            out = out + "\nhint " + e.hint
+            out += "\nhint " + e.hint
         return out
 
 manual fn place(span: Span) -> str:
@@ -48,11 +48,11 @@ manual fn token_line(token: &Token, kws: &vector[(str, Kw)], syms: &vector[(str,
     match &token.tok:
         case Tok.Format(parts):
             for part in parts:
-                line = line + "\n  " + format_part(part)
+                line += "\n  " + format_part(part)
         case _:
             pass
     if token.doc is not None:
-        line = line + "\n  doc " + token.doc.quoted()
+        line += "\n  doc " + token.doc.quoted()
     return line
 
 manual fn kind(tok: &Tok, kws: &vector[(str, Kw)], syms: &vector[(str, Sym)]) -> str:
@@ -96,5 +96,5 @@ manual fn format_part(part: &FormatPart) -> str:
             mut line: str = f"expr {place(at)} {source.quoted()}"
             const written: Optional[str] = spec.copy()
             if written is not None:
-                line = line + " spec " + written.quoted()
+                line += " spec " + written.quoted()
             return line
