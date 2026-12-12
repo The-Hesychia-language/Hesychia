@@ -69,6 +69,19 @@ int hsy_path_kind(const char* path) {
 }
 #endif
 
+/* The names a folder holds, for `fs.list_dir`, through <dirent.h>: the header picks the
+   system's own symbols and layout (`readdir$INODE64` on Intel macOS). NULL after the last. */
+#include <dirent.h>
+void* hsy_dir_open(const char* path);
+const char* hsy_dir_next(void* folder);
+int hsy_dir_close(void* folder);
+void* hsy_dir_open(const char* path) { return opendir(path); }
+const char* hsy_dir_next(void* folder) {
+    struct dirent* entry = readdir((DIR*)folder);
+    return entry ? entry->d_name : NULL;
+}
+int hsy_dir_close(void* folder) { return closedir((DIR*)folder); }
+
 /* What the file system knows of a file, for `fs.stat`, in `out`: its size, its kind (1 a
    file, 2 a folder, 3 a link), then the seconds and nanoseconds of its modification, its
    access, its last change of information and its creation, and whether these last two are

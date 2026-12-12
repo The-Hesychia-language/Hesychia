@@ -77,15 +77,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # RISC-V: a cross compiler, and QEMU registered to run RISC-V binaries as any other.
+      # RISC-V: a cross compiler, OpenSSL and the C library for RISC-V from Ubuntu's ports
+      # (multiarch, beside the host's), and QEMU registered to run RISC-V binaries as any other.
       - name: Cross compiler and QEMU (RISC-V)
         if: matrix.name == 'riscv64-linux-gnu'
         shell: bash
         run: |
+          sudo dpkg --add-architecture riscv64
+          sudo sed -i '/^Types:/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
+          printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates noble-security\nComponents: main universe\nArchitectures: riscv64\n' | sudo tee /etc/apt/sources.list.d/riscv64.sources
           sudo apt-get update -q
-          sudo apt-get install -y -q gcc-riscv64-linux-gnu qemu-user-binfmt
+          sudo apt-get install -y -q gcc-riscv64-linux-gnu qemu-user-binfmt libssl-dev:riscv64
           echo "CC=${{ matrix.cc }}" >> "$GITHUB_ENV"
-          echo "QEMU_LD_PREFIX=/usr/riscv64-linux-gnu" >> "$GITHUB_ENV"
 
       - name: Rust's GNU toolchain (Windows x86_64)
         if: matrix.name == 'x86_64-windows-gnu'
@@ -117,7 +120,7 @@ jobs:
         shell: bash
         run: |
           BIN="$(cygpath -u '${{ steps.msys2.outputs.msys2-location }}')/clangarm64/bin"
-          cp "$BIN/clang.exe" "$BIN/cc.exe"
+          [ -e "$BIN/cc.exe" ] || cp "$BIN/clang.exe" "$BIN/cc.exe"
           cygpath -w "$BIN" >> "$GITHUB_PATH"
 
       - name: Rust (Windows AArch64)
