@@ -5,7 +5,7 @@ Hesychia is a compiled programming language with two levels:
 - **`managed`**: Python-like syntax where the compiler infers types, borrows and ownership.
 - **`manual`**: the same language with every annotation written out, plus low-level access (pointers, `extern`, assembly, SIMD).
 
-The compiler, `hsy`, is written in Hesychia and emits C11, which the system C compiler turns into a small native binary. Its C is committed in `bootstrap/`, so a C compiler is all it takes to build it; the first compiler, written in Rust, stays in `src/` as the reference the tests compare it with.
+The compiler, `hsy`, is written in Hesychia and emits C11, which the system C compiler turns into a small native binary. Its own C is committed in `bootstrap/`, so a C compiler is all it takes to build it.
 
 ## Install
 
@@ -406,23 +406,11 @@ manual fn main():
 
 | Path | Role |
 | --- | --- |
-| `src/loader.rs` | Finds and parses the main file and every imported module, in the project, its dependencies or the standard library |
-| `src/project.rs` | `hesychia.toml`, the packages of a program, Git dependencies and `hesychia.lock`, `hsy new` |
-| `src/lexer/` | Tokens, including `INDENT` / `DEDENT` for blocks |
-| `src/parser/` | Recursive-descent parser producing the syntax tree (`src/ast.rs`) |
-| `src/typeck/` | Name resolution, `comptime` expansion and type checking; `managed.rs` for the managed level's inference, `threads.rs` for the `thread` module, `low_level.rs` for pointers, casts, SIMD and `asm`, `comptime_fn.rs` for running `comptime fn`s |
-| `src/comptime.rs` | Compile-time evaluation |
-| `src/codegen/` | C emission: types and their drop/copy functions, ownership, the pieces of `runtime/` a program needs, checked helpers; `hoist.rs` takes out what an expression computes before a fallible call, in statements, `while` conditions and `and` / `or` |
-| `src/driver.rs` | Pipeline and C compiler invocation |
-| `src/stdlib.rs`, `stdlib/` | The standard library, in Hesychia, built into the compiler; `stdlib/offsec/` holds OffSec, its modules for security work |
-| `src/platform.rs` | Target triples and the C compiler of each target |
-| `src/diag.rs` | Error and warning rendering |
-| `src/lsp/` | `hsy lsp`: each open file loaded and checked as in a build; `typeck/refs.rs` records, while checking, what each name leads to |
-| `tests/run/`, `tests/fail/`, `tests/panic/` | Programs that must run, be rejected, or stop at runtime |
-| `bootstrap/` | The self-hosted compiler as C, one file per target of `targets.txt` (`x86_64-linux-gnu.c`...); `build.sh` and `build.bat` build the one of this machine with a C compiler, `update.sh` writes them all again from `selfhost/` until the fixed point |
-| `selfhost/` | The compiler written in Hesychia: lexer, parser, loader, resolver, type checker, code generator and driver and language server (see [Self-hosting](#self-hosting)) |
-| `src/selfhost.rs`, `src/selfhost/` | The differential test that compares each stage of `selfhost/` with this compiler, and the Rust side of its dumps |
+| `compiler/` | The compiler, `hsy`, written in Hesychia: lexer, parser, loader and projects, resolver, type checker, code generator, driver and language server (see `compiler/README.md`) |
+| `bootstrap/` | The compiler as C, one file per target of `targets.txt` (`x86_64-linux-gnu.c`...); `build.sh` and `build.bat` build the one of this machine with a C compiler, `update.sh` writes them all again from `compiler/` (see [Bootstrap](#bootstrap)) |
+| `stdlib/` | The standard library, in Hesychia, built into the compiler; `stdlib/offsec/` holds OffSec, its modules for security work |
 | `runtime/` | The C runtime that programs carry, in plain C: allocation, `str`, `vector` (a template the compiler fills in per item type), `shared`, channels, threads, `net`, TLS, arenas, Unicode case tables. The compiler writes out only the pieces a program uses |
+| `tests/` | The tests (`check.hsy`, see [Tests](#tests)), and the programs they build: `run/`, `fail/` and `panic/` must run, be rejected, or stop at runtime |
 | `tools/unicode_case.py` | Writes `runtime/case.c`, the Unicode case tables, from Python's Unicode data |
 
 ## Editor
@@ -463,38 +451,27 @@ Each test is built and run on its own, so the others keep running when one stops
 ## Tests
 
 ```sh
-cargo test
+tests/check.sh                 # every suite but fuzz and windows
+tests/check.sh programs lsp    # some of them
 ```
 
-Every program in `tests/run` is built in debug and release, its output is compared with its `# expect:` lines (`# expect-debug:` / `# expect-release:` for one mode), its generated C must compile with `-Wall -Wextra -Werror`, and, when `valgrind` is installed, the debug build must free all its memory and touch only valid memory. Programs in `tests/fail` must be rejected with their `# error:` text; programs in `tests/panic` must stop at runtime (built in release, or in debug with `# build: debug`), with their `# stderr:` text. Helper modules live in `lib/` subfolders. `tests/projects.rs` builds projects with path and Git dependencies, and for several targets, in `target/tmp/projects`. The `app_*` programs in `tests/run` are small whole programs: a word count through files and CSV, a search tree, accounts with errors and JSON, a pipeline of threads. With MinGW and Wine installed, `cargo test --test programs -- --ignored` also builds every program in `tests/run` for Windows and runs it under Wine.
+`tests/check.sh` builds `tests/check.hsy`, the tests, written in Hesychia, with the compiler `HSY_COMPILER` names (`bootstrap/hsy` by default, built from `bootstrap/` when missing), then runs the suites named, from the repository's folder:
 
-`tests/toml_module.rs` reads about 800 TOML texts, valid, invalid and damaged, with the module `toml` and with the `toml` crate, and checks that both give the same values or both refuse the text.
+| Suite | What it checks |
+| --- | --- |
+| `programs` | Every program in `tests/run` is built in debug and release, its output compared with its `# expect:` lines (`# expect-debug:` / `# expect-release:` for one mode); its generated C must compile with `-Wall -Wextra -Werror`, and, when `valgrind` is installed, the debug build must free all its memory and touch only valid memory. Programs in `tests/fail` must be rejected with their `# error:` text; programs in `tests/panic` must stop at runtime (built in release, or in debug with `# build: debug`), with their `# stderr:` text. Helper modules live in `lib/` subfolders. The `app_*` programs are small whole programs: a word count through files and CSV, a search tree, accounts with errors and JSON, a pipeline of threads |
+| `testing` | `hsy test` on `tests/testing/checks.hsy`: what each test prints, a filter by name, and the tests left out of `hsy run` |
+| `projects` | `hsy new`, path and Git dependencies and the lock, settings (targets, C libraries, `heap_threshold`), `[[bin]]`, and a quine of a project, in `target/tmp/projects` |
+| `toml` | The module `toml` on about 800 texts, valid, invalid and damaged: `tests/toml/reader.hsy` must print the values `tests/toml/cases.json` expects, or refuse the text |
+| `lsp` | `hsy lsp`, driven as an editor drives it: hover, go to definition, errors published, and completion while a line is typed |
+| `bootstrap` | The C in `bootstrap/` is what the compiler writes for its own sources, for every target: run `bootstrap/update.sh` after a change to `compiler/` |
+| `fuzz` | Not run by default, long: every test program, damaged in small ways (lines removed, swapped or cut, pieces of the language put in at random), is compiled: the compiler must accept it or reject it with a message, finish within 20 seconds, and write C that compiles. `HSY_FUZZ` sets the damaged copies per program (8 by default), `HSY_FUZZ_SEED` the seed, `HSY_FUZZ_ONLY` a part of the names to keep; what fails stays in `target/tmp/fuzz-<seed>` |
+| `windows` | Not run by default, with MinGW and Wine installed: every program in `tests/run` built for Windows and run under Wine |
 
-`cargo test --test fuzz -- --ignored` damages every test program in small ways (lines removed, swapped or cut, pieces of the language put in at random) and compiles each result: the compiler must accept it or reject it with a message, finish quickly, and write C that compiles. `HSY_FUZZ` sets the damaged copies per program (8 by default), `HSY_FUZZ_SEED` the seed, `HSY_FUZZ_ONLY` a part of the names to keep; what fails stays in `target/tmp/fuzz-<seed>`.
+`HSY_SKIP_PROGRAMS=std_system,...` leaves programs out, for a machine that cannot run them as written, such as an emulator. The CI runs the tests on each target of `bootstrap/targets.txt`, on a machine of that target (RISC-V under QEMU).
 
-## Self-hosting
+## Bootstrap
 
-`selfhost/` is a Hesychia project that rewrites the compiler in Hesychia, one stage at a time, starting from the lexer. Each stage is checked against the Rust compiler, which serves as the reference: both read the same file and print their result in the same text format, and `cargo test` compares the two line by line (`src/selfhost.rs`). The inputs are every `.hsy` file of the repository, a set of edge cases for each stage, and three damaged copies of each file, so the error paths are compared too.
+The compiler is written in Hesychia, in `compiler/`, and compiled by itself. The C it writes for its own sources is committed in `bootstrap/`, one file per target, as `comptime if target.os` in the compiler and the standard library makes it differ by a few lines: a C compiler is enough to build Hesychia on each of them, and the compiler built from that C writes it again (a fixed point). After a change to `compiler/`, `bootstrap/update.sh` writes every file again, with `--target`, and rebuilds the compiler until it writes the C it was built from (two rounds after a change to the code generator); the suite `bootstrap` fails while a file is out of date. `HSY_TRIPLE` makes `build.sh` take another target's file, to build with a cross compiler.
 
-| Stage | Hesychia | Status |
-| --- | --- | --- |
-| Lexer | `selfhost/src/lexer.hsy`, `token.hsy` | Matches the Rust lexer on every input |
-| Parser | `selfhost/src/parser.hsy`, `ast.hsy` | Matches the Rust parser on every input; the syntax tree lives in arenas, its nodes linked by index |
-| Loader: the module graph | `selfhost/src/loader.hsy`, `stdlib.hsy` | Matches the Rust loader: the modules a program imports, from its packages and the standard library, in order, and its `@test` functions left out |
-| Loader: projects | `selfhost/src/project.hsy`, `paths.hsy` | Matches the Rust loader on projects: `hesychia.toml` read with the `toml` module, path and Git dependencies, `hesychia.lock`, `[settings]` and `[[bin]]`. Compared on projects written for the test, damaged copies of their manifests, and a Git repository made on the spot |
-| Loader: `@derive` and the program's files | `selfhost/src/derive.hsy`, `sources.hsy` | Matches the Rust loader: the methods `@derive` writes, compared node by node, and the files `source()` and `offsec.quine` give back (modules, `embed` files, manifests with their dependencies repointed and other `[[bin]]` left out, the lock), compared by path, size and hash |
-| Resolver: names and signatures | `selfhost/src/resolve.hsy`, `signer.hsy`, `tables.hsy`, `types.hsy` | Matches the Rust resolver: `comptime` constants, tables, texts, `comptime if` and `comptime assert` worked out, `comptime fn` calls run, every module's names registered, what each module sees through its imports and the prelude; then traits and their default methods, struct and enum fields, which structs are copied, every signature, the generic structs and enums made for the types signatures use, each type checked against its traits, and `main` |
-| Type checker: function bodies | `selfhost/src/checker.hsy` | Matches the Rust checker on every input, compared on every file of the repository, its damaged copies and the fixtures of each step. It checks: `manual` and `managed` functions and methods, with what `managed` fills in: variables declared by their first value and widened to every value they receive, numbers converted where a type is fixed, copies where a move would be refused, arguments borrowed, and the mode of each parameter inferred from its uses; generic functions, structs and enums, with type arguments written or inferred from the values and the expected type, bounds checked, bodies checked once with their type parameters and again for each set of type arguments, and operators and methods on type parameters taken from their bounds; generic methods; the operators structs get from `Index`, `IndexSet`, `Contains`, `Len` and `Slice`, and `in` and slices of texts and vectors; `str(x)`, `str.from_bytes` and the other static methods of `str`, numbers read from texts, `T.checked`, `T.truncate` and `T.reinterpret`; formats after `:`; `print(to=...)`; module constants such as `io.stdout`; `ptr(&x)` and `ptr[T](p)`; variadic C calls; `comptime` constants, `comptime if` (only the branch kept is checked), `comptime assert` and `comptime for` over the fields of a struct or the cases of an enum (one copy of the body checked for each) in bodies; functions used as values, called through a variable or passed to `fn(...)` and `&fn(...)` parameters; lambdas and nested functions, with their captures; list comprehensions in `managed` code; `dict` and `set` literals; `empty[T]()`; `heap` values, `allocate` and `deallocate`, `shared` values, and `managed` variables too large for the stack; pointer arithmetic and volatile reads and writes; `mem` arenas; threads: `spawn`, channels, `atomic`, `mutex` and `with`, scopes that lend to their threads, `select` and `parallel for`; `asm`, `SIMD` values, `target` properties and `doc(T)`; the program's files: `embed`, `embed_bytes`, `source()`, `file_name()`, `line()` and the standard library's `program_source()` and `program_files()`; caught errors matched by their type; variables, tuples taken apart, assignments to variables, fields and items, `if`, `while`, `for` over a `range` or a vector (owned, `&` or `&mut`), `match` with its patterns, guards and exhaustiveness, `return`, `break`, `continue`; `raise`, `check`, `try` and `except` with what each clause covers, and the errors a function must declare, or, in `managed`, lets escape; literals, lists, f-strings, names, constants, operators and their traits, `is None` and narrowing; fields, items, struct and variant values; calls of functions, methods, module items and `str` and `vector` methods, with positional, named and default arguments and references; `print`, `len`, `panic`, `byte_len`, `size_of`, conversions; moves, in loops too, and arguments that conflict; unused variables, unreachable cases and integer division warned about |
-| Code generation | `selfhost/src/cg.hsy`, `cg_expr.hsy`, `cg_stmt.hsy`, `cg_parts.hsy`, `cg_types.hsy`, `cg_helpers.hsy`, `cg_runtime.hsy` | Writes the same C as the Rust compiler, byte for byte, in release and debug builds, on every file of the repository and its damaged copies. Both compilers take the C prelude from `runtime/prelude.c` |
-| Driver | `selfhost/src/hsy.hsy`, `driver.hsy`, `platform.hsy` | `hsy build`, `run`, `test` and `new`, with `--release`, `--target`, `-o`, `--emit-c`, `--warn-copies` and `--bin`. It passes the tests of `tests/programs.rs`, `tests/projects.rs` and `tests/test_command.rs`, run with `HSY_COMPILER` set to it |
-| Language server | `selfhost/src/lsp.hsy`, `lsp_analysis.hsy`, `lsp_query.hsy`, `lsp_complete.hsy`, `lsp_text.hsy`, `lsp_builtins.hsy` | `hsy lsp`: the open files loaded and checked as the editor holds them, errors published, hover, go to definition and completion. The checker records what each name leads to as the Rust one does, compared on every file of the repository (`refs`); the server passes `tests/lsp.rs` |
-
-In `selfhost/`, `hsy build` then `target/debug/lex <file.hsy>` prints the tokens of a file, `target/debug/parse <file.hsy>` its syntax tree, `target/debug/load <file.hsy>` the modules of the program, `target/debug/names <file.hsy>` its top-level names and signatures, `target/debug/check <file.hsy>` the checker's warnings and verdict, and `target/debug/cgen <file.hsy>` the C of its release build; `target/debug/load <folder>` prints the project around the folder, its packages, then the modules of each binary.
-
-`target/debug/hsy` is the self-hosted compiler, used as the Rust one: `target/debug/hsy run ../examples/milestone.hsy`. To run the integration tests with it:
-
-```sh
-HSY_COMPILER=$PWD/selfhost/target/debug/hsy cargo test --test programs --test projects --test test_command --test lsp
-```
-
-The self-hosted compiler builds itself to a fixed point: the C it writes for its own sources is the C the Rust compiler writes, and the compiler built from that C writes it again. That C is committed in `bootstrap/`, one file per target, as `comptime if target.os` in the compiler and the standard library makes it differ by a few lines: a C compiler is enough to build Hesychia on each of them. After a change to `selfhost/`, `bootstrap/update.sh` writes every file again, with `--target`, and rebuilds the compiler until it writes the C it was built from (two rounds after a change to the code generator); `cargo test` fails while a file is out of date (`bootstrap_is_current`). The CI builds the compiler from `bootstrap/` for each of these targets, on a machine of that target (RISC-V under QEMU), checks the fixed point there and runs the integration tests with it. `HSY_TRIPLE` makes `build.sh` take another target's file, to build with a cross compiler.
+The first compiler was written in Rust; the one in `compiler/` was written from it, one stage at a time, each compared with it on every file of the repository until they wrote the same C, byte for byte. Then the Rust compiler was retired.

@@ -1,0 +1,290 @@
+# `hsy`: the Hesychia compiler, written in Hesychia: its commands.
+
+from io import print, stderr, IoError
+import lsp
+import os
+import fs
+from project import Platform, ProjectError, MANIFEST, parse_platform
+from paths import join
+from platform import Failure, host, is_host, triple
+from driver import Input, BuildOptions, file_input, project_input, binaries, runnable, select, targets, build, tests_of, test_files, temp_path
+
+comptime VERSION: str = "0.1.0"
+
+comptime USAGE: str = "usage:\n  hsy new <name>\n  hsy build [<file.hsy>] [--bin <name>] [--release] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]\n  hsy run [<file.hsy>] [--bin <name>] [--release] [--warn-copies]\n  hsy test [<file.hsy>] [<part of a test name>]\n  hsy lsp\n  hsy --version\n\n  Without a file, hsy builds the project whose hesychia.toml is in this folder or above,\n  for each target of its [settings] targets (the host by default), and each of its\n  [[bin]] binaries (src/main.hsy without any).\n\n  --bin          build or run only this [[bin]] of the project\n\n  `hsy lsp` is the language server editors start: errors as you type, hover, go to\n  definition and completion.\n\n  --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu\n  --warn-copies  show each copy that `managed` code inserts"
+
+@symbol("_setmode")
+priv extern fn c_setmode(fd: i32, mode: i32) -> i32
+
+manual fn main():
+    # What the compiler says is written as is: no `\r` before each `\n` on Windows.
+    comptime if target.os == "windows":
+        _ = c_setmode(1, 32768)
+        _ = c_setmode(2, 32768)
+    const words: vector[str] = os.args()
+    mut args: vector[str] = []
+    for i in range(1, len(words)):
+        args.push(words[i].copy())
+    try:
+        const code: i32 = check run(&args)
+        os.exit(code)
+    except Failure as f:
+        print(f.message.strip(side=Side.End), to=stderr)
+        os.exit(1)
+
+manual fn run(args: &vector[str]) -> i32 raises Failure:
+    if len(args) == 0:
+        raise Failure(message=USAGE.copy())
+    const command: str = args[0].copy()
+    mut rest: vector[str] = []
+    for i in range(1, len(args)):
+        rest.push(args[i].copy())
+    if command == "--version":
+        print(f"hsy {VERSION}")
+        return 0
+    if command == "lsp":
+        return lsp.run()
+    if command == "new":
+        if len(rest) != 1:
+            raise Failure(message=USAGE.copy())
+        const dir: str = check create(&rest[0])
+        print(f"created {dir}: build it with `cd {dir} && hsy run`")
+        return 0
+    if command == "test":
+        return check test(&rest)
+    const parsed: Parsed = check parse_options(&rest)
+    mut input: Input = check input_for(&parsed.source)
+    if command == "build":
+        const bins: vector[(str, str)] = check binaries(&input, &parsed.bin)
+        if len(bins) > 1 and parsed.options.output is not None:
+            raise Failure(message="`-o` names one binary, but the project has several: use `--bin`")
+        for chosen in &bins:
+            select(&mut input, chosen)
+            check build_targets(&input, &parsed.target, &parsed.options)
+        return 0
+    if command == "run":
+        if parsed.target is not None:
+            raise Failure(message="`hsy run` runs on this machine: use `hsy build --target`")
+        const chosen: (str, str) = check runnable(&input, &parsed.bin)
+        select(&mut input, &chosen)
+        return check build_and_run(&input, &parsed.options)
+    raise Failure(message=USAGE.copy())
+
+# The lone file given, or the project around the current folder.
+manual fn input_for(source: &Optional[str]) -> Input raises Failure:
+    const path: Optional[str] = source.copy()
+    if path is not None:
+        return file_input(&path)
+    try:
+        const here: str = check os.cwd()
+        return check project_input(&here)
+    except IoError as e:
+        raise Failure(message=e.reason.copy())
+
+# Builds for `--target`, or for each target of the project.
+manual fn build_targets(input: &Input, target: &Optional[Platform], options: &BuildOptions) raises Failure:
+    mut chosen: vector[Platform] = []
+    const given: Optional[Platform] = target.copy()
+    if given is not None:
+        chosen.push(given)
+    else:
+        chosen = targets(input)
+    if len(chosen) > 1 and options.output is not None:
+        raise Failure(message="`-o` names one binary, but the project has several targets: use `--target`")
+    for platform in &chosen:
+        const binary: str = check build(input, options, platform, len(chosen) == 1)
+        const label: Optional[str] = input.label.copy()
+        if label is not None:
+            mut other: str = ""
+            if not is_host(platform):
+                other = f" for {triple(platform)}"
+            print(f"built {label}{other}: {binary}", to=stderr)
+
+manual struct Parsed:
+    source: Optional[str]
+    target: Optional[Platform]
+    bin: Optional[str]
+    options: BuildOptions
+
+manual fn parse_options(args: &vector[str]) -> Parsed raises Failure:
+    mut parsed: Parsed = Parsed(source=None, target=None, bin=None, options=BuildOptions(release=False, output=None, emit_c=False, warn_copies=False, test=None, quiet=False))
+    mut i: size = 0
+    while i < len(args):
+        const arg: str = args[i].copy()
+        i += 1
+        if arg == "--release":
+            parsed.options.release = True
+        elif arg == "--emit-c":
+            parsed.options.emit_c = True
+        elif arg == "--warn-copies":
+            parsed.options.warn_copies = True
+        elif arg == "--target" or arg == "-o" or arg == "--bin":
+            if i >= len(args):
+                if arg == "--target":
+                    raise Failure(message="`--target` needs a triple")
+                if arg == "-o":
+                    raise Failure(message="`-o` needs a path")
+                raise Failure(message="`--bin` needs the name of a binary")
+            const value: str = args[i].copy()
+            i += 1
+            if arg == "--target":
+                try:
+                    parsed.target = check parse_platform(&value)
+                except ProjectError as e:
+                    raise Failure(message=e.message.copy())
+            elif arg == "-o":
+                parsed.options.output = value
+            else:
+                parsed.bin = value
+        elif parsed.source is None and not arg.starts_with("-"):
+            parsed.source = arg
+        else:
+            raise Failure(message=f"unexpected argument `{arg}`\n{USAGE}")
+    return parsed
+
+# `hsy test [file.hsy] [part of a name]`: builds and runs each `@test` function on its own, and
+# says which failed.
+manual fn test(args: &vector[str]) -> i32 raises Failure:
+    mut file: Optional[str] = None
+    mut filter: str = ""
+    for arg in args:
+        if arg.ends_with(".hsy") and file is None:
+            file = arg.copy()
+        elif not arg.starts_with("-") and byte_len(filter) == 0:
+            filter = arg.copy()
+        else:
+            raise Failure(message=f"unexpected argument `{arg}`\n{USAGE}")
+    mut input: Input = check input_for(&file)
+    mut files: vector[str] = []
+    if file is not None:
+        files.push(input.entry.copy())
+    else:
+        files = test_files(&input)
+    const binary: str = temp_path("hsy-test")
+    mut here: str = ""
+    try:
+        here = check os.cwd()
+    except IoError as _:
+        pass
+    mut run_count: size = 0
+    mut failed: size = 0
+    mut last_error: Optional[str] = None
+    for path in &files:
+        const shown: str = relative(path, &here)
+        const all: vector[str] = check tests_of(path)
+        mut chosen: vector[str] = []
+        for name in &all:
+            if name.find(&filter) is not None:
+                chosen.push(name.copy())
+        input.entry = path.copy()
+        for index in range(len(chosen)):
+            const name: str = chosen[index].copy()
+            run_count += 1
+            const options: BuildOptions = BuildOptions(release=False, output=binary.copy(), emit_c=False, warn_copies=False, test=name.copy(), quiet=index > 0)
+            try:
+                _ = check build(&input, &options, &host(), True)
+            except Failure as f:
+                failed += 1
+                print(f"FAIL  {name}  ({shown}): it does not compile")
+                # Code shared by the tests fails each of them the same way: said once.
+                const said: Optional[str] = last_error.copy()
+                if said is None or said != f.message:
+                    print(f.message.strip(side=Side.End), to=stderr)
+                    last_error = f.message.copy()
+                continue
+            const result: (i32, str) = check run_capturing(&binary)
+            if result[0] == 0:
+                print(f"ok    {name}")
+                continue
+            failed += 1
+            print(f"FAIL  {name}  ({shown})")
+            for line in result[1].split("\n"):
+                if byte_len(line) > 0:
+                    print(f"      {line}")
+            if byte_len(result[1]) == 0:
+                print(f"      stopped with code {result[0]}")
+    try:
+        check fs.remove(&binary)
+    except IoError as _:
+        pass
+    mut plural: str = "s"
+    if run_count == 1:
+        plural = ""
+    print(f"{run_count} test{plural}, {failed} failed")
+    if failed == 0 and run_count > 0:
+        return 0
+    return 1
+
+@symbol("system")
+priv extern fn c_system(command: ptr[u8]) -> i32
+
+# Runs `binary` with its output and errors sent to a file, and gives its exit code and what it said.
+manual fn run_capturing(binary: &str) -> (i32, str) raises Failure:
+    const said: str = binary + ".out"
+    mut code: i32 = 0
+    comptime if target.os == "windows":
+        # `cmd` takes the whole line in one more pair of quotes.
+        const line: str = f"\"\"{binary}\" >\"{said}\" 2>&1\""
+        code = c_system(line.to_c())
+    else:
+        try:
+            code = check os.run(&["sh", "-c", f"exec '{binary}' >'{said}' 2>&1"])
+        except IoError as e:
+            raise Failure(message=f"cannot run the test: {e.reason}")
+    mut text: str = ""
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(&said)
+        text = str.from_any_bytes(&bytes)
+        check fs.remove(&said)
+    except IoError as _:
+        pass
+    return (code, text)
+
+# `path` from `here`, when it is inside.
+manual fn relative(path: &str, here: &str) -> str:
+    if byte_len(here) > 0 and path.starts_with(here):
+        const rest: str = path.byte_slice(byte_len(here), byte_len(path))
+        if rest.starts_with("/"):
+            return rest.byte_slice(1, byte_len(rest))
+    return path.copy()
+
+# Builds into a temporary binary, runs it, and gives its exit code.
+manual fn build_and_run(input: &Input, options: &BuildOptions) -> i32 raises Failure:
+    const binary: str = temp_path("hsy-run")
+    mut own: BuildOptions = options.copy()
+    own.output = binary.copy()
+    _ = check build(input, &own, &host(), True)
+    mut code: i32 = 1
+    try:
+        code = check os.run(&[binary.copy()])
+    except IoError as e:
+        try:
+            check fs.remove(&binary)
+        except IoError as _:
+            pass
+        raise Failure(message=f"cannot run the program: {e.reason}")
+    try:
+        check fs.remove(&binary)
+    except IoError as _:
+        pass
+    return code
+
+# `hsy new <name>`: a project with a manifest, `src/main.hsy` and a `.gitignore`.
+manual fn create(name: &str) -> str raises Failure:
+    if fs.exists(name):
+        raise Failure(message=f"`{name}` already exists")
+    const project: str = fs.name(name)
+    try:
+        check fs.make_dir(&join(name, "src"), parents=True)
+    except IoError as e:
+        raise Failure(message=f"cannot create {name}: {e.reason}")
+    check write(&join(name, &MANIFEST), &f"[project]\nname = \"{project}\"\nversion = \"0.1.0\"\n\n[dependencies]\n")
+    check write(&join(name, "src/main.hsy"), "from io import print\n\nmanaged fn main():\n    print(\"Hello, Hesychia!\")\n")
+    check write(&join(name, ".gitignore"), "/target/\n/.hesychia/\n")
+    return name.copy()
+
+manual fn write(path: &str, text: &str) raises Failure:
+    try:
+        check fs.write_bytes(path, &text.bytes())
+    except IoError as e:
+        raise Failure(message=f"cannot write {path}: {e.reason}")

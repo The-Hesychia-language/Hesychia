@@ -1,0 +1,23 @@
+# The C in `bootstrap/` is what the compiler writes for its own sources, for each target of
+# `bootstrap/targets.txt`: built from that C, the compiler writes it again, a fixed point.
+# After a change to `compiler/`, `bootstrap/update.sh` writes it again.
+
+import fs
+from check_util import Check, Ran, run_with, read, workspace, lines
+
+manual fn check_bootstrap(c: &mut Check):
+    const dir: str = workspace(c, "bootstrap")
+    for triple in lines(&read(&c.path("bootstrap/targets.txt"))):
+        if byte_len(triple.strip()) == 0:
+            continue
+        const out: str = fs.join(&dir, &triple)
+        # The C alone is wanted: `true` stands in for the target's C compiler.
+        const variable: str = "CC_" + triple.replace("-", "_")
+        const env: vector[(str, str)] = [(variable, "true")]
+        const words: vector[str] = [c.compiler.copy(), "build", "compiler/src/hsy.hsy", "--release", "--target", triple.copy(), "--emit-c", "-o", out.copy()]
+        const here: str = c.root.copy()
+        const ran: Ran = run_with(c, &here, &words, &env, &None)
+        # Where `true` is no program, as on Windows, the C compiler fails after the C is written.
+        if not c.expect(fs.exists(&(out + ".c")), &f"the compiler does not build for {triple}:\n{ran.err}"):
+            continue
+        c.expect(read(&(out + ".c")) == read(&c.path(&f"bootstrap/{triple}.c")), &f"bootstrap/{triple}.c is out of date: run bootstrap/update.sh")

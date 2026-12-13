@@ -1,0 +1,3326 @@
+[
+{
+"expected": "",
+"text": ""
+},
+{
+"expected": "",
+"text": "# only a comment\n"
+},
+{
+"expected": ".\"a\" = int 1\n.\"b\" = text \"two\"\n.\"c\" = float 3.5\n.\"d\" = bool True\n.\"e\" = bool False\n",
+"text": "a = 1\nb = \"two\"\nc = 3.5\nd = true\ne = false\n"
+},
+{
+"expected": ".\"\" = int 6\n.\"1234\" = int 3\n.\"bare-key\" = int 2\n.\"bare_key\" = int 1\n.\"literal key\" = int 5\n.\"quoted key\" = int 4\n",
+"text": "bare_key = 1\nbare-key = 2\n1234 = 3\n\"quoted key\" = 4\n'literal key' = 5\n\"\" = 6\n"
+},
+{
+"expected": ".\"a\" = table 2\n.\"a\".\"b\" = table 2\n.\"a\".\"b\".\"c\" = int 1\n.\"a\".\"b\".\"d\" = int 2\n.\"a\".\"e\" = int 3\n.\"x.y\" = table 1\n.\"x.y\".\"z\" = int 4\n",
+"text": "a.b.c = 1\na.b.d = 2\na . e = 3\n\"x.y\".z = 4\n"
+},
+{
+"expected": ".\"int1\" = int 99\n.\"int2\" = int 42\n.\"int3\" = int 0\n.\"int4\" = int -17\n.\"int5\" = int 1000\n.\"int6\" = int 5349221\n.\"int7\" = int 12345\n",
+"text": "int1 = +99\nint2 = 42\nint3 = 0\nint4 = -17\nint5 = 1_000\nint6 = 5_349_221\nint7 = 1_2_3_4_5\n"
+},
+{
+"expected": ".\"bin1\" = int 214\n.\"hex1\" = int 3735928559\n.\"hex2\" = int 3735928559\n.\"hex3\" = int 3735928559\n.\"oct1\" = int 342391\n.\"oct2\" = int 493\n",
+"text": "hex1 = 0xDEADBEEF\nhex2 = 0xdeadbeef\nhex3 = 0xdead_beef\noct1 = 0o01234567\noct2 = 0o755\nbin1 = 0b11010110\n"
+},
+{
+"expected": ".\"max\" = int 9223372036854775807\n.\"min\" = int -9223372036854775808\n",
+"text": "max = 9223372036854775807\nmin = -9223372036854775808\n"
+},
+{
+"expected": ".\"flt1\" = float 1.0\n.\"flt2\" = float 3.1415\n.\"flt3\" = float -0.01\n.\"flt4\" = float 5e22\n.\"flt5\" = float 1000000.0\n.\"flt6\" = float -0.02\n.\"flt7\" = float 6.626e-34\n.\"flt8\" = float 224617.445991228\n",
+"text": "flt1 = +1.0\nflt2 = 3.1415\nflt3 = -0.01\nflt4 = 5e+22\nflt5 = 1e06\nflt6 = -2E-2\nflt7 = 6.626e-34\nflt8 = 224_617.445_991_228\n"
+},
+{
+"expected": ".\"sf1\" = float inf\n.\"sf2\" = float inf\n.\"sf3\" = float -inf\n.\"sf4\" = float nan\n.\"sf5\" = float nan\n.\"sf6\" = float nan\n.\"w\" = float 0.0\n.\"z\" = float -0.0\n",
+"text": "sf1 = inf\nsf2 = +inf\nsf3 = -inf\nsf4 = nan\nsf5 = +nan\nsf6 = -nan\nz = -0.0\nw = +0.0\n"
+},
+{
+"expected": ".\"str\" = text \"I'm a string. \\\"You can quote me\\\". Name\\tJosé\\nLocation\\tSF.\"\n",
+"text": "str = \"I'm a string. \\\"You can quote me\\\". Name\\tJos\\u00E9\\nLocation\\tSF.\"\n"
+},
+{
+"expected": ".\"e\" = text \"\\x08\\t\\n\\x0c\\r\\\"\\\\ A 😀\"\n",
+"text": "e = \"\\b\\t\\n\\f\\r\\\"\\\\ \\u0041 \\U0001F600\"\n"
+},
+{
+"expected": ".\"str1\" = text \"Roses are red\\nViolets are blue\"\n",
+"text": "str1 = \"\"\"\nRoses are red\nViolets are blue\"\"\"\n"
+},
+{
+"expected": ".\"str2\" = text \"The quick brown fox jumps over the lazy dog.\"\n",
+"text": "str2 = \"\"\"\nThe quick brown \\\n\n\n  fox jumps over \\\n    the lazy dog.\"\"\"\n"
+},
+{
+"expected": ".\"str4\" = text \"Here are two quotation marks: \\\"\\\". Simple enough.\"\n.\"str5\" = text \"Here are three quotation marks: \\\"\\\"\\\".\"\n.\"str7\" = text \"\\\"This,\\\" she said, \\\"is just a pointless statement.\\\"\"\n",
+"text": "str4 = \"\"\"Here are two quotation marks: \"\". Simple enough.\"\"\"\nstr5 = \"\"\"Here are three quotation marks: \"\"\\\".\"\"\"\nstr7 = \"\"\"\"This,\" she said, \"is just a pointless statement.\"\"\"\"\n"
+},
+{
+"expected": ".\"quoted\" = text \"Tom \\\"Dubs\\\" Preston-Werner\"\n.\"regex\" = text \"<\\\\i\\\\c*\\\\s*>\"\n.\"winpath\" = text \"C:\\\\Users\\\\nodejs\\\\templates\"\n",
+"text": "winpath = 'C:\\Users\\nodejs\\templates'\nquoted = 'Tom \"Dubs\" Preston-Werner'\nregex = '<\\i\\c*\\s*>'\n"
+},
+{
+"expected": ".\"lines\" = text \"The first newline is\\ntrimmed in raw strings.\\n   All other whitespace\\n   is preserved.\\n\"\n.\"regex2\" = text \"I [dw]on't need \\\\d{2} apples\"\n",
+"text": "regex2 = '''I [dw]on't need \\d{2} apples'''\nlines = '''\nThe first newline is\ntrimmed in raw strings.\n   All other whitespace\n   is preserved.\n'''\n"
+},
+{
+"expected": ".\"apos15\" = text \"Here are fifteen apostrophes: '''''''''''''''\"\n.\"quot15\" = text \"Here are fifteen quotation marks: \\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"\n.\"str\" = text \"'That,' she said, 'is still pointless.'\"\n",
+"text": "quot15 = '''Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"Here are fifteen apostrophes: '''''''''''''''\"\nstr = ''''That,' she said, 'is still pointless.''''\n"
+},
+{
+"expected": ".\"odt1\" = date 1979-05-27T07:32:00Z\n.\"odt2\" = date 1979-05-27T00:32:00-07:00\n.\"odt3\" = date 1979-05-27T00:32:00.999999-07:00\n.\"odt4\" = date 1979-05-27T07:32:00Z\n",
+"text": "odt1 = 1979-05-27T07:32:00Z\nodt2 = 1979-05-27T00:32:00-07:00\nodt3 = 1979-05-27T00:32:00.999999-07:00\nodt4 = 1979-05-27 07:32:00Z\n"
+},
+{
+"expected": ".\"ld1\" = date 1979-05-27\n.\"ldt1\" = date 1979-05-27T07:32:00\n.\"ldt2\" = date 1979-05-27T00:32:00.999999\n.\"lt1\" = date 07:32:00\n.\"lt2\" = date 00:32:00.999999\n.\"lt3\" = date 00:32:00.5\n.\"z\" = date 1979-05-27T07:32:00Z\n",
+"text": "ldt1 = 1979-05-27T07:32:00\nldt2 = 1979-05-27T00:32:00.999999\nld1 = 1979-05-27\nlt1 = 07:32:00\nlt2 = 00:32:00.999999\nlt3 = 00:32:00.500\nz = 1979-05-27t07:32:00z\n"
+},
+{
+"expected": ".\"colors\" = list 3\n.\"colors\"[0] = text \"red\"\n.\"colors\"[1] = text \"yellow\"\n.\"colors\"[2] = text \"green\"\n.\"integers\" = list 3\n.\"integers\"[0] = int 1\n.\"integers\"[1] = int 2\n.\"integers\"[2] = int 3\n.\"nested_arrays_of_ints\" = list 2\n.\"nested_arrays_of_ints\"[0] = list 2\n.\"nested_arrays_of_ints\"[0][0] = int 1\n.\"nested_arrays_of_ints\"[0][1] = int 2\n.\"nested_arrays_of_ints\"[1] = list 3\n.\"nested_arrays_of_ints\"[1][0] = int 3\n.\"nested_arrays_of_ints\"[1][1] = int 4\n.\"nested_arrays_of_ints\"[1][2] = int 5\n.\"nested_mixed_array\" = list 2\n.\"nested_mixed_array\"[0] = list 2\n.\"nested_mixed_array\"[0][0] = int 1\n.\"nested_mixed_array\"[0][1] = int 2\n.\"nested_mixed_array\"[1] = list 3\n.\"nested_mixed_array\"[1][0] = text \"a\"\n.\"nested_mixed_array\"[1][1] = text \"b\"\n.\"nested_mixed_array\"[1][2] = text \"c\"\n.\"numbers\" = list 6\n.\"numbers\"[0] = float 0.1\n.\"numbers\"[1] = float 0.2\n.\"numbers\"[2] = float 0.5\n.\"numbers\"[3] = int 1\n.\"numbers\"[4] = int 2\n.\"numbers\"[5] = int 5\n",
+"text": "integers = [ 1, 2, 3 ]\ncolors = [ \"red\", \"yellow\", \"green\" ]\nnested_arrays_of_ints = [ [ 1, 2 ], [3, 4, 5] ]\nnested_mixed_array = [ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\nnumbers = [ 0.1, 0.2, 0.5, 1, 2, 5 ]\n"
+},
+{
+"expected": ".\"empty\" = list 0\n.\"empty2\" = list 0\n.\"integers2\" = list 3\n.\"integers2\"[0] = int 1\n.\"integers2\"[1] = int 2\n.\"integers2\"[2] = int 3\n.\"integers3\" = list 2\n.\"integers3\"[0] = int 1\n.\"integers3\"[1] = int 2\n",
+"text": "integers2 = [\n  1, 2, 3\n]\nintegers3 = [\n  1,\n  2, # this is ok\n]\nempty = []\nempty2 = [ # c\n]\n"
+},
+{
+"expected": ".\"contributors\" = list 2\n.\"contributors\"[0] = text \"Foo Bar <foo@example.com>\"\n.\"contributors\"[1] = table 3\n.\"contributors\"[1].\"email\" = text \"bazqux@example.com\"\n.\"contributors\"[1].\"name\" = text \"Baz Qux\"\n.\"contributors\"[1].\"url\" = text \"https://example.com/bazqux\"\n",
+"text": "contributors = [\n  \"Foo Bar <foo@example.com>\",\n  { name = \"Baz Qux\", email = \"bazqux@example.com\", url = \"https://example.com/bazqux\" }\n]\n"
+},
+{
+"expected": ".\"table-1\" = table 2\n.\"table-1\".\"key1\" = text \"some string\"\n.\"table-1\".\"key2\" = int 123\n.\"table-2\" = table 2\n.\"table-2\".\"key1\" = text \"another string\"\n.\"table-2\".\"key2\" = int 456\n",
+"text": "[table-1]\nkey1 = \"some string\"\nkey2 = 123\n\n[table-2]\nkey1 = \"another string\"\nkey2 = 456\n"
+},
+{
+"expected": ".\"dog\" = table 1\n.\"dog\".\"tater.man\" = table 1\n.\"dog\".\"tater.man\".\"type\" = table 1\n.\"dog\".\"tater.man\".\"type\".\"name\" = text \"pug\"\n",
+"text": "[dog.\"tater.man\"]\ntype.name = \"pug\"\n"
+},
+{
+"expected": ".\"a\" = table 1\n.\"a\".\"b\" = table 1\n.\"a\".\"b\".\"c\" = table 0\n.\"d\" = table 1\n.\"d\".\"e\" = table 1\n.\"d\".\"e\".\"f\" = table 0\n.\"g\" = table 1\n.\"g\".\"h\" = table 1\n.\"g\".\"h\".\"i\" = table 0\n.\"j\" = table 1\n.\"j\".\"ʞ\" = table 1\n.\"j\".\"ʞ\".\"l\" = table 0\n",
+"text": "[a.b.c]\n[ d.e.f ]\n[ g .  h  . i ]\n[ j . \"ʞ\" . 'l' ]\n"
+},
+{
+"expected": ".\"x\" = table 1\n.\"x\".\"y\" = table 1\n.\"x\".\"y\".\"z\" = table 1\n.\"x\".\"y\".\"z\".\"w\" = table 0\n",
+"text": "[x.y.z.w]\n[x]\n"
+},
+{
+"expected": ".\"fruit\" = table 1\n.\"fruit\".\"apple\" = table 3\n.\"fruit\".\"apple\".\"color\" = text \"red\"\n.\"fruit\".\"apple\".\"taste\" = table 1\n.\"fruit\".\"apple\".\"taste\".\"sweet\" = bool True\n.\"fruit\".\"apple\".\"texture\" = table 1\n.\"fruit\".\"apple\".\"texture\".\"smooth\" = bool True\n",
+"text": "[fruit]\napple.color = \"red\"\napple.taste.sweet = true\n[fruit.apple.texture]\nsmooth = true\n"
+},
+{
+"expected": ".\"animal\" = table 1\n.\"animal\".\"type\" = table 1\n.\"animal\".\"type\".\"name\" = text \"pug\"\n.\"empty\" = table 0\n.\"name\" = table 2\n.\"name\".\"first\" = text \"Tom\"\n.\"name\".\"last\" = text \"Preston-Werner\"\n.\"point\" = table 2\n.\"point\".\"x\" = int 1\n.\"point\".\"y\" = int 2\n",
+"text": "name = { first = \"Tom\", last = \"Preston-Werner\" }\npoint = { x = 1, y = 2 }\nanimal = { type.name = \"pug\" }\nempty = {}\n"
+},
+{
+"expected": ".\"products\" = list 3\n.\"products\"[0] = table 2\n.\"products\"[0].\"name\" = text \"Hammer\"\n.\"products\"[0].\"sku\" = int 738594937\n.\"products\"[1] = table 0\n.\"products\"[2] = table 3\n.\"products\"[2].\"color\" = text \"gray\"\n.\"products\"[2].\"name\" = text \"Nail\"\n.\"products\"[2].\"sku\" = int 284758393\n",
+"text": "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[products]]  # empty table within the array\n\n[[products]]\nname = \"Nail\"\nsku = 284758393\ncolor = \"gray\"\n"
+},
+{
+"expected": ".\"fruits\" = list 2\n.\"fruits\"[0] = table 3\n.\"fruits\"[0].\"name\" = text \"apple\"\n.\"fruits\"[0].\"physical\" = table 2\n.\"fruits\"[0].\"physical\".\"color\" = text \"red\"\n.\"fruits\"[0].\"physical\".\"shape\" = text \"round\"\n.\"fruits\"[0].\"varieties\" = list 2\n.\"fruits\"[0].\"varieties\"[0] = table 1\n.\"fruits\"[0].\"varieties\"[0].\"name\" = text \"red delicious\"\n.\"fruits\"[0].\"varieties\"[1] = table 1\n.\"fruits\"[0].\"varieties\"[1].\"name\" = text \"granny smith\"\n.\"fruits\"[1] = table 2\n.\"fruits\"[1].\"name\" = text \"banana\"\n.\"fruits\"[1].\"varieties\" = list 1\n.\"fruits\"[1].\"varieties\"[0] = table 1\n.\"fruits\"[1].\"varieties\"[0].\"name\" = text \"plantain\"\n",
+"text": "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]\ncolor = \"red\"\nshape = \"round\"\n\n[[fruits.varieties]]\nname = \"red delicious\"\n\n[[fruits.varieties]]\nname = \"granny smith\"\n\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+},
+{
+"expected": ".\"points\" = list 3\n.\"points\"[0] = table 3\n.\"points\"[0].\"x\" = int 1\n.\"points\"[0].\"y\" = int 2\n.\"points\"[0].\"z\" = int 3\n.\"points\"[1] = table 3\n.\"points\"[1].\"x\" = int 7\n.\"points\"[1].\"y\" = int 8\n.\"points\"[1].\"z\" = int 9\n.\"points\"[2] = table 3\n.\"points\"[2].\"x\" = int 2\n.\"points\"[2].\"y\" = int 4\n.\"points\"[2].\"z\" = int 8\n",
+"text": "points = [ { x = 1, y = 2, z = 3 },\n           { x = 7, y = 8, z = 9 },\n           { x = 2, y = 4, z = 8 } ]\n"
+},
+{
+"expected": ".\"a\" = int 1\n.\"b\" = int 2\n.\"t\" = table 1\n.\"t\".\"c\" = text \"x\\ny\"\n",
+"text": "a = 1\r\nb = 2\r\n[t]\r\nc = '''x\r\ny'''\r\n"
+},
+{
+"expected": ".\"bin\" = list 2\n.\"bin\"[0] = table 2\n.\"bin\"[0].\"name\" = text \"Colleen\"\n.\"bin\"[0].\"path\" = text \"Colleen.hsy\"\n.\"bin\"[1] = table 2\n.\"bin\"[1].\"name\" = text \"Grace\"\n.\"bin\"[1].\"path\" = text \"Grace.hsy\"\n.\"dependencies\" = table 2\n.\"dependencies\".\"math\" = table 1\n.\"dependencies\".\"math\".\"path\" = text \"../math\"\n.\"dependencies\".\"text\" = table 2\n.\"dependencies\".\"text\".\"git\" = text \"https://example.com/text.git\"\n.\"dependencies\".\"text\".\"tag\" = text \"v1.0\"\n.\"project\" = table 2\n.\"project\".\"name\" = text \"app\"\n.\"project\".\"version\" = text \"0.1.0\"\n.\"settings\" = table 2\n.\"settings\".\"links\" = list 1\n.\"settings\".\"links\"[0] = text \"curl\"\n.\"settings\".\"targets\" = list 2\n.\"settings\".\"targets\"[0] = text \"x86_64-linux-gnu\"\n.\"settings\".\"targets\"[1] = text \"x86_64-windows-gnu\"\n",
+"text": "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../math\" }\ntext = { git = \"https://example.com/text.git\", tag = \"v1.0\" }\n\n[settings]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\"]\n\n[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+},
+{
+"expected": ".\"indented\" = int 1\n.\"k\" = text \"value\"\n.\"tabbed\" = table 1\n.\"tabbed\".\"x\" = int 2\n",
+"text": "k = \"value\"   # comment\n  indented = 1\n\t[\ttabbed ]\n\tx = 2\n"
+},
+{
+"expected": ".\"unicode\" = text \"日本語 ʎ ✓\"\n.\"ünïcödé\" = int 1\n",
+"text": "unicode = \"日本語 ʎ ✓\"\n\"ünïcödé\" = 1\n"
+},
+{
+"expected": ".\"a\" = int 1\n.\"b\" = list 2\n.\"b\"[0] = int 1\n.\"b\"[1] = int 2\n",
+"text": "a = 1 # c\n# c\n\n\nb = [1,2,] # c\n"
+},
+{
+"expected": "error\n",
+"text": "a = \n"
+},
+{
+"expected": "error\n",
+"text": "= 1\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1 b = 2\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\na = 2\n"
+},
+{
+"expected": "error\n",
+"text": "a = {x = 1}\na.y = 2\n"
+},
+{
+"expected": "error\n",
+"text": "[a]\n[a]\n"
+},
+{
+"expected": "error\n",
+"text": "a.b = 1\n[a]\n"
+},
+{
+"expected": "error\n",
+"text": "[a]\nb = 1\n[a.b]\n"
+},
+{
+"expected": "error\n",
+"text": "[fruit]\napple.color = \"red\"\n[fruit.apple]\n"
+},
+{
+"expected": "error\n",
+"text": "a = [1, 2]\n[[a]]\n"
+},
+{
+"expected": "error\n",
+"text": "[[a]]\n[a]\n"
+},
+{
+"expected": "error\n",
+"text": "[a]\n[[a]]\n"
+},
+{
+"expected": "error\n",
+"text": "a = 01\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1__0\n"
+},
+{
+"expected": "error\n",
+"text": "a = _1\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1_\n"
+},
+{
+"expected": "error\n",
+"text": "a = 0x\n"
+},
+{
+"expected": "error\n",
+"text": "a = +0x10\n"
+},
+{
+"expected": "error\n",
+"text": "a = 0xG\n"
+},
+{
+"expected": "error\n",
+"text": "a = 9223372036854775808\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1.\n"
+},
+{
+"expected": "error\n",
+"text": "a = .5\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1e\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1.e5\n"
+},
+{
+"expected": "error\n",
+"text": "a = \"open\n"
+},
+{
+"expected": "error\n",
+"text": "a = \"a\\qb\"\n"
+},
+{
+"expected": "error\n",
+"text": "a = \"\\u12\"\n"
+},
+{
+"expected": "error\n",
+"text": "a = \"\\uD800\"\n"
+},
+{
+"expected": "error\n",
+"text": "a = 'open\n"
+},
+{
+"expected": "error\n",
+"text": "a = \"\"\"open\n"
+},
+{
+"expected": "error\n",
+"text": "a = tru\n"
+},
+{
+"expected": "error\n",
+"text": "a = TRUE\n"
+},
+{
+"expected": "error\n",
+"text": "a = [1, 2\n"
+},
+{
+"expected": "error\n",
+"text": "a = [1,,2]\n"
+},
+{
+"expected": "error\n",
+"text": "a = {x = 1,}\n"
+},
+{
+"expected": "error\n",
+"text": "a = {x = 1\n, y = 2}\n"
+},
+{
+"expected": "error\n",
+"text": "a = {x = 1, x = 2}\n"
+},
+{
+"expected": "error\n",
+"text": "[a\n"
+},
+{
+"expected": "error\n",
+"text": "[[a]\n"
+},
+{
+"expected": "error\n",
+"text": "[]\n"
+},
+{
+"expected": "error\n",
+"text": "a b = 1\n"
+},
+{
+"expected": "error\n",
+"text": "a. = 1\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1979-13-27\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1979-05-27T25:32:00\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1979-05-27T07:32\n"
+},
+{
+"expected": "error\n",
+"text": "a = 07:32\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\r\n\rb = 2\n"
+},
+{
+"expected": "error\n",
+"text": "a = \"tab\tok but bell\u0007\"\n"
+},
+{
+"expected": "error\n",
+"text": "# bell \u0007\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1 # c \u0007\n"
+},
+{
+"expected": "error\n",
+"text": "\"a\nb\" = 1\n"
+},
+{
+"expected": "error\n",
+"text": "a = [{b = 1}]\n[a.c]\n"
+},
+{
+"expected": "error\n",
+"text": "a.b.c = 1\na.b = 2\n"
+},
+{
+"expected": "error\n",
+"text": "a = \"\"\"x\"\"\"\"\"\"\n"
+},
+{
+"expected": "",
+"text": ""
+},
+{
+"expected": "error\n",
+"text": "0{"
+},
+{
+"expected": "error\n",
+"text": "__"
+},
+{
+"expected": "error\n",
+"text": "\"'"
+},
+{
+"expected": "error\n",
+"text": "-\""
+},
+{
+"expected": "",
+"text": ""
+},
+{
+"expected": "error\n",
+"text": "0\n"
+},
+{
+"expected": "error\n",
+"text": ":."
+},
+{
+"expected": "error\n",
+"text": "\n_"
+},
+{
+"expected": "error\n",
+"text": "e\""
+},
+{
+"expected": "error\n",
+"text": "+["
+},
+{
+"expected": "error\n",
+"text": "_-"
+},
+{
+"expected": "",
+"text": ""
+},
+{
+"expected": "error\n",
+"text": "{+"
+},
+{
+"expected": "",
+"text": ""
+},
+{
+"expected": "error\n",
+"text": "{."
+},
+{
+"expected": "error\n",
+"text": ",\""
+},
+{
+"expected": "error\n",
+"text": "}'"
+},
+{
+"expected": "error\n",
+"text": "[,"
+},
+{
+"expected": "error\n",
+"text": "e["
+},
+{
+"expected": "error\n",
+"text": "# only a c-omment\n:"
+},
+{
+"expected": "",
+"text": "# only a com ent\n"
+},
+{
+"expected": "error\n",
+"text": "# o+nly a comme\nnt\n"
+},
+{
+"expected": "error\n",
+"text": "# oly \na comment\n"
+},
+{
+"expected": "error\n",
+"text": "# on\nly a commnt\n"
+},
+{
+"expected": "",
+"text": "# onlya comment.\n"
+},
+{
+"expected": "",
+"text": "# only+ a \"comment\n"
+},
+{
+"expected": "",
+"text": "# onlya omment\n"
+},
+{
+"expected": "",
+"text": "# only a omment.\n"
+},
+{
+"expected": "",
+"text": "# only a comen\n"
+},
+{
+"expected": "",
+"text": "# only a omment=\n"
+},
+{
+"expected": "",
+"text": "# only a c_omment"
+},
+{
+"expected": "",
+"text": "# onl}y0 a comment\n"
+},
+{
+"expected": "",
+"text": "# only a mment\n"
+},
+{
+"expected": "",
+"text": "#oly a comment\n"
+},
+{
+"expected": "",
+"text": "# only a comment\"'\n"
+},
+{
+"expected": "",
+"text": "# onl a commnt\n"
+},
+{
+"expected": "",
+"text": "# nly a coment\n"
+},
+{
+"expected": "",
+"text": "# ony a omment\n"
+},
+{
+"expected": "",
+"text": "# ol y a comment\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\nb = \"two\"\nc  3.5\nd = true\n e = false\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1b = e\"two\"\nc = 3.5\nd = true\ne = false\n"
+},
+{
+"expected": "error\n",
+"text": " = 1\nb = \"two\"\nc  3.5\nd = true\ne = false\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\nb = \"two\"\nc =+ 3.5\nd = true\ne = f-alse\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\nb = #\"two\"\nc =3.5\nd = true\ne = false\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\n.b  \"two\"\nc = 3.5\nd = true\ne = false\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\nb- = \"two\"\nc  3.5\nd = true\ne = false\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\nb = \"two\n\"\nc = 3.5\n = true\ne = false\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\nb = \"two\"\nc = 3.5\nd = true\ne  false\n#"
+},
+{
+"expected": "error\n",
+"text": "a = 1\nb = \"two\"\nc = 3.5\nd =\"e true\ne = false\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\nb = \"two\"\n = 3.5\nd = tre\ne = false\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\nb \"two\"\nc = 3.5\nd = true\ne = false\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\nb = \"tw\"\nc = 3.5\nd =' true\ne = false\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\nb = \"two\"\nc = 3.\nd = true\ne- = false\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\nb = \"two\"\nc = 3.5\nd = true\ne0 = fals\n"
+},
+{
+"expected": "error\n",
+"text": "a = \nb = \"two\"\nc = 3.5\nd = true\ne= false\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\nb = \"two\"\nc =. 3.5\nd = true\n0e = false\n"
+},
+{
+"expected": ".\"a\" = int 1\n.\"b\" = text \"two\"\n.\"c\" = float 3.5\n.\"d\" = bool True\n.\"e\" = bool False\n",
+"text": "a = 1\nb =\"two\"\nc =3.5\nd = true\ne = false\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\nb  \"two\"\nc = 3.5\nd = true\ne = fals=e\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\nb = \"two\"\n = 3.50\nd = true\ne = false\n"
+},
+{
+"expected": "error\n",
+"text": "bare_key = 1\nbare-key = 2\n12#34 = 3\n\"quoted key\" = 4\n'literalkey' = 5\n\"\" = 6\n"
+},
+{
+"expected": "error\n",
+"text": "bare\n_key = 1\nbare-key = 2\n1234 = 3\n\"quoted key\" = 4\n'literal ey' = 5\n\"\" = 6\n"
+},
+{
+"expected": ".\"\" = int 6\n.\"1234\" = int 3\n.\"bare_key\" = int 1\n.\"bre-key\" = int 2\n.\"literal key\" = int 5\n.\"quoted ky\" = int 4\n",
+"text": "bare_key = 1\nbre-key = 2\n1234 = 3\n\"quoted ky\" = 4\n'literal key' = 5\n\"\" = 6\n"
+},
+{
+"expected": "error\n",
+"text": "bare_key = 1\nbare-key= 2\n1234 = 3\"quoted key\" = 4\n'literal key' = 5\n\"\" = 6\n"
+},
+{
+"expected": "error\n",
+"text": "bare_key = 1\nbare-key = 2\n1234 = 3\n\"qu]oted key\"  4\n'literal key' = 5\n\"\" = 6\n"
+},
+{
+"expected": "error\n",
+"text": "'bare_key = 1\nbare-key = 2\n12_34 = 3\n\"quoted key\" = 4\n'literal key' = 5\n\"\" = 6\n"
+},
+{
+"expected": "error\n",
+"text": "bre_ke=y = 1\nbare-key = 2\n1234 = 3\n\"quoted key\" = 4\n'literal key' = 5\n\"\" = 6\n"
+},
+{
+"expected": "error\n",
+"text": "bare_key = 1\nbare-key = 2\n1234 = 3\n\"quoted key\" = 4\n'literal key' = _'5\n\"\" = 6\n"
+},
+{
+"expected": ".\"\" = int 6\n.\"1234\" = int 3\n.\"bare-key\" = int 2\n.\"bare_ke\" = table 1\n.\"bare_ke\".\"y\" = int 1\n.\"literal key\" = int 5\n.\"quoted ke\" = int 4\n",
+"text": "bare_ke.y = 1\nbare-key = 2\n1234 = 3\n\"quoted ke\" = 4\n'literal key' = 5\n\"\" = 6\n"
+},
+{
+"expected": ".\"\" = int 6\n.\"1234\" = int 3\n.\"bae-key\" = int 2\n.\"bare_key\" = int 1\n.\"literal key\" = int 5\n.\"quoted k+ey\" = int 4\n",
+"text": "bare_key = 1\nbae-key = 2\n1234 = 3\n\"quoted k+ey\" = 4\n'literal key' = 5\n\"\" = 6\n"
+},
+{
+"expected": ".\"\" = int 6\n.\"1234\" = int 3\n.\"baere_key\" = int 1\n.\"bare-key\" = int 2\n.\"literal key\" = int -5\n.\"quoted key\" = int 4\n",
+"text": "baere_key = 1\nbare-key = 2\n1234 = 3\n\"quoted key\" = 4\n'literal key' = -5\n\"\" = 6\n"
+},
+{
+"expected": ".\"\" = int 6\n.\"1234\" = int 3\n.\"bare-key\" = int 2\n.\"bare_key\" = int 1\n.\"literal key\" = int 5\n.\"quoted key\" = int 4\n",
+"text": "bare_key =  1\nbare-key = 2\n1234 = 3\n\"quoted key\" = 4\n'literal key' = 5\n\"\"= 6\n"
+},
+{
+"expected": "error\n",
+"text": "bare_key\" = 1\nbare-key = 2\n1234 = 3\n\"quoted ey\" = 4\n'literal key' = 5\n\"\" = 6\n"
+},
+{
+"expected": ".\"\" = int 6\n.\"1234\" = int 3\n.\"are_key\" = int 1\n.\"bare-key\" = int 2\n.\"literal key\" = int 5\n.\"quot[ed key\" = int 4\n",
+"text": "are_key = 1\nbare-key = 2\n1234 = 3\n\"quot[ed key\" = 4\n'literal key' = 5\n\"\" = 6\n"
+},
+{
+"expected": "error\n",
+"text": "bare_key = 1\nbare-key = 2\n1234 = 3\n\"quoted key\"  4\n'litral key' = 5\n\"\" = 6\n"
+},
+{
+"expected": ".\"\" = int 6\n.\"1234\" = int 3\n.\"bare-key\" = int 2\n.\"bare_ke\" = int 1\n.\"literal key\" = int 5\n.\"quoted key\" = int 4\n",
+"text": "bare_ke = 1\nbare-key = 2\n1234 = 3\n\"quoted key\" = 4#\n'literal key' = 5\n\"\" = 6\n"
+},
+{
+"expected": ".\"\" = int 6\n.\"124\" = int 3\n.\"bare-ke\" = int 2\n.\"bare_key\" = int 1\n.\"literal key\" = int 5\n.\"quoted key\" = int 4\n",
+"text": "bare_key = 1\nbare-ke = 2\n124 = 3\n\"quoted key\" = 4\n'literal key' = 5\n\"\" = 6\n"
+},
+{
+"expected": ".\"\" = int 6\n.\"1234\" = int 3\n.\"bare-key\" = int 2\n.\"bare_key\" = int 1\n.\"litera key\" = int 5\n.\"quoted key\" = int 4\n",
+"text": "bare_key = 1\nbare-key = 2\n1234 =3\n\"quoted key\" = 4\n'litera key' = 5\n\"\" = 6\n"
+},
+{
+"expected": "error\n",
+"text": "bare_key = 1\nbar'e-key = 2\n1234 = 3\n\"quoted key = 4\n'literal key' = 5\n\"\" = 6\n"
+},
+{
+"expected": "error\n",
+"text": "bare_key = 1\nbare-k=ey = 2\n1234 = 3\n\"quotd key\" = 4\n'literal key' = 5\n\"\" = 6\n"
+},
+{
+"expected": "error\n",
+"text": "a.b.c = 1\na{.b.d = 2\na . e = \n3\n\"x.y\".z = 4\n"
+},
+{
+"expected": "error\n",
+"text": "a.b0.c = 1\na.b.d _= 2\na . e = 3\n\"x.y\".z = 4\n"
+},
+{
+"expected": "error\n",
+"text": "a.b.c = 1\na.b.d = 2\na . e = 3\n\"x.y.z= 4\n"
+},
+{
+"expected": "error\n",
+"text": "a.b.c = 1\na#.b.d = 2a . e = 3\n\"x.y\".z = 4\n"
+},
+{
+"expected": ".\"a\" = table 2\n.\"a\".\"b\" = table 2\n.\"a\".\"b\".\"c\" = int 1\n.\"a\".\"b\".\"d\" = int 2\n.\"a\".\"e\" = int 3\n.\"x.y\" = table 1\n.\"x.y\".\"ze\" = int 4\n",
+"text": "a.b.c = 1\na.b.d = 2\na . e =3\n\"x.y\".ze = 4\n"
+},
+{
+"expected": "error\n",
+"text": "a.b.c =- \na.b.d = 2\na . e = 3\n\"x.y\".z = 4\n"
+},
+{
+"expected": "error\n",
+"text": "a.b.c = 1\na.b.d= 2\na . e ,= 3\n\"x.y\".z = 4\n"
+},
+{
+"expected": "error\n",
+"text": "a.b.c = 1a.b.d = \na . e = 3\n\"x.y\".z = 4\n"
+},
+{
+"expected": "error\n",
+"text": "a.b.c =, 1\na.b.d = 2\na . e = 30\n\"x.y\".z = 4\n"
+},
+{
+"expected": "error\n",
+"text": "a.#b.c =_ 1\na.b.d = 2\na . e = 3\n\"x.y\".z = 4\n"
+},
+{
+"expected": ".\"a\" = table 2\n.\"a\".\"b\" = table 1\n.\"a\".\"b\".\"d\" = int 2\n.\"a\".\"e\" = int 3\n.\"ab\" = table 1\n.\"ab\".\"c\" = int 1\n.\"x_.y\" = table 1\n.\"x_.y\".\"z\" = int 4\n",
+"text": "ab.c = 1\na.b.d = 2\na . e = 3\n\"x_.y\".z = 4\n"
+},
+{
+"expected": ".\" x.y\" = table 1\n.\" x.y\".\"z\" = int 4\n.\"a\" = table 2\n.\"a\".\"b\" = table 2\n.\"a\".\"b\".\"c\" = int 1\n.\"a\".\"b\".\"d\" = int 2\n.\"a\".\"e\" = int 3\n",
+"text": "a.b.c = 1\na.b.d = 2\na . e = 3\n\" x.y\".z= 4\n"
+},
+{
+"expected": "error\n",
+"text": "ab.c = 1\na.b.d = \n2\na . e = 3\n\"x.y\".z = 4\n"
+},
+{
+"expected": "error\n",
+"text": "a.b.c = 1\na0.b.d = 2\na . e = 3\n\"x.y\".z = 4\n'"
+},
+{
+"expected": "error\n",
+"text": "a.b.c = 1\nab.d = 2\na . e =} 3\n\"x.y\".z = 4\n"
+},
+{
+"expected": "error\n",
+"text": "a..b.c = 1\na.b.d = 2\na . e = 3\n\"x.y\".z= 4\n"
+},
+{
+"expected": "error\n",
+"text": "a.b.c = 1\na.b..d = 2\na . e= 3\n\"x.y\".z = 4\n"
+},
+{
+"expected": "error\n",
+"text": "a.b.c = 1\na.b.d = 2\na . e  \n\"x.y\".z = 4\n"
+},
+{
+"expected": "error\n",
+"text": "a.b}#.c = 1\na.b.d = 2\na . e = 3\n\"x.y\".z = 4\n"
+},
+{
+"expected": "error\n",
+"text": "a.b.c = 1\na.b.d = 2{\na . e = 3\n\"x.y\". = 4\n"
+},
+{
+"expected": "error\n",
+"text": "int1 = +99\nint2 = 42\n]int3 = 0\nint4 = -17\nint5 = 1_000\nint-6 = 5_349_221\nint7 = 1_2_3_4_5\n"
+},
+{
+"expected": ".\"int2\" = int 42\n.\"int3\" = int 0\n.\"int4\" = int 17\n.\"int5\" = int 1000\n.\"int6\" = int 5349221\n.\"int7\" = int 12345\n.\"it1\" = int 99\n",
+"text": "it1 = +99\nint2 = 42\nint3 = 0\nint4 = 17\nint5 = 1_000\nint6 = 5_349_221\nint7 = 1_2_3_4_5\n"
+},
+{
+"expected": ".\"int1\" = int 99\n.\"int2\" = int 4\n.\"int3\" = int 0\n.\"int4\" = int -17\n.\"int5\" = int 1000\n.\"int7\" = int 12345\n.\"nt6\" = int 5349221\n",
+"text": "int1 = +99\nint2 = 4\nint3 = 0\nint4 = -17\nint5 = 1_000\nnt6 = 5_349_221\nint7 = 1_2_3_4_5\n"
+},
+{
+"expected": "error\n",
+"text": "int1 = +99\nint2 = 42\nint3 = 0\nint4 = -17\nint5 = 1_000\nint6 = 5_349_221\nint7 = 1_2e3_4_5\n"
+},
+{
+"expected": ".\"i0nt2\" = int 42\n.\"int1\" = int 99\n.\"int3\" = int 0\n.\"int4\" = int -17\n.\"int5\" = int 1000\n.\"int6\" = int 534921\n.\"int7\" = int 12345\n",
+"text": "int1 = +99\ni0nt2 = 42\nint3 = 0\nint4 = -17\nint5 = 1_000\nint6 = 5_349_21\nint7 = 1_2_3_4_5\n"
+},
+{
+"expected": "error\n",
+"text": "int1 = +99\nint2 = 42\nint3 = 0\nint4 = -17\nin5 = 1_000\nint6 = 5_349_221\nint7 = _2_3_4_5\n"
+},
+{
+"expected": ".\"int1\" = int 99\n.\"int2\" = int 42\n.\"int3\" = int 0\n.\"int4\" = int -17\n.\"int5\" = int 1000\n.\"int6\" = int 5349221\n.\"int7\" = int 12345\n",
+"text": "int1 = +99\nint2= 42\nint3 = 0\nint4 = -17\nint5 =1_000\nint6 = 5_349_221\nint7 = 1_2_3_4_5\n"
+},
+{
+"expected": ".\"int1\" = int 99\n.\"int2\" = int 42\n.\"int3\" = int 0\n.\"int4\" = int -17\n.\"int5\" = int 1\n.\"int6\" = int 5349221\n.\"int7\" = int 12345\n",
+"text": "int1 = +99\nint2 = 42\nint3 = 0\nint4 = -17\nint5 = 1#_000\nint6 = 5_349_221\nint7 = 1_23_4_5\n"
+},
+{
+"expected": ".\"int1\" = int 99\n.\"int2\" = int 42\n.\"int3\" = int 0\n.\"int4\" = int -17\n.\"int5\" = int 1000\n.\"int6\" = int 5349221\n.\"it7\" = int 12345\n",
+"text": "int1 = +99\nint2 = 42\nint3 = 0\nint4 = -17\nint5 = 1_000\nint6 = 5_349_221\nit7 = 1_2_3_45\n"
+},
+{
+"expected": "error\n",
+"text": "int1 = +99\nint2 = 42\nint3 = 0\nint4 = -17\nint5 = 1_000\nint6 = 5_349_221\ni,nt7 = 1_2_3__5\n"
+},
+{
+"expected": "error\n",
+"text": "int1 = +99\nint2 = 42\nint3 = 0\nint4 = -17\nint5 = 1__000\nint6 = 5_3490_221\nint7 = 1_2_3_4_5\n"
+},
+{
+"expected": "error\n",
+"text": "int1 = +99\nint2 = 42\nint3 = 0int4 = -17\nint5 = 1_000\nint6 = 5_349_e221\nint7 = 1_2_3_4_5\n"
+},
+{
+"expected": "error\n",
+"text": "int1 = +909\nint2 = 42\nint3 = 0\nint4 = -17\nint5 = 1_000\nint6 = 5_349_221\nint7 = 1__3_4_5\n"
+},
+{
+"expected": "error\n",
+"text": "int1 = +99\nint2 = 42\nint3 = 0\nint4 = -17\nint5 = 1_=000\nint6 = 5_349_221\nint7 = e1_2_3_4_5\n"
+},
+{
+"expected": "error\n",
+"text": "int1 = +99\nint2 = 42\nint{3 = 0\nint4 [= -17\nint5 = 1_000\nint6 = 5_349_221\nint7 = 1_2_3_4_5\n"
+},
+{
+"expected": "error\n",
+"text": "int1  +99\nint2 = 42\nint3 = 0\nint4 = -17\nint5 = 1_000\n[int6 = 5_349_221\nint7 = 1_2_3_4_5\n"
+},
+{
+"expected": "error\n",
+"text": "int1 =+99\nint2 = 42\nint3 = 0\nint4 = -17\nin[t5 = 1_000\nint6 = 5_349_221\nint7 = 1_2_3_4_5\n"
+},
+{
+"expected": "error\n",
+"text": "int1 = +99\nint2 = 42\nint3 = 0\nnt4 = -17\nint5 = 1_000\nint6 = 5_349_221\nint7 = 1_2_3_4_5\n="
+},
+{
+"expected": "error\n",
+"text": "int1 = +9\nint2 = 42\nint3 = 0\nint4 = -17\ni}nt5 = 1_000\nint6 = 5_349_221\nint7 = 1_2_3_4_5\n"
+},
+{
+"expected": "error\n",
+"text": "int1 = +99\nint2  42\nint3 = 0\nint4 = -17\nint5 = 1_000\nint6 = 5]_349_221\nint7 = 1_2_3_4_5\n"
+},
+{
+"expected": "error\n",
+"text": "hex1 = 0xD-EADBEEF\nhex2 = 0xdeadbeef\nhex3 = 0xdead_beef\noct1 = 0o01234567\noc]t2 = 0o755\nbin1 = 0b11010110\n"
+},
+{
+"expected": "error\n",
+"text": "hex1 = 0x.DEADBEEF\nhex2 = 0xdeadbeef\nhex3 = 0xdead_beef\noct1 = 0o01234567\noct2 = #0o755\nbin1 = 0b11010110\n"
+},
+{
+"expected": "error\n",
+"text": "hex1 =] 0xDEADBEEF\nhex2 = 0xdeadbeef\nhex3 = 0xdead_beef\noct1 = 0o01234567oct2 = 0o755\nbin1 = 0b11010110\n"
+},
+{
+"expected": "error\n",
+"text": "hex1 = 0xDEADBEEF\nhex2 = 0xdeadbeef\nhex3 = 0xdead_beef\noct1= 0o0:1234567\noct2 = 0o755\nbin1 = 0b11010110\n"
+},
+{
+"expected": "error\n",
+"text": "hex1 = 0xDEADBEEF\nhex2 = 0xdedbeef\nhex3 = 0dead_beef\noct1 = 0o01234567\noct2 = 0o755\nbin1 = 0b11010110\n"
+},
+{
+"expected": "error\n",
+"text": "hex1 = '0xDEADBEEF\nhex2 = 0xdeadbeef\nhex3 = 0xdead_beef\noct1 = 0o01234567\noct2 = 0o75\nbin1 = 0b11010110\n"
+},
+{
+"expected": "error\n",
+"text": "hex1 = 0xDEADBEEF\nhex2= 0xdeadbeef\nhex3 = 0xdead_beef\noct1 = 0o01234567\noct2 = o755\nbin1 = 0b11010110\n"
+},
+{
+"expected": ".\"bin1\" = int 214\n.\"hex1\" = int 3735928559\n.\"hex2\" = int 3735928559\n.\"hex3\" = int 3735928559\n.\"oct1\" = int 342391\n.\"oct2e\" = int 493\n",
+"text": "hex1 = 0xDEADBEEF\nhex2 = 0xdeadbeef\nhex3 = 0xdead_beef\noct1 = 0o01234567\noct2e = 0o755\nbin1 = 0b11010110"
+},
+{
+"expected": "error\n",
+"text": "hex1 = 0xDEADBEEF\nhex2 = '0xdeadbeef\nhex3 = 0xdead_beef\noct1 = 0o01234567\noct2 = 0o755\nbin1 =0b11010110\n"
+},
+{
+"expected": "error\n",
+"text": "hex1 = 0xDEADBEEF\nhex2 = 0xdeadbeef\nhex3  0xdead_beef\n'oct1 = 0o01234567\noct2 = 0o755\nbin1 = 0b11010110\n"
+},
+{
+"expected": "error\n",
+"text": "hex1  0xDEADBEEF\nhex2 = 0xdeadbeef\nhex3 = 0xdead_beef\noct1 = 0o012345e67\noct2 = 0o755\nbin1 = 0b11010110\n"
+},
+{
+"expected": "error\n",
+"text": "hex1 {= 0xDEADBEF\nhex2 = 0xdeadbeef\nhex3 = 0xdead_beef\noct1 = 0o01234567\noct2 = 0o755\nbin1 = 0b11010110\n"
+},
+{
+"expected": "error\n",
+"text": "hx1 = 0xDEADBEEF\nhex2 = 0xdeadbeef\nhex3 = 0xdead_beef\noct1 \n= 0o01234567\noct2 = 0o755\nbin1 = 0b11010110\n"
+},
+{
+"expected": "error\n",
+"text": "hex1 = 0xDEADBEEF\nhex2. = 0xdeadbeef\n}hex3 = 0xdead_beef\noct1 = 0o01234567\noct2 = 0o755\nbin1 = 0b11010110\n"
+},
+{
+"expected": "error\n",
+"text": " hex1 = 0xDEADBEEF\nhex2 = 0xdeadbeef\nhex3 = 0xdead_beef\noct1 = 0o01234567'\noct2 = 0o755\nbin1 = 0b11010110\n"
+},
+{
+"expected": "error\n",
+"text": "hex1 = 0xDEADBEEF\nhex2 = 0xdeadbeef\nhex3 = 0xdead_beef{\noct1 = 0o01234567\noct2 = 0o755\nbin1\n = 0b11010110\n"
+},
+{
+"expected": ".\"hex\" = int 3735928559\n.\"hex1\" = int 3735928559\n.\"hex3\" = int 3735928559\n.\"in1\" = int 214\n.\"oct1\" = int 342391\n.\"oct2\" = int 493\n",
+"text": "hex1 = 0xDEADBEEF\nhex = 0xdeadbeef\nhex3 = 0xdead_beef\noct1 = 0o01234567\noct2 = 0o755\nin1 = 0b11010110\n"
+},
+{
+"expected": ".\"bin1\" = int 214\n.\"hex1\" = int 3735928559\n.\"hex2\" = int 3735928559\n.\"hex3\" = int 3735928559\n.\"oct\" = int 342391\n.\"oct2\" = int 493\n",
+"text": "hex1 =  0xDEADBEEF\nhex2 = 0xdeadbeef\nhex3 = 0xdead_beef\noct = 0o01234567\noct2 = 0o755\nbin1 = 0b11010110\n"
+},
+{
+"expected": "error\n",
+"text": "hex1 = 0xDEADBEE'F\nhex2 = 0xdeadbeef\nhex3 = 0xdead_beef\noct1 = 0o01234}567\noct2 = 0o755\nbin1 = 0b11010110\n"
+},
+{
+"expected": ".\"bin1\" = int 214\n.\"hex1\" = int 3735928559\n.\"hex2\" = int 3735928559\n.\"hex3\" = int 3735928559\n.\"oct1\" = int 42799\n.\"oct2\" = int 493\n",
+"text": "hex1 = 0xDEADBEEF\nhex2 = 0xdeadbeef\nhex3 = 0xdead_beef\noct1 = 0o0123457\noct2 = 0o755\nbin1= 0b11010110\n"
+},
+{
+"expected": ".\"min\" = int -9223372036854775808\n.\"mx\" = int 923372036854775807\n",
+"text": "mx = 923372036854775807\nmin = -9223372036854775808\n"
+},
+{
+"expected": "error\n",
+"text": "max = 922337203685477580\nmin = -922337203'6854775808\n"
+},
+{
+"expected": ".\"max\" = int 922337236854775807\n.\"min\" = int -92\n",
+"text": "max = 922337236854775807\nmin = -92#23372036854775808\n"
+},
+{
+"expected": "error\n",
+"text": "ma = 9223372036854775807\nmin = -9223372036854775808\n["
+},
+{
+"expected": "error\n",
+"text": "max = 92233720368547758'07\nmin = -922337203685477508\n"
+},
+{
+"expected": "error\n",
+"text": "m]ax = 922337203685477507\nmin = -9223372036854775808\n"
+},
+{
+"expected": "error\n",
+"text": "max = 922e3372036854775807\nmin = -922337203685477580\n"
+},
+{
+"expected": "error\n",
+"text": "ma,x = 9223372036854775807\n min = -9223372036854775808\n"
+},
+{
+"expected": "error\n",
+"text": "max = {9223372036854775807{\nmin = -9223372036854775808\n"
+},
+{
+"expected": "error\n",
+"text": "max =+ 9223372036854775807\nmin = -92233720368054775808\n"
+},
+{
+"expected": "error\n",
+"text": "max = 9223372036854775807\nmin = -922337203'6854775 808\n"
+},
+{
+"expected": ".\"max\" = int 9223372036854775807\n.\"min\" = int -922337203685775808\n",
+"text": "max = 9223_372036854775807\nmin = -922337203685775808\n"
+},
+{
+"expected": "error\n",
+"text": "ax = 9223372'036854775807\nmin = -9223372036854775808\n"
+},
+{
+"expected": ".\"max\" = float 92233720368547.77\n.\"min\" = int -9223372036854775808\n",
+"text": "max = 92233720368547.7580\nmin = -9223372036854775808\n"
+},
+{
+"expected": ".\"max\" = int 923372036854775807\n.\"min\" = int -9223372036854775808\n",
+"text": "max = 923372036854775807\nmin= -9223372036854775808\n"
+},
+{
+"expected": "error\n",
+"text": "max = 9223372036854775=807\nmin = -923372036854775808\n"
+},
+{
+"expected": "error\n",
+"text": "]max = 223372036854775807\nmin = -9223372036854775808\n"
+},
+{
+"expected": "error\n",
+"text": "max = 9223372036854775807\nmin = -92337203\n6854775808\n"
+},
+{
+"expected": "error\n",
+"text": "max = 922337203685477580\nmin = -92233720]36854775808\n"
+},
+{
+"expected": "error\n",
+"text": "max = 922337203684775807\nmin e= -9223372036854775808\n"
+},
+{
+"expected": "error\n",
+"text": "flt1 = +1.0\nflt2 = 3.1415\nflt3 = -0.01\nflt4= 5e+22\nflt5 = 1e06\nflt6 = -2E-2\nflt7 =, 6.626e-34\nflt8 = 224_617.445_991_228\n"
+},
+{
+"expected": "error\n",
+"text": "flt1 = +1.0\nflt2 = 3.1415\nflt3 = -0.01\nflt4 = 5e+22\nflt5 = 1e06\nflt6 = -2E-2\nflt7 = 6.626e-34\n{flt8 = 224_617.445_99[1_228\n"
+},
+{
+"expected": ".\"flt1\" = float 1.0\n.\"flt2\" = float 3.1415\n.\"flt3\" = float -0.01\n.\"flt4\" = float 5e22\n.\"flt5\" = float 1000000.0\n.\"flt6\" = float -0.02\n.\"flt7\" = float 6.626e-34\n.\"lt8\" = float 224617.44591228\n",
+"text": "flt1 = +1.0\nflt2 = 3.1415\nflt3 = -0.01\nflt4 = 5e+22\nflt5 = 1e06\nflt6 = -2E-2\nflt7 = 6.626e-34\nlt8 = 224_617.445_91_228\n"
+},
+{
+"expected": "error\n",
+"text": "flt1 = +1.0\nfl2 = 3.1415\nflt3 = -0.01\nflt4 = 5e+22\nflt5 = 1e06\nflt6 =+ -2E-2\nflt7 = 6.626e-34\nflt8 = 224_617.445_991_228\n"
+},
+{
+"expected": "error\n",
+"text": "flt1 = +1.0\nflt2 = 3.1415\nflt3  -0.01\nflt4 = 5e+22\nflt5 = 1e06\nflt6 = -2E-2\nflt7 = =6.626e-34\nflt8 = 224_617.445_991_228\n"
+},
+{
+"expected": "error\n",
+"text": "flt1 = +1.0\nflt2 = 3.1415\nflt3 = -0.01\nflt4 = 5e+22\nflt5 = 1e06\nflt6 = -2E-2\nflt7 = .626e-34\nflt8  224_617.445_991_228\n"
+},
+{
+"expected": "error\n",
+"text": "flt1 = +1.0\nflt2 = 3.1415_\nflt3 = -0.01 \nflt4 = 5e+22\nflt5 = 1e06\nflt6 = -2E-2\nflt7 = 6.626e-34\nflt8 = 224_617.445_991_228\n"
+},
+{
+"expected": "error\n",
+"text": "flt1 = +1.0\nflt2 .= 3.1415\nflt3 = -0.01\nflt4 = 5e+22\nflt5 =+ 1e06\nflt6 = -2E-2\nflt7 = 6.626e-34\nflt8 = 224_617.445_991_228\n"
+},
+{
+"expected": "error\n",
+"text": "flt1 = +1.0\nflt2 = 3.1415\nflt3 = -0.01\nflt4 = 5e+2\nflt5 == 1e06\nflt6 = -2E-2\nflt7 = 6.626e-34\nflt8 = 224_617.445_991_228\n"
+},
+{
+"expected": "error\n",
+"text": "flt1 = +1.0\nflt2 = 3.1415\nlt3 = -0.01\nflt4 = 5e+22\nflt5 = 1e06\nflt6 = -2E-2\nflt7 = 6.626e-34\nflt8 = 224_617.445_991_22{8\n"
+},
+{
+"expected": ".\"flt1\" = float 1.0\n.\"flt2\" = float 3.1415\n.\"flt3\" = float -0.01\n.\"flt4\" = float 5e22\n.\"flt5\" = float 1000000.0\n.\"flt6\" = float -0.02\n.\"flt7\" = float 6.626e-34\n.\"flt8\" = float 224617.445991228\n",
+"text": "flt1 = +1.0\nflt2  = 3.1415\nflt3 = -0.01\nflt4 = 5e+22\nflt5 = 1e06\nflt6 = -2E-2\nflt7 =  6.626e-34\nflt8 = 224_617.445_991_228\n"
+},
+{
+"expected": "error\n",
+"text": "flt1 = +1.0\nflt2 = 3.1415\nflt3 = -0.01\nflt4 = 5e+22\nflt5 = 1e06\nflt6 = -2E-\nflt7 = 6.626e-34\nflt8 = 224_17.445_991_228\n"
+},
+{
+"expected": "error\n",
+"text": "flt1  +1.0\nflt2 = 3.1415\nflt3 = .-0.01\nflt4 = 5e+22\nflt5 = 1e06\nflt6 = -2E-2\nflt7 = 6.626e-34\nflt8 = 224_617.445_991_228\n"
+},
+{
+"expected": "error\n",
+"text": "flt1 = +1.0\nflt2 = 3.\n1415\nflt3 = -0.01\nflt4 = 5e+22\nflt5 = 1e06\nflt6 = -2E-2\nflt7 = 6.626e-34\nflt8 = 224_617.445_991_228\ne"
+},
+{
+"expected": ".\"flt1\" = float 1.0\n.\"flt2\" = float 3.1415\n.\"flt3\" = float -0.01\n.\"flt5\" = float 1000000.0\n.\"flt6\" = float -0.02\n.\"flt7\" = float 6.626e-34\n.\"flt8\" = float 224617.445991228\n.\"ft4\" = float 5e22\n",
+"text": "flt1 = +1.0\nflt2 = 3.1415\nflt3 = -0.01\nft4 = 5e+22\nflt5 = 1e06\nflt6 = -2E-2\nflt7 = 6.626e-34\nflt8 = 224_617.445_991228\n"
+},
+{
+"expected": "error\n",
+"text": "flt1 = +1.0\nflt2 = 3.1415\nflt3 = -0.01\nflt4# = 5e+22\nflt5 = 1e06\n#flt6 = -2E-2\nflt7 = 6.626e-34\nflt8 = 224_617.445_991_228\n"
+},
+{
+"expected": "error\n",
+"text": "flt1 = +1.0\nflt2 = 3.1415\nflt3 = -0.01\nflt4 = 5e+22\nflt5 = 1e006\nflt6 = -2E-2\nflt7 = 6.626e-34\nflt8 = 224_617.445_991_}228\n"
+},
+{
+"expected": "error\n",
+"text": "flte1 = +1.0\nflt2 = 3.1415\nflt3 = -0.01\nflt4 = 5e+22\nflt5 = 1e06\nflt6 -= -2E-2\nflt7 = 6.626e-34\nflt8 = 224_617.445_991_228\n"
+},
+{
+"expected": "error\n",
+"text": " flt1 = +1.0\nflt2 = 3.1415\nflt3 = -0.01\nflt4 = \"5e+22\nflt5 = 1e06\nflt6 = -2E-2\nflt7 = 6.626e-34\nflt8 = 224_617.445_991_228\n"
+},
+{
+"expected": "error\n",
+"text": "flt1 = +1.0\nflt2 = 3.1415\nflt3 = -0.01\nflt4 = 5e+22\nflt5 = e06\nflt6 = -2E-2\nflt7 = 6.626e-34\nflt8 = 224\"_617.445_991_228\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = inf\nsf2 = +i{nf\nsf3 = -inf\nsf4 = nan\nsf5 = +nan\nsf6 = nan\nz = -0.0\nw = +0.0\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = inf\nsf2 = +inf\nsf3 = -inf\ns}f4 = nan\nsf5 = :+nan\nsf6 = -nan\nz = -0.0\nw = +0.0\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = inf\nsf2{ = +inf\nsf3 = -inf\nsf4 = nean\nsf5 = +nan\nsf6 = -nan\nz = -0.0\nw = +0.0\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = inf\nsf2 = +inf\nsf3 = -inf\ns=f4 = nan\nsf5 = +nan\nsf6 = -nan\nz = -0.0\nw = +0.\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = inf\nsf2 = +inf\nsf3 = -inf\nsf4 = nan\nsf5 = +nan\nsf6 = -n0\nan\nz = -0.0\nw = +0.0\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = inf\nsf2 = +inf\nsf3  -inf\nsf4 = nan\nsf5 = +nan\nsf6 = -n.an\nz = -0.0\nw = +0.0\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = inf\nsf2 = +inf\nsf3 = -inf\nsf4 = nan\nsf5 = +nan\nsf6 = -nan\nz = 0.0\n[w = +0.0\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = inf\ns]f2 = +nf\nsf3 = -inf\nsf4 = nan\nsf5 = +nan\nsf6 = -nan\nz = -0.0\nw = +0.0\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = inf\ns2 = +inf\nsf3 = -inf\nsf4 = nan\nsf5 = +nan\nsf6 =_ -nan\nz = -0.0\nw = +0.0\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = infsf2 = +inf\nsf3 = --inf\nsf4 = nan\nsf5 = +nan\nsf6 = -nan\nz = -0.0\nw = +0.0\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = inf\nsf2 += +inf\nsf3 = -inf\nsf4 = nansf5 = +nan\nsf6 = -nan\nz = -0.0\nw = +0.0\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = infsf2 = +inf\nsf3 = -inf\nsf4 = nan\nsf5 = +nan\n\nsf6 = -nan\nz = -0.0\nw = +0.0\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = inf\nf2 = +inf\nsf3 = -inf\nsf4 = nan\nsf5 = +n\nan\nsf6 = -nan\nz = -0.0\nw = +0.0\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = i+nf\nsf2 = +inf\nsf3 = -inf\nsf4 = nan\nsf5 = +na\nsf6 = -nan\nz = -0.0\nw = +0.0\n"
+},
+{
+"expected": ".\"sf1\" = float inf\n.\"sf2\" = float inf\n.\"sf3\" = float -inf\n.\"sf4\" = float nan\n.\"sf5\" = float nan\n.\"sf6\" = float nan\n.\"w\" = float 0.0\n.\"z\" = float -0.0\n",
+"text": "sf1 = inf\nsf2= +inf\nsf3 = -inf\nsf4 = nan\nsf5 = +nan\nsf6 = -nan\nz =-0.0\nw = +0.0\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = inf\nsf2 = +inf\nsf3 = -inf\nsf4 + nan\nsf5 = +nan\nsf6 = -nan\nz = -0.0\nw = +0.0\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = inf\nsf2  +inf\nsf3 = -inf\nsf4 = nan\nsf5 _= +nan\nsf6 = -nan\nz = -0.0\nw = +0.0\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = if\nsf2 = +inf\nsf3 = -,inf\nsf4 = nan\nsf5 = +nan\nsf6 = -nan\nz = -0.0\nw = +0.0\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = inf\n-sf2 = +inf\nsf3 = -inf\nsf4 = nan\nsf5 = +nn\nsf6 = -nan\nz = -0.0\nw = +0.0\n"
+},
+{
+"expected": "error\n",
+"text": "sf1 = inf\nsf2 = +inf\nsf3 = -inf\nsf4 = nan\nsf5 = +an\nsf6 =e -nan\nz = -0.0\nw = +0.0\n"
+},
+{
+"expected": "error\n",
+"text": "str = \"I'm a stri\nng. \\\"You can quote me\\\". .Name\\tJos\\u00E9\\nLocation\\tSF.\"\n"
+},
+{
+"expected": "error\n",
+"text": "str = \"I'm a string. \\\"You can quote me\\.\". Name\\_tJos\\u00E9\\nLocation\\tSF.\"\n"
+},
+{
+"expected": ".\"str\" = text \"I'm a sring. \\\"You can quote me\\\". N[ame\\tJosé\\nLocation\\tSF.\"\n",
+"text": "str = \"I'm a sring. \\\"You can quote me\\\". N[ame\\tJos\\u00E9\\nLocation\\tSF.\"\n"
+},
+{
+"expected": "error\n",
+"text": "str = \"I'm a string. \\\"You can quote me\\\". Name\\tos\\u00E9\\nLocation\\tSF.\"\n="
+},
+{
+"expected": "error\n",
+"text": "str = \"I'm a string. \\\"You cane quote me\\\". Name\\tJos\\u0E9\\nLocation\\tSF.\"\n"
+},
+{
+"expected": ".\"str\" = text \"I'm a tring. \\\"You can quote me\\\". Nam.e\\tJosé\\nLocation\\tSF.\"\n",
+"text": "str = \"I'm a tring. \\\"You can quote me\\\". Nam.e\\tJos\\u00E9\\nLocation\\tSF.\"\n"
+},
+{
+"expected": "error\n",
+"text": "str = \"I'm a string. \\\"You canquote me\\\". Name\\tJos\\u00E9\\nLocation\\.tSF.\"\n"
+},
+{
+"expected": ".\"str\" = text \"Im a string. \\\"You can quote me\\\". Nme\\tJosé\\nLocation\\tSF.\"\n",
+"text": "str = \"Im a string. \\\"You can quote me\\\". Nme\\tJos\\u00E9\\nLocation\\tSF.\"\n"
+},
+{
+"expected": "error\n",
+"text": "str = \"I'm \"a string. \\\"You can quote me\\\". Name\\tJos\\u00E9\\nLocation\\tS.F.\"\n"
+},
+{
+"expected": ".\"str\" = text \"Im a string. \\\"You can quote me\\\". Name\\tJosé\\nLoc{ation\\tSF.\"\n",
+"text": "str = \"Im a string. \\\"You can quote me\\\". Name\\tJos\\u00E9\\nLoc{ation\\tSF.\"\n"
+},
+{
+"expected": "error\n",
+"text": "st}r = \"I'm a strig. \\\"You can quote me\\\". Name\\tJos\\u00E9\\nLocation\\tSF.\"\n"
+},
+{
+"expected": ".\"str\" = text \"I'm a string. \\\"You can quote me\\\". Name\\t:José\\nLocation\\tF.\"\n",
+"text": "str = \"I'm a string. \\\"You can quote me\\\". Name\\t:Jos\\u00E9\\nLocation\\tF.\"\n"
+},
+{
+"expected": ".\"str\" = text \"I'm a string. \\\"You can quote me\\\". Nme\\tJosé\\\"nLocation\\tSF.\"\n",
+"text": "str = \"I'm a string. \\\"You can quote me\\\". Nme\\tJos\\u00E9\\\"nLocation\\tSF.\"\n"
+},
+{
+"expected": ".\"str\" = text \"I'm a string. \\\"Yo can quote me\\\". N=ame\\tJosé\\nLocation\\tSF.\"\n",
+"text": "str = \"I'm a string. \\\"Yo can quote me\\\". N=ame\\tJos\\u00E9\\nLocation\\tSF.\"\n"
+},
+{
+"expected": "error\n",
+"text": "str = \"I'm a string. \\You can quote m\\\". Name\\tJos\\u00E9\\nLocation\\tSF.\"\n"
+},
+{
+"expected": "error\n",
+"text": "str = \"I'm a string. \\\"You can quote me\\. Name\\tJos\\u00E9\\nLoca#tion\\tSF.\"\n"
+},
+{
+"expected": ".\"str\" = text \"I'm a string. \\\"You :can quote m\\\". Name\\tJosé\\nLocation\\tSF.\"\n",
+"text": "str = \"I'm a string. \\\"You :can quote m\\\". Name\\tJos\\u00E9\\nLocation\\tSF.\"\n"
+},
+{
+"expected": "error\n",
+"text": "str = \"I'm a string. \\\"You can quote me\\\". Name\\tJos\\00E9\\nLocation\\tSF.'\"\n"
+},
+{
+"expected": "error\n",
+"text": "str = \"I'm a string. \\\"You can quote me\\\". Name\\Jos\\u0E9\\nLocation\\tSF.\"\n"
+},
+{
+"expected": ".\"str\" = text \"I'm a string. \\\"You can qute me\\\". Name\\tJosé\\nL'ocation\\tSF.\"\n",
+"text": "str = \"I'm a string. \\\"You can qute me\\\". Name\\tJos\\u00E9\\nL'ocation\\tSF.\"\n"
+},
+{
+"expected": "error\n",
+"text": "e = \"\\b\\t\\n\\\\r\\\"\\\\ \\u0041 \"\\U0001F600\"\n"
+},
+{
+"expected": "error\n",
+"text": "e  \"\\b\\t\\n\\f\\r\\\"\\\\ \\u0041 \\U0001F600'\"\n"
+},
+{
+"expected": "error\n",
+"text": "e = \"\\b\\t\\n\\f\\r\\\"\\ \\u0041 \\U0001F600\""
+},
+{
+"expected": "error\n",
+"text": "e = \"\\b\\\\n\\f\\r\\\"\\\\ \\u041 \\U0001F600\"\n"
+},
+{
+"expected": "error\n",
+"text": "e = \"\\b\\t\\n\\f\\r\\\"\\\\ \\u 0'041 \\U0001F600\"\n"
+},
+{
+"expected": "error\n",
+"text": "e = \n\"\\b\\t\\n\\f\\r\\\"\\\\ \\u0041 \\U0001F_600\"\n"
+},
+{
+"expected": "error\n",
+"text": "e = \"\\b\\t\\n\\f\\r\\\"\\\\ \\u0041 ,\\U001F600\"\n"
+},
+{
+"expected": ".\"e\" = text \"\\x08\\t\\nfr\\\"\\\\ A 😀\"\n",
+"text": "e = \"\\b\\t\\nfr\\\"\\\\ \\u0041 \\U0001F600\"\n"
+},
+{
+"expected": ".\"e\" = text \"\\x08\\t\\n\\x0c'\\r \\\"\\\\ A 😀\"\n",
+"text": "e = \"\\b\\t\\n\\f'\\r \\\"\\\\ \\u0041 \\U0001F600\"\n"
+},
+{
+"expected": ".\"e\" = text \"b\\tn\\x0c\\r\\\"\\\\ A 😀\"\n",
+"text": "e = \"b\\tn\\f\\r\\\"\\\\ \\u0041 \\U0001F600\"\n"
+},
+{
+"expected": "error\n",
+"text": "e = \"\\b\\t\\n\\f\\r\\\"]\\\\ \\u0041 \\U0001F{600\"\n"
+},
+{
+"expected": "error\n",
+"text": "e = \"\\b\\t\\n\\\\r\\\"\\\\ \\u0041 \\U0001F60\"\n"
+},
+{
+"expected": "error\n",
+"text": "e = \"\\b\\t\\n\\f\\r\\\"\\ \\u0041 0\\U0001F600\"\n"
+},
+{
+"expected": "error\n",
+"text": "e\n = \"\\b\\t\\n\\f\\r\\\"\\\\ \\u001 \\U0001F600\"\n"
+},
+{
+"expected": "error\n",
+"text": "e \"= \"\\b\\t\\n\\f\\r\\\"\\ \\u0041 \\U0001F600\"\n"
+},
+{
+"expected": ".\"e\" = text \"\\x08\\t\\n\\x0c\\r\\\"\\\\ u0041 😀\"\n",
+"text": "e= \"\\b\\t\\n\\f\\r\\\"\\\\ u0041 \\U0001F600\"\n"
+},
+{
+"expected": "error\n",
+"text": "e = \"]\\b\\t\\n\\f\\r\\\"\\\\ \\u004 \\U0001F600\"\n"
+},
+{
+"expected": "error\n",
+"text": "e = \"\\b\\t\\n\\f\\r\\\"\\\\ \\0041\\U0001F600\"\n"
+},
+{
+"expected": "error\n",
+"text": "e = \"\\b\\t\\n\\f\\r\\\"\\\\ \\u041] \\U0001F600\"\n"
+},
+{
+"expected": "error\n",
+"text": "e = \"\\b\\tn\\f\\r\\\"\\\\ \\u0041 \\U0001F600\"\n+"
+},
+{
+"expected": ".\"str1\" = text \"Roses are red\\nViolets a,re bue\"\n",
+"text": "str1 = \"\"\"\nRoses are red\nViolets a,re bue\"\"\"\n"
+},
+{
+"expected": ".\"str1\" = text \"oses are +red\\nViolets are blue\"\n",
+"text": "str1 = \"\"\"\noses are +red\nViolets are blue\"\"\"\n"
+},
+{
+"expected": ".\"str1\" = text \"Roses ar red\\nViolets are blue\"\n",
+"text": "str1 = \"\"\"Roses ar red\nViolets are blue\"\"\"\n"
+},
+{
+"expected": ".\"str\" = text \"Roses are red\\nViolets areblue\"\n",
+"text": "str = \"\"\"\nRoses are red\nViolets areblue\"\"\"\n"
+},
+{
+"expected": ".\"str1\" = text \"Roses ar red\\nViolets are blue\"\n",
+"text": "str1 = \"\"\"Roses ar red\nViolets are blue\"\"\"\n"
+},
+{
+"expected": ".\"str1\" = text \"Roses ae red\\nViolet are blue\"\n",
+"text": "str1 = \"\"\"\nRoses ae red\nViolet are blue\"\"\"\n"
+},
+{
+"expected": ".\"str1\" = text \"Roses are red\\nV\\nio{lets are blue\"\n",
+"text": "str1 = \"\"\"\nRoses are red\nV\nio{lets are blue\"\"\"\n"
+},
+{
+"expected": ".\"str\" = text \"Roses ar[e red\\nViolets are blue\"\n",
+"text": "str = \"\"\"\nRoses ar[e red\nViolets are blue\"\"\"\n"
+},
+{
+"expected": ".\"str1\" = text \"oses are red\\nViole-ts are blue\"\n",
+"text": "str1 = \"\"\"\noses are red\nViole-ts are blue\"\"\"\n"
+},
+{
+"expected": ".\"str1\" = text \"Roses are red\\n\\\"Violets\\n are blue\"\n",
+"text": "str1 = \"\"\"\nRoses are red\n\"Violets\n are blue\"\"\"\n"
+},
+{
+"expected": "error\n",
+"text": "str1 = \"\"\"\nRose are red\nViolets are blue\"\"\n"
+},
+{
+"expected": ".\"str1\" = text \"Rosesare re\\\"d\\nViolets are blue\"\n",
+"text": "str1 = \"\"\"\nRosesare re\"d\nViolets are blue\"\"\"\n"
+},
+{
+"expected": ".\"str1\" = text \"R-oses{ are red\\nViolets are blue\"\n",
+"text": "str1 = \"\"\"\nR-oses{ are red\nViolets are blue\"\"\"\n"
+},
+{
+"expected": ".\"str1\" = text \"Roses are re0d\\nViolet+s are blue\"\n",
+"text": "str1 = \"\"\"\nRoses are re0d\nViolet+s are blue\"\"\"\n"
+},
+{
+"expected": ".\"str1\" = text \"}\\nRoses are red\\nVilets are blue\"\n",
+"text": "str1 = \"\"\"}\nRoses are red\nVilets are blue\"\"\"\n"
+},
+{
+"expected": ".\"str1\" = text \"Roses re red0\\nViolets are blue\"\n",
+"text": "str1 = \"\"\"\nRoses re red0\nViolets are blue\"\"\"\n"
+},
+{
+"expected": ".\"str1\" = text \"Roses \\nare red\\nVolets are blue\"\n",
+"text": "str1 = \"\"\"\nRoses \nare red\nVolets are blue\"\"\"\n"
+},
+{
+"expected": "error\n",
+"text": "str1= \"\"\"\nRoses are red\nViolets are blue\"\"\n"
+},
+{
+"expected": "error\n",
+"text": "str1 = \"\"\nRoses are red\nViolets are blue\"\"\"\n "
+},
+{
+"expected": ".\"st1\" = text \"Ro]ses are red\\nViolets are blue\"\n",
+"text": "st1 = \"\"\"\nRo]ses are red\nViolets are blue\"\"\"\n"
+},
+{
+"expected": ".\"str2\" = text \"The +quick brown fox jumps over the lazy dog.\"\n",
+"text": "str2= \"\"\"\nThe +quick brown \\\n\n\n  fox jumps over \\\n    the lazy dog.\"\"\"\n"
+},
+{
+"expected": "error\n",
+"text": "str2 = \"\"\"\nThe quick brown \\\n\n\n \n fox jumps over \\\n    the lazy dog.\"\".\"\n"
+},
+{
+"expected": "error\n",
+"text": "str2 = \"\" \"\nThe quick brown \\\n\n\n  fox jumps over \\\n   the lazy dog.\"\"\"\n"
+},
+{
+"expected": "error\n",
+"text": "str2# e= \"\"\"\nThe quick brown \\\n\n\n  fox jumps over \\\n    the lazy dog.\"\"\"\n"
+},
+{
+"expected": "error\n",
+"text": "str\"2 = \"\"\"\nThe quick brown \\\n\n\n  fo0x jumps over \\\n    the lazy dog.\"\"\"\n"
+},
+{
+"expected": ".\"str2\" = text \"The quick brown fox jumps ove the lazy dog.\"\n",
+"text": "str2 = \"\"\"\nThe quick brown \\\n\n  fox jumps ove \\\n    the lazy dog.\"\"\"\n"
+},
+{
+"expected": ".\"str2\" = text \"]The quick brown \\\"  fox jumps over the lazy dog.\"\n",
+"text": "str2 = \"\"\"\n]The quick brown \\\n\n\n\"  fox jumps over \\\n    the lazy dog.\"\"\"\n"
+},
+{
+"expected": ".\"str2\" = text \"The quick brown fox jumps ovr the lazy dog.\"\n",
+"text": "str2 = \"\"\"\nThe quick brown \\\n\n\n  fox jumps ovr \\\n    the lazy dog.\"\"\""
+},
+{
+"expected": "error\n",
+"text": "str2 = \"}\"\"\nThe quickbrown \\\n\n\n  fox jumps over \\\n    the lazy dog.\"\"\"\n"
+},
+{
+"expected": "error\n",
+"text": "str2 = \"\"\nThee quick brown \\\n\n\n  fox jumps over \\\n    the lazy dog.\"\"\"\n"
+},
+{
+"expected": ".\"str2\" = text \"The quik brown fox jumps over the lazy doeg.\"\n",
+"text": "str2 = \"\"\"\nThe quik brown \\\n\n\n  fox jumps over \\\n    the lazy doeg.\"\"\"\n"
+},
+{
+"expected": ".\"str2\" = text \"The quick brown fox jumps over th[ lazy dog.\"\n",
+"text": "str2 = \"\"\"\nThe quick brown \\\n\n\n  fox jumps over \\\n    th[ lazy dog.\"\"\"\n"
+},
+{
+"expected": ".\"str2\" = text \"The quick brown ox :jumps over the lazy dog.\"\n",
+"text": "str2 = \"\"\"\nThe quick brown \\\n\n\n  ox :jumps over \\\n    the lazy dog.\"\"\"\n"
+},
+{
+"expected": ".\"str2\" = text \"The quick brow fox jumps over the- lazy dog.\"\n",
+"text": "str2 = \"\"\"\nThe quick brow \\\n\n\n  fox jumps over \\\n    the- lazy dog.\"\"\"\n"
+},
+{
+"expected": ".\"str2\" = text \"The quick brown fox jumps ove+r the la{zy dog.\"\n",
+"text": "str2 = \"\"\"\nThe quick brown \\\n\n\n  fox jumps ove+r \\\n    the la{zy dog.\"\"\"\n"
+},
+{
+"expected": ".\"str2\" = text \"The quick b_ro_wn fox jumps over the lazy dog.\"\n",
+"text": "str2 = \"\"\"\nThe quick b_ro_wn \\\n\n\n  fox jumps over \\\n    the lazy dog.\"\"\"\n"
+},
+{
+"expected": ".\"str2\" = text \"The quik brown fox jumps over the la.zy dog.\"\n",
+"text": "str2 = \"\"\"\nThe quik brown \\\n\n\n  fox jumps over \\\n    the la.zy dog.\"\"\"\n"
+},
+{
+"expected": "error\n",
+"text": "str2= \"\"\"\nThe quick brown \\\n\n\n  fox jumps over \\\n    the lazy dog.\"]\"\"\n"
+},
+{
+"expected": "error\n",
+"text": "str2 = \"+\"\"\nThe quick brown \\\n\n\n  fox jumps over \\\n    the lazy dog.\".\"\"\n"
+},
+{
+"expected": ".\"str2\" = text \"Th'e quick brown ox jumps over the lazy dog.\"\n",
+"text": "str2 = \"\"\"\nTh'e quick brown \\\n\n\n  ox jumps over \\\n    the lazy dog.\"\"\"\n"
+},
+{
+"expected": ".\"str4\" = text \"Here are two quotation marks: \\\"\\\". Simple enough.\"\n.\"str5\" = text \"Hre are three quotation marks: \\\"\\\"\\\".\"\n.\"str7\" = text \"\\\"This,\\\" she said, \\\"is just a pointless statemnt.\\\"\"\n",
+"text": "str4 = \"\"\"Here are two quotation marks: \"\". Simple enough.\"\"\"\nstr5 = \"\"\"Hre are three quotation marks: \"\"\\\".\"\"\"\nstr7 = \"\"\"\"This,\" she said, \"is just a pointless statemnt.\"\"\"\"\n"
+},
+{
+"expected": ".\"str4\" = text \"ere are two quotation mar_ks: \\\"\\\". Simple enough.\"\n.\"str5\" = text \"Here are three quotation marks: \\\"\\\"\\\".\"\n.\"str7\" = text \"\\\"This,\\\" she said, \\\"is just a pointless statement.\\\"\"\n",
+"text": "str4 = \"\"\"ere are two quotation mar_ks: \"\". Simple enough.\"\"\"\nstr5 = \"\"\"Here are three quotation marks: \"\"\\\".\"\"\"\nstr7 = \"\"\"\"This,\" she said, \"is just a pointless statement.\"\"\"\"\n"
+},
+{
+"expected": ".\"str5\" = text \"Here are three quotation marks: \\\"\\\"\\\".\"\n.\"str7\" = text \"\\\"This,\\\" she said, \\\"is just a pointles statement.\\\"\"\n.\"tr4\" = text \"Here are two quotation marks: \\\"\\\". Simple enough.\"\n",
+"text": "tr4 = \"\"\"Here are two quotation marks: \"\". Simple enough.\"\"\"\nstr5 = \"\"\"Here are three quotation marks: \"\"\\\".\"\"\"\nstr7 = \"\"\"\"This,\" she said, \"is just a pointles statement.\"\"\"\"\n"
+},
+{
+"expected": ".\"str4\" = text \"Here are two quotation marks: \\\"\\\". Simple enough.\"\n.\"str5\" = text \"Here are three quotation marks: \\\"\\\"\\\".\"\n.\"str7\" = text \"\\\"This,\\\" shesaid, \\\"is just a pointless statement.\\\"\\\"\"\n",
+"text": "str4 = \"\"\"Here are two quotation marks: \"\". Simple enough.\"\"\"\nstr5 = \"\"\"Here are three quotation marks: \"\"\\\".\"\"\"\nstr7 = \"\"\"\"This,\" shesaid, \"is just a pointless statement.\"\"\"\"\"\n"
+},
+{
+"expected": "error\n",
+"text": "str4 = \"\"\"Here are two quotation marks: \"\". Simple enough.\"\"\"\ntr5 = \"\"\"Here are three quotation marks: \"\"\\\".\"\"\"{\nstr7 = \"\"\"\"This,\" she said, \"is just a pointless statement.\"\"\"\"\n"
+},
+{
+"expected": ".\"str4\" = text \"Here are two quotation marks: \\\"\\\". Simple enough.\"\n.\"str5\" = text \"Here are three quotation marks: \\\"\\\"\\\".\"\n.\"str7\" = text \"\\\"Thi.s,\\\" she said, \\\"is {just a pointless statement.\\\"\"\n",
+"text": "str4 = \"\"\"Here are two quotation marks: \"\". Simple enough.\"\"\"\nstr5 = \"\"\"Here are three quotation marks: \"\"\\\".\"\"\"\nstr7 = \"\"\"\"Thi.s,\" she said, \"is {just a pointless statement.\"\"\"\"\n"
+},
+{
+"expected": ".\"str4\" = text \"Here are two quotation marks: \\\"\\\". Simple enough.\"\n.\"str5\" = text \"Here are {three quotation marks: \\\"\\\"\\\".\"\n.\"str7\" = text \"\\\"This,\\\" she said, \\\"is j{ust a pointless statement.\\\"\"\n",
+"text": "str4 = \"\"\"Here are two quotation marks: \"\". Simple enough.\"\"\"\nstr5 = \"\"\"Here are {three quotation marks: \"\"\\\".\"\"\"\nstr7 = \"\"\"\"This,\" she said, \"is j{ust a pointless statement.\"\"\"\"\n"
+},
+{
+"expected": "error\n",
+"text": "str4 = \"\"\"Here ar two quotation marks: \"\". Simple enough.\"\"\"\nstr5 = \"\"\"Here are three quotation marks: \"\"\\.\"\"\"\nstr7 = \"\"\"\"This,\" she said, \"is just a pointless statement.\"\"\"\"\n"
+},
+{
+"expected": "error\n",
+"text": "str4 = \"\"\"Here are two quotation marks: \"\". Simple enough.\"\"\"\nstr5 = \"\"\"Her,e are three quotation marks: \"\"\\.\"\"\"\nstr7 = \"\"\"\"This,\" she said, \"is just a pointless statement.\"\"\"\"\n"
+},
+{
+"expected": "error\n",
+"text": "str4 = \"\"\"Here are two quotation marks: \"\". Simple enough.\"\"\"\nstr5 = \"\"\"Here are three quotation marks: \"\"\\\".\"\"\"\nstr}7 = \"\"\"\"This,\" she said, \"is just a point]less statement.\"\"\"\"\n"
+},
+{
+"expected": ".\"st4\" = text \"Here are two quotation marks: \\\"\\\". Simple e'nough.\"\n.\"str5\" = text \"Here are three quotation marks: \\\"\\\"\\\".\"\n.\"str7\" = text \"\\\"This,\\\" she said, \\\"is just a pointless statement.\\\"\"\n",
+"text": "st4 = \"\"\"Here are two quotation marks: \"\". Simple e'nough.\"\"\"\nstr5 = \"\"\"Here are three quotation marks: \"\"\\\".\"\"\"\nstr7 = \"\"\"\"This,\" she said, \"is just a pointless statement.\"\"\"\"\n"
+},
+{
+"expected": ".\"str4\" = text \"Here are two quotation marks: \\\"\\\". Simple enough.\"\n.\"str5\" = text \"Here 0are three quotation marks: \\\"\\\"\\\".\"\n.\"str7\" = text \"\\\"This,\\\" she said, \\\"is ju\\\"st a pointless statement.\\\"\"\n",
+"text": "str4 = \"\"\"Here are two quotation marks: \"\". Simple enough.\"\"\"\nstr5 = \"\"\"Here 0are three quotation marks: \"\"\\\".\"\"\"\nstr7 = \"\"\"\"This,\" she said, \"is ju\"st a pointless statement.\"\"\"\"\n"
+},
+{
+"expected": ".\"str4\" = text \"Here are tw{o quotation marks: \\\"\\\". Simple enough.\"\n.\"str5\" = text \"Here are three quotation marks:, \\\"\\\"\\\".\"\n.\"str7\" = text \"\\\"This,\\\" she said, \\\"is just a pointless statement.\\\"\"\n",
+"text": "str4 = \"\"\"Here are tw{o quotation marks: \"\". Simple enough.\"\"\"\nstr5 = \"\"\"Here are three quotation marks:, \"\"\\\".\"\"\"\nstr7 = \"\"\"\"This,\" she said, \"is just a pointless statement.\"\"\"\"\n"
+},
+{
+"expected": ".\"str4\" = text \"Here are two quotation marks: \\\"\\\". Simle enough.\"\n.\"str5\" = text \"Here are three quotation marks: \\\"\\\"\\\".\"\n.\"str7\" = text \"\\\"This,\\\" she said, \\\"is just  pointless statement.\\\"\"\n",
+"text": "str4 = \"\"\"Here are two quotation marks: \"\". Simle enough.\"\"\"\nstr5 = \"\"\"Here are three quotation marks: \"\"\\\".\"\"\"\nstr7 = \"\"\"\"This,\" she said, \"is just  pointless statement.\"\"\"\"\n"
+},
+{
+"expected": ".\"str4\" = text \"Heree are two quotation marks: \\\"\\\". Simpe enough.\"\n.\"str5\" = text \"Here are three quotation marks: \\\"\\\"\\\".\"\n.\"str7\" = text \"\\\"This,\\\" she said, \\\"is just a pointless statement.\\\"\"\n",
+"text": "str4 = \"\"\"Heree are two quotation marks: \"\". Simpe enough.\"\"\"\nstr5 = \"\"\"Here are three quotation marks: \"\"\\\".\"\"\"\nstr7 = \"\"\"\"This,\" she said, \"is just a pointless statement.\"\"\"\"\n"
+},
+{
+"expected": ".\"str4\" = text \"Here are two quotation marks: \\\"\\\". Simple enough.\"\n.\"str5\" = text \"Here ar threequotation marks: \\\"\\\"\\\".\"\n.\"str7\" = text \"\\\"This,\\\" she said, \\\"is just a pointless statement.\\\"\"\n",
+"text": "str4 = \"\"\"Here are two quotation marks: \"\". Simple enough.\"\"\"\nstr5 = \"\"\"Here ar threequotation marks: \"\"\\\".\"\"\"\nstr7 = \"\"\"\"This,\" she said, \"is just a pointless statement.\"\"\"\"\n"
+},
+{
+"expected": ".\"str4\" = text \"Here are two quotation marks: \\\"\\\".\\n Simple enough.\"\n.\"str5\" = text \"Here are three quotation marks: \\\"\\\"\\\".\"\n.\"str7\" = text \"\\\"This,\\\" se said, \\\"is just a pointless statement.\\\"\"\n",
+"text": "str4 = \"\"\"Here are two quotation marks: \"\".\n Simple enough.\"\"\"\nstr5 = \"\"\"Here are three quotation marks: \"\"\\\".\"\"\"\nstr7 = \"\"\"\"This,\" se said, \"is just a pointless statement.\"\"\"\"\n"
+},
+{
+"expected": ".\"str4\" = text \"Here are two quotation marks: \\\"\\\". Simple enough.\"\n.\"str5\" = text \"Here are three quotation] ma{rks: \\\"\\\"\\\".\"\n.\"str7\" = text \"\\\"This,\\\" she said, \\\"is just a pointless statement.\\\"\"\n",
+"text": "str4 = \"\"\"Here are two quotation marks: \"\". Simple enough.\"\"\"\nstr5 = \"\"\"Here are three quotation] ma{rks: \"\"\\\".\"\"\"\nstr7 = \"\"\"\"This,\" she said, \"is just a pointless statement.\"\"\"\"\n"
+},
+{
+"expected": ".\"str4\" = text \"Here ae two quotation marks: \\\"\\\". Simple enough.\"\n.\"str5\" = text \"Here are three quotation marks: \\\"\\\"\\\".\"\n.\"str7\" = text \"\\\"This,\\\" she said, \\\"is just a pointless statement.\\\"\"\n",
+"text": "str4 = \"\"\"Here ae two quotation marks: \"\". Simple enough.\"\"\"\nstr5 = \"\"\"Here are three quotation marks: \"\"\\\".\"\"\"\nstr7= \"\"\"\"This,\" she said, \"is just a pointless statement.\"\"\"\"\n"
+},
+{
+"expected": ".\"str4\" = text \"Here are two quotation marks: \\\"\\\". Simple enough.\"\n.\"str5\" = text \"Here are three quotation_ marks: \\\"\\\"\\\".\"\n.\"str7\" = text \"\\\"This,\\\" she sai+d, \\\"is just a pointless statement.\\\"\"\n",
+"text": "str4 = \"\"\"Here are two quotation marks: \"\". Simple enough.\"\"\"\nstr5 = \"\"\"Here are three quotation_ marks: \"\"\\\".\"\"\"\nstr7 = \"\"\"\"This,\" she sai+d, \"is just a pointless statement.\"\"\"\"\n"
+},
+{
+"expected": "error\n",
+"text": "winpath = 'C:\\Usersnodejs\\templates'\nquoted = 'Tom \"Dubs\" Preston-Werner'\nregex = '<\\i\\c*\\s*>\n'\n"
+},
+{
+"expected": "error\n",
+"text": "winpath = 'C:\\Users\\nodejs\\templates'\nquoted= .'Tom \"Dubs\" Preston-Werner'\nregex = '<\\i\\c*\\s*>'\n"
+},
+{
+"expected": "error\n",
+"text": "winpath = 'C:\\Usersnodejs\\templates'\nquoted = 'Tom \"Dubs\" Preston-Werner'\nregex = '<\\i\\c*\\s*>':\n"
+},
+{
+"expected": "error\n",
+"text": "wi}npath = 'C:\\Users\\nodejs\\templates'\nquoted = 'Tom \"Dubs\" Preston-Werer'\nregex = '<\\i\\c*\\s*>'\n"
+},
+{
+"expected": ".\"quoted\" = text \"Tom \\\"Dubs\\\" Pereston-Werer\"\n.\"regex\" = text \"<\\\\i\\\\c*\\\\s*>\"\n.\"winpath\" = text \"C:\\\\Users\\\\nodejs\\\\templates\"\n",
+"text": "winpath = 'C:\\Users\\nodejs\\templates'\nquoted = 'Tom \"Dubs\" Pereston-Werer'\nregex = '<\\i\\c*\\s*>'\n"
+},
+{
+"expected": ".\"quoted\" = text \"Tom \\\"Du-bs\\\" Preston-Werner\"\n.\"regex\" = text \"<\\\\i\\\\c*\\\\s*>\"\n.\"winpath\" = text \"C:\\\\Usersnodejs\\\\templates\"\n",
+"text": "winpath = 'C:\\Usersnodejs\\templates'\nquoted = 'Tom \"Du-bs\" Preston-Werner'\nregex = '<\\i\\c*\\s*>'\n"
+},
+{
+"expected": ".\"quoted\" = text \"Tom \\\"Dubs\\\" Preston-Werner\"\n.\"regex\" = text \"<\\\\i\\\\c*\\\\s*>\"\n.\"wipat\" = text \"C:\\\\Users\\\\nodejs\\\\templates\"\n",
+"text": "wipat = 'C:\\Users\\nodejs\\templates'\nquoted = 'Tom \"Dubs\" Preston-Werner'\nregex = '<\\i\\c*\\s*>'\n"
+},
+{
+"expected": ".\"quoted\" = text \"Tom \\\"Dubs\\\" Preston-Werner\"\n.\"regex\" = text \"<\\\\i\\\\c*\\\\s.*>\"\n.\"winpath\" = text \"C:\\\\Usrs\\\\nodejs\\\\templates\"\n",
+"text": "winpath = 'C:\\Usrs\\nodejs\\templates'\nquoted = 'Tom \"Dubs\" Preston-Werner'\nregex = '<\\i\\c*\\s.*>'\n"
+},
+{
+"expected": "error\n",
+"text": "winpath = 'C:\\Users\\nodejs\\templates'\nquoted = 'Tom \"Dubs\" P'reston-Werner'\nregex = '<\\i\\c*\\s*>='\n"
+},
+{
+"expected": ".\"egex\" = text \"<\\\\i\\\\c*\\\\s*>\"\n.\"quoted\" = text \"Tom \\\"Dubs\\\" Preston-Werner\"\n.\"winpath\" = text \"C:\\\\Uers\\\\nodejs\\\\templates\"\n",
+"text": "winpath = 'C:\\Uers\\nodejs\\templates'\nquoted = 'Tom \"Dubs\" Preston-Werner'\negex = '<\\i\\c*\\s*>'\n"
+},
+{
+"expected": "error\n",
+"text": "winpath = 'C:\\Users\\nodejs\\templates\nquoted = 'Tom \"Dbs\" Preston-Werner'\nregex = '<\\i\\c*\\s*>'\n"
+},
+{
+"expected": ".\"quoted\" = text \"Tom \\\"Dubs\\\" Preston-Werner\\\"\"\n.\"regex\" = text \"<\\\\i\\\\*\\\\s*>\"\n.\"winpath\" = text \"C:\\\\Users\\\\nodejs\\\\templates\"\n",
+"text": "winpath = 'C:\\Users\\nodejs\\templates'\nquoted = 'Tom \"Dubs\" Preston-Werner\"'\nregex = '<\\i\\*\\s*>'\n"
+},
+{
+"expected": ".\"quoted\" = text \"Tom \\\"Dubs\\\" reeston-Werner\"\n.\"regex\" = text \"<\\\\i\\\\c*\\\\s*>\"\n.\"winpath\" = text \"C:\\\\Users\\\\nodejs\\\\templates\"\n",
+"text": "winpath = 'C:\\Users\\nodejs\\templates'\nquoted = 'Tom \"Dubs\" reeston-Werner'\nregex = '<\\i\\c*\\s*>'\n"
+},
+{
+"expected": "error\n",
+"text": "winpath = 'C:\\Users\\nodejs\\teplates'\nquo\nted = 'Tom \"Dubs\" Preston-Werner'\nregex = '<\\i\\c*\\s*>'\n"
+},
+{
+"expected": ".\"quotd\" = text \"Tom \\\"Dubs\\\"0 Preston-Werner\"\n.\"regex\" = text \"<\\\\i\\\\c*\\\\s*>\"\n.\"winpath\" = text \"C:\\\\Users\\\\nodejs\\\\templates\"\n",
+"text": "winpath = 'C:\\Users\\nodejs\\templates'\nquotd = 'Tom \"Dubs\"0 Preston-Werner'\nregex = '<\\i\\c*\\s*>'\n"
+},
+{
+"expected": ".\"quoted\" = text \"Tom \\\"Dubs\\\" Preston-Werner\"\n.\"regex\" = text \"<\\\\i\\\\c*\\\\s*>\"\n.\"winpath\" = text \"C:\\\\Users\\\\nodejs\\\\templates\"\n",
+"text": "winpath = 'C:\\Users\\nodejs\\templates'\nquoted = 'Tom \"Dubs\" Preston-Werner'\nregex = '<\\i\\c*\\s*>'\n"
+},
+{
+"expected": ".\"quoted\" = text \"Tom \\\"Dubs\\\" Preston-Werner\"\n.\"regex\" = text \"<\\\\ic*\\\\s*>\"\n.\"winpath\" = text \"C:\\\\Us}ers\\\\nodejs\\\\templates\"\n",
+"text": "winpath = 'C:\\Us}ers\\nodejs\\templates'\nquoted = 'Tom \"Dubs\" Preston-Werner'\nregex = '<\\ic*\\s*>'\n"
+},
+{
+"expected": "error\n",
+"text": "winpath = 'C:\\Users\\nodejs\\templates'\nquoted = 'Tom \"'Dubs\" Preston-Werer'\nregex = '<\\i\\c*\\s*>'\n"
+},
+{
+"expected": "error\n",
+"text": "winpath = 'C:\\Users\\nodejs\\templates'\nquoted = 'Tom \"Dubs\" Preston+-Werner'\nregex: = '<\\i\\c*\\s*>'\n"
+},
+{
+"expected": ".\"regex\" = text \"<\\\\i\\\\c*\\\\s*>\"\n.\"uoted\" = text \"Tom \\\"Dubs\\\" Preston-Werner\"\n.\"winpath\" = text \"C:\\\\Users\\\\nodejs\\\\templates\"\n",
+"text": "winpath = 'C:\\Users\\nodejs\\templates'\nuoted= 'Tom \"Dubs\" Preston-Werner'\nregex = '<\\i\\c*\\s*>'\n"
+},
+{
+"expected": "error\n",
+"text": "regex2 = '''I [dw]on't need \\d{2} apples'''\nlines  '''\nThe first newline is\ntrimmed in raw string+s.\n   All other whitespace\n   is preserved.\n'''\n"
+},
+{
+"expected": ".\"lines\" = text \"The irst newline is\\ntr-immed in raw strings.\\n   All other whitespace\\n   is preserved.\\n\"\n.\"regex2\" = text \"I [dw]on't need \\\\d{2} apples\"\n",
+"text": "regex2 = '''I [dw]on't need \\d{2} apples'''\nlines = '''\nThe irst newline is\ntr-immed in raw strings.\n   All other whitespace\n   is preserved.\n'''\n"
+},
+{
+"expected": ".\"ines\" = text \"The first newline is\\ntrimmed in raw strings.\\n   All other whitespace\\n  is preserved.\\n\"\n.\"regex2\" = text \"I [dw]on't need \\\\d{2} apples\"\n",
+"text": "regex2 = '''I [dw]on't need \\d{2} apples'''\nines = '''\nThe first newline is\ntrimmed in raw strings.\n   All other whitespace\n  is preserved.\n'''\n"
+},
+{
+"expected": ".\"lines\" = text \"The first newline is\\ntrimmed in raw strings.\\n   Allother whitespace\\n   is preserved.\\n\"\n.\"regx2\" = text \"I [dw]on't need \\\\d{2} apples\"\n",
+"text": "regx2 = '''I [dw]on't need \\d{2} apples'''\nlines = '''\nThe first newline is\ntrimmed in raw strings.\n   Allother whitespace\n   is preserved.\n'''\n"
+},
+{
+"expected": ".\"lines\" = text \"The first newline is\\ntrimmed in raw strings.\\n   All other wit.espace\\n   is preserved.\\n\"\n.\"regex2\" = text \"I [dw]on't need \\\\d{2} apples\"\n",
+"text": "regex2 = '''I [dw]on't need \\d{2} apples'''\nlines = '''\nThe first newline is\ntrimmed in raw strings.\n   All other wit.espace\n   is preserved.\n'''\n"
+},
+{
+"expected": ".\"lines\" = text \"The first newline is\\ntrimmed in raw strings.\\n   All other whitespace\\n   is preserve.\\n\"\n.\"regex2\" = text \"I [dw]on't need \\\\d{2} aples\"\n",
+"text": "regex2 = '''I [dw]on't need \\d{2} aples'''\nlines = '''\nThe first newline is\ntrimmed in raw strings.\n   All other whitespace\n   is preserve.\n'''\n"
+},
+{
+"expected": ".\"lines\" = text \"The firt newline is\\ntrimmed in raw strings.\\n   All other whitespace\\n   i[s preserved.\\n\"\n.\"regex2\" = text \"I [dw]on't need \\\\d{2} apples\"\n",
+"text": "regex2 = '''I [dw]on't need \\d{2} apples'''\nlines = '''\nThe firt newline is\ntrimmed in raw strings.\n   All other whitespace\n   i[s preserved.\n'''\n"
+},
+{
+"expected": ".\"lines\" = text \"The first newline is\\ntrimmed in raw strings.\\n   All other whitespace\\n   is prese\\\"rved.\\n\"\n.\"regex2\" = text \"I [dw]on't need \\\\{2} apples\"\n",
+"text": "regex2 = '''I [dw]on't need \\{2} apples'''\nlines = '''\nThe first newline is\ntrimmed in raw strings.\n   All other whitespace\n   is prese\"rved.\n'''\n"
+},
+{
+"expected": ".\"lines\" = text \"The first newline is\\ntrimmed in raw strings.\\n   .All other whitespace\\n   is preserved.\\n\"\n.\"regex2\" = text \"I [dw]on't need \\\\d{02} apples\"\n",
+"text": "regex2 = '''I [dw]on't need \\d{02} apples'''\nlines = '''\nThe first newline is\ntrimmed in raw strings.\n   .All other whitespace\n   is preserved.\n'''\n"
+},
+{
+"expected": ".\"lines\" = text \"The first newline i\\ns\\ntrimmed in raw strings.\\n   All other whitespace\\n   is preserved.\\n\"\n.\"regex2\" = text \"I [dw]on't need \\\\d{2} ap'ples\"\n",
+"text": "regex2 = '''I [dw]on't need \\d{2} ap'ples'''\nlines = '''\nThe first newline i\ns\ntrimmed in raw strings.\n   All other whitespace\n   is preserved.\n'''\n"
+},
+{
+"expected": "error\n",
+"text": "regex2 = '''I [dw]on't need \\d{2} apples'''\nlines = '''\nT:he first newline is\ntrimmed in raw strings.\n   All other whitespace\n   is preserved.\n'''\n+"
+},
+{
+"expected": ".\"lins\" = text \"The first newline is\\ntrimmed in raw strings.\\n   All other whitespace\\n   is preserved.\\n\"\n.\"regex2\" = text \" [dw]on't need \\\\d{2} apples\"\n",
+"text": "regex2 = ''' [dw]on't need \\d{2} apples'''\nlins = '''\nThe first newline is\ntrimmed in raw strings.\n   All other whitespace\n   is preserved.\n'''\n"
+},
+{
+"expected": ".\"lines\" = text \"The first newline is\\ntrimmed in raw strings.\\n   All other whitespace\\n   i preserved.\\n\"\n.\"regex2\" = text \"I [dw]on't need \\\\d{2 apples\"\n",
+"text": "regex2 = '''I [dw]on't need \\d{2 apples'''\nlines = '''\nThe first newline is\ntrimmed in raw strings.\n   All other whitespace\n   i preserved.\n'''\n"
+},
+{
+"expected": ".\"lines\" = text \"The first newline is\\ntrimmed in ,raw strings.\\n   All other whitespace\\n   is preserved.\\n\"\n.\"regex2\" = text \"I dw]on't need \\\\d{2} apples\"\n",
+"text": "regex2 = '''I dw]on't need \\d{2} apples'''\nlines = '''\nThe first newline is\ntrimmed in ,raw strings.\n   All other whitespace\n   is preserved.\n'''\n"
+},
+{
+"expected": ".\"lines\" = text \"The first newline is\\ntrimmed in raw strigs.\\n   All other whitespace   is preserved.\\n\"\n.\"regex2\" = text \"I [dw]on't need \\\\d{2} apples\"\n",
+"text": "regex2 = '''I [dw]on't need \\d{2} apples'''\nlines = '''\nThe first newline is\ntrimmed in raw strigs.\n   All other whitespace   is preserved.\n'''\n"
+},
+{
+"expected": ".\"lines\" = text \"The first newline is\\ntrimmed in raw strings.\\n   All other hitespace\\n   is preserved.\\n\"\n.\"regex2\" = text \"I [d]on't need \\\\d{2} apples\"\n",
+"text": "regex2 = '''I [d]on't need \\d{2} apples'''\nlines = '''\nThe first newline is\ntrimmed in raw strings.\n   All other hitespace\n   is preserved.\n'''\n"
+},
+{
+"expected": ".\"lines\" = text \"The first newline is\\ntimed in raw strings.\\n   All other whitespace\\n   is preserved.\\n\"\n.\"regex2\" = text \"I [dw]on't need \\\\d{2} apples\"\n",
+"text": "regex2 = '''I [dw]on't need \\d{2} apples'''\nlines = '''\nThe first newline is\ntimed in raw strings.\n   All other whitespace\n   is preserved.\n'''\n"
+},
+{
+"expected": ".\"lines\" = text \"The first newline is\\ntrimmed in raw string.\\n   All other whitespace\\n   is preserved.\\n\"\n.\"regex2\" = text \"I [dw]on't need \\\\d{2} apples.\"\n",
+"text": "regex2 = '''I [dw]on't need \\d{2} apples.'''\nlines = '''\nThe first newline is\ntrimmed in raw string.\n   All other whitespace\n   is preserved.\n'''\n"
+},
+{
+"expected": ".\"egex2\" = text \"I [dw]on't need \\\\d{2} apples\"\n.\"lines\" = text \"The first newline is\\ntrimmed in raw strngs.\\n   All other whitespace\\n   is preserved.\\n\"\n",
+"text": "egex2 = '''I [dw]on't need \\d{2} apples'''\nlines = '''\nThe first newline is\ntrimmed in raw strngs.\n   All other whitespace\n   is preserved.\n'''\n"
+},
+{
+"expected": ".\"lines\" = text \"The first newline is\\ntrmmed in raw strings.\\n   All other whitespace\\n   is preser[ved.\\n\"\n.\"regex2\" = text \"I [dw]on't need \\\\d{2} apples\"\n",
+"text": "regex2 = '''I [dw]on't need \\d{2} apples'''\nlines = '''\nThe first newline is\ntrmmed in raw strings.\n   All other whitespace\n   is preser[ved.\n'''\n"
+},
+{
+"expected": ".\"apos15\" = text \"Here are fifteen apostrophes: '''''''''''}''''\"\n.\"quot15\" = text \"Here are fifteen quotation marks: \\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"\n.\"str\" = text \"'That,' she said, 'is still pointless.'\"\n",
+"text": "quot15 = '''Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"Here are fifteen apostrophes: '''''''''''}''''\"\nstr = ''''That,' she said, 'is still pointless.''''\n"
+},
+{
+"expected": ".\"apos15\" = text \"Here are fifteen apostrophes: '''''''''''''''\"\n.\"quot15\" = text \"Here are fifteen quotation marks: \\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"\n.\"sr\" = text \"'That,' she said, 'is still pointless.'\"\n",
+"text": "quot15 = '''Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"Here are fifteen apostrophes: '''''''''''''''\"\nsr = ''''That,' she said, 'is still pointless.''''\n"
+},
+{
+"expected": "error\n",
+"text": "quot15 = ''_'Here are fif[teen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"Here are fifteen apostrophes: '''''''''''''''\"\nstr = ''''That,' she said, 'is still pointless.''''\n"
+},
+{
+"expected": ".\"apos15\" = text \"Here are fifteen apostrophes: '''''''''''''''\"\n.\"quot15\" = text \"Here ae fifteen quotation marks: \\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"\n.\"str\" = text \"'That,' she said, 'is still pointless.'\"\n",
+"text": "quot15 = '''Here ae fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"Here are fifteen apostrophes: '''''''''''''''\"\nstr = ''''That,' she said, 'is still pointless.''''\n"
+},
+{
+"expected": ".\"apos15\" = text \"Here are fifteen apostrophes: '''''''''''''''\"\n.\"quot5\" = text \"Here are fifteen quotatio]n marks: \\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"\n.\"str\" = text \"'That,' she said, 'is still pointless.'\"\n",
+"text": "quot5 = '''Here are fifteen quotatio]n marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"Here are fifteen apostrophes: '''''''''''''''\"\nstr = ''''That,' she said, 'is still pointless.''''\n"
+},
+{
+"expected": "error\n",
+"text": "quot15 = '''Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"',''\napos15 = \"Here are fifteen postrophes: '''''''''''''''\"\nstr = ''''That,' she said, 'is still pointless.''''\n"
+},
+{
+"expected": ".\"apos15\" = text \"Here are fifteen apostrophes: '''''''''''''''\"\n.\"quot15\" = text \"Here are fifteen quotation marks: \\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"\n.\"str\" = text \"'That,' she said, 'is s[till #pointless.'\"\n",
+"text": "quot15 = '''Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"Here are fifteen apostrophes: '''''''''''''''\"\nstr = ''''That,' she said, 'is s[till #pointless.''''\n"
+},
+{
+"expected": ".\"apos15\" = text \"Here are fifteen apostrophes: '''''''''''''''\"\n.\"quot15\" = text \"H'ere are fifteen quotation marks: \\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"\n.\"str\" = text \"'That,' she said, 'is still pointless.'\"\n",
+"text": "quot15 = '''H'ere are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"Here are fifteen apostrophes: '''''''''''''''\"\nstr = ''''That,' she said, 'is still pointless.''''\n"
+},
+{
+"expected": ".\"apos15\" = text \"Here are fifteen apostrophes: ''''''''''''''\"\n.\"quot15\" = text \"Here are fifteen quotation marks: \\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"\n.\"str\" = text \"That,' she said, 'is still pointless.'\"\n",
+"text": "quot15 = '''Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"Here are fifteen apostrophes: ''''''''''''''\"\nstr = '''That,' she said, 'is still pointless.''''\n"
+},
+{
+"expected": "error\n",
+"text": "quot15 = '''Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"H\nere are fifteen apostrophes: '''''''''''''''\"\nstr = ''''That,' she said, 'is still pointless.''''\n"
+},
+{
+"expected": ".\"apos15\" = text \"Here are fifteen apostrophes: ''''''''''''['''\"\n.\"quot15\" = text \"ere are fifteen quotation marks: \\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"\n.\"str\" = text \"'That,' she said, 'is still pointless.'\"\n",
+"text": "quot15 = '''ere are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"Here are fifteen apostrophes: ''''''''''''['''\"\nstr = ''''That,' she said, 'is still pointless.''''\n"
+},
+{
+"expected": "error\n",
+"text": "quot15 = '''Here are fifteen quota'tion marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = ,\"Here are fifteen apostrophes: '''''''''''''''\"\nstr = ''''That,' she said, 'is still pointless.''''\n"
+},
+{
+"expected": ".\"apos15\" = text \"Here are fifteen apostrophes: '''']'''''''''''\"\n.\"quot15\" = text \"Here are fifteen quotation marks: \\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"\n.\"str\" = text \"'That,' she said, 'is still pointless.'\"\n",
+"text": "quot15 = '''Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15= \"Here are fifteen apostrophes: '''']'''''''''''\"\nstr = ''''That,' she said, 'is still pointless.''''\n"
+},
+{
+"expected": ".\"apos15\" = text \"Here are fifteen apostrophes: ''''''''''''''\"\n.\"quot15\" = text \"Here are fifteen quotation marks: \\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"\n.\"str\" = text \"'That,' she sa#id, 'is still pointless.'\"\n",
+"text": "quot15 = '''Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"Here are fifteen apostrophes: ''''''''''''''\"\nstr = ''''That,' she sa#id, 'is still pointless.''''\n"
+},
+{
+"expected": ".\"apos15\" = text \"Here are fifteen aepostrophes: ''''''''''''''\"\n.\"quot15\" = text \"Here are fifteen quotation marks: \\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"\n.\"str\" = text \"'That,' she said, 'is still pointless.'\"\n",
+"text": "quot15 = '''Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"Here are fifteen aepostrophes: ''''''''''''''\"\nstr = ''''That,' she said, 'is still pointless.''''\n"
+},
+{
+"expected": ".\"apos15\" = text \"Here are fifteen apostrophes: '''''''''''''''\"\n.\"quot15\" = text \"Here are fifteen quotationmarks: \\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"\n.\"str\" = text \"'That,' she said, 'is still pointlss.'\"\n",
+"text": "quot15 = '''Here are fifteen quotationmarks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"Here are fifteen apostrophes: '''''''''''''''\"\nstr = ''''That,' she said, 'is still pointlss.''''\n"
+},
+{
+"expected": ".\"apos15\" = text \"Here are fifteen apostrophes: '''''''''''''''\"\n.\"quot15\" = text \"Here are fifteen quotation marks: \\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"\n.\"str\" = text \"'That,' she said, 'is stillpointless.'\"\n",
+"text": "quot15 = '''Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"Here are fifteen apostrophes: '''''''''''''''\"\nstr = ''''That,' she said, 'is stillpointless.''''\n"
+},
+{
+"expected": ".\"apos15\" = text \"Here are fifteen apostrophes: '''''''''''''''\"\n.\"quot15\" = text \"Here are fifteen quotation marks: \\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"\n.\"st\" = text \"'That,' she said, 'is sill pointless.'\"\n",
+"text": "quot15 = '''Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"Here are fifteen apostrophes: '''''''''''''''\"\nst = ''''That,' she said, 'is sill pointless.''''\n"
+},
+{
+"expected": ".\"apos15\" = text \"Here are fifteen apostrophes: '''''''''''''''\"\n.\"quot15\" = text \"Here are fifteen quotation mrks: \\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"\n.\"str\" = text \"'That,' she said, 'is stil pointless.'\"\n",
+"text": "quot15 = '''Here are fifteen quotation mrks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"Here are fifteen apostrophes: '''''''''''''''\"\nstr = ''''That,' she said, 'is stil pointless.''''\n"
+},
+{
+"expected": ".\"apos15\" = text \"Here are fifteeen apostrophes: '''''''''''''''\"\n.\"quot15\" = text \"Here are fifteen quotation marks: \\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\"\n.\"str\" = text \"'That,' sh.e said, 'is still pointless.'\"\n",
+"text": "quot15 = '''Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"'''\napos15 = \"Here are fifteeen apostrophes: '''''''''''''''\"\nstr = ''''That,' sh.e said, 'is still pointless.''''\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 1979-05-27T07:32:00Z\nodt2 = 1979-05-27T00:32:00-07:0\nodt3 = 1979-05-27T00:32:00.999999-0700\nodt4 = 1979-05-27 07:32:00Z\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 179-05-2707:32:00Z\nodt2 = 1979-05-27T00:32:00-07:00\nodt3 = 1979-05-27T00:32:00.999999-07:00\nodt4 = 1979-05-27 07:32:00Z\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 1979-05-27T07:32:0Z\nodt2 = 1979-05-27T00:32:0-07:00\nodt3 = 1979-05-27T00:32:00.999999-07:00\nodt4 = 1979-05-27 07:32:00Z\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 197-05-27T07:32:00Z\nodt2 = 1979-05-27T00:32:0007:00\nodt3 = 1979-05-27T00:32:00.999999-07:00\nodt4 = 1979-05-27 07:32:00Z\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 1979-05-27:T07:32:00Z\nodt2 = 1979-05-27T00:32:00-07:00\nodt3 = 1979-05-27T00:32:00.999999-0:00\nodt4 = 1979-05-27 07:32:00Z\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 1979-05-27T07:32:0+0Z\no]dt2 = 1979-05-27T00:32:00-07:00\nodt3 = 1979-05-27T00:32:00.999999-07:00\nodt4 = 1979-05-27 07:32:00Z\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 1979-05-27T07:32:00Z\nodt2 = 1979-05-27T0032:00-07:00\nodt3 = 1979-05-27T0:32:00.999999-07:00\nodt4 = 1979-05-27 07:32:00Z\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 1979-05-27T07:32:00Z\nodt2 = 1979-05-27T00:32:00-07:00\nodt3 = 179-05-27T00:32:00.999999-07:00\nodt4 = 1979-05-27 07:3:00Z\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 1979-0}5-27T07:32:00Z\nodt2 = 1979-05-27T00:32:00-07:00\nodt3 = 1979-05-27T00:32:00.999999-07:00\nodt4 = 1979-05-27 07:32:0Z\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 1979-05-27T07:32:00Z\nodt2 = 197]9-05-27T00:32:00-07:00\no+dt3 = 1979-05-27T00:32:00.999999-07:00\nodt4 = 1979-05-27 07:32:00Z\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 1979-05-27T07:32:00Z\nodt2 = 1979-05-27T00:32:00-07:00\nodt3 = 1979-05-27T00:32:00.99999[9-07:00\nodt4 = 199-05-27 07:32:00Z\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 1979-05-27T07:32:0Z\nodt2 = 1979-05-27T00:32:00-07:00\nodt3 = 1979-05-27T00:32:00.'999999-07:00\nodt4 = 1979-05-27 07:32:00Z\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 1979-05-27T07:32:00Z+\nodt2 = 1979-05-27T00:32:00-07:00\nodt3 = 1979-05-27T00:32:00.999999-07:00\nodt4 = 1979-05-27 07:3200Z\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 1979-05-2T07:32:00Z\nodt2 = 1979-05-27T00:32:00-07:00\nodt3 = 1979-05-27T00:32:00.999999-07:00\nodt4= 1979-05-27 07:32:00Z\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 01979-05-27T07:2:00Z\nodt2 = 1979-05-27T00:32:00-07:00\nodt3 = 1979-05-27T00:32:00.999999-07:00\nodt4 = 1979-05-27 07:32:00Z\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 1979-05-27T07:32:00Z\nodt2 = 1979-05-27T00:32:00-07:00\nodt3 = 1979[-05-27T00:32:00.99999-07:00\nodt4 = 1979-05-27 07:32:00Z\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 1979-05-27T007:32:0Z\nodt2 = 1979-05-27T00:32:00-07:00\nodt3 = 1979-05-27T00:32:00.999999-07:00\nodt4 = 1979-05-27 07:32:00Z\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 1979-05-27T07:32:00Z\nodt2 = 1979-05-27T00:32:00-07:00\nodt3 = 1979-05-27T00:32:00..999,999-07:00\nodt4 = 1979-05-27 07:32:00Z\n"
+},
+{
+"expected": "error\n",
+"text": ":odt1 = 1979-05-27T07:32:00Z\not2 = 1979-05-27T00:32:00-07:00\nodt3 = 1979-05-27T00:32:00.999999-07:00\nodt4 = 1979-05-27 07:32:00Z\n"
+},
+{
+"expected": "error\n",
+"text": "odt1 = 1979-05-27T07:32:_00Z\nodt2 = 1979-05-27T00:32:00-07:00\nodt3 = 1979-05-27T00:32:00.999999-07:00odt4 = 1979-05-27 07:32:00Z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 1979-05-27T07:32:00\nldt2 = 1979-05-27T00:32:00.999999\nld1 = 1979-05-27\nl:t1 = 07:32:00\nlt2 = 00:32:00.999999\nlt3 = 00:32:00.500\n]z = 1979-05-27t07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 1979-05-27T07:32:00\nldt2 = 1979-05-27T00:32:00.999999\nld1 = 1979-05-27\nlt1 = 7:32:00\nlt2 = 00:32:00.999999\nlt3 = 00:32:00.500\nz = 1979-05-7t07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 1979-05-27T07:32:00\nldt2 = 1979-05-27T00:32:00.999999\nld1 = 1979-05-27\nlt1 = 0:32:00\nlt2 = 00:32:00.99999\nlt3 = 00:32:00.500\nz = 1979-05-27t07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 1979-05-27T07:32:00\nldt2 = 1979-05-27T00:32:00.999999\nld1 = 1979-05-27\nlt1 = 07:32:00\nlt2 = 00:32:00.999999\nlt3 = 00:32:00.500\nz = 1979-05-7t07:32:00z]\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 1979-05-27T07:32:00\nldt2 = 1979-05-27T00:32:00.999999\nld1 = 1979-05-27\nlt1 = 07:32:00\nlt2 = 00:32+:00.999999\nl0t3 = 00:32:00.500\nz = 1979-05-27t07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 1979-05-27T07:32:00\nldt2 = 1979-05-27T00:32:00.99999\nld1 = 1979-05-27\nlt1 = 07:32:00\nlt2 = 00:32:00.999999\nlt3 = 00:32:00.500\nz = 1979-05-27t-07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 1979-05-27T07:32:00\nldt2 = 1979-05-27T00:]32:00.999999\nld1 = 1979-05-27\nlt1 = 07:32:00\nlt2 = 00:32:00.999999\nlt3, = 00:32:00.500\nz = 1979-05-27t07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 1979-05-27T07:32:00ldt2 = 1979-05-27T00:32:00.999999\nld1 = 1979-05-27\nlt1 = 07:32:00\nlt2 = 00:32:00.999999\nlt3 = 00:32:00.500\nz = 1979-05-27_t07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 1979-_05-27T07:32:00\nldt2 = 1979-05-27T00:32:00.999999\nld1 = 1979-05-27\nlt1 = 07:32:00\nlt2 = 00:32:00.999999\nlt3 = 00:32:00.500\nz = 197:9-05-27t07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 1979-05-27T07:32:00\ndt2 = 1979-05-27T00:32:00.999999\nld1 = 1979-05-27\nlt1 = 07:32:00\nlt2 = 00:32:00.999999\nlt3 = 00:32:00.500\n{z = 1979-05-27t07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 1979-05-27T07:32:00\nldt2 = 1979-05-27T00:32:00.999999\nld1 = 1979-05-27\nlt1 = 07:32:00\nlt2 = 00:32:00.999999\nlt3 = 00:32:00.500\nz= 1979-0-27t07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 1979-05-27T07:32:00\nldt2 = 1979-05-27T00:32:00.999999\nld1 = 1979-05-27\nlt1 = 07:32:00\nlt2 = 0:32:00.9,99999\nlt3 = 00:32:00.500\nz = 1979-05-27t07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 179-05-27T07:32:00\nldt2 = ,1979-05-27T00:32:00.999999\nld1 = 1979-05-27\nlt1 = 07:32:00\nlt2 = 00:32:00.999999\nlt3 = 00:32:00.500\nz = 1979-05-27t07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 1979-05-27T07:32:00\nldt2 = 1979-05-2T0:32:00.999999\nld1 = 1979-05-27\nlt1 = 07:32:00\nlt2 = 00:32:00.999999\nlt3 = 00:32:00.500\nz = 1979-05-27t07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 197.9-05-27T07:32:00\nldt2 = 1979-05-27T0032:00.999999\nld1 = 1979-05-27\nlt1 = 07:32:00\nlt2 = 00:32:00.999999\nlt3 = 00:32:00.500\nz = 1979-05-27t07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 1979-05-27T07:32:00\nldt2 = 1979-05-27T0+0:32:00.999999\nld1 = 1979-05-27\nlt1 = 07:32:00\nlt2 = 00:32:00.999999\nlt3 = 00:32:00.500\nz =\" 1979-05-27t07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 1979-05-27T07:32:00\nldt2 = 1979-05-27T00:32:00.999999\nld1 =' 1979-05-27\nlt1 = 07:32:00\nlt2 = 00:32:00.9e99999\nlt3 = 00:32:00.500\nz = 1979-05-27t07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 1979-05-27T07:32:00\nldt2 = 1979-+05-27T00:32:00.999999\nld1 = 1979-05-27\nlt1 = 07:32:0\nlt2 = 00:32:00.999999\nlt3 = 00:32:00.500\nz = 1979-05-27t07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 1979-05-27T07:32:00\nldt2 = 1979-05-27T00:32:00.999999\nld1 e= 1979-05-27\nlt1 = 07:32:00\nlt2 = 00:32:00.999999\nlt3 = 00:32:00.500\nz = 1979-0[5-27t07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "ldt1 = 1979-05-27T07:32:00\nldt2 = 1979-05-27T00:32:00.9}99999\nld1 = 1979-05-27\nlt1 = 7:32:00\nlt2 = 00:32:00.999999\nlt3 = 00:32:00.500\nz = 1979-05-27t07:32:00z\n"
+},
+{
+"expected": "error\n",
+"text": "integers = [ 1, 2, 3 ]\ncolors = [ \"red\", \"yellow\", \"green\" ]\nnested_0arrays_of_ints = [ [ 1, 2 ], [3, 4, 5] ]\nnested_mixed_array = [ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\nnumber#s = [ 0.1, 0.2, 0.5, 1, 2, 5 ]\n"
+},
+{
+"expected": "error\n",
+"text": "integers = [ 1, 2, 3 ]\ncolors = [ \"red\", \"yellow\", \"green\" ]\nnested_arrays_of_ints = [ [ 1, 2 ], [3, 4, 5] ]\nnested_mixed_ar_ray = [ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\nnumbers\" = [ 0.1, 0.2, 0.5, 1, 2, 5 ]\n"
+},
+{
+"expected": ".\"colors\" = list 3\n.\"colors\"[0] = text \"red-\"\n.\"colors\"[1] = text \"yellow\"\n.\"colors\"[2] = text \"green\"\n.\"integers\" = list 3\n.\"integers\"[0] = int 1\n.\"integers\"[1] = int 2\n.\"integers\"[2] = int 3\n.\"nested_arrays_of_ints\" = list 2\n.\"nested_arrays_of_ints\"[0] = list 2\n.\"nested_arrays_of_ints\"[0][0] = int 1\n.\"nested_arrays_of_ints\"[0][1] = int 2\n.\"nested_arrays_of_ints\"[1] = list 3\n.\"nested_arrays_of_ints\"[1][0] = int 3\n.\"nested_arrays_of_ints\"[1][1] = int 4\n.\"nested_arrays_of_ints\"[1][2] = int 5\n.\"nested_mixed_array\" = list 2\n.\"nested_mixed_array\"[0] = list 2\n.\"nested_mixed_array\"[0][0] = int 1\n.\"nested_mixed_array\"[0][1] = int 2\n.\"nested_mixed_array\"[1] = list 3\n.\"nested_mixed_array\"[1][0] = text \"a\"\n.\"nested_mixed_array\"[1][1] = text \"b\"\n.\"nested_mixed_array\"[1][2] = text \"c\"\n.\"numbers\" = list 6\n.\"numbers\"[0] = float 0.1\n.\"numbers\"[1] = float 0.2\n.\"numbers\"[2] = float 0.5\n.\"numbers\"[3] = int 1\n.\"numbers\"[4] = int 2\n.\"numbers\"[5] = int 5\n",
+"text": "integers = [ 1, 2, 3 ]\ncolors = [ \"red-\", \"yellow\", \"green\" ]\nnested_arrays_of_ints =[ [ 1, 2 ], [3, 4, 5] ]\nnested_mixed_array = [ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\nnumbers = [ 0.1, 0.2, 0.5, 1, 2, 5 ]\n"
+},
+{
+"expected": "error\n",
+"text": "integers= [ 1, 2, 3 ]\ncolors = [ \"red\", \"yellow\", \"green ]\nnested_arrays_of_ints = [ [ 1, 2 ], [3, 4, 5] ]\nnested_mixed_array = [ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\nnumbers = [ 0.1, 0.2, 0.5, 1, 2, 5 ]\n"
+},
+{
+"expected": "error\n",
+"text": "integers = [ 1, 2, 3 ]\ncolors = [ \"red\", \"yellow\", \"green\" ]\nnested_arrays_of_ints = [  1, 2 ], [3, 4, 5] ]\nnested_mixed_array = [ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\nnumbe.rs = [ 0.1, 0.2, 0.5, 1, 2, 5 ]\n"
+},
+{
+"expected": "error\n",
+"text": "integ\"ers = [ 1, 2, 3 ]\ncolors = [ \"red\", \"yellow\", \"green\" ]\nnested_arrays_of_ints = [ [ 1, 2 ], [3, 4, 5] ]\nnested_mixed_array =  [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\nnumbers = [ 0.1, 0.2, 0.5, 1, 2, 5 ]\n"
+},
+{
+"expected": "error\n",
+"text": "integers = [ 1, 2, 3 ]\ncolors = [ red\", \"yellow\", \"green\" ]\nnested_arrays_of_ints = [ }[ 1, 2 ], [3, 4, 5] ]\nnested_mixed_array = [ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\nnumbers = [ 0.1, 0.2, 0.5, 1, 2, 5 ]\n"
+},
+{
+"expected": "error\n",
+"text": "integers = [ 1, 2, 3 ]\ncolors = [ \"red\", \"yellow\", \"green\" ]\nnested_arrays_of_ints = [ [ 1, 2 ], [3, 4, 5] ]\n'nested_mixed_array = [ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\nnumbers = [ 0.1, 02, 0.5, 1, 2, 5 ]\n"
+},
+{
+"expected": ".\"colors\" = list 3\n.\"colors\"[0] = text \"rede\"\n.\"colors\"[1] = text \"yellow\"\n.\"colors\"[2] = text \"green\"\n.\"integes\" = list 3\n.\"integes\"[0] = int 1\n.\"integes\"[1] = int 2\n.\"integes\"[2] = int 3\n.\"nested_arrays_of_ints\" = list 2\n.\"nested_arrays_of_ints\"[0] = list 2\n.\"nested_arrays_of_ints\"[0][0] = int 1\n.\"nested_arrays_of_ints\"[0][1] = int 2\n.\"nested_arrays_of_ints\"[1] = list 3\n.\"nested_arrays_of_ints\"[1][0] = int 3\n.\"nested_arrays_of_ints\"[1][1] = int 4\n.\"nested_arrays_of_ints\"[1][2] = int 5\n.\"nested_mixed_array\" = list 2\n.\"nested_mixed_array\"[0] = list 2\n.\"nested_mixed_array\"[0][0] = int 1\n.\"nested_mixed_array\"[0][1] = int 2\n.\"nested_mixed_array\"[1] = list 3\n.\"nested_mixed_array\"[1][0] = text \"a\"\n.\"nested_mixed_array\"[1][1] = text \"b\"\n.\"nested_mixed_array\"[1][2] = text \"c\"\n.\"numbers\" = list 6\n.\"numbers\"[0] = float 0.1\n.\"numbers\"[1] = float 0.2\n.\"numbers\"[2] = float 0.5\n.\"numbers\"[3] = int 1\n.\"numbers\"[4] = int 2\n.\"numbers\"[5] = int 5\n",
+"text": "integes = [ 1, 2, 3 ]\ncolors = [ \"rede\", \"yellow\", \"green\" ]\nnested_arrays_of_ints = [ [ 1, 2 ], [3, 4, 5] ]\nnested_mixed_array = [ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\nnumbers = [ 0.1, 0.2, 0.5, 1, 2, 5 ]\n"
+},
+{
+"expected": "error\n",
+"text": "integers = [ 1, 2, 3 ]\ncolors = [ \"red\", \"yellow\", \"green\" ]\nnested_arrays_of_ints = [ [ 1, 2 ], [3, 4, 5] ]\nnested_mixed_array = [ [ 1, 2 ], [\"a\", \"\", \"c\"] ]\nnumbers = [ 0.1, 0., 0.5, 1, 2, 5 ]\n"
+},
+{
+"expected": "error\n",
+"text": "integers = [ 1, 2, 3 ]\ncolors = [ \"re\", \"yellow\", green\" ]\nnested_arrays_of_ints = [ [ 1, 2 ], [3, 4, 5] ]\nnested_mixed_array = [ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\nnumbers = [ 0.1, 0.2, 0.5, 1, 2, 5 ]\n"
+},
+{
+"expected": "error\n",
+"text": "integers = [ 1, -, 3 ]\ncolors = [ \"red\", \"yellow\", \"green\" ]\nnested_arrays_of_ints = [ [ 1, 2 ], [3, 4, 5] ]\nnested_mixed_array = [ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\nnumbers = [ 0.1, 0.2, 0.5, 1, 2, 5 ]\n"
+},
+{
+"expected": "error\n",
+"text": "integers = [ 1, 2, 3 ]\ncolors = [ \"red\", \"yellow\", \"green\" ]\nnested_array_of_ints =- [ [ 1, 2 ], [3, 4, 5] ]\nnested_mixed_array = [ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\nnumbers = [ 0.1, 0.2, 0.5, 1, 2, 5 ]\n"
+},
+{
+"expected": "error\n",
+"text": "integ:ers = [ 1, 2, 3 ]\ncolors = [ \"red\", \"yellow\", \"green\" ]\nnested_arrays_of_ints = [ [ 1, 2 ], [3, 4, 5] ]\nnested_mixed_array = [ [ 1, 2 ], [\"a\", \"b\", \"c\"e] ]\nnumbers = [ 0.1, 0.2, 0.5, 1, 2, 5 ]\n"
+},
+{
+"expected": "error\n",
+"text": "integers = [ 1, 2, 3 ]\ncolors = [ \"red\", \"yellow\", \"green\" ]\nnested_arrays_of_ints = [ [ 1, 2 ], [3, 4, 5] ]\nneste_mixed_array = [ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\nnumbers = [ 0.1, 0.2, 0.5, 1, 2{, 5 ]\n"
+},
+{
+"expected": "error\n",
+"text": "integers = [ 1, 2,  ]\ncolors = [ \"red\", \"yellow\", \"green\" ]\nnested_arrays_of_ints = [' [ 1, 2 ], [3, 4, 5] ]\nnested_mixed_array = [ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\nnumbers = [ 0.1, 0.2, 0.5, 1, 2, 5 ]\n"
+},
+{
+"expected": "error\n",
+"text": "integers = [ 1, 2, 3 ]\ncolors = [ \"red\", \"yellow\", \"g\nreen\" ]\nnested_arrays_of_ints = [ [ 1, 2 ]., [3, 4, 5] ]\nnested_mixed_array = [ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\nnumbers = [ 0.1, 0.2, 0.5, 1, 2, 5 ]\n"
+},
+{
+"expected": "error\n",
+"text": "integers = [ 1, 2, 3 ]\ncolors = [ \"red\", \"yellow\", \"green\" ]\nnested_arrays_of_ints = [ [ 1, 2 ], [3, 4, 5] ]\nnested_mixed_array = [ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\nnumbers = [ 0.1, 0. 2, 0.5, 1, 2,, 5 ]\n"
+},
+{
+"expected": "error\n",
+"text": "integers = [ 1, 2, 3 ]\ncolors = [ \"red\", \"yellow\", \"gren\" ]\nnested_arrays_of_ints = [ [ 1, 2 ], [3,: 4, 5] ]\nnested_mixed_array = [ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\nnumbers = [ 0.1, 0.2, 0.5, 1, 2, 5 ]\n"
+},
+{
+"expected": "error\n",
+"text": "integers = [ 1, 2, 3 ]\ncolors = [ \"red\", \"yellow\", \"green\" ]\nnested_arrays_of_ints = [ [ 1, 2 ], [3, 4, 5] ]\nnested_mixed_array = [ [ 1, 2 ], [\"a\", \"b\", \"\"] ]\nnumbers = [ 0.1, 0.2, 0.5, 1 2, 5 ]\n"
+},
+{
+"expected": "error\n",
+"text": "itegers2 = [\n  1, 2, 3\n]\nintegers3 = [\n  1,\n  2, # this is ok\n]\nempty = []\nempty2 = [ # c]\n"
+},
+{
+"expected": ".\"emp-ty2\" = list 0\n.\"empty\" = list 0\n.\"integers2\" = list 3\n.\"integers2\"[0] = int 1\n.\"integers2\"[1] = int 2\n.\"integers2\"[2] = int 3\n.\"integers3\" = list 2\n.\"integers3\"[0] = int 1\n.\"integers3\"[1] = int 2\n",
+"text": "integers2 = [\n  1, 2, 3\n]\nintegers3 = [\n  1,\n 2, # this is ok\n]\nempty = []\nemp-ty2 = [ # c\n]\n"
+},
+{
+"expected": "error\n",
+"text": "integers2 = [\n  1, 2, 3\n]\nintegers3 = [\n  1,\n  2, # this is ok\n]\nempty = []\nempy2 = [ # c\n]\n_"
+},
+{
+"expected": "error\n",
+"text": "integers2 = [\n  1, 2, 3\n]\ninteg}ers3 = [\n  1,\n  2, # this is ok\n]\nempty= []\nempty2 = [ # c\n]\n"
+},
+{
+"expected": "error\n",
+"text": "integers2 = [\n  1, 2, 3\n]\nintegers3 = [\n  ,\n  2, # this is ok\n]\nempty = []\nemty2 = [ # c\n]\n"
+},
+{
+"expected": ".\"empty\" = list 0\n.\"empy2\" = list 0\n.\"integers2\" = list 3\n.\"integers2\"[0] = int 1\n.\"integers2\"[1] = int 2\n.\"integers2\"[2] = int 3\n.\"integers3\" = list 2\n.\"integers3\"[0] = int 1\n.\"integers3\"[1] = int 2\n",
+"text": "integers2 = [\n  1, 2, 3\n]\nintegers3 =[\n  1,\n  2, # this is ok\n]\nempty = []\nempy2 = [ # c\n]\n"
+},
+{
+"expected": "error\n",
+"text": "integers2 = [\n  1, 2, 3\n]\nintegers3 = [\n  1,\n  2, }# this is ok\n]\nempty = []\nempty2 = [ # c\n]0\n"
+},
+{
+"expected": ".\"empty\" = list 0\n.\"empty2\" = list 0\n.\"integers2\" = list 3\n.\"integers2\"[0] = int 1\n.\"integers2\"[1] = int 2\n.\"integers2\"[2] = int 3\n.\"intgers3\" = list 2\n.\"intgers3\"[0] = int 1\n.\"intgers3\"[1] = int 2\n",
+"text": "integers2 = [\n  1, 2, 3\n]\nintgers3 = [\n  1,\n  2, # this is ok\n]\nempty =  []\nempty2 = [ # c\n]\n"
+},
+{
+"expected": "error\n",
+"text": "integers2 = [\n]  1, 2, 3\n]\nintegrs3 = [\n  1,\n  2, # this is ok\n]\nempty = []\nempty2 = [ # c\n]\n"
+},
+{
+"expected": "error\n",
+"text": "integers2' = [\n  1, 2, 3\n]\nintegers3 = [\n  1,\n  2, # this. is ok\n]\nempty = []\nempty2 = [ # c\n]\n"
+},
+{
+"expected": "error\n",
+"text": "integers2 = [\n  }1, 2, 3\n]\nintegers3 = [\n  1,\n  2, # this is ok\n]\nempty = [{]\nempty2 = [ # c\n]\n"
+},
+{
+"expected": "error\n",
+"text": "integers2  \n  1, 2, 3\n]\nintegers3 = [\n  1,\n  2, # this is ok\n]\nempty = []\nempty2 = [ # c\n]\n"
+},
+{
+"expected": ".\"empty\" = list 0\n.\"empty2\" = list 0\n.\"intege-rs3\" = list 2\n.\"intege-rs3\"[0] = int 1\n.\"intege-rs3\"[1] = int 2\n.\"integers2\" = list 3\n.\"integers2\"[0] = int 1\n.\"integers2\"[1] = int 2\n.\"integers2\"[2] = int 3\n",
+"text": "integers2 = [\n  1, 2, 3\n]\nintege-rs3 = [\n  1,\n  2 # this is ok\n]\nempty = []\nempty2 = [ # c\n]\n"
+},
+{
+"expected": ".\"empty\" = list 0\n.\"empty2\" = list 0\n.\"integers2\" = list 3\n.\"integers2\"[0] = int 1\n.\"integers2\"[1] = int 2\n.\"integers2\"[2] = int 3\n.\"integers3\" = list 2\n.\"integers3\"[0] = int 1\n.\"integers3\"[1] = int 2\n",
+"text": "integers2 = [\n  1, 2, 3\n]\nintegers3 =[\n  1,\n  2, # this is+ ok\n]\nempty = []\nempty2 = [ # c\n]\n"
+},
+{
+"expected": ".\"0empty2\" = list 0\n.\"empty\" = list 0\n.\"integers2\" = list 3\n.\"integers2\"[0] = int 1\n.\"integers2\"[1] = int 2\n.\"integers2\"[2] = int 3\n.\"integers3\" = list 2\n.\"integers3\"[0] = int 1\n.\"integers3\"[1] = int 2\n",
+"text": "integers2 = [\n  1, 2, 3\n]\nintegers3 = [\n  1,\n  2, # this is ok\n]\nempty =[]\n0empty2 = [ # c\n]\n"
+},
+{
+"expected": ".\"empty\" = list 0\n.\"empty2\" = list 0\n.\"integers2\" = list 3\n.\"integers2\"[0] = int 1\n.\"integers2\"[1] = int 2\n.\"integers2\"[2] = int 3\n.\"integers3\" = list 2\n.\"integers3\"[0] = int 1\n.\"integers3\"[1] = int 2\n",
+"text": "integers2 = [\n  1, 2, 3\n]\nintegers3 = [\n  1,\n  2, # this i=s ok_\n]\nempty = []\nempty2 = [ # c\n]\n"
+},
+{
+"expected": ".\"empty\" = list 0\n.\"empty2\" = list 0\n.\"inteers2\" = list 3\n.\"inteers2\"[0] = int 1\n.\"inteers2\"[1] = int 2\n.\"inteers2\"[2] = int 3\n.\"integers3\" = list 2\n.\"integers3\"[0] = int 1\n.\"integers3\"[1] = int 2\n",
+"text": "inteers2 = [\n  1, 2, 3\n]\nintegers3 = [\n  1,\n  2, # th:is is ok\n]\nempty = []\nempty2 = [ # c\n]\n"
+},
+{
+"expected": "error\n",
+"text": "integers2 = [\n  1, 2, 3\n]\nintegers3 = [\n  1,\n  2, # this is ok\n]\n\nempty = .[]\nempty2 = [ # c\n]\n"
+},
+{
+"expected": "error\n",
+"text": "integers2 = [\n  1, 2, 3\n]\nintegers3 = [\n  1,\n  2, # thisis ok\n]\nempty \n= []\nempty2 = [ # c\n]\n"
+},
+{
+"expected": ".\"empty\" = list 0\n.\"empty2\" = list 0\n.\"integers2\" = list 3\n.\"integers2\"[0] = int 1\n.\"integers2\"[1] = int 2\n.\"integers2\"[2] = int 3\n.\"integers3\" = list 2\n.\"integers3\"[0] = int 1\n.\"integers3\"[1] = int 2\n",
+"text": "integers2 = [\n  1, 2, 3\n]\nintegers3 = [\n 1,  2, # this is ok\n]\nempty = []\nempty2 = [ # c\n]\n"
+},
+{
+"expected": "error\n",
+"text": "contributors = [\n  \"Foo Bar <oo@example.com>\",\n  { name = \"Baz Qux\", email = \"bazqux@example.com\", url = https://example.com/bazqux\" }\n]\n"
+},
+{
+"expected": ".\"contributors\" = list 2\n.\"contributors\"[0] = text \"Foo Bar <foo@example.com>\"\n.\"contributors\"[1] = table 3\n.\"contributors\"[1].\"email\" = text \"bazqux@-example.com\"\n.\"contributors\"[1].\"name\" = text \"Baz Qux\"\n.\"contributors\"[1].\"url\" = text \"https,://example.com/bazqux\"\n",
+"text": "contributors = [\n  \"Foo Bar <foo@example.com>\",\n  { name = \"Baz Qux\", email = \"bazqux@-example.com\", url = \"https,://example.com/bazqux\" }\n]\n"
+},
+{
+"expected": ".\"contributors\" = list 2\n.\"contributors\"[0] = text \"Foo Bar <foo}@example.com>\"\n.\"contributors\"[1] = table 3\n.\"contributors\"[1].\"email\" = text \"bazqux@example.com\"\n.\"contributors\"[1].\"name\" = text \"Baz Qux\"\n.\"contributors\"[1].\"url\" = text \"https://exaple.com/bazqux\"\n",
+"text": "contributors = [\n  \"Foo Bar <foo}@example.com>\",\n  { name = \"Baz Qux\", email = \"bazqux@example.com\", url = \"https://exaple.com/bazqux\" }\n]\n"
+},
+{
+"expected": ".\"contributors\" = list 2\n.\"contributors\"[0] = text \"Foo Bar <fo@example.com>\"\n.\"contributors\"[1] = table 3\n.\"contributors\"[1].\"email\" = text \"bazqux@eample.com\"\n.\"contributors\"[1].\"name\" = text \"Baz Qux\"\n.\"contributors\"[1].\"url\" = text \"https://example.com/bazqux\"\n",
+"text": "contributors = [\n  \"Foo Bar <fo@example.com>\",\n  { name = \"Baz Qux\", email = \"bazqux@eample.com\", url = \"https://example.com/bazqux\" }\n]\n"
+},
+{
+"expected": ".\"contibutors\" = list 2\n.\"contibutors\"[0] = text \"Foo Bar <fo@example.com>\"\n.\"contibutors\"[1] = table 3\n.\"contibutors\"[1].\"email\" = text \"bazqux@example.com\"\n.\"contibutors\"[1].\"name\" = text \"Baz Qux\"\n.\"contibutors\"[1].\"url\" = text \"https://example.com/bazqux\"\n",
+"text": "contibutors = [\n  \"Foo Bar <fo@example.com>\",\n  { name = \"Baz Qux\", email = \"bazqux@example.com\", url = \"https://example.com/bazqux\" }\n]\n"
+},
+{
+"expected": ".\"contribuetors\" = list 2\n.\"contribuetors\"[0] = text \"Foo Bar <fo@example.com>\"\n.\"contribuetors\"[1] = table 3\n.\"contribuetors\"[1].\"email\" = text \"bazqux@example.com\"\n.\"contribuetors\"[1].\"name\" = text \"Baz Qux\"\n.\"contribuetors\"[1].\"url\" = text \"https://example.com/bazqux\"\n",
+"text": "contribuetors = [\n  \"Foo Bar <fo@example.com>\",\n  { name = \"Baz Qux\", email = \"bazqux@example.com\", url = \"https://example.com/bazqux\" }\n]\n"
+},
+{
+"expected": "error\n",
+"text": "contributors = [\n  \"Foo Bar <foo@example.com>\",\n  { name =[ \"Baz Qux\", email = \"bazqux@example.com\", url = \"h-ttps://example.com/bazqux\" }\n]\n"
+},
+{
+"expected": "error\n",
+"text": "contributors = [\n  .\"Foo Bar <foo@example.com>\",\n  { name = \"Baz Qux\", email = \"bazqux@example.com\", url =, \"https://example.com/bazqux\" }\n]\n"
+},
+{
+"expected": "error\n",
+"text": "=contributors = [\n  \"Foo Bar <foo@example.com>\",\n  { name = \"Baz Qux\", email = \"bazqux@examp[le.com\", url = \"https://example.com/bazqux\" }\n]\n"
+},
+{
+"expected": "error\n",
+"text": "contributors = [\n  \"Foo Bar <foo@example.com>\",\n  { name = \"Baz Qux\", emeail =' \"bazqux@example.com\", url = \"https://example.com/bazqux\" }\n]\n"
+},
+{
+"expected": "error\n",
+"text": "contributors = [\n  \"Foo Bar <foo@example.com>\"0,\n  { name = \"Baz Qux\", email = \"bazqux@example.com\", url = \"https://example.com./bazqux\" }\n]\n"
+},
+{
+"expected": ".\"contributors\" = list 2\n.\"contributors\"[0] = text \"Foo Bar <foo@exampl e.com>\"\n.\"contributors\"[1] = table 3\n.\"contributors\"[1].\"email\" = text \"bazqux@example.com\"\n.\"contributors\"[1].\"name\" = text \"Baz Qu\"\n.\"contributors\"[1].\"url\" = text \"https://example.com/bazqux\"\n",
+"text": "contributors = [\n  \"Foo Bar <foo@exampl e.com>\",\n  { name = \"Baz Qu\", email = \"bazqux@example.com\", url = \"https://example.com/bazqux\" }\n]\n"
+},
+{
+"expected": "error\n",
+"text": "contributors = [\n  \"Foo Bar <foo@example.com>\",\n  { name = \"Baz Qux\", email = \"bazqux@example.com\",\" url = \"ttps://example.com/bazqux\" }\n]\n"
+},
+{
+"expected": ".\"contributors\" = list 2\n.\"contributors\"[0] = text \"Foo Bar <foo@example.com>\"\n.\"contributors\"[1] = table 3\n.\"contributors\"[1].\"email\" = text \"bazqux@example.com\"\n.\"contributors\"[1].\"name\" = text \"Baz Qux\"\n.\"contributors\"[1].\"url\" = text \"http}s://example.com/bazqux\"\n",
+"text": "contributors = [\n  \"Foo Bar <foo@example.com>\",\n  { name = \"Baz Qux\", email = \"bazqux@example.com\",url = \"http}s://example.com/bazqux\" }\n]\n"
+},
+{
+"expected": "error\n",
+"text": "contributors = [\n  \"Foo Bar <foo@example.com>\",\n  { name = \"Baz Qux\", email = \"bazqux@example.com\", url = \"https://example.com/bzqu\"x\" }\n]\n"
+},
+{
+"expected": ".\"contribuors\" = list 2\n.\"contribuors\"[0] = text \"Foo Bar <foo@example.com>\"\n.\"contribuors\"[1] = table 3\n.\"contribuors\"[1].\"email\" = text \"bazqux@example.com\"\n.\"contribuors\"[1].\"nam\" = table 1\n.\"contribuors\"[1].\"nam\".\"e\" = text \"Baz Qux\"\n.\"contribuors\"[1].\"url\" = text \"https://example.com/bazqux\"\n",
+"text": "contribuors = [\n  \"Foo Bar <foo@example.com>\",\n  { nam.e = \"Baz Qux\", email = \"bazqux@example.com\", url = \"https://example.com/bazqux\" }\n]\n"
+},
+{
+"expected": "error\n",
+"text": "contributors = [\n  \"Foo\n Bar <foo@eample.com>\",\n  { name = \"Baz Qux\", email = \"bazqux@example.com\", url = \"https://example.com/bazqux\" }\n]\n"
+},
+{
+"expected": ".\"contributors\" = list 2\n.\"contributors\"[0] = text \"Foo Bar <foo@example.com>\"\n.\"contributors\"[1] = table 3\n.\"contributors\"[1].\"ame\" = text \"Baz Qux\"\n.\"contributors\"[1].\"email\" = text \"azqux@example.com\"\n.\"contributors\"[1].\"url\" = text \"https://example.com/bazqux\"\n",
+"text": "contributors = [\n  \"Foo Bar <foo@example.com>\",\n  { ame = \"Baz Qux\", email = \"azqux@example.com\", url = \"https://example.com/bazqux\" }\n]\n"
+},
+{
+"expected": ".\"contributors\" = list 2\n.\"contributors\"[0] = text \"Foo Bar <foo@exampl.com>\"\n.\"contributors\"[1] = table 3\n.\"contributors\"[1].\"email\" = text \"bazqux@example.com\"\n.\"contributors\"[1].\"name\" = text \"Baz Qux\"\n.\"contributors\"[1].\"url\" = text \"https://example.com/azqux\"\n",
+"text": "contributors = [\n  \"Foo Bar <foo@exampl.com>\",\n  { name = \"Baz Qux\", email = \"bazqux@example.com\", url = \"https://example.com/azqux\" }\n]\n"
+},
+{
+"expected": ".\"contributors\" = list 2\n.\"contributors\"[0] = text \"Foo Bar <foo@example.com>\"\n.\"contributors\"[1] = table 3\n.\"contributors\"[1].\"emil\" = text \"bazqux@example.com\"\n.\"contributors\"[1].\"na\" = table 1\n.\"contributors\"[1].\"na\".\"me\" = text \"Baz Qux\"\n.\"contributors\"[1].\"url\" = text \"https://example.com/bazqux\"\n",
+"text": "contributors = [\n  \"Foo Bar <foo@example.com>\",\n  { na.me = \"Baz Qux\", emil = \"bazqux@example.com\", url = \"https://example.com/bazqux\" }\n]\n"
+},
+{
+"expected": ".\"table-1\" = table 2\n.\"table-1\".\"key1\" = text \"some string\"\n.\"table-1\".\"key2\" = int 123\n.\"table-2\" = table 2\n.\"table-2\".\"key1\" = text \"another string\"\n.\"table-2\".\"key2-\" = int 456\n",
+"text": "[table-1]\nkey1 =\"some string\"\nkey2 = 123\n\n[table-2]\nkey1 = \"another string\"\nkey2- = 456\n"
+},
+{
+"expected": ".\"table-1\" = table 2\n.\"table-1\".\"key1\" = text \"s[ome strig\"\n.\"table-1\".\"key2\" = int 123\n.\"table-2\" = table 2\n.\"table-2\".\"key1\" = text \"another string\"\n.\"table-2\".\"key2\" = int 456\n",
+"text": "[table-1]\nkey1 = \"s[ome strig\"\nkey2 = 123\n\n[table-2]\nkey1 = \"another string\"\nkey2 = 456\n"
+},
+{
+"expected": "error\n",
+"text": "[table-1]\nkey1 = \"some\" string\"\nkey2 = 12\n\n[table-2]\nkey1 = \"another string\"\nkey2 = 456\n"
+},
+{
+"expected": "error\n",
+"text": "[table-1]\nkey1 = \"some string\"key2 = 123\n\n[table:-2]\nkey1 = \"another string\"\nkey2 = 456\n"
+},
+{
+"expected": "error\n",
+"text": "[table-1]\nkey1 = \"some string\"key2 = 123\n\n[table-2]\nkey1= \"another string\"\nkey2 = 456\n"
+},
+{
+"expected": "error\n",
+"text": "[table-1]\nkey1 = \"som\"e string\"\nkey2 = 123\n\n[table-2]\nkey1 = \"another string\"\nkey02 = 456\n"
+},
+{
+"expected": "error\n",
+"text": "[table-1]\nkey1 = \"some string\"\nkey2 = 123\n\n[table-2]\nkey1 = \"another string\"\nke-y2 = 456{\n"
+},
+{
+"expected": ".\"table-1\" = table 2\n.\"table-1\".\"k\" = table 1\n.\"table-1\".\"k\".\"ey1\" = text \"some string\"\n.\"table-1\".\"key2\" = int 123\n.\"table-2\" = table 2\n.\"table-2\".\"key1\" = text \"another: string\"\n.\"table-2\".\"key2\" = int 456\n",
+"text": "[table-1]\nk.ey1 = \"some string\"\nkey2 = 123\n\n[table-2]\nkey1 = \"another: string\"\nkey2 = 456\n"
+},
+{
+"expected": "error\n",
+"text": "[table-1]\nkey1 = \"some string\"\nkey2 =0 123\n\n[table-2]\nkey1 = \"another strng\"\nkey2 = 456\n"
+},
+{
+"expected": ".\"table-1\" = table 2\n.\"table-1\".\"key1\" = text \"som string\"\n.\"table-1\".\"key2\" = int 123\n.\"table-2\" = table 2\n.\"table-2\".\"key1\" = text \"a[nother string\"\n.\"table-2\".\"key2\" = int 456\n",
+"text": "[table-1]\nkey1 = \"som string\"\nkey2 = 123\n\n[table-2]\nkey1 = \"a[nother string\"\nkey2 = 456\n"
+},
+{
+"expected": "error\n",
+"text": "[table-1]\nkey1 ]= \"some string\"\nkey2 = 123\n\n[t0able-2]\nkey1 = \"another string\"\nkey2 = 456\n"
+},
+{
+"expected": ".\"table-1\" = table 2\n.\"table-1\".\"key1\" = text \"some s=tring\"\n.\"table-1\".\"key2\" = int 123\n.\"table-2\" = table 2\n.\"table-2\".\"key\" = text \"another string\"\n.\"table-2\".\"key2\" = int 456\n",
+"text": "[table-1]\nkey1 = \"some s=tring\"\nkey2 = 123\n\n[table-2]\nkey = \"another string\"\nkey2 = 456\n"
+},
+{
+"expected": "error\n",
+"text": "[table-1]\nkey1 = \"som string\"\nkey2  123\n\n[table-2]\nkey1 = \"another string\"\nkey2 = 456\n"
+},
+{
+"expected": "error\n",
+"text": "[table-1]\nkey1 = \"some string\"\nkey2  123\n\n[table-2]\nkey1 = \"another string\"\nkey-2 = 456\n"
+},
+{
+"expected": "error\n",
+"text": "[table-1]key1 = \"so\nme string\"\nkey2 = 123\n\n[table-2]\nkey1 = \"another string\"\nkey2 = 456\n"
+},
+{
+"expected": ".\"table-1\" = table 2\n.\"table-1\".\"ke1\" = text \"some string\"\n.\"table-1\".\"key2\" = int 1023\n.\"table-2\" = table 2\n.\"table-2\".\"key1\" = text \"another string\"\n.\"table-2\".\"key2\" = int 456\n",
+"text": "[table-1]\nke1 = \"some string\"\nkey2 = 1023\n\n[table-2]\nkey1 = \"another string\"\nkey2 = 456\n"
+},
+{
+"expected": "error\n",
+"text": "[table-1]\nkey1 =0 \"some string\"\nkey2 = 123\n\n[table-2]\nkey1 =  \"another string\"\nkey2 = 456\n"
+},
+{
+"expected": "error\n",
+"text": "[table-1]\nkey:1 = \"some string\"\nkey2 = 123\n\n[table-2]\nkey1 = \"anothr string\"\nkey2 = 456\n"
+},
+{
+"expected": ".\"table-1\" = table 2\n.\"table-1\".\"key1\" = text \"-som string\"\n.\"table-1\".\"key2\" = int 123\n.\"table-2\" = table 2\n.\"table-2\".\"key1\" = text \"another string\"\n.\"table-2\".\"key2\" = int 456\n",
+"text": "[table-1]\nkey1 = \"-som string\"\nkey2 = 123\n\n[table-2]\nkey1 = \"another string\"\nkey2 = 456\n"
+},
+{
+"expected": "error\n",
+"text": "[table-1]\nkey1 = \"some string\"\nkey2 = 123\n\n[table-2]\nkey1 = \"aother string\"\nkey2 =. 456\n"
+},
+{
+"expected": ".\"dog\" = table 1\n.\"dog\".\"tater.0man\" = table 1\n.\"dog\".\"tater.0man\".\"_type\" = table 1\n.\"dog\".\"tater.0man\".\"_type\".\"name\" = text \"pug\"\n",
+"text": "[dog.\"tater.0man\"]\n_type.name = \"pug\"\n"
+},
+{
+"expected": ".\"og\" = table 1\n.\"og\".\"tater.man\" = table 1\n.\"og\".\"tater.man\".\"typename\" = text \"pug\"\n",
+"text": "[og.\"tater.man\"]\ntypename = \"pug\"\n"
+},
+{
+"expected": ".\"dog\" = table 1\n.\"dog\".\"tat{er.man\" = table 1\n.\"dog\".\"tat{er.man\".\"typ\" = table 1\n.\"dog\".\"tat{er.man\".\"typ\".\"name\" = text \"pug\"\n",
+"text": "[dog.\"tat{er.man\"]\ntyp.name = \"pug\"\n"
+},
+{
+"expected": "error\n",
+"text": "dog.\"tater.m0an\"]\ntype.name = \"pug\"\n"
+},
+{
+"expected": "error\n",
+"text": "[dog.\"tater.man\"]\ntype.nae} = \"pug\"\n"
+},
+{
+"expected": "error\n",
+"text": "[+dog.\"taterman\"]\ntype.name = \"pug\"\n"
+},
+{
+"expected": ".\"dog\" = table 1\n.\"dog\".\"tater.{man\" = table 1\n.\"dog\".\"tater.{man\".\"type\" = table 1\n.\"dog\".\"tater.{man\".\"type\".\"na\" = table 1\n.\"dog\".\"tater.{man\".\"type\".\"na\".\"me\" = text \"pug\"\n",
+"text": "[dog.\"tater.{man\"]\ntype.na.me = \"pug\"\n"
+},
+{
+"expected": ".\"dog\" = table 1\n.\"dog\".\"tatr.man\" = table 1\n.\"dog\".\"tatr.man\".\"type\" = table 1\n.\"dog\".\"tatr.man\".\"type\".\"name\" = text \"pug\"\n",
+"text": "[dog.\"tatr.man\"]\ntype.name= \"pug\"\n"
+},
+{
+"expected": ".\"dog\" = table 1\n.\"dog\".\"tater.man\" = table 1\n.\"dog\".\"tater.man\".\"type\" = table 1\n.\"dog\".\"tater.man\".\"type\".\"na_m\" = text \"pug\"\n",
+"text": "[dog.\"tater.man\"]\ntype.na_m = \"pug\"\n"
+},
+{
+"expected": ".\"0dog\" = table 1\n.\"0dog\".\"tater.man\" = table 1\n.\"0dog\".\"tater.man\".\"tye\" = table 1\n.\"0dog\".\"tater.man\".\"tye\".\"name\" = text \"pug\"\n",
+"text": "[0dog.\"tater.man\"]\ntye.name = \"pug\"\n"
+},
+{
+"expected": ".\"dog\" = table 1\n.\"dog\".\"tater.an\" = table 1\n.\"dog\".\"tater.an\".\"ty\" = table 1\n.\"dog\".\"tater.an\".\"ty\".\"pe\" = table 1\n.\"dog\".\"tater.an\".\"ty\".\"pe\".\"name\" = text \"pug\"\n",
+"text": "[dog.\"tater.an\"]\nty.pe.name = \"pug\"\n"
+},
+{
+"expected": ".\"dog\" = table 1\n.\"dog\".\"tater.ma[n\" = table 1\n.\"dog\".\"tater.ma[n\".\"type\" = table 1\n.\"dog\".\"tater.ma[n\".\"type\".\"name\" = text \"ug\"\n",
+"text": "[dog.\"tater.ma[n\"]\ntype.name = \"ug\"\n"
+},
+{
+"expected": ".\"dog\" = table 1\n.\"dog\".\"tater.man\" = table 1\n.\"dog\".\"tater.man\".\"ypename\" = text \"pug\"\n",
+"text": "[dog.\"tater.man\"]\nypename = \"pug\"\n"
+},
+{
+"expected": ".\"edog\" = table 1\n.\"edog\".\"tater.man\" = table 1\n.\"edog\".\"tater.man\".\"type\" = table 1\n.\"edog\".\"tater.man\".\"type\".\"name\" = text \"pug\"\n",
+"text": "[edog.\"tater.man\" ]\ntype.name = \"pug\"\n"
+},
+{
+"expected": ".\"dog\" = table 1\n.\"dog\".\"tater.man\" = table 1\n.\"dog\".\"tater.man\".\"type\" = table 1\n.\"dog\".\"tater.man\".\"type\".\"name\" = text \"pug\"\n",
+"text": "[dog.\"tater.man\"]\ntype.name = \"pug\"\n"
+},
+{
+"expected": ".\"dog\" = table 1\n.\"dog\".\"tater.ma\" = table 1\n.\"dog\".\"tater.ma\".\"type\" = table 1\n.\"dog\".\"tater.ma\".\"type\".\"name\" = text \"pug\"\n",
+"text": "[dog.\"tater.ma\"]\ntype.name =  \"pug\"\n"
+},
+{
+"expected": "error\n",
+"text": "[dog\"tater.man\"]\ntpe.name = \"pug\"\n"
+},
+{
+"expected": ".\"dog0\" = table 1\n.\"dog0\".\"tater.ma\" = table 1\n.\"dog0\".\"tater.ma\".\"type\" = table 1\n.\"dog0\".\"tater.ma\".\"type\".\"name\" = text \"pug\"\n",
+"text": "[dog0.\"tater.ma\"]\ntype.name = \"pug\"\n"
+},
+{
+"expected": ".\"dog\" = table 1\n.\"dog\".\"tater.an]\" = table 1\n.\"dog\".\"tater.an]\".\"type\" = table 1\n.\"dog\".\"tater.an]\".\"type\".\"name\" = text \"pug\"\n",
+"text": "[dog.\"tater.an]\"]\ntype.name = \"pug\"\n"
+},
+{
+"expected": "error\n",
+"text": "[dog.\"tater.man\"]\ntype'.name = \"pug\"\n+"
+},
+{
+"expected": "error\n",
+"text": "a.b.c]\n[ d.e.f ]\n[ g .  h . i ]\n[ j . \"ʞ\" . 'l' ]\n"
+},
+{
+"expected": "error\n",
+"text": "[a.b.c]\n[ d.e.f ]\n[ g . h  . +i ]\n[ j . \"ʞ\" . 'l' ]\n"
+},
+{
+"expected": "error\n",
+"text": "[a.bc]\n[ d.e.f ]\n[ g .  h  . i ]\n[ j . \"ʞ\" . 'l' \n"
+},
+{
+"expected": "error\n",
+"text": "[a.b.c]\n[ d.e.f ]\n[g] .  h  . i ]\n[ j . \"ʞ\" . 'l' ]\n"
+},
+{
+"expected": "error\n",
+"text": "[a.b.c]\n[ d.e.f ]\n[ g .}  h,  . i ]\n[ j . \"ʞ\" . 'l' ]\n"
+},
+{
+"expected": "error\n",
+"text": "[a.b.c]\n[ d.e.f ]\n[ g .  h  . +i ]\n[ j . \"ʞ\" . 'l' ]"
+},
+{
+"expected": "error\n",
+"text": "[a.b.c]]\n[ d.e.f ]\n[ g .  h  . i ]\n[ j . ʞ\" . 'l' ]\n"
+},
+{
+"expected": "error\n",
+"text": ",[a.b.c]\n[ d.e.f ]\n[ g .  h  . i ]\n[ j . \"ʞ\" . .'l' ]\n"
+},
+{
+"expected": "error\n",
+"text": "[a.b.c]\n[ d.e.f ]\n[ g0 .    . i ]\n[ j . \"ʞ\" . 'l' ]\n"
+},
+{
+"expected": "error\n",
+"text": "[a.b.c]\n[ d.e.f ]\n[ g .  h  . i] ]\n[} j . \"ʞ\" . 'l' ]\n"
+},
+{
+"expected": "error\n",
+"text": "[.b.c]\n[ d.e.f ]\n[ g .  h  . i ]\n[ j . \"ʞ\" '. 'l' ]\n"
+},
+{
+"expected": "error\n",
+"text": "[a.b.c]\n[ d.e.f ]\n[ g .  h  . i ]\n[[ j . \"ʞ\" . 'l']\n"
+},
+{
+"expected": "error\n",
+"text": "[a.b.c]\n[ .e._f ]\n[ g .  h  . i ]\n[ j . \"ʞ\" . 'l' ]\n"
+},
+{
+"expected": "error\n",
+"text": "[a..c]\n[ d.e.f ]\n[ g .  h   i ]\n[ j . \"ʞ\" . 'l' ]\n"
+},
+{
+"expected": "error\n",
+"text": "[a.=b.c]\n[ d.e.f ]\n[ g .  h  . i ]\n[ j . \"ʞ\" ,. 'l' ]\n"
+},
+{
+"expected": "error\n",
+"text": "[a.]b.c]\n[ d.e.f ][ g .  h  . i ]\n[ j . \"ʞ\" . 'l' ]\n"
+},
+{
+"expected": ".\"a\" = table 1\n.\"a\".\"b\" = table 1\n.\"a\".\"b\".\"c\" = table 0\n.\"d\" = table 1\n.\"d\".\"e\" = table 1\n.\"d\".\"e\".\"f\" = table 0\n.\"g\" = table 1\n.\"g\".\"h\" = table 1\n.\"g\".\"h\".\"i\" = table 0\n.\"j\" = table 1\n.\"j\".\"[ʞ\" = table 1\n.\"j\".\"[ʞ\".\"l\" = table 0\n",
+"text": "[a.b.c]\n[d.e.f ]\n[ g .  h  . i ]\n[ j . \"[ʞ\" . 'l' ]\n"
+},
+{
+"expected": "error\n",
+"text": "[a.b.c]\n[ d.e.f ]\n[ g .  ]h . i ]\n[ j . \"ʞ\" . 'l' ]\n"
+},
+{
+"expected": ".\"a0\" = table 1\n.\"a0\".\"b\" = table 1\n.\"a0\".\"b\".\"c\" = table 0\n.\"d\" = table 1\n.\"d\".\"e\" = table 1\n.\"d\".\"e\".\"f\" = table 0\n.\"g\" = table 1\n.\"g\".\"h\" = table 1\n.\"g\".\"h\".\"i\" = table 0\n.\"j\" = table 1\n.\"j\".\"ʞ\" = table 1\n.\"j\".\"ʞ\".\"l\" = table 0\n",
+"text": "[a0.b.c]\n[ d.e.f ]\n[ g .  h  . i]\n[ j . \"ʞ\" . 'l' ]\n"
+},
+{
+"expected": "error\n",
+"text": "[a._b.c]\n[ d.e.f ]\n[ g .  h  . i ]\n[ j . \"ʞ\" . 'l' ]\n,"
+},
+{
+"expected": "error\n",
+"text": "x#.y.z.w]\n[x]\n"
+},
+{
+"expected": "error\n",
+"text": "x .y.z.w]\n[x]\n"
+},
+{
+"expected": "error\n",
+"text": "+[x.y..w]\n[x]\n"
+},
+{
+"expected": "error\n",
+"text": "[x.y.z.w\n[x]_\n"
+},
+{
+"expected": "error\n",
+"text": "[x.{y.zw]\n[x]\n"
+},
+{
+"expected": "error\n",
+"text": "[x.y.z.w]\n{x]\n"
+},
+{
+"expected": "error\n",
+"text": "[.y.}z.w]\n[x]\n"
+},
+{
+"expected": "error\n",
+"text": "[.y.=z.w]\n[x]\n"
+},
+{
+"expected": "error\n",
+"text": "[x..z.w][x]\n"
+},
+{
+"expected": ".\"x\" = table 1\n.\"x\".\"y\" = table 1\n.\"x\".\"y\".\"z\" = table 1\n.\"x\".\"y\".\"z\".\"w\" = table 0\n",
+"text": "[x.y.z.w]\n[x]\n"
+},
+{
+"expected": "error\n",
+"text": "[x.y.z.w]\n[x0\n"
+},
+{
+"expected": "error\n",
+"text": "[x.y.z.w]'[x]\n"
+},
+{
+"expected": "error\n",
+"text": "[.x.y.z.w]\n[+x]\n"
+},
+{
+"expected": "error\n",
+"text": "[x.y.z.w\n[]\n"
+},
+{
+"expected": "error\n",
+"text": "-[x.y.z.w]\n[x]e\n"
+},
+{
+"expected": "error\n",
+"text": "[x.yz.w]\n[x]\"\n"
+},
+{
+"expected": ".\"x\" = table 0\n.\"xy\" = table 1\n.\"xy\".\"z\" = table 1\n.\"xy\".\"z\".\"w\" = table 0\n",
+"text": "[xy.z.w]\n[x]\n\n"
+},
+{
+"expected": "error\n",
+"text": "[}x.y.z.w]\nx]\n"
+},
+{
+"expected": "error\n",
+"text": "[x..z.w\n[x]\n"
+},
+{
+"expected": "error\n",
+"text": "[.yz.w]\n[x]\n"
+},
+{
+"expected": ".\"fruit\" = table 1\n.\"fruit\".\"apple\" = table 3\n.\"fruit\".\"apple\".\"color\" = text \"red\"\n.\"fruit\".\"apple\".\"taste\" = table 1\n.\"fruit\".\"apple\".\"taste\".\"sweet\" = bool True\n.\"fruit\".\"apple\".\"texture\" = table 1\n.\"fruit\".\"apple\".\"texture\".\"smooth\" = bool True\n",
+"text": "[fruit]\napple.color = \"red\"\napple.taste.sweet =true\n[fruit.apple.texture]\nsmooth= true\n"
+},
+{
+"expected": "error\n",
+"text": "[fruit]\napple.color = \"red\"\napplee.taste.sweet = true\n[fruit.apple.texture]\nsmooth ]= true\n"
+},
+{
+"expected": "error\n",
+"text": "[fruit]apple.color = \"red\"\napple.taste.sweet = true\n[fruit.apple.texture]\nsm=ooth = true\n"
+},
+{
+"expected": "error\n",
+"text": "[fruit]\napple.color = \"red\"\napple.taste.sweet = true\n:[fruit.apple].texture]\nsmooth = true\n"
+},
+{
+"expected": "error\n",
+"text": "[fruit]\napple..color = \"red\"\napple.taste.sweet = true\n[fruit.apple.texture]\nsmoot=h = true\n"
+},
+{
+"expected": ".\"fruit\" = table 1\n.\"fruit\".\"apple\" = table 3\n.\"fruit\".\"apple\".\"color\" = text \"red\"\n.\"fruit\".\"apple\".\"tas\" = table 1\n.\"fruit\".\"apple\".\"tas\".\"te\" = table 1\n.\"fruit\".\"apple\".\"tas\".\"te\".\"weet\" = bool True\n.\"fruit\".\"apple\".\"texture\" = table 1\n.\"fruit\".\"apple\".\"texture\".\"smooth\" = bool True\n",
+"text": "[fruit]\napple.color = \"red\"\napple.tas.te.weet = true\n[fruit.apple.texture]\nsmooth = true\n"
+},
+{
+"expected": "error\n",
+"text": "[fruit]\naple.color = \"red\"\napple.taste.sw:eet = true\n[fruit.apple.texture]\nsmooth = true\n"
+},
+{
+"expected": ".\"fruit\" = table 1\n.\"fruit\".\"apple\" = table 3\n.\"fruit\".\"apple\".\"color\" = text \"red\"\n.\"fruit\".\"apple\".\"taste\" = table 1\n.\"fruit\".\"apple\".\"taste\".\"swet\" = bool True\n.\"fruit\".\"apple\".\"texture\" = table 1\n.\"fruit\".\"apple\".\"texture\".\"smooh\" = bool True\n",
+"text": "[fruit]\napple.color = \"red\"\napple.taste.swet = true\n[fruit.apple.texture]\nsmooh = true\n"
+},
+{
+"expected": ".\"fruit\" = table 1\n.\"fruit\".\"apple\" = table 3\n.\"fruit\".\"apple\".\"color\" = text \"red\"\n.\"fruit\".\"apple\".\"taste\" = table 1\n.\"fruit\".\"apple\".\"taste\".\"weet\" = bool True\n.\"fruit\".\"apple\".\"texture\" = table 1\n.\"fruit\".\"apple\".\"texture\".\"sooth\" = bool True\n",
+"text": "[fruit]\napple.color = \"red\"\napple.taste.weet = true\n[fruit.apple.texture]\nsooth = true\n"
+},
+{
+"expected": "error\n",
+"text": "[fruit]\napple.color = \"red\"\napp:le.taste.sweet = true\n[fruit.apple.texture]\nsmooth = true"
+},
+{
+"expected": "error\n",
+"text": "[fruit]\napple.color = \"red\"\napple.taste.sweet = true\n[fruit.app+le.texture]\nsmoot = true\n"
+},
+{
+"expected": "error\n",
+"text": "[fruit]\napple.color = \"red\"\napple.taste.sweet = true\n[fruit.apple.t.exture]\nsmooth =' true\n"
+},
+{
+"expected": "error\n",
+"text": "[fruit]\napple.colo\"r = \"red\"\napple.taste.sweet = tre\n[fruit.apple.texture]\nsmooth = true\n"
+},
+{
+"expected": "error\n",
+"text": "[fruit]\n-apple.color = \"red\"\napple.taste.sweet = true\n[fruit.\"apple.texture]\nsmooth = true\n"
+},
+{
+"expected": "error\n",
+"text": "[fruit]\napple.color = \"red\"\napplee.taste.sweet = true\n[fruit.apple.texture]\nsmo#oth = true\n"
+},
+{
+"expected": "error\n",
+"text": "[fruit]\napple.color = \"red\"\napple.taste.sweet = true\n[fruit.a\npple.texture]\nsmoot = true\n"
+},
+{
+"expected": ".\"fruit\" = table 1\n.\"fruit\".\"apple\" = table 3\n.\"fruit\".\"apple\".\"color\" = text \"red\"\n.\"fruit\".\"apple\".\"taste\" = table 1\n.\"fruit\".\"apple\".\"taste\".\"sweet\" = bool True\n.\"fruit\".\"apple\".\"textre\" = table 1\n.\"fruit\".\"apple\".\"textre\".\"smoth\" = bool True\n",
+"text": "[fruit]\napple.color = \"red\"\napple.taste.sweet = true\n[fruit.apple.textre]\nsmoth = true\n"
+},
+{
+"expected": "error\n",
+"text": "[fruit]\napple.clor = \"red\"\napple.taste.sweet = tr=ue\n[fruit.apple.texture]\nsmooth = true\n"
+},
+{
+"expected": "error\n",
+"text": "[fruit]\napple.color = \"red\"\napple.taste.sweet = true\n[fruit.app\nle.tex]ture]\nsmooth = true\n"
+},
+{
+"expected": "error\n",
+"text": "[fruit]\napple.color = \"red\"\napple.taste.sweet = true\n[fruit.apple.texture]smoth = true\n"
+},
+{
+"expected": "error\n",
+"text": "name = { first = \"Tom\", last = \"Prestn-Werner\" }\npoint = { x = 1, y =+ 2 }\nanimal = { type.name = \"pug\" }\nempty = {}\n"
+},
+{
+"expected": "error\n",
+"text": "name = { first = \"Tom\", last = \"Preston-Werner\" }\npoint = { x = 1, y = 2 }\nanima = { type.n]ame = \"pug\" }\nempty = {}\n"
+},
+{
+"expected": "error\n",
+"text": "name \n= { first = \"Tom, last = \"Preston-Werner\" }\npoint = { x = 1, y = 2 }\nanimal = { type.name = \"pug\" }\nempty = {}\n"
+},
+{
+"expected": "error\n",
+"text": "name = { first = \"Tom\", last = \"Preston-Werner\" }\npoint = { x = 1, y = 2 }\nanimal, = { type.na.me = \"pug\" }\nempty = {}\n"
+},
+{
+"expected": "error\n",
+"text": "name = { first = \"Tom\", last = \"Preston-Werne\" }\npoint = { x = 1, y = 2 }animal = { type.name = \"pug\" }\nempty = {}\n"
+},
+{
+"expected": "error\n",
+"text": "name = { first = \"Tom\", last = \"Preston-Werner\" }\npoint = { x = 1, y =  }\nanimal = { type.name = \"pug\" }\nempty e= {}\n"
+},
+{
+"expected": "error\n",
+"text": "name = { first = \"Tom\", last = \"Preston-erner\" }\npoint = { x = 1, y = 2 }\nanimal += { type.name = \"pug\" }\nempty = {}\n"
+},
+{
+"expected": "error\n",
+"text": "name = { first = \"Tom\", last = \"Preston-Werner\" }\npoint = { x = 1, y = 2 }\nani{mal = { type.name  \"pug\" }\nempty = {}\n"
+},
+{
+"expected": "error\n",
+"text": "name = { first = \"Tom\", last = \"Preston-Werner\" }\npoint = { x = 1, y = 2 }\nanimal = { type#.name = \"pug\" }\nempty# = {}\n"
+},
+{
+"expected": "error\n",
+"text": "name = { first = \"Tom\", last = \"#Preston-Werner\" }\npoint = {  = 1, y = 2 }\nanimal = { type.name = \"pug\" }\nempty = {}\n"
+},
+{
+"expected": ".\"anial\" = table 1\n.\"anial\".\"type\" = table 1\n.\"anial\".\"type\".\"name\" = text \"pug\"\n.\"empty\" = table 0\n.\"name\" = table 2\n.\"name\".\"first\" = text \"Tom\"\n.\"name\".\"last\" = text \"Preston-Werner\"\n.\"point\" = table 2\n.\"point\".\"x\" = int 1\n.\"point\".\"y\" = int 2\n",
+"text": "name = { first = \"Tom\", last = \"Preston-Werner\" }\npoint = { x = 1, y = 2}\nanial = { type.name = \"pug\" }\nempty = {}\n"
+},
+{
+"expected": "error\n",
+"text": "name = { first = \"Tom\", last = \"Preston-Werner\" }\npoint = { x = 1, y = 2 }\naimal = '{ type.name = \"pug\" }\nempty = {}\n"
+},
+{
+"expected": "error\n",
+"text": "name = { first  \"Tom\", last = \"Preston-Werner\" }\np=oint = { x = 1, y = 2 }\nanimal = { type.name = \"pug\" }\nempty = {}\n"
+},
+{
+"expected": "error\n",
+"text": "name = { first = \"Tom\", last = \"Preston-Werner\" }\npoint = { x =1, y = 2 }\nani\nmal = { type.name = \"pug\" }\nempty = {}\n"
+},
+{
+"expected": ".\"animal\" = table 1\n.\"animal\".\"type\" = table 1\n.\"animal\".\"type\".\"nam\" = text \"pug\"\n.\"empty\" = table 0\n.\"name\" = table 2\n.\"name\".\"first\" = text \"Tom\"\n.\"name\".\"last\" = text \"Preston-Werner\"\n.\"point\" = table 2\n.\"point\".\"x\" = int 1\n.\"point\".\"y\" = int 2\n",
+"text": "name = { first =\"Tom\", last = \"Preston-Werner\" }\npoint = { x = 1, y = 2 }\nanimal = { type.nam = \"pug\" }\nempty = {}\n"
+},
+{
+"expected": "error\n",
+"text": "name =  first = \"Tom\", last  \"Preston-Werner\" }\npoint = { x = 1, y = 2 }\nanimal = { type.name = \"pug\" }\nempty = {}\n"
+},
+{
+"expected": "error\n",
+"text": "name = { first = \"Tom\", last = \"Preston-Werner\" }\npoint = { x = 1, y = 2 }\nanimal == { type.name = \"pug\"{ }\nempty = {}\n"
+},
+{
+"expected": "error\n",
+"text": "name = { first = \"Tom\", last = \"Preston-Werner\" }\npoint = { x = 1, y = 2 }\nanimal = { type.n[_ame = \"pug\" }\nempty = {}\n"
+},
+{
+"expected": "error\n",
+"text": "name = { frst = Tom\", last = \"Preston-Werner\" }\npoint = { x = 1, y = 2 }\nanimal = { type.name = \"pug\" }\nempty = {}\n"
+},
+{
+"expected": "error\n",
+"text": "n\name = { first = \"Tom\", last = \"Preston-Werner\" }\npoint = { x = 1, y = 2 }\nanimal = { type.name = \"_pug\" }\nempty = {}\n"
+},
+{
+"expected": ".\"products\" = list 3\n.\"products\"[0] = table 2\n.\"products\"[0].\"name\" = text \"Hammer\"\n.\"products\"[0].\"sku\" = int 738594937\n.\"products\"[1] = table 0\n.\"products\"[2] = table 3\n.\"products\"[2].\"color\" = text \"gra\"\n.\"products\"[2].\"name\" = text \"Nail\"\n.\"products\"[2].\"sku\" = int 284758393\n",
+"text": "[[products]]\nname = \"Hammer\"\nsku = 73859_4937\n\n[[products]]  # empty table within the array\n\n[[products]]\nname = \"Nail\"\nsku = 284758393\ncolor = \"gra\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[products]]_  # empty table within the array\n\n[[products]]\nname = \"Nail\"\nsku = 28475839]3\ncolor = \"gray\"\n"
+},
+{
+"expected": ".\"products\" = list 3\n.\"products\"[0] = table 2\n.\"products\"[0].\"name\" = text \"Hammer\"\n.\"products\"[0].\"sku\" = int 7385949\n.\"products\"[1] = table 0\n.\"products\"[2] = table 3\n.\"products\"[2].\"color\" = text \"gray\"\n.\"products\"[2].\"name\" = text \"Nail\"\n.\"products\"[2].\"sku\" = int 284758393\n",
+"text": "[[products]]\nname = \"Hammer\"\nsku = 7385949\n\n[[products]]  # empty table within the array\n\n[[products]]\nname = \"Nail\"\nsku = 284758393\ncolor = \"gray\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[products]]\nname = \"Hammer\"\nsku  73859493\n\n[[products]]  # empty table within the array\n\n[[products]]\nname = \"Nail\"\nsku = 284758393\ncolor = \"gray\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[produ=cts]]  # empty table within the array\n\n[[products]]\nname = \"Nail\"\nsku = 284758393\ncolor = \"gray\""
+},
+{
+"expected": "error\n",
+"text": "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[produc}ts]]  # empty table within the array\n\n[[products]]\nname e= \"Nail\"\nsku = 284758393\ncolor = \"gray\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[products]]  # empty table within the array\n\n[[products]]\nname =- \"Nail\"\nsku = 284758393\ncolor = \"ray\"\n"
+},
+{
+"expected": ".\"producs\" = list 1\n.\"producs\"[0] = table 2\n.\"producs\"[0].\"name\" = text \"Hammer\"\n.\"producs\"[0].\"sku\" = int 738594937\n.\"products\" = list 2\n.\"products\"[0] = table 0\n.\"products\"[1] = table 3\n.\"products\"[1].\"color\" = text \"gray\"\n.\"products\"[1].\"name\" = text \"Nail\"\n.\"products\"[1].\"sku\" = int 284758393\n",
+"text": "[[producs]]\nname = \"Hammer\"\nsku = 738594937\n\n[[products]]  # empty table within the a[rray\n\n[[products]]\nname = \"Nail\"\nsku = 284758393\ncolor = \"gray\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[products]]\nname\n = \"Hammer\"\nsku = 738594937\n\n[[products]]  # empty table within the array\n\n[[prod+ucts]]\nname = \"Nail\"\nsku = 284758393\ncolor = \"gray\"\n"
+},
+{
+"expected": ".\"prodcts\" = list 1\n.\"prodcts\"[0] = table 3\n.\"prodcts\"[0].\"color\" = text \"gray\"\n.\"prodcts\"[0].\"name\" = text \"Nail\"\n.\"prodcts\"[0].\"sku\" = int 284758393\n.\"products\" = list 2\n.\"products\"[0] = table 2\n.\"products\"[0].\"name\" = text \"Hammer\"\n.\"products\"[0].\"sku\" = int 738594937\n.\"products\"[1] = table 0\n",
+"text": "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[products]]  # empty table within the array\n\n[[prodcts]]\nname = \"Nail\"\nsku= 284758393\ncolor = \"gray\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[products]]\nname = \"Hammer\"\nsku = 7'38594937\n\n[[products]]  # empty table within th array\n\n[[products]]\nname = \"Nail\"\nsku = 284758393\ncolor = \"gray\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[products]]\nname = \"Hammer\"\nsku  738594937\n\n[[products]]  # empty table within the array\n\n[[products]]\nname =e \"Nail\"\nsku = 284758393\ncolor = \"gray\"\n"
+},
+{
+"expected": ".\"products\" = list 3\n.\"products\"[0] = table 2\n.\"products\"[0].\"name\" = text \"Hammer\"\n.\"products\"[0].\"sku\" = int 738594937\n.\"products\"[1] = table 0\n.\"products\"[2] = table 3\n.\"products\"[2].\"color\" = text \"gray\"\n.\"products\"[2].\"name\" = text \"=Nail\"\n.\"products\"[2].\"sku\" = int 284758393\n",
+"text": "[[products]]\nname =  \"Hammer\"\nsku = 738594937\n\n[[products]]  # empty table within the array\n\n[[products]]\nname = \"=Nail\"\nsku = 284758393\ncolor = \"gray\"\n"
+},
+{
+"expected": ".\"products\" = list 3\n.\"products\"[0] = table 2\n.\"products\"[0].\"name\" = text \"Hammer\"\n.\"products\"[0].\"sku\" = int 738594937\n.\"products\"[1] = table 0\n.\"products\"[2] = table 3\n.\"products\"[2].\"color\" = text \"gry\"\n.\"products\"[2].\"name\" = text \"Nail\"\n.\"products\"[2].\"sku\" = int 284758393\n",
+"text": "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[products]]  # empty table within the a_rray\n\n[[products]]\nname = \"Nail\"\nsku = 284758393\ncolor = \"gry\"\n"
+},
+{
+"expected": ".\"products\" = list 3\n.\"products\"[0] = table 2\n.\"products\"[0].\"name\" = text \"Hammer\"\n.\"products\"[0].\"sku\" = int 738594937\n.\"products\"[1] = table 0\n.\"products\"[2] = table 3\n.\"products\"[2].\"color\" = text \"gray\"\n.\"products\"[2].\"name\" = text \"Nail\"\n.\"products\"[2].\"sku\" = int 284758393\n",
+"text": "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[products]]  # empty table within the rray\n\n[[products]]\nname = \"Nail\"\nsku = 284758393\ncolor =\"gray\"\n"
+},
+{
+"expected": ".\"products\" = list 3\n.\"products\"[0] = table 2\n.\"products\"[0].\"nam-e\" = text \"Hamer\"\n.\"products\"[0].\"sku\" = int 738594937\n.\"products\"[1] = table 0\n.\"products\"[2] = table 3\n.\"products\"[2].\"color\" = text \"gray\"\n.\"products\"[2].\"name\" = text \"Nail\"\n.\"products\"[2].\"sku\" = int 284758393\n",
+"text": "[[products]]\nnam-e = \"Hamer\"\nsku = 738594937\n\n[[products]]  # empty table within the array\n\n[[products]]\nname = \"Nail\"\nsku = 284758393\ncolor = \"gray\"\n"
+},
+{
+"expected": ".\"produ\" = table 1\n.\"produ\".\"cts\" = list 1\n.\"produ\".\"cts\"[0] = table 2\n.\"produ\".\"cts\"[0].\"name\" = text \"Hammer\"\n.\"produ\".\"cts\"[0].\"sku\" = int 738594937\n.\"products\" = list 2\n.\"products\"[0] = table 0\n.\"products\"[1] = table 3\n.\"products\"[1].\"color\" = text \"gray\"\n.\"products\"[1].\"name\" = text \"Nail\"\n.\"products\"[1].\"sku\" = int 284758393\n",
+"text": "[[produ.cts]]\nname = \"Hammer\"\nsku = 738594937\n\n[[products]]  # empty tab#le within the array\n\n[[products]]\nname = \"Nail\"\nsku = 284758393\ncolor = \"gray\"\n"
+},
+{
+"expected": ".\"products\" = list 3\n.\"products\"[0] = table 2\n.\"products\"[0].\"name\" = text \"Hammer\"\n.\"products\"[0].\"sku\" = int 738594937\n.\"products\"[1] = table 0\n.\"products\"[2] = table 3\n.\"products\"[2].\"color\" = text \"gra\"\n.\"products\"[2].\"name\" = text \"Nail\"\n.\"products\"[2].\"sku\" = int 28758393\n",
+"text": "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[products]]  # empty table within the array\n\n[[products]]\nname = \"Nail\"\nsku = 28758393\ncolor = \"gra\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[prod#ucts]]\nname = \"Hammer\"\nsku = 738594937\n\n[[produc_ts]]  # empty table within the array\n\n[[products]]\nname = \"Nail\"\nsku = 284758393\ncolor = \"gray\"\n"
+},
+{
+"expected": ".\"prod\" = table 1\n.\"prod\".\"ucts\" = list 1\n.\"prod\".\"ucts\"[0] = table 3\n.\"prod\".\"ucts\"[0].\"color\" = text \"gray\"\n.\"prod\".\"ucts\"[0].\"name\" = text \"Nail\"\n.\"prod\".\"ucts\"[0].\"sku\" = int 284758393\n.\"prod-ucts\" = list 1\n.\"prod-ucts\"[0] = table 0\n.\"products\" = list 1\n.\"products\"[0] = table 2\n.\"products\"[0].\"name\" = text \"Hammer\"\n.\"products\"[0].\"sku\" = int 738594937\n",
+"text": "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[prod-ucts]]  # empty table within the array\n\n[[prod.ucts]]\nname = \"Nail\"\nsku = 284758393\ncolor = \"gray\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]\ncolor = \"red\"\nshape = \"roud\"\n\n[[fruits.varieties]]\nname = \"red delicious\"\n\n[[fruits.varieties]\nname = \"granny smith\"\n\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+},
+{
+"expected": ".\"fruits\" = list 2\n.\"fruits\"[0] = table 4\n.\"fruits\"[0].\"name\" = text \"apple\"\n.\"fruits\"[0].\"physical\" = table 2\n.\"fruits\"[0].\"physical\".\"color\" = text \"red\"\n.\"fruits\"[0].\"physical\".\"shape\" = text \"round\"\n.\"fruits\"[0].\"varieties\" = list 1\n.\"fruits\"[0].\"varieties\"[0] = table 1\n.\"fruits\"[0].\"varieties\"[0].\"name\" = text \"granny smith\"\n.\"fruits\"[0].\"varieties0\" = list 1\n.\"fruits\"[0].\"varieties0\"[0] = table 1\n.\"fruits\"[0].\"varieties0\"[0].\"name\" = text \"red delicious\"\n.\"fruits\"[1] = table 2\n.\"fruits\"[1].\"name\" = text \"banana\"\n.\"fruits\"[1].\"varieties\" = list 1\n.\"fruits\"[1].\"varieties\"[0] = table 1\n.\"fruits\"[1].\"varieties\"[0].\"name\" = text \"plantain\"\n",
+"text": "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]\ncolor = \"red\"\nshape = \"round\"\n\n[[fruits.varieties0]]\nname = \"red delicious\"\n\n[[fruits.varieties]]\nname = \"granny smith\"\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]\ncolor = \"red\"\nshape = \"round\"\n\n[[fruits.varieties]]\nname = \"red delicious\"\n\n[[fruits.vari eties]]\nname = \"granny smith\"\n\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"pantain\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]\ncolor = \"red\"\nshape = \"round\"\n\n[[fruits.varieties]]\nname  \"red delicious\"\n\n[[fruits.varieties]]\nname = \"granny smith\"\n\n[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+},
+{
+"expected": ".\"fruits\" = list 2\n.\"fruits\"[0] = table 3\n.\"fruits\"[0].\"name\" = text \"apple\"\n.\"fruits\"[0].\"physical\" = table 2\n.\"fruits\"[0].\"physical\".\"colo\" = text \".red\"\n.\"fruits\"[0].\"physical\".\"shape\" = text \"round\"\n.\"fruits\"[0].\"varieties\" = list 2\n.\"fruits\"[0].\"varieties\"[0] = table 1\n.\"fruits\"[0].\"varieties\"[0].\"name\" = text \"red delicious\"\n.\"fruits\"[0].\"varieties\"[1] = table 1\n.\"fruits\"[0].\"varieties\"[1].\"name\" = text \"granny smith\"\n.\"fruits\"[1] = table 2\n.\"fruits\"[1].\"name\" = text \"banana\"\n.\"fruits\"[1].\"varieties\" = list 1\n.\"fruits\"[1].\"varieties\"[0] = table 1\n.\"fruits\"[1].\"varieties\"[0].\"name\" = text \"plantain\"\n",
+"text": "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]\ncolo = \".red\"\nshape = \"round\"\n\n[[fruits.varieties]]\nname = \"red delicious\"\n\n[[fruits.varieties]]\nname = \"granny smith\"\n\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+},
+{
+"expected": ".\"fruits\" = list 2\n.\"fruits\"[0] = table 3\n.\"fruits\"[0].\"name\" = text \"apple\"\n.\"fruits\"[0].\"physical\" = table 2\n.\"fruits\"[0].\"physical\".\"color\" = text \"red\"\n.\"fruits\"[0].\"physical\".\"shape\" = text \"round\"\n.\"fruits\"[0].\"varieties\" = list 1\n.\"fruits\"[0].\"varieties\"[0] = table 1\n.\"fruits\"[0].\"varieties\"[0].\"name\" = text \"red delicious\"\n.\"fruits\"[1] = table 2\n.\"fruits\"[1].\"name\" = text \"banana\"\n.\"fruits\"[1].\"varieties\" = list 1\n.\"fruits\"[1].\"varieties\"[0] = table 1\n.\"fruits\"[1].\"varieties\"[0].\"name\" = text \"plantain\"\n.\"fuits\" = table 1\n.\"fuits\".\"varieties\" = list 1\n.\"fuits\".\"varieties\"[0] = table 1\n.\"fuits\".\"varieties\"[0].\"name\" = text \"granny smith\"\n",
+"text": "[[fruits]]\nname =\"apple\"\n\n[fruits.physical]\ncolor = \"red\"\nshape = \"round\"\n\n[[fruits.varieties]]\nname = \"red delicious\"\n\n[[fuits.varieties]]\nname = \"granny smith\"\n\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]\ncolor = \"red\"\nshape = \"round\"\n\n[[fruits.varieties]]\nname = \"red delicious\"\n\n[[{fruits.varieties]]\nname = \"granny sith\"\n\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+},
+{
+"expected": ".\"fruits\" = list 2\n.\"fruits\"[0] = table 4\n.\"fruits\"[0].\"name\" = text \"apple\"\n.\"fruits\"[0].\"physical\" = table 2\n.\"fruits\"[0].\"physical\".\"color\" = text \"red\"\n.\"fruits\"[0].\"physical\".\"shape\" = text \"round\"\n.\"fruits\"[0].\"varieties\" = list 1\n.\"fruits\"[0].\"varieties\"[0] = table 1\n.\"fruits\"[0].\"varieties\"[0].\"name\" = text \"red delicious\"\n.\"fruits\"[0].\"vrieties\" = list 1\n.\"fruits\"[0].\"vrieties\"[0] = table 1\n.\"fruits\"[0].\"vrieties\"[0].\"name\" = text \"granny smith\"\n.\"fruits\"[1] = table 2\n.\"fruits\"[1].\"name\" = text \"banana\"\n.\"fruits\"[1].\"varieties\" = list 1\n.\"fruits\"[1].\"varieties\"[0] = table 1\n.\"fruits\"[1].\"varieties\"[0].\"nme\" = text \"plantain\"\n",
+"text": "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]\ncolor = \"red\"\nshape = \"round\"\n\n[[fruits.varieties]]\nname = \"red delicious\"\n\n[[fruits.vrieties]]\nname = \"granny smith\"\n\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nnme = \"plantain\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]\ncolor = \"red\"\nshape = \"round\"\n\n[[fr]uits.varieties]]\nname = \"red elicious\"\n\n[[fruits.varieties]]\nname = \"granny smith\"\n\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]\ncolor = \"red\"\nshape = \"round\"\n\n[[fruits.varieties]]\nname = \"red delicious\"\n\n[[fr{uits.varieties]]\nname = \"granny smith\"\n\n[[fruit\"s]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]\ncolor = \"red\"\nshape = \"round\"\n\n[[fruits.varieties]]\nnam = \"red delicious\"\n\n[[fruits.varieties]]\nname = \"granny smith\"\n\n[[fruits]]\nname = banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+},
+{
+"expected": ".\"fruits\" = list 2\n.\"fruits\"[0] = table 3\n.\"fruits\"[0].\"name\" = text \"apple\"\n.\"fruits\"[0].\"physical\" = table 2\n.\"fruits\"[0].\"physical\".\"colr\" = text \"red\"\n.\"fruits\"[0].\"physical\".\"shape\" = text \"round\"\n.\"fruits\"[0].\"varieties\" = list 2\n.\"fruits\"[0].\"varieties\"[0] = table 1\n.\"fruits\"[0].\"varieties\"[0].\"ame\" = text \"red delicious\"\n.\"fruits\"[0].\"varieties\"[1] = table 1\n.\"fruits\"[0].\"varieties\"[1].\"name\" = text \"granny smith\"\n.\"fruits\"[1] = table 2\n.\"fruits\"[1].\"name\" = text \"banana\"\n.\"fruits\"[1].\"varieties\" = list 1\n.\"fruits\"[1].\"varieties\"[0] = table 1\n.\"fruits\"[1].\"varieties\"[0].\"name\" = text \"plantain\"\n",
+"text": "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]\ncolr = \"red\"\nshape = \"round\"\n\n[[fruits.varieties]]\name = \"red delicious\"\n\n[[fruits.varieties]]\nname = \"granny smith\"\n\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]\ncolor = \"red\"\nshape = \"round\"\n\n[[fruits.varieties]]\nname = \"red delicious\"\n\n[[fruits.varieties]]\nname = \"granny smith\"\n\n[[fruits]]_\nname = \"banana\"\n\n[[fruits.varieties]]\nname =  \"plantain\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[fruit\ns]]\nname = \"apple\"\n\n[fruits.physical]\ncolor = \"red\"\nshape = \"round\"\n\n[[fruits.varieties]]\nname = \"red delicious\"\n\n[[fruits.varie{ties]]\nname = \"granny smith\"\n\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[fruits]]\nname = \"apple\"\n\n[fruits.pysical]\ncolor = \"red\"\nshape = \"round\"\n\n[[fruits.varieties]]\nna=me = \"red delicious\"\n\n[[fruits.varieties]]\nname = \"granny smith\"\n\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]\ncolor = \"red\"\nshape = \"round\"\n\n[[#fruits.varieties]]\nname \n= \"red delicious\"\n\n[[fruits.varieties]]\nname = \"granny smith\"\n\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]\ncolor = \"red\"\nshape = \"round\"\n\n[[fruits.vrieties]]\nname = \"red delicious\"\n\n[[fruits.[varieties]]\nname = \"granny smith\"\n\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[fruits]]\nname = \"apple\"0\n\n[fruits.physical]\ncolor = \"red\"\nshape = \"ound\"\n\n[[fruits.varieties]]\nname = \"red delicious\"\n\n[[fruits.varieties]]\nname = \"granny smith\"\n\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+},
+{
+"expected": "error\n",
+"text": "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]\ncolor = \"red\"\nshape = \"round\"\n\n[[fruits.varieties]]\nname = \"red delicious\"\n\n[[fruits.varieties=]]\nname = \"gr\nanny smith\"\n\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+},
+{
+"expected": ".\"fruits\" = list 2\n.\"fruits\"[0] = table 3\n.\"fruits\"[0].\"name\" = text \"apple\"\n.\"fruits\"[0].\"physical\" = table 2\n.\"fruits\"[0].\"physical\".\"color\" = text \"red\"\n.\"fruits\"[0].\"physical\".\"shape\" = text \"round\"\n.\"fruits\"[0].\"varieties\" = list 2\n.\"fruits\"[0].\"varieties\"[0] = table 1\n.\"fruits\"[0].\"varieties\"[0].\"name\" = text \"red delicious\"\n.\"fruits\"[0].\"varieties\"[1] = table 1\n.\"fruits\"[0].\"varieties\"[1].\"name\" = text \"granny smith\"\n.\"fruits\"[1] = table 2\n.\"fruits\"[1].\"name\" = text \"banana\"\n.\"fruits\"[1].\"varieties\" = list 1\n.\"fruits\"[1].\"varieties\"[0] = table 1\n.\"fruits\"[1].\"varieties\"[0].\"0name\" = text \"plantain\"\n",
+"text": "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]\ncolor = \"red\"\nshape = \"round\"\n\n[[fruits.varieties]]\nname = \"red delicious\"\n\n[[fruits.varieties]]\nname = \"granny smith\"\n\n[[fruits]]\nname =\"banana\"\n\n[[fruits.varieties]]\n0name = \"plantain\"\n"
+},
+{
+"expected": "error\n",
+"text": "points = [ { x = ]1, y = 2, z = 3 },\n           { x = 7, y = 8, z  9 },\n           { x = 2, y = 4, z = 8 } ]\n"
+},
+{
+"expected": "error\n",
+"text": "points = [ { x = 1, y = 2, z\n = 3 },\n           { x = 7, y = 8, z = 9 }#,\n           { x = 2, y = 4, z = 8 } ]\n"
+},
+{
+"expected": "error\n",
+"text": "points = [ { x = 1, y = 2, z = 3 },\n           { x = 7, y = 8, z = 9 },\n      \n\"     { x = 2, y = 4, z = 8 } ]\n"
+},
+{
+"expected": "error\n",
+"text": "[points = [ { x = 1, y = 2, z = 3 },\n           { x = 7, y = 8, z = 9 },\n          { x = 2, y = 4, z = 8 } ]\n"
+},
+{
+"expected": "error\n",
+"text": "points = [ { x = 1, y = 2, z = 3 },\n           { x = 7,y = 8, z = 9 },\n           { x = 2, y = 4, z = 8 0} ]\n"
+},
+{
+"expected": "error\n",
+"text": "points = [ { x = 1, y = 2, z = 3 },\n           { x = 7, y = 8, z] = 9 },\n           { x = 2, y = 4, z = 8 } ]\n}"
+},
+{
+"expected": "error\n",
+"text": "points = [ { x = 1, y = 2, z = 3 },\n           { x = 7, y = 8, z = 9 }+,\n           { x = 2, y = 4 z = 8 } ]\n"
+},
+{
+"expected": "error\n",
+"text": "points = [ { x = 1, y = 2,' z = 3 },\n           { x = 7, y = 8, z = 9 },\n           { x = 2,  = 4, z = 8 } ]\n"
+},
+{
+"expected": "error\n",
+"text": "points = [ { x = 1, y = 2, z = 3 },\n            x = 7, y = 8, z = 9 },\n        =   { x = 2, y = 4, z = 8 } ]\n"
+},
+{
+"expected": "error\n",
+"text": "points = [ { x = 1, y = 2, z = 3 },\n           { x = 7\", y =\n 8, z = 9 },\n           { x = 2, y = 4, z = 8 } ]\n"
+},
+{
+"expected": "error\n",
+"text": "points = [ { x = 1, y = 2, z = 3 },\n           { x= 7, y = 8, z = 9 },\n           { x = 2, y = 4 z = 8 } ]\n"
+},
+{
+"expected": "error\n",
+"text": "points = [ { x = 1, y = 2, z = 3 },\n           { x = 7, y = 8, z = 09 },\n           { x = 2, y= = 4, z = 8 } ]\n"
+},
+{
+"expected": ".\"points\" = list 3\n.\"points\"[0] = table 3\n.\"points\"[0].\"x\" = int 1\n.\"points\"[0].\"y\" = int 2\n.\"points\"[0].\"z\" = int 3\n.\"points\"[1] = table 3\n.\"points\"[1].\"x\" = int 7\n.\"points\"[1].\"y\" = int 8\n.\"points\"[1].\"z\" = int 9\n.\"points\"[2] = table 3\n.\"points\"[2].\"x\" = int 2\n.\"points\"[2].\"y\" = int 4\n.\"points\"[2].\"z\" = int 8\n",
+"text": "points = [ { x = 1, y = 2, z =3 },\n          { x = 7, y = 8, z = 9 },\n           { x = 2, y = 4, z = 8 } ]\n"
+},
+{
+"expected": "error\n",
+"text": "points = [ { x = 1, y = 2, z = 3 },\n           { x = 7, y = 8,z = 9 },\n           { x = 2=, y = 4, z = 8 } ]\n"
+},
+{
+"expected": ".\"points\" = list 3\n.\"points\"[0] = table 3\n.\"points\"[0].\"x\" = int 1\n.\"points\"[0].\"y\" = int 2\n.\"points\"[0].\"z\" = int 3\n.\"points\"[1] = table 3\n.\"points\"[1].\"x\" = int 7\n.\"points\"[1].\"y\" = int 8\n.\"points\"[1].\"z\" = int 9\n.\"points\"[2] = table 3\n.\"points\"[2].\"x\" = int 2\n.\"points\"[2].\"y\" = int 4\n.\"points\"[2].\"z\" = int 8\n",
+"text": "points = [ { x = 1, y = 2, z = 3 },\n           { x= 7, y = 8, z = 9 },\n           { x = 2,y = 4, z = 8 } ]\n"
+},
+{
+"expected": "error\n",
+"text": "points = [ { x = 1, y = 2, z = 3 },\n           { x = 7, y = 8,' z = 9 },\n       }    { x = 2, y = 4, z = 8 } ]\n"
+},
+{
+"expected": ".\"points\" = list 3\n.\"points\"[0] = table 3\n.\"points\"[0].\"x\" = int 1\n.\"points\"[0].\"y\" = int 2\n.\"points\"[0].\"z\" = int 3\n.\"points\"[1] = table 3\n.\"points\"[1].\"x\" = int 7\n.\"points\"[1].\"y\" = int 8\n.\"points\"[1].\"z\" = int 9\n.\"points\"[2] = table 3\n.\"points\"[2].\"x\" = int 2\n.\"points\"[2].\"y\" = int 4\n.\"points\"[2].\"z\" = int 8\n",
+"text": "points = [ { x =1, y =2, z = 3 },\n           { x = 7, y = 8, z = 9 },\n           { x = 2, y = 4, z = 8 } ]\n"
+},
+{
+"expected": "error\n",
+"text": "points =] [ { x = 1, y = 2, z = 3 },\n           { x = 7, y e= 8, z = 9 },\n           { x = 2, y = 4, z = 8 } ]\n"
+},
+{
+"expected": "error\n",
+"text": "points = [ { x = 1, y = 2, z = 3 },\n           { x = 7, y = 8, z-  9 },\n           { x = 2, y = 4, z = 8 } ]\n"
+},
+{
+"expected": ".\"points\" = list 3\n.\"points\"[0] = table 3\n.\"points\"[0].\"x\" = int 1\n.\"points\"[0].\"y\" = int 2\n.\"points\"[0].\"z\" = int 3\n.\"points\"[1] = table 3\n.\"points\"[1].\"x\" = int 7\n.\"points\"[1].\"y\" = int 8\n.\"points\"[1].\"z\" = int 9\n.\"points\"[2] = table 3\n.\"points\"[2].\"x\" = int 2\n.\"points\"[2].\"y\" = int 4\n.\"points\"[2].\"z\" = int 8\n",
+"text": "points = [ { x = 1, y = 2, z = 3 },           { x = 7, y = 8, z = 9 },\n           {x = 2, y = 4, z = 8 } ]\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\r\nb = 2\r\n[t0]\r\nc  '''x\r\ny'''\r\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\r\nb = \r\n[t]\r\nc 0= '''x\r\ny'''\r\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\r\nb = 2\r\n[t]\r#\nc = #'''x\r\ny'''\r\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\r\nb = 2\r\n[t]\r\nc = '''x\ry'''\r\n="
+},
+{
+"expected": "error\n",
+"text": "a = 1\r\nb = 2\r\n[t]\r\nc =]  '''x\r\ny'''\r\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\r\nb= 2\r\n[t]\r\nc = '''x\r\ny'':'\r\n"
+},
+{
+"expected": "error\n",
+"text": "a# = 1\r\nb = 2\r\n[t]\r\nc  = '''x\r\ny'''\r\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\r\n_b = ]2\r\n[t]\r\nc = '''x\r\ny'''\r\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\r\nb = 2\n[t]\r\nc = ''\"'x\r\ny'''\r\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\r\nb = 2\r\n[t]\r\nc = '''x\r.\ny''\r\n"
+},
+{
+"expected": "error\n",
+"text": "a = =1\r\nb = 2\r\ne[t]\r\nc = '''x\r\ny'''\r\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\r\nb = 2 \r\n[t]\r\nc = ''x\r\ny'''\r\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\r\nb = 2\r\n]\r\nc = '''x\r\ny'''\r\n"
+},
+{
+"expected": "error\n",
+"text": " = 1\r\nb_ = 2\r\n[t]\r\nc = '''x\r\ny'''\r\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\r\nb = 2\r\n[ t]\r\n}c = '''x\r\ny'''\r\n"
+},
+{
+"expected": "error\n",
+"text": "a\n = 1\r\nb = 2\r\n[t]\r\nc = '''x\r\ny''\r\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\r\nb = 2\r\n[t]\r\nc = ''x\ny'''\r\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1\r\nb} = 2\r\n[t]\r\n = '''x\r\ny'''\r\n"
+},
+{
+"expected": "error\n",
+"text": "a  1\r\nb = 2\r\n[t]\r\nc= '''x\r\ny'''\r\n"
+},
+{
+"expected": "error\n",
+"text": "a = #1\r\nb = 2\r\n[t]\r\nc = #'''x\r\ny'''\r\n"
+},
+{
+"expected": "error\n",
+"text": "[p\nroject]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../math\" }[\ntext = { git = \"https://example.com/text.git\", tag = \"v1.0\" }\n\n[settings]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\"]\n\n[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+},
+{
+"expected": "error\n",
+"text": "[project]\nname = \"app\"\nversion = \"0.1.0\n\n[dependencies]\nmath = { path = \"../math\" }\ntext = { git = \"https://example.com/text.git\", tag = \"v1.0\" }\n\n[settings]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows-egnu\"]\n\n[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+},
+{
+"expected": ".\"bin\" = list 2\n.\"bin\"[0] = table 2\n.\"bin\"[0].\"name\" = text \"Colleen\"\n.\"bin\"[0].\"path\" = text \"Colleen.hsy\"\n.\"bin\"[1] = table 2\n.\"bin\"[1].\"name\" = text \"Grace\"\n.\"bin\"[1].\"path\" = text \"Grace.hsye\"\n.\"dependencies\" = table 2\n.\"dependencies\".\"math\" = table 1\n.\"dependencies\".\"math\".\"path\" = text \"../math\"\n.\"dependencies\".\"text\" = table 2\n.\"dependencies\".\"text\".\"git\" = text \"https://eample.com/text.git\"\n.\"dependencies\".\"text\".\"tag\" = text \"v1.0\"\n.\"project\" = table 2\n.\"project\".\"name\" = text \"app\"\n.\"project\".\"version\" = text \"0.1.0\"\n.\"settings\" = table 2\n.\"settings\".\"links\" = list 1\n.\"settings\".\"links\"[0] = text \"curl\"\n.\"settings\".\"targets\" = list 2\n.\"settings\".\"targets\"[0] = text \"x86_64-linux-gnu\"\n.\"settings\".\"targets\"[1] = text \"x86_64-windows-gnu\"\n",
+"text": "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../math\" }\ntext = { git = \"https://eample.com/text.git\", tag = \"v1.0\" }\n\n[settings]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\"]\n\n[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsye\"\n"
+},
+{
+"expected": ".\"bin\" = list 2\n.\"bin\"[0] = table 2\n.\"bin\"[0].\"name\" = text \"Colleen\"\n.\"bin\"[0].\"path\" = text \"Colleen.hsy\"\n.\"bin\"[1] = table 2\n.\"bin\"[1].\"name\" = text \"Grace\"\n.\"bin\"[1].\"path\" = text \"Grace.hsy\"\n.\"dependencies\" = table 2\n.\"dependencies\".\"math\" = table 1\n.\"dependencies\".\"math\".\"path\" = text \"../ath\"\n.\"dependencies\".\"text\" = table 2\n.\"dependencies\".\"text\".\"git\" = text \"https://exmple.com/text.git\"\n.\"dependencies\".\"text\".\"tag\" = text \"v1.0\"\n.\"project\" = table 2\n.\"project\".\"name\" = text \"app\"\n.\"project\".\"version\" = text \"0.1.0\"\n.\"settings\" = table 2\n.\"settings\".\"links\" = list 1\n.\"settings\".\"links\"[0] = text \"curl\"\n.\"settings\".\"targets\" = list 2\n.\"settings\".\"targets\"[0] = text \"x86_64-linux-gnu\"\n.\"settings\".\"targets\"[1] = text \"x86_64-windows-gnu\"\n",
+"text": "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../ath\" }\ntext = { git = \"https://exmple.com/text.git\", tag = \"v1.0\" }\n\n[settings]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\"]\n\n[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+},
+{
+"expected": "error\n",
+"text": "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../math\" }\ntext = { git = \"https://example.com/text.git\", tag = \"v1.0\" }\n\n[settings\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\"]\n\n[[bin]]=\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+},
+{
+"expected": ".\"bin\" = list 2\n.\"bin\"[0] = table 2\n.\"bin\"[0].\"name\" = text \"Colleen\"\n.\"bin\"[0].\"path\" = text \"Colleen.hsy\"\n.\"bin\"[1] = table 2\n.\"bin\"[1].\"name\" = text \"Grace\"\n.\"bin\"[1].\"path\" = text \"Grace.hsy\"\n.\"dependencies\" = table 2\n.\"dependencies\".\"math\" = table 1\n.\"dependencies\".\"math\".\"path\" = text \"../math\"\n.\"dependencies\".\"text\" = table 2\n.\"dependencies\".\"text\".\"git\" = text \"https://example.com/text.git\"\n.\"dependencies\".\"text\".\"tag\" = text \"v1.0\"\n.\"ettings\" = table 2\n.\"ettings\".\"links\" = list 1\n.\"ettings\".\"links\"[0] = text \"curl\"\n.\"ettings\".\"targets\" = list 2\n.\"ettings\".\"targets\"[0] = text \"x86_64-linux-gnu\"\n.\"ettings\".\"targets\"[1] = text \"x86_64-windows-gnu\"\n.\"project\" = table 2\n.\"project\".\"nae\" = text \"app\"\n.\"project\".\"version\" = text \"0.1.0\"\n",
+"text": "[project]\nnae = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../math\" }\ntext = { git = \"https://example.com/text.git\", tag = \"v1.0\" }\n\n[ettings]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\"]\n\n[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+},
+{
+"expected": "error\n",
+"text": "[p:roject]\nname = \"app\"\nv\"ersion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../math\" }\ntext = { git = \"https://example.com/text.git\", tag = \"v1.0\" }\n\n[settings]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\"]\n\n[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+},
+{
+"expected": ".\"bin\" = list 2\n.\"bin\"[0] = table 2\n.\"bin\"[0].\"name\" = text \"Colleen\"\n.\"bin\"[0].\"path\" = text \"Colleen.hsy\"\n.\"bin\"[1] = table 2\n.\"bin\"[1].\"name\" = text \"Grace\"\n.\"bin\"[1].\"path\" = text \"Grace.hsy\"\n.\"dependencies\" = table 2\n.\"dependencies\".\"math\" = table 1\n.\"dependencies\".\"math\".\"path\" = text \"../math\"\n.\"dependencies\".\"text\" = table 2\n.\"dependencies\".\"text\".\"git\" = text \"https://example.com/text.[git\"\n.\"dependencies\".\"text\".\"tag\" = text \"v1.0\"\n.\"project\" = table 2\n.\"project\".\"name\" = text \"app\"\n.\"project\".\"version\" = text \"0.1.0\"\n.\"settings\" = table 2\n.\"settings\".\"links\" = list 1\n.\"settings\".\"links\"[0] = text \"curl\"\n.\"settings\".\"targets\" = list 2\n.\"settings\".\"targets\"[0] = text \"x86_64-linux-gnu\"\n.\"settings\".\"targets\"[1] = text \"x86_64-win}dows-gnu\"\n",
+"text": "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../math\" }\ntext = { git = \"https://example.com/text.[git\", tag = \"v1.0\" }\n\n[settings]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-win}dows-gnu\"]\n\n[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+},
+{
+"expected": ".\"bin\" = list 2\n.\"bin\"[0] = table 2\n.\"bin\"[0].\"name\" = text \"Colleen\"\n.\"bin\"[0].\"path\" = text \"Colleen.hsy\"\n.\"bin\"[1] = table 2\n.\"bin\"[1].\"name\" = text \"Grace\"\n.\"bin\"[1].\"path\" = text \"Grace.hsy\"\n.\"depndencies\" = table 2\n.\"depndencies\".\"math\" = table 1\n.\"depndencies\".\"math\".\"path\" = text \"../math\"\n.\"depndencies\".\"text\" = table 2\n.\"depndencies\".\"text\".\"git\" = text \"https://example.com/text.git\"\n.\"depndencies\".\"text\".\"tag\" = text \"v1.0\"\n.\"project\" = table 2\n.\"project\".\"nae\" = text \"app\"\n.\"project\".\"version\" = text \"0.1.0\"\n.\"settings\" = table 2\n.\"settings\".\"links\" = list 1\n.\"settings\".\"links\"[0] = text \"curl\"\n.\"settings\".\"targets\" = list 2\n.\"settings\".\"targets\"[0] = text \"x86_64-linux-gnu\"\n.\"settings\".\"targets\"[1] = text \"x86_64-windows-gnu\"\n",
+"text": "[project]\nnae = \"app\"\nversion = \"0.1.0\"\n\n[depndencies]\nmath = { path = \"../math\" }\ntext = { git = \"https://example.com/text.git\", tag = \"v1.0\" }\n\n[settings]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\"]\n\n[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+},
+{
+"expected": "error\n",
+"text": "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../math\" }\ntext = { git = \"https://example.com/txt.git\", tag = \"v1.0\" }\n\n[settings]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\"]\n\n0[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+},
+{
+"expected": "error\n",
+"text": "[project]\nname = app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../math\"{ }\ntext = { git = \"https://example.com/text.git\", tag = \"v1.0\" }\n\n[settings]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\"]\n\n[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+},
+{
+"expected": ".\"bin\" = list 2\n.\"bin\"[0] = table 2\n.\"bin\"[0].\"epath\" = text \"Colleen.hsy\"\n.\"bin\"[0].\"name\" = text \"Colleen\"\n.\"bin\"[1] = table 2\n.\"bin\"[1].\"name\" = text \"Grace\"\n.\"bin\"[1].\"path\" = text \"Grace.hsy\"\n.\"dependencies\" = table 2\n.\"dependencies\".\"math\" = table 1\n.\"dependencies\".\"math\".\"path\" = text \"../math\"\n.\"dependencies\".\"text\" = table 2\n.\"dependencies\".\"text\".\"git\" = text \"https://example.com/text.git\"\n.\"dependencies\".\"text\".\"tag\" = text \"v1.0\"\n.\"project\" = table 2\n.\"project\".\"name\" = text \"app\"\n.\"project\".\"version\" = text \"0.1.0\"\n.\"settings\" = table 2\n.\"settings\".\"linkes\" = list 1\n.\"settings\".\"linkes\"[0] = text \"curl\"\n.\"settings\".\"targets\" = list 2\n.\"settings\".\"targets\"[0] = text \"x86_64-linux-gnu\"\n.\"settings\".\"targets\"[1] = text \"x86_64-windows-gnu\"\n",
+"text": "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../math\" }\ntext = { git = \"https://example.com/text.git\", tag = \"v1.0\" }\n\n[settings]\nlinkes = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\"]\n\n[[bin]]\nname = \"Colleen\"\nepath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+},
+{
+"expected": "error\n",
+"text": "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../math\" }\ntext = { git = \"https://example.com/text.git\", tag = \"v1.0\" }\n\n[settins]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\"]\n\n[[=bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+},
+{
+"expected": "error\n",
+"text": "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../math\" }\ntext = { git = \"https://example.com/text.git\", tag = \"v1.0\" }\n\n[settings]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\"]\n\n[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath -= \"Grace0.hsy\"\n"
+},
+{
+"expected": ".\"bin\" = list 2\n.\"bin\"[0] = table 2\n.\"bin\"[0].\"name\" = text \"Colleen\"\n.\"bin\"[0].\"path\" = text \"Colleen.hsy\"\n.\"bin\"[1] = table 2\n.\"bin\"[1].\"name\" = text \"Grace\"\n.\"bin\"[1].\"path\" = text \"Grace.hsy\"\n.\"dependencies\" = table 2\n.\"dependencies\".\"math\" = table 1\n.\"dependencies\".\"math\".\"path\" = text \"../math\"\n.\"dependencies\".\"text\" = table 2\n.\"dependencies\".\"text\".\"git\" = text \"https://example.com/txt.git\"\n.\"dependencies\".\"text\".\"tag\" = text \"v1.0\"\n.\"project\" = table 2\n.\"project\".\"name\" = text \"app\"\n.\"project\".\"version\" = text \"0.1.0\"\n.\"settings\" = table 2\n.\"settings\".\"links\" = list 1\n.\"settings\".\"links\"[0] = text \"curl\"\n.\"settings\".\"targets\" = list 2\n.\"settings\".\"targets\"[0] = text \"x86_64-linux-gnu\"\n.\"settings\".\"targets\"[1] = text \"x86_64-windows--gnu\"\n",
+"text": "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../math\" }\ntext = { git = \"https://example.com/txt.git\", tag = \"v1.0\" }\n\n[settings]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows--gnu\"]\n\n[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+},
+{
+"expected": ".\"bin\" = list 2\n.\"bin\"[0] = table 2\n.\"bin\"[0].\"name\" = text \"Colleen\"\n.\"bin\"[0].\"path\" = text \"Colleen.hsy0\"\n.\"bin\"[1] = table 2\n.\"bin\"[1].\"name\" = text \"Grace\"\n.\"bin\"[1].\"path\" = text \"Grace.hsy\"\n.\"dependencies\" = table 2\n.\"dependencies\".\"math\" = table 1\n.\"dependencies\".\"math\".\"path\" = text \"../math\"\n.\"dependencies\".\"text\" = table 2\n.\"dependencies\".\"text\".\"git\" = text \"https://example.com/text.git\"\n.\"dependencies\".\"text\".\"tag\" = text \"v1.0\"\n.\"project\" = table 2\n.\"project\".\"name\" = text \"app\"\n.\"project\".\"version\" = text \"0.1.0\"\n.\"settings\" = table 2\n.\"settings\".\"links\" = list 1\n.\"settings\".\"links\"[0] = text \"curl\"\n.\"settings\".\"targets\" = list 2\n.\"settings\".\"targets\"[0] = text \"x86_64-linux-gnu\"\n.\"settings\".\"targets\"[1] = text \"x86_64-windows-gnu\"\n",
+"text": "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../math\" }\ntext = {git = \"https://example.com/text.git\", tag = \"v1.0\" }\n\n[settings]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\"]\n\n[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy0\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+},
+{
+"expected": "error\n",
+"text": "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath =  path = \"../math\" }\ntext = { git = \"https://example.com/text.git\", tag = \"v1.0\" }\n\n[settings]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x,86_64-windows-gnu\"]\n\n[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+},
+{
+"expected": "error\n",
+"text": "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../mat-h\" }\ntext = { git  \"https://example.com/text.git\", tag = \"v1.0\" }\n\n[settings]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\"]\n\n[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+},
+{
+"expected": ".\"bin\" = list 2\n.\"bin\"[0] = table 2\n.\"bin\"[0].\"name\" = text \"Colleen\"\n.\"bin\"[0].\"path\" = text \"Colleen.hsy\"\n.\"bin\"[1] = table 2\n.\"bin\"[1].\"name\" = text \"Grace\"\n.\"bin\"[1].\"path\" = text \"Gace.hsy\"\n.\"dependencies\" = table 2\n.\"dependencies\".\"math\" = table 1\n.\"dependencies\".\"math\".\"path\" = text \"../math\"\n.\"dependencies\".\"text\" = table 2\n.\"dependencies\".\"text\".\"git\" = text \"http://example.com/text.git\"\n.\"dependencies\".\"text\".\"tag\" = text \"v1.0\"\n.\"project\" = table 2\n.\"project\".\"name\" = text \"app\"\n.\"project\".\"version\" = text \"0.1.0\"\n.\"settings\" = table 2\n.\"settings\".\"links\" = list 1\n.\"settings\".\"links\"[0] = text \"curl\"\n.\"settings\".\"targets\" = list 2\n.\"settings\".\"targets\"[0] = text \"x86_64-linux-gnu\"\n.\"settings\".\"targets\"[1] = text \"x86_64-windows-gnu\"\n",
+"text": "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../math\" }\ntext = { git = \"http://example.com/text.git\", tag = \"v1.0\" }\n\n[settings]\nlinks = [\"curl\"]\ntargets = [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\"]\n\n[[bin]]\nname = \"Colleen\"\npath = \"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Gace.hsy\"\n"
+},
+{
+"expected": "error\n",
+"text": "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmath = { path = \"../math\" }\ntext = { git = \"https://example.com/text.git\", tag = \"v1.0\" }\n\n[settings]\nlinks = [\"curl\"]\ntargets =[\"x86_64-linux-gnu\", \"x86_64-windows-gnu\"]\n\n[[bin]]\nname = \"Colleen\"\npath = \"\"Colleen.hsy\"\n\n[[bin]]\nname = \"Grace\"\npath = \"Grace.hsy\"\n"
+},
+{
+"expected": "error\n",
+"text": "k = \"valu\"   # comment\n  indented {= 1\n\t[\ttabbed ]\n\tx = 2\n"
+},
+{
+"expected": "error\n",
+"text": "k = \"value\"   # comment\n  in\ndented = 1\n\t[\ttabbed ]\n\tx \"= 2\n"
+},
+{
+"expected": "error\n",
+"text": "k = \"value\"   # comme,nt\n  .indented = 1\n\t[\ttabbed ]\n\tx = 2\n"
+},
+{
+"expected": ".\"indented\" = int 1\n.\"k\" = text \"value\"\n.\"tabbed\" = table 1\n.\"tabbed\".\"x\" = int 2\n",
+"text": "k = \"value\"   # commeent\n  indented = 1\n\t[\ttabbed ]\n\n\tx = 2\n"
+},
+{
+"expected": ".\"inented\" = int 1\n.\"k\" = text \"valu\"\n.\"tabbed\" = table 1\n.\"tabbed\".\"x\" = int 2\n",
+"text": "k = \"valu\"   # comment\n  inented = 1\n\t[\ttabbed ]\n\tx = 2\n"
+},
+{
+"expected": "error\n",
+"text": "k = \"value\"   # comment\n  ndented = 1\n\t[\ttabbed ]\n\tx  2\n"
+},
+{
+"expected": "error\n",
+"text": "k = \"value\"   # comment\n  indented = 1\n\t[\ttabbed ]\n\tx[[ = 2\n"
+},
+{
+"expected": ".\"indented\" = int 1\n.\"k\" = text \"value\"\n.\"tabbd\" = table 1\n.\"tabbd\".\"x\" = int 2\n",
+"text": "k = \"value\"   # comment\n  indented = 1\n\t[\ttabbd ]\n\tx = 2"
+},
+{
+"expected": "error\n",
+"text": "k = \"value\"   # comment\n  indented := 1\t[\ttabbed ]\n\tx = 2\n"
+},
+{
+"expected": "error\n",
+"text": "k = \"value\"   # commen\n  indented  1\n\t[\ttabbed ]\n\tx = 2\n"
+},
+{
+"expected": ".\"indented\" = int 1\n.\"k\" = text \"value\"\n.\"tabbed\" = table 1\n.\"tabbed\".\"x\" = int 2\n",
+"text": "k = \"value\"   # com-.ment\n  indented = 1\n\t[\ttabbed ]\n\tx = 2\n"
+},
+{
+"expected": "error\n",
+"text": "k = \"value\"   # comment\n  idented = 1\n\t.[\ttabbed ]\n\tx = 2\n"
+},
+{
+"expected": ".\"indent\" = table 1\n.\"indent\".\"ed\" = int 1\n.\"k\" = text \"#value\"\n.\"tabbed\" = table 1\n.\"tabbed\".\"x\" = int 2\n",
+"text": "k = \"#value\"   # comment\n  indent.ed = 1\n\t[\ttabbed ]\n\tx = 2\n"
+},
+{
+"expected": ".\"k\" = text \"value\"\n.\"tabbed\" = table 1\n.\"tabbed\".\"x\" = int 2\n",
+"text": "k = \"value\"   # comment  indented = 1\n\t[\ttabbed]\n\tx = 2\n"
+},
+{
+"expected": ".\"indeented\" = int 1\n.\"k\" = text \"value\"\n.\"tabbed\" = table 1\n.\"tabbed\".\"x-\" = int 2\n",
+"text": "k = \"value\"   # comment\n  indeented = 1\n\t[\ttabbed ]\n\tx- = 2\n"
+},
+{
+"expected": ".\"indente\" = int 1\n.\"k\" = text \"value\"\n.\"tbbed\" = table 1\n.\"tbbed\".\"x\" = int 2\n",
+"text": "k = \"value\"   # comment\n  indente = 1\n\t[\ttbbed ]\n\tx = 2\n"
+},
+{
+"expected": "error\n",
+"text": "k = \"va#lue\"   # comment\n  indented = 1\n\t[\ttabbed ]_\n\tx = 2\n"
+},
+{
+"expected": ".\"indented\" = int 1\n.\"k\" = text \"value\"\n.\"tabbed\" = table 1\n.\"tabbed\".\"x\" = int 2\n",
+"text": "k = \"value\"   #  comment\n  indented =1\n\t[\ttabbed ]\n\tx = 2\n"
+},
+{
+"expected": "error\n",
+"text": "k = \"value\"   # comment\n : indented = 1\n\t[\t_tabbed ]\n\tx = 2\n"
+},
+{
+"expected": "error\n",
+"text": "k = \"value\"   # comment\n indented = 1\n\t[\ttabbed ]+\n\tx = 2\n"
+},
+{
+"expected": ".\"unicode\" = text \"本語  ✓\"\n.\"ünïcödé\" = int 1\n",
+"text": "unicode = \"本語  ✓\"\n\"ünïcödé\" = 1\n"
+},
+{
+"expected": "error\n",
+"text": "u\nnicode = \"日本語 ʎ ✓\"\n\"ünïcöé\" = 1\n"
+},
+{
+"expected": "error\n",
+"text": "unicode = \"日本語 ʎ ✓\"+\n\"ünïc ödé\" = 1\n"
+},
+{
+"expected": "error\n",
+"text": "unicode = 日本語 ʎ ✓\"\n\"ünïcödé\" = #1\n"
+},
+{
+"expected": "error\n",
+"text": "unicode = \"日本語 ʎ ✓\"\n\"ün ïcödé\"0 = 1\n"
+},
+{
+"expected": "error\n",
+"text": "unicod\ne = \"日本語 ʎ ✓\"\n\"ün\nïcödé\" = 1\n"
+},
+{
+"expected": "error\n",
+"text": "unicoe = \"日本語 ʎ ✓\"\n:\"ünïcödé\" = 1\n"
+},
+{
+"expected": "error\n",
+"text": " unicode = \"日本語 ʎ ✓\"\n\"ünïcödé\"  1\n"
+},
+{
+"expected": ".\"unicode\" = text \"日本語  \"\n.\"ünïcödé\" = int 1\n",
+"text": "unicode = \"日本語  \"\n\"ünïcödé\" = 1\n"
+},
+{
+"expected": "error\n",
+"text": "[unicode = \"日本語 ,ʎ ✓\"\n\"ünïcödé\" = 1\n"
+},
+{
+"expected": ".\"uncode\" = text \"日本語  ✓\"\n.\"ünïcödé\" = int 1\n",
+"text": "uncode = \"日本語  ✓\"\n\"ünïcödé\" = 1\n"
+},
+{
+"expected": ".\"unicode\" = text \"日本語[ ʎ ✓\"\n.\"ünïcödé\" = int 1\n",
+"text": "unicode = \"日本語[ ʎ ✓\"\n\"ünïcödé\" =1\n"
+},
+{
+"expected": ".\"unicode\" = text \"日本 ʎ ✓\"\n.\"ünïcöd\" = int 1\n",
+"text": "unicode = \"日本 ʎ ✓\"\n\"ünïcöd\" = 1\n"
+},
+{
+"expected": "error\n",
+"text": "unicode = \"日本語 ʎ ✓\"\n\"ünïcödé\"{ = 1\n-"
+},
+{
+"expected": "error\n",
+"text": "unicode = \"日本語 ʎ ✓\"\n\"ünïcödé\" ={ \n"
+},
+{
+"expected": ".\"unicode\" = text \"本語 ʎ ✓\"\n.\"ünïcöé\" = int 1\n",
+"text": "unicode = \"本語 ʎ ✓\"\n\"ünïcöé\" = 1\n"
+},
+{
+"expected": ".\"nïcödé\" = int 1\n.\"unicode\" = text \"日本語 ʎ ✓\"\n",
+"text": "unicode = \"日本語 ʎ ✓\"\n\"nïcödé\"= 1\n"
+},
+{
+"expected": ".\"unicode\" = text \"日本語 ʎ ✓\"\n.\"üïcdé\" = int 1\n",
+"text": "unicode = \"日本語 ʎ ✓\"\n\"üïcdé\" = 1\n"
+},
+{
+"expected": "error\n",
+"text": "unicoe = \"日本語 ʎ ✓\"=\n\"ünïcödé\" = 1\n"
+},
+{
+"expected": ".\"unicode\" = text \"日本語 ʎ ✓\"\n.\"ünïcö.dé\" = int 1\n",
+"text": "unicode = \"日本語 ʎ ✓\"\n\"ünïcö.dé\" = 1"
+},
+{
+"expected": "error\n",
+"text": "a = 1 # c\n# c\n\nb = [1,2, # c\n"
+},
+{
+"expected": "error\n",
+"text": "+a = 1 # c\n# \n\n\nb = [1,2,] # c\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1 # c\n# c\n\n\nb = 1,2,] #c\n"
+},
+{
+"expected": "error\n",
+"text": "a =: 1 #} c\n# c\n\n\nb = [1,2,] # c\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1 # c# c\n\n\nb = [1,2,]0 # c\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1 # c\n0# c\n\n\nb = [#1,2,] # c\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1 # c\n# c\n\n\nb  [1,2,] _# c\n"
+},
+{
+"expected": "error\n",
+"text": "a[ = 1 # c# c\n\n\nb = [1,2,] # c\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1 # c\n# c\n\n\nb= [1,2, # c\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1  c\n# c\n\n\nb= [1,2,] # c\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1 # c\n# c\n\n\nb- = [1],2,] # c\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1 # c\n# c\n\n\n = [1,2,] _# c\n"
+},
+{
+"expected": ".\"a\" = int 1\n.\"b\" = list 2\n.\"b\"[0] = int 1\n.\"b\"[1] = int 2\n",
+"text": "a = 1 #c\n# c\n\nb = [1,2,] # c\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1 # c:\n# c\n\n\nb _= [1,2,] # c\n"
+},
+{
+"expected": ".\"a\" = int 1\n.\"b\" = list 2\n.\"b\"[0] = int 1\n.\"b\"[1] = int 2\n",
+"text": "a = 1 # _c\n# c\n\nb = [1,2,] # c\n"
+},
+{
+"expected": "error\n",
+"text": "a = 1 # c\n# c\n\n\nb \"= [1,}2,] # c\n"
+},
+{
+"expected": ".\"a\" = int 1\n.\"b\" = list 2\n.\"b\"[0] = int 1\n.\"b\"[1] = int 2\n",
+"text": "a = 1 # c\n# \n\n\nb = [1,2,] #} c\n"
+},
+{
+"expected": ".\"a\" = int 1\n.\"b\" = list 2\n.\"b\"[0] = int 1\n.\"b\"[1] = int 2\n",
+"text": "a = 1 # c\n# c\n\n\nb = [1,2,] # c\n"
+},
+{
+"expected": "error\n",
+"text": "a  1 # c\n# c\n\n\nb = [1,2,] # c\n["
+},
+{
+"expected": "error\n",
+"text": "a = 1 # c\n# c\n\n\nb  [1,2,] # \n"
+}
+]

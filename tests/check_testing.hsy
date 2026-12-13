@@ -1,0 +1,18 @@
+# `hsy test`: each `@test` function of `tests/testing/checks.hsy` runs on its own, and a failure
+# says why; a name filters them, and `hsy run` leaves them out of the program.
+
+from check_util import Check, Ran, hsy, lines, unix
+
+manual fn check_testing(c: &mut Check):
+    const dir: str = c.path("tests/testing")
+    const all: Ran = hsy(c, &dir, &["test", "checks.hsy"])
+    const expected: vector[str] = ["ok    parses_numbers", "FAIL  sorts  (checks.hsy)", "      panic: equal: [1, 2, 3] != [1, 3, 2]", "      at checks.hsy:20", "ok    doubles", "FAIL  words  (checks.hsy)", "      panic: equal: 'x' != 'y'", "      at checks.hsy:29", "FAIL  broken  (checks.hsy): it does not compile", "FAIL  reads_bad_number  (checks.hsy)", "      error: ParseError(text='x', reason='not a whole number') was raised and not caught", "      at checks.hsy:37", "FAIL  out_of_bounds  (checks.hsy)", "      before", "      panic: the program stopped on a fault, such as an index out of range", "      at checks.hsy:43", "7 tests, 5 failed"]
+    c.expect(lines(&all.out) == expected, &f"hsy test checks.hsy printed:\n{all.out}\nstderr:\n{all.err}")
+    c.expect(not all.ok(), "hsy test succeeds though tests failed")
+    c.expect(all.err.contains("expected `i32`, found `str`"), &f"the broken test's error is not shown:\n{all.err}")
+
+    const some: Ran = hsy(c, &dir, &["test", "checks.hsy", "doub"])
+    c.expect(unix(&some.out) == "ok    doubles\n1 test, 0 failed\n" and some.ok(), &f"hsy test checks.hsy doub printed:\n{some.out}")
+    # `hsy run` builds the program without its tests, the broken one included.
+    const ran: Ran = hsy(c, &dir, &["run", "checks.hsy"])
+    c.expect(unix(&ran.out) == "8\n", &f"hsy run checks.hsy printed:\n{ran.out}{ran.err}")

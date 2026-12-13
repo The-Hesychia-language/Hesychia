@@ -1,0 +1,197 @@
+# `hsy lsp`, driven as an editor drives it: open a file, change it, ask about its names. The
+# messages of each session are written at once, and the answers read after.
+
+import fs
+import json
+from json import Value, JsonError
+from check_util import Check, Ran, run_with, write, workspace, lines, json_text, member, text_member, number_member
+
+comptime PROGRAM: str = "from io import print\nimport fs\n\n# A point on the plane.\nmanaged struct Point:\n    # Distance from the left.\n    x: i64\n    y: i64\n\n    # The point moved by `dx`.\n    method moved(self, dx: i64) -> Point:\n        return Point(self.x + dx, self.y)\n\n# Adds two numbers, then doubles them.\nmanaged fn twice_sum(a: i64, b: i64) -> i64:\n    return (a + b) * 2\n\nmanaged fn main():\n    p = Point(1, 2)\n    q = p.moved(3)\n    total = twice_sum(q.x, 4)\n    words = \"a b\".split(\" \")\n    print(f\"{total} {len(words)} {fs.exists(\"x\")}\")\n"
+
+# The messages an editor sends, and what the server answered.
+manual struct Session:
+    uri: str
+    out: str
+    next: size
+    # By request number: its result, and the diagnostics published before it.
+    results: dict[size, Value]
+    diagnostics: dict[size, Value]
+
+    method send(&mut self, body: &str):
+        self.out += f"Content-Length: {byte_len(body)}\r\n\r\n{body}"
+
+    method notify(&mut self, asked: &str, params: &str):
+        self.send(&f"{{\"jsonrpc\":\"2.0\",\"method\":{json_text(asked)},\"params\":{params}}}")
+
+    method request(&mut self, asked: &str, params: &str) -> size:
+        self.next += 1
+        self.send(&f"{{\"jsonrpc\":\"2.0\",\"id\":{self.next},\"method\":{json_text(asked)},\"params\":{params}}}")
+        return self.next
+
+    # Asks `asked` where `marker` first starts on line `line` (from 0) of the program.
+    method at(&mut self, asked: &str, line: size, marker: &str) -> size:
+        const text: str = PROGRAM.split("\n")[line].copy()
+        mut character: size = 0
+        const found: Optional[size] = text.find(marker)
+        if found is not None:
+            character = found
+        return self.position(asked, line, character)
+
+    method position(&mut self, asked: &str, line: size, character: size) -> size:
+        return self.request(asked, &f"{{\"textDocument\":{{\"uri\":{json_text(&self.uri)}}},\"position\":{{\"line\":{line},\"character\":{character}}}}}")
+
+    method change(&mut self, text: &str):
+        self.notify("textDocument/didChange", &f"{{\"textDocument\":{{\"uri\":{json_text(&self.uri)},\"version\":2}},\"contentChanges\":[{{\"text\":{json_text(text)}}}]}}")
+
+    method result(&self, id: size) -> Value:
+        const found: Optional[Value] = self.results.get(&id)
+        if found is None:
+            return Value.Null
+        return found
+
+    method hover(&self, id: size) -> str:
+        return text_member(&self.result(id), "contents.value")
+
+# A session on the program, opened as an editor opens it.
+manual fn open(path: &str) -> Session:
+    mut s: Session = Session(uri="file://" + path.replace("\\", "/"), out="", next=0, results=dict(), diagnostics=dict())
+    if not s.uri.starts_with("file:///"):
+        s.uri = "file:///" + s.uri.byte_slice(7, byte_len(s.uri))
+    _ = s.request("initialize", "{\"capabilities\":{}}")
+    s.notify("textDocument/didOpen", &f"{{\"textDocument\":{{\"uri\":{json_text(&s.uri)},\"languageId\":\"hesychia\",\"version\":1,\"text\":{json_text(&PROGRAM)}}}}}")
+    return s
+
+# Runs the server on the session's messages, then reads its answers.
+manual fn finish(c: &mut Check, s: &mut Session, dir: &str) -> bool:
+    s.notify("exit", "null")
+    const words: vector[str] = [c.compiler.copy(), "lsp"]
+    const input: Optional[str] = s.out.copy()
+    const ran: Ran = run_with(c, dir, &words, &[], &input)
+    if not c.expect(ran.ok(), &f"hsy lsp exited with {ran.code}:\n{ran.err}"):
+        return False
+    mut rest: str = ran.out.copy()
+    mut diagnostics: Value = Value.List([])
+    while byte_len(rest) > 0:
+        const header_end: Optional[size] = rest.find("\r\n\r\n")
+        if header_end is None:
+            break
+        const header: str = rest.byte_slice(0, header_end)
+        mut length: size = 0
+        for line in header.split("\r\n"):
+            if line.starts_with("Content-Length:"):
+                try:
+                    length = check size(line.byte_slice(15, byte_len(line)).strip())
+                except ParseError as _:
+                    pass
+        const start: size = header_end + 4
+        const body: str = rest.byte_slice(start, start + length)
+        rest = rest.byte_slice(start + length, byte_len(rest))
+        mut message: Value = Value.Null
+        try:
+            message = check json.parse(&body)
+        except JsonError as _:
+            c.fail(&f"hsy lsp wrote what is not JSON: {body}")
+            return False
+        if text_member(&message, "method") == "textDocument/publishDiagnostics":
+            const found: Optional[Value] = member(&message, "params.diagnostics")
+            if found is not None:
+                diagnostics = found
+            continue
+        const id: f64 = number_member(&message, "id")
+        if id >= 0.0:
+            mut result: Value = Value.Null
+            const given: Optional[Value] = member(&message, "result")
+            if given is not None:
+                result = given
+            s.results[size(id)] = result
+            s.diagnostics[size(id)] = diagnostics.copy()
+    return True
+
+manual fn diagnostic_count(diagnostics: &Value) -> size:
+    match diagnostics:
+        case Value.List(items):
+            return len(items)
+        case _:
+            return 0
+
+manual fn hover_shows_declarations_their_comments_and_types(c: &mut Check, dir: &str, path: &str):
+    mut s: Session = open(path)
+    const moved: size = s.at("textDocument/hover", 19, "moved")
+    const sum: size = s.at("textDocument/hover", 20, "twice_sum")
+    const field: size = s.at("textDocument/hover", 20, "x,")
+    const local: size = s.at("textDocument/hover", 18, "p =")
+    const point: size = s.at("textDocument/hover", 4, "Point")
+    const split: size = s.at("textDocument/hover", 21, "split")
+    const exists: size = s.at("textDocument/hover", 22, "exists")
+    const printing: size = s.at("textDocument/hover", 22, "print")
+    const length: size = s.at("textDocument/hover", 22, "len")
+    if not finish(c, &mut s, dir):
+        return
+    const shown: str = s.hover(moved)
+    c.expect(shown.contains("method moved(self, dx: i64) -> Point") and shown.contains("The point moved by `dx`."), &f"hover on moved: {shown}")
+    c.expect(s.hover(sum).contains("Adds two numbers, then doubles them."), &f"hover on twice_sum: {s.hover(sum)}")
+    c.expect(s.hover(field).contains("Distance from the left."), &f"hover on x: {s.hover(field)}")
+    c.expect(s.hover(local).contains("p: Point"), &f"hover on p: {s.hover(local)}")
+    c.expect(s.hover(point).contains("x: i64"), &f"hover on Point: {s.hover(point)}")
+    c.expect(s.hover(split).contains("method split"), &f"hover on split: {s.hover(split)}")
+    c.expect(s.hover(exists).contains("from `fs`"), &f"hover on exists: {s.hover(exists)}")
+    c.expect(s.hover(printing).contains("Writes `value`"), &f"hover on print: {s.hover(printing)}")
+    c.expect(s.hover(length).contains("The number of items"), &f"hover on len: {s.hover(length)}")
+    const published: Optional[Value] = s.diagnostics.get(&length)
+    c.expect(published is not None and diagnostic_count(&published) == 0, "the program has diagnostics")
+
+manual fn definition_leads_to_the_declaration(c: &mut Check, dir: &str, path: &str):
+    mut s: Session = open(path)
+    const local: size = s.at("textDocument/definition", 20, "twice_sum")
+    const stdlib: size = s.at("textDocument/definition", 21, "split")
+    if not finish(c, &mut s, dir):
+        return
+    c.expect(number_member(&s.result(local), "range.start.line") == 14.0, &f"definition of twice_sum: {json.to_text(&s.result(local))}")
+    c.expect(text_member(&s.result(stdlib), "uri").ends_with("prelude.hsy"), &f"definition of split: {json.to_text(&s.result(stdlib))}")
+
+manual fn errors_are_published(c: &mut Check, dir: &str, path: &str):
+    mut s: Session = open(path)
+    s.change(&PROGRAM.replace("twice_sum(q.x, 4)", "twice_sum(q.x)"))
+    const shutdown: size = s.request("shutdown", "null")
+    if not finish(c, &mut s, dir):
+        return
+    mut first: Value = Value.Null
+    const published: Optional[Value] = s.diagnostics.get(&shutdown)
+    if published is not None:
+        match &published:
+            case Value.List(items):
+                if len(items) > 0:
+                    first = items[0].copy()
+            case _:
+                pass
+    c.expect(text_member(&first, "message").contains("twice_sum") and number_member(&first, "range.start.line") == 20.0, &f"the error published: {json.to_text(&first)}")
+
+manual fn completion_works_while_the_line_is_typed(c: &mut Check, dir: &str, path: &str):
+    mut s: Session = open(path)
+    # The file is looked at once as it opened, as an editor leaves time for.
+    _ = s.at("textDocument/hover", 18, "p =")
+    s.change(&PROGRAM.replace("    q = p.moved(3)\n", "    q = p.moved(3)\n    p.\n"))
+    const completion: size = s.position("textDocument/completion", 20, 6)
+    # The lines below the new one moved: hover still finds them.
+    const hover: size = s.position("textDocument/hover", 21, 13)
+    if not finish(c, &mut s, dir):
+        return
+    mut labels: vector[str] = []
+    const answer: Value = s.result(completion)
+    match &answer:
+        case Value.List(items):
+            for item in &items:
+                labels.push(text_member(item, "label"))
+        case _:
+            pass
+    c.expect("moved" in labels and "x" in labels, &f"completion after p.: {labels}")
+    c.expect(s.hover(hover).contains("twice_sum"), &f"hover after the change: {s.hover(hover)}")
+
+manual fn check_lsp(c: &mut Check):
+    const dir: str = workspace(c, "lsp")
+    const path: str = fs.join(&dir, "main.hsy")
+    write(&path, &PROGRAM)
+    hover_shows_declarations_their_comments_and_types(c, &dir, &path)
+    definition_leads_to_the_declaration(c, &dir, &path)
+    errors_are_published(c, &dir, &path)
+    completion_works_while_the_line_is_typed(c, &dir, &path)

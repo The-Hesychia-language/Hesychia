@@ -1,0 +1,79 @@
+# The tests of Hesychia, run from the repository's folder:
+#
+#   hsy build tests/check.hsy -o target/check && target/check [suite...]
+#
+# or `tests/check.sh [suite...]`, which does both. The suites: `programs`, `testing`,
+# `projects`, `toml`, `lsp` and `bootstrap` by default; `fuzz` and `windows` when named.
+# `HSY_COMPILER` names the compiler to test, `bootstrap/hsy` by default.
+
+import os
+import fs
+from io import print, IoError
+from check_util import Check, program
+from check_programs import check_programs, check_windows
+from check_testing import check_testing
+from check_projects import check_projects
+from check_toml import check_toml
+from check_lsp import check_lsp
+from check_bootstrap import check_bootstrap
+from check_fuzz import check_fuzz
+
+comptime SUITES: str = "programs testing projects toml lsp bootstrap"
+
+manual fn main():
+    mut root: str = "."
+    try:
+        root = check os.cwd()
+    except IoError as e:
+        print(f"cannot read the current folder: {e.reason}")
+        os.exit(2)
+    if not fs.exists(&fs.join(&root, "tests/check.hsy")):
+        print("run the tests from the repository's folder")
+        os.exit(2)
+    mut compiler: str = program(&fs.join(&root, "bootstrap/hsy"))
+    const named: Optional[str] = os.env("HSY_COMPILER")
+    if named is not None:
+        compiler = named
+    const scratch: str = fs.join(&root, "target/tmp/runs")
+    try:
+        check fs.make_dir(&scratch, parents=True)
+    except IoError as e:
+        print(f"cannot make {scratch}: {e.reason}")
+        os.exit(2)
+    mut c: Check = Check(root=root, compiler=compiler, scratch=scratch, runs=0, failures=[])
+    const words: vector[str] = os.args()
+    mut suites: vector[str] = []
+    for i in range(1, len(words)):
+        suites.push(words[i].copy())
+    if len(suites) == 0:
+        suites = SUITES.split(" ")
+    for suite in &suites:
+        print(f"{suite}...")
+        const before: size = len(c.failures)
+        if suite == "programs":
+            check_programs(&mut c)
+        elif suite == "testing":
+            check_testing(&mut c)
+        elif suite == "projects":
+            check_projects(&mut c)
+        elif suite == "toml":
+            check_toml(&mut c)
+        elif suite == "lsp":
+            check_lsp(&mut c)
+        elif suite == "bootstrap":
+            check_bootstrap(&mut c)
+        elif suite == "fuzz":
+            check_fuzz(&mut c)
+        elif suite == "windows":
+            check_windows(&mut c)
+        else:
+            print(f"unknown suite `{suite}`: {SUITES} fuzz windows")
+            os.exit(2)
+        if len(c.failures) == before:
+            print(f"{suite}: ok")
+        else:
+            print(f"{suite}: {len(c.failures) - before} failed")
+    if len(c.failures) > 0:
+        print(f"{len(c.failures)} failed")
+        os.exit(1)
+    print("all passed")

@@ -1,4 +1,7 @@
-# The test suite on the three systems Hesychia promises to run on.
+# The compiler built from bootstrap/, with a C compiler alone, on each target of
+# bootstrap/targets.txt, then the tests of tests/check.hsy with it: the programs, `hsy test`,
+# projects, the `toml` module, the language server, and the C of bootstrap/ written again from
+# compiler/ (the fixed point). RISC-V has no runner: QEMU runs it on x86-64 Linux, cross-compiled.
 name: tests
 
 on:
@@ -6,59 +9,7 @@ on:
   pull_request:
 
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-
-      # Hesychia emits C for MinGW on Windows: the compiler is built with Rust's GNU toolchain.
-      - name: Rust's GNU toolchain (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
-          rustup default stable-x86_64-pc-windows-gnu
-
-      # `hsy` and the tests call the C compiler `cc`: on Windows, MinGW's gcc under that name,
-      # beside it, where gcc finds its own parts.
-      - name: cc (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          GCC="$(command -v gcc)"
-          cp "$GCC" "$(dirname "$GCC")/cc.exe"
-          cc --version
-
-      # TLS (`net.connect_tls`) is OpenSSL's: Homebrew's on macOS, MSYS2's MinGW build on Windows,
-      # whose gcc then compiles the C, so the static libraries match it.
-      - name: OpenSSL (macOS)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          PREFIX="$(brew --prefix openssl@3)"
-          echo "CPATH=$PREFIX/include" >> "$GITHUB_ENV"
-          echo "LIBRARY_PATH=$PREFIX/lib" >> "$GITHUB_ENV"
-
-      - name: OpenSSL (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          /c/msys64/usr/bin/pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl
-          [ -e /c/msys64/mingw64/bin/cc.exe ] || cp /c/msys64/mingw64/bin/gcc.exe /c/msys64/mingw64/bin/cc.exe
-          echo 'C:\msys64\mingw64\bin' >> "$GITHUB_PATH"
-
-      - name: Tests
-        shell: bash
-        run: cargo test --release
-
-  # The self-hosted compiler built from bootstrap/, with a C compiler alone, on each target of
-  # bootstrap/targets.txt: it must write its own C again (the fixed point) and pass the tests the
-  # Rust compiler passes. RISC-V has no runner: QEMU runs it on x86-64 Linux, cross-compiled.
-  bootstrap:
+  tests:
     strategy:
       fail-fast: false
       matrix:
@@ -70,7 +21,7 @@ jobs:
           - { name: aarch64-macos, os: macos-latest }
           - { name: x86_64-windows-gnu, os: windows-latest }
           - { name: aarch64-windows-gnu, os: windows-11-arm, triple: aarch64-windows-gnu }
-    name: bootstrap (${{ matrix.name }})
+    name: tests (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     env:
       HSY_TRIPLE: ${{ matrix.triple }}
@@ -106,13 +57,6 @@ jobs:
           # expects the system's error.
           echo "HSY_SKIP_PROGRAMS=std_system" >> "$GITHUB_ENV"
 
-      - name: Rust's GNU toolchain (Windows x86_64)
-        if: matrix.name == 'x86_64-windows-gnu'
-        shell: bash
-        run: |
-          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
-          rustup default stable-x86_64-pc-windows-gnu
-
       - name: cc (Windows x86_64)
         if: matrix.name == 'x86_64-windows-gnu'
         shell: bash
@@ -139,10 +83,6 @@ jobs:
           [ -e "$BIN/cc.exe" ] || cp "$BIN/clang.exe" "$BIN/cc.exe"
           cygpath -w "$BIN" >> "$GITHUB_PATH"
 
-      - name: Rust (Windows AArch64)
-        if: matrix.name == 'aarch64-windows-gnu'
-        uses: dtolnay/rust-toolchain@stable
-
       - name: OpenSSL (macOS)
         if: runner.os == 'macOS'
         shell: bash
@@ -159,17 +99,6 @@ jobs:
           echo "HSY_COMPILER=$PWD/bootstrap/hsy$exe" >> "$GITHUB_ENV"
           "bootstrap/hsy$exe" --version
 
-      - name: Fixed point
+      - name: Tests
         shell: bash
-        run: |
-          "$HSY_COMPILER" build selfhost/src/hsy.hsy --release --emit-c -o again
-          if cmp -s "bootstrap/${{ matrix.name }}.c" again.c; then
-              echo "writes bootstrap/${{ matrix.name }}.c again"
-          else
-              echo "the compiler built from bootstrap/${{ matrix.name }}.c writes other C"
-              exit 1
-          fi
-
-      - name: Tests with the self-hosted compiler
-        shell: bash
-        run: cargo test --release --test programs --test projects --test test_command --test lsp
+        run: tests/check.sh

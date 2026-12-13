@@ -1,0 +1,125 @@
+# The programs of `tests/run`, `tests/fail` and `tests/panic`, built with the compiler:
+#
+# - `tests/run`: must compile and print their `# expect:` lines, in debug and release
+#   (`# expect-debug:` and `# expect-release:` lines apply to one mode only). Their C must
+#   also pass a strict compile, and with valgrind installed, their debug build must free all
+#   its memory and touch only valid memory.
+# - `tests/fail`: must be rejected with a message holding each `# error:` text.
+# - `tests/panic`: must compile, then stop at runtime, with their `# stderr:` texts.
+
+import fs
+from io import print
+from check_util import Check, Ran, run_in, hsy, installed, read, lines, programs, workspace, program, unix
+
+# The text after `# <key>: ` on each line that has it, for any of `keys`, in order.
+manual fn directives(path: &str, keys: &vector[str]) -> vector[str]:
+    mut found: vector[str] = []
+    for line in lines(&read(path)):
+        for key in keys:
+            const prefix: str = f"# {key}: "
+            if line.starts_with(&prefix):
+                found.push(line.byte_slice(byte_len(prefix), byte_len(line)))
+                break
+    return found
+
+manual fn build(c: &mut Check, path: &str, binary: &str, release: bool) -> Ran:
+    mut args: vector[str] = ["build", path.copy(), "-o", binary.copy(), "--emit-c"]
+    if release:
+        args.push("--release")
+    const here: str = c.root.copy()
+    return hsy(c, &here, &args)
+
+manual fn joined(texts: &vector[str]) -> str:
+    mut out: str = ""
+    for t in texts:
+        out += t + "\n"
+    return out
+
+manual fn run(c: &mut Check, tmp: &str, valgrind: bool):
+    for path in programs(&c.path("tests/run")):
+        const stem: str = fs.stem(&path)
+        for release in [False, True]:
+            mut mode: str = "debug"
+            if release:
+                mode = "release"
+            const expected: str = joined(&directives(&path, &["expect", f"expect-{mode}"]))
+            const binary: str = fs.join(tmp, &f"{stem}-{mode}")
+            const built: Ran = build(c, &path, &binary, release)
+            if not c.expect(built.ok(), &f"{path} ({mode}) does not build:\n{built.err}"):
+                continue
+            clean_c(c, &(binary + ".c"))
+            const here: str = c.root.copy()
+            const ran: Ran = run_in(c, &here, &[program(&binary)])
+            if not c.expect(ran.ok(), &f"{path} ({mode}) exited with {ran.code}:\n{ran.err}"):
+                continue
+            const printed: str = unix(&ran.out)
+            c.expect(printed == expected, &f"output of {path} ({mode}):\n--- expected\n{expected}--- printed\n{printed}")
+            if valgrind and not release:
+                no_leaks(c, &binary)
+
+# The generated C must also pass a strict compile; unused variables are allowed.
+manual fn clean_c(c: &mut Check, c_file: &str):
+    const object: str = c_file.byte_slice(0, byte_len(c_file) - 2) + ".o"
+    mut words: vector[str] = ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable", "-c", "-o", object.copy()]
+    if read(c_file).contains("__asm__ volatile"):
+        words.push("-masm=intel")
+    words.push(c_file.copy())
+    const here: str = c.root.copy()
+    const ran: Ran = run_in(c, &here, &words)
+    c.expect(ran.ok(), &f"the C of {c_file} has warnings:\n{ran.err}")
+
+# A debug build must free everything and touch no invalid memory.
+manual fn no_leaks(c: &mut Check, binary: &str):
+    const here: str = c.root.copy()
+    const ran: Ran = run_in(c, &here, &["valgrind", "--leak-check=full", "--errors-for-leak-kinds=definite,indirect", "--error-exitcode=99", "-q", binary.copy()])
+    c.expect(ran.code != 99, &f"{binary} under valgrind:\n{ran.err}")
+
+manual fn fail(c: &mut Check, tmp: &str):
+    for path in programs(&c.path("tests/fail")):
+        const built: Ran = build(c, &path, &fs.join(tmp, &fs.stem(&path)), False)
+        if not c.expect(not built.ok(), &f"{path} should not compile"):
+            continue
+        for message in directives(&path, &["error"]):
+            c.expect(built.err.contains(&message), &f"{path}: expected `{message}` in:\n{built.err}")
+
+manual fn panics(c: &mut Check, tmp: &str):
+    for path in programs(&c.path("tests/panic")):
+        # Release builds by default, as faults stop those too; `# build: debug` for one that
+        # checks what a debug build adds.
+        const modes: vector[str] = directives(&path, &["build"])
+        const release: bool = not (len(modes) == 1 and modes[0] == "debug")
+        const binary: str = fs.join(tmp, &fs.stem(&path))
+        const built: Ran = build(c, &path, &binary, release)
+        if not c.expect(built.ok(), &f"{path} does not build:\n{built.err}"):
+            continue
+        const here: str = c.root.copy()
+        const ran: Ran = run_in(c, &here, &[program(&binary)])
+        if not c.expect(not ran.ok(), &f"{path} should have stopped"):
+            continue
+        const expected: vector[str] = directives(&path, &["expect"])
+        const printed: vector[str] = lines(&ran.out)
+        c.expect(printed == expected, &f"{path}: output before stopping:\n{ran.out}")
+        for message in directives(&path, &["stderr"]):
+            c.expect(ran.err.contains(&message), &f"{path}: expected `{message}` in:\n{ran.err}")
+
+manual fn check_programs(c: &mut Check):
+    const tmp: str = workspace(c, "programs")
+    const valgrind: bool = installed(c, "valgrind")
+    run(c, &tmp, valgrind)
+    fail(c, &tmp)
+    panics(c, &tmp)
+
+# Built for Windows with MinGW and run under Wine: the suite `windows`.
+manual fn check_windows(c: &mut Check):
+    if not c.expect(installed(c, "x86_64-w64-mingw32-gcc") and installed(c, "wine"), "MinGW and Wine are needed"):
+        return
+    const tmp: str = workspace(c, "windows")
+    for path in programs(&c.path("tests/run")):
+        const binary: str = fs.join(&tmp, &(fs.stem(&path) + ".exe"))
+        const here: str = c.root.copy()
+        const built: Ran = hsy(c, &here, &["build", "--target", "x86_64-windows-gnu", "-o", binary.copy(), path.copy()])
+        if not c.expect(built.ok(), &f"{path}:\n{built.err}"):
+            continue
+        const ran: Ran = run_in(c, &here, &["env", "WINEDEBUG=-all", "wine", binary.copy()])
+        const expected: str = joined(&directives(&path, &["expect", "expect-debug"]))
+        c.expect(unix(&ran.out) == expected, &f"output of {path} on Windows:\n{ran.out}")
