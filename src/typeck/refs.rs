@@ -54,8 +54,9 @@ pub fn active() -> bool {
 
 /// Records a name; `target` is only built when recording.
 pub fn note(at: Span, name: &str, target: impl FnOnce() -> Target) {
-    // `dict[str, i64]`, a struct made from a template, is found by its template's name.
-    if name.contains('[') {
+    // `dict[str, i64]`, a struct made from a template, is found by its template's name; the
+    // variables the compiler makes, `hsy_...`, are nowhere in the source.
+    if name.contains('[') || name.starts_with("hsy_") {
         return;
     }
     SINK.with(|sink| {

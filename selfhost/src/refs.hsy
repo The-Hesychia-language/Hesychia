@@ -1,0 +1,123 @@
+# `refs <file.hsy>`: what each name of the program leads to, as the language server records it
+# while checking: one line per name, sorted and once each, with files by path; `error` ends the
+# list when the program does not load or check. The Rust compiler's test `selfhost` compares it
+# with its own.
+
+from io import print, IoError
+import os
+import fs
+from loader import Program, LoadError, load
+from project import single_file
+from ast import Item
+from tables import Located, Tables, Ref, RefTarget, Where
+from resolve import Named, names_with
+from signer import sign_all
+from checker import Unsupported, check_program
+
+manual fn main():
+    const words: vector[str] = os.args()
+    if len(words) != 2:
+        print("usage: refs <file.hsy>")
+        os.exit(2)
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(&words[1])
+        const text: Optional[str] = str.from_bytes(&bytes)
+        if text is None:
+            print("error")
+            return
+        print(refs_text(&words[1], text), end="")
+    except IoError as e:
+        print(f"cannot read {e.path}: {e.reason}")
+        os.exit(1)
+
+manual fn refs_text(path: &str, owned text: str) -> str:
+    mut program: Program = Program(modules=[], files=[], sources=[], module_files=[])
+    try:
+        program = check load(&single_file(path), path, text, &fs.stem(path))
+    except LoadError as _:
+        return "error\n"
+    mut stdlib: vector[bool] = []
+    for m in &program.modules:
+        stdlib.push(m.stdlib)
+    mut kept: vector[Ref] = []
+    try:
+        const sources: vector[size] = program.module_files.copy()
+        mut named: Named = check names_with(&mut program.modules, True, &sources, &mut kept)
+        named.tables.files = program.files.copy()
+        for m in &program.modules:
+            named.tables.module_files.push(m.path.copy())
+            named.tables.module_keys.push(m.key.copy())
+        mut items: vector[vector[Item]] = named.items.take()
+        mut failed: bool = False
+        try:
+            check sign_all(&mut named.tables, &mut items)
+            _ = check check_program(&mut named.tables, &items, &stdlib)
+        except Located as _:
+            failed = True
+        except Unsupported as _:
+            failed = True
+        return listed(&program, &named.tables.refs, failed)
+    except Located as _:
+        return listed(&program, &kept, True)
+
+# The lines of the refs, sorted and once each.
+manual fn listed(program: &Program, refs: &vector[Ref], failed: bool) -> str:
+    mut lines: vector[str] = []
+    for r in refs:
+        lines.push(f"{at(program, &r.at)} {r.name} -> {target(program, &r.target)}\n")
+    sort_texts(&mut lines)
+    mut out: str = ""
+    for i in range(len(lines)):
+        if i == 0 or lines[i] != lines[i - 1]:
+            out += lines[i]
+    if failed:
+        out += "error\n"
+    return out
+
+manual fn at(program: &Program, w: &Where) -> str:
+    mut path: str = "?"
+    if w.file < len(program.sources):
+        path = program.sources[w.file].copy()
+    return f"{path}:{w.line}:{w.col}"
+
+manual fn target(program: &Program, t: &RefTarget) -> str:
+    match t:
+        case RefTarget.Local(decl, ty):
+            return f"local {at(program, &decl)} {ty}"
+        case RefTarget.Decl(place):
+            return f"decl {at(program, &place)}"
+        case RefTarget.Item(module, owner, name):
+            mut shown_owner: str = "-"
+            const o: Optional[str] = owner.copy()
+            if o is not None:
+                shown_owner = o
+            return f"item {module} {shown_owner} {name}"
+        case RefTarget.Module(module):
+            return f"module {module}"
+        case RefTarget.Builtin(key):
+            return f"builtin {key}"
+
+# Sorts in byte order, by merging.
+manual fn sort_texts(items: &mut vector[str]):
+    if len(items) < 2:
+        return
+    const middle: size = len(items) / 2
+    mut left: vector[str] = []
+    mut right: vector[str] = []
+    for i in range(len(items)):
+        if i < middle:
+            left.push(items[i].copy())
+        else:
+            right.push(items[i].copy())
+    sort_texts(&mut left)
+    sort_texts(&mut right)
+    items.clear()
+    mut i: size = 0
+    mut j: size = 0
+    while i < len(left) or j < len(right):
+        if j >= len(right) or (i < len(left) and left[i] <= right[j]):
+            items.push(left[i].copy())
+            i += 1
+        else:
+            items.push(right[j].copy())
+            j += 1

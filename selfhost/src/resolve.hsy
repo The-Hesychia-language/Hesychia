@@ -8,7 +8,7 @@ from loader import Module
 from stdlib import PRELUDE
 from types import Type, Kind, TypeTable, StructDef, EnumDef, VariantDef, FieldDef, simple, scalar, shown, typed, wrapping, int_type
 from types import Value
-from tables import Tables, Symbol, Located, Export, Constant, Global, TraitDef, StructTemplate, EnumTemplate, ComptimeFn, TExpr, TypeForm, FnSig, TraitMethodSig, error, located, evaluate, tree, check_fits, placeholder, MethodInstance, GenericMethod
+from tables import evaluate_noting, Ref, source_of, Where, Tables, Symbol, Located, Export, Constant, Global, TraitDef, StructTemplate, EnumTemplate, ComptimeFn, TExpr, TypeForm, FnSig, TraitMethodSig, error, located, evaluate, tree, check_fits, placeholder, MethodInstance, GenericMethod
 
 
 # The program's tables once every module's names are known and its namespace built; the items of
@@ -18,7 +18,13 @@ manual struct Named:
     items: vector[vector[Item]]
 
 manual fn names(modules: &mut vector[Module]) -> Named raises Located:
-    mut tables: Tables = Tables(asts=[], files=[], module_files=[], module_keys=[], fns=[], globals=[], extensions=dict[str, (size, str)](), consts=[], types=TypeTable(structs=[], enums=[]), traits=[], struct_templates=[], enum_templates=[], made=[], unused=dict[size, MethodInstance](), pending=[], generic_methods=dict[size, GenericMethod](), managed_fns=set[size](), inferred=dict[size, vector[(size, Type)]](), panic_handler=None, impls=dict[size, vector[size]](), enum_impls=dict[size, vector[size]](), methods=dict[str, size](), enum_methods=dict[str, size](), exports=[], namespaces=[], module_paths=[], comptime_fns=[], computed=[], fields_known=False, os=target.os, arch=target.arch, env=target.env)
+    mut unused: vector[Ref] = []
+    return check names_with(modules, False, &[], &mut unused)
+
+# `names`, recording for the editor what each name leads to, with `sources` the source of each
+# module; what was recorded before an error is left in `kept_refs`.
+manual fn names_with(modules: &mut vector[Module], recording: bool, sources: &vector[size], kept_refs: &mut vector[Ref]) -> Named raises Located:
+    mut tables: Tables = Tables(asts=[], files=[], module_files=[], module_keys=[], fns=[], globals=[], extensions=dict[str, (size, str)](), consts=[], types=TypeTable(structs=[], enums=[]), traits=[], struct_templates=[], enum_templates=[], made=[], unused=dict[size, MethodInstance](), pending=[], generic_methods=dict[size, GenericMethod](), managed_fns=set[size](), inferred=dict[size, vector[(size, Type)]](), panic_handler=None, impls=dict[size, vector[size]](), enum_impls=dict[size, vector[size]](), methods=dict[str, size](), enum_methods=dict[str, size](), exports=[], namespaces=[], module_paths=[], comptime_fns=[], computed=[], fields_known=False, os=target.os, arch=target.arch, env=target.env, refs=[], fn_spans=dict[size, Where](), module_sources=sources.copy(), recording=recording)
     tables.traits = builtin_traits()
     for m in modules:
         tables.asts.push(Ast(exprs=m.file.ast.exprs.take(), stmts=m.file.ast.stmts.take(), types=m.file.ast.types.take()))
@@ -27,14 +33,24 @@ manual fn names(modules: &mut vector[Module]) -> Named raises Located:
         tables.module_paths.push(modules[index].name.copy())
         tables.exports.push(stdlib_exports(&modules[index].name))
         const items: vector[Item] = modules[index].file.items.take()
-        const kept: vector[Item] = check flatten(&mut tables, index, modules[index].stdlib, items)
-        check refuse_managed_generics(index, &kept)
-        all_items.push(kept)
+        tables.here = source_of(&tables, index)
+        try:
+            const kept: vector[Item] = check flatten(&mut tables, index, modules[index].stdlib, items)
+            check refuse_managed_generics(index, &kept)
+            all_items.push(kept)
+        except Located as e:
+            kept_refs.extend(tables.refs.take())
+            raise e
     mut indices: dict[str, size] = dict[str, size]()
     for index in range(len(modules)):
         indices[modules[index].name.copy()] = index
     for index in range(len(modules)):
-        const namespace: dict[str, Symbol] = check build_namespace(&tables, index, &modules[index].file.imports, &indices)
+        mut namespace: dict[str, Symbol] = dict[str, Symbol]()
+        try:
+            namespace = check build_namespace(&tables, index, &modules[index].file.imports, &indices)
+        except Located as e:
+            kept_refs.extend(tables.refs.take())
+            raise e
         tables.namespaces.push(namespace)
     return Named(tables=tables, items=all_items)
 
@@ -251,7 +267,7 @@ manual fn export(tables: &mut Tables, module: size, name: &str, owned symbol: Sy
 
 # `comptime PRIMES: array[i32, 4] = [2, 3, 5, 7]`: a table, kept as a module constant that code
 # reads where it is. Its items are values known when compiling.
-manual fn table(tables: &Tables, module: size, c: &ComptimeConst) -> GlobalDecl raises Located:
+manual fn table(tables: &mut Tables, module: size, c: &ComptimeConst) -> GlobalDecl raises Located:
     mut array: bool = False
     const given: Optional[TypeId] = c.ty
     if given is not None:
@@ -265,14 +281,14 @@ manual fn table(tables: &Tables, module: size, c: &ComptimeConst) -> GlobalDecl 
     check table_items(tables, module, c.value)
     return GlobalDecl(private=c.private, name=c.name.copy(), ty=given, value=c.value, span=c.span)
 
-manual fn table_items(tables: &Tables, module: size, value: ExprId) raises Located:
+manual fn table_items(tables: &mut Tables, module: size, value: ExprId) raises Located:
     match &tables.asts[module].exprs[value.at].kind:
         case ExprKind.List(items):
             for item in items:
                 check table_items(tables, module, item)
         case _:
             try:
-                _ = check evaluate(tables, module, value)
+                _ = check evaluate_noting(tables, module, value)
             except Located as _unknown:
                 raise error(module, tables.asts[module].exprs[value.at].span, "the items of a table are values known when compiling", "numbers, texts, `comptime` constants, and what is computed from them")
 
@@ -280,7 +296,7 @@ manual fn table_items(tables: &Tables, module: size, value: ExprId) raises Locat
 manual fn text_constant(tables: &mut Tables, module: size, c: &ComptimeConst) -> (Item, str) raises Located:
     const span: Span = tables.asts[module].exprs[c.value.at].span
     mut text: str = ""
-    match check evaluate(tables, module, c.value):
+    match check evaluate_noting(tables, module, c.value):
         case Value.Str(found):
             text = found.copy()
         case _:
@@ -298,7 +314,7 @@ manual fn add_const(tables: &mut Tables, module: size, c: &ComptimeConst) raises
     check export(tables, module, &c.name, Symbol.Const(len(tables.consts) - 1), c.private, c.span)
 
 # Evaluates a `comptime` constant and checks it against its declared type.
-manual fn evaluate_const(tables: &Tables, module: size, c: &ComptimeConst) -> Constant raises Located:
+manual fn evaluate_const(tables: &mut Tables, module: size, c: &ComptimeConst) -> Constant raises Located:
     const given: Optional[TypeId] = c.ty
     if given is None:
         raise error(module, c.span, f"`{c.name}` needs an explicit type", f"write `comptime {c.name}: i32 = ...`")
@@ -308,14 +324,14 @@ manual fn evaluate_const(tables: &Tables, module: size, c: &ComptimeConst) -> Co
         ty = scalar(&texpr.name)
     if ty is None:
         # Or an enum, for a variant without fields: `comptime MODE: Mode = Mode.Safe`.
-        match check evaluate(tables, module, c.value):
+        match check evaluate_noting(tables, module, c.value):
             case Value.Variant(of, index):
                 if texpr.form == TypeForm.Named and len(texpr.args) == 0 and shown(&of) == texpr.name:
                     return Constant(ty=of.copy(), value=Value.Variant(of.copy(), index))
             case _:
                 pass
         raise error(module, texpr.span, "a `comptime` constant has a scalar type, or is a variant without fields of its enum")
-    const value: Value = check evaluate(tables, module, c.value)
+    const value: Value = check evaluate_noting(tables, module, c.value)
     try:
         check check_fits(&value, &ty, tables.asts[module].exprs[c.value.at].span)
     except Diagnostic as e:
@@ -323,9 +339,9 @@ manual fn evaluate_const(tables: &Tables, module: size, c: &ComptimeConst) -> Co
     return Constant(ty=ty, value=value)
 
 # The items of the first branch whose condition holds.
-manual fn select_branch(tables: &Tables, module: size, branches: &vector[ItemBranch], otherwise: &Optional[vector[Item]]) -> vector[Item] raises Located:
+manual fn select_branch(tables: &mut Tables, module: size, branches: &vector[ItemBranch], otherwise: &Optional[vector[Item]]) -> vector[Item] raises Located:
     for branch in branches:
-        match check evaluate(tables, module, branch.cond):
+        match check evaluate_noting(tables, module, branch.cond):
             case Value.Bool(holds):
                 if holds:
                     return branch.items.copy()
@@ -336,8 +352,8 @@ manual fn select_branch(tables: &Tables, module: size, branches: &vector[ItemBra
         return []
     return rest
 
-manual fn check_assert(tables: &Tables, module: size, a: &ComptimeAssert) raises Located:
-    match check evaluate(tables, module, a.cond):
+manual fn check_assert(tables: &mut Tables, module: size, a: &ComptimeAssert) raises Located:
+    match check evaluate_noting(tables, module, a.cond):
         case Value.Bool(holds):
             if not holds:
                 mut message: str = "compile-time assertion failed"

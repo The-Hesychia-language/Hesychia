@@ -32,6 +32,55 @@ pub fn c_code_for(path: &Path, platform: Platform) -> String {
     on_big_stack_c(path, false, platform)
 }
 
+/// What each name leads to, as `hsy lsp` records it while checking: one line per name, sorted
+/// and once each, with files by path. `error` ends the list when the program does not load or check.
+pub fn refs(path: &Path) -> String {
+    let path = path.to_path_buf();
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || refs_of(&path))
+        .expect("a thread")
+        .join()
+        .expect("the refs")
+}
+
+fn refs_of(path: &Path) -> String {
+    use super::refs::Target as T;
+    let Ok(text) = std::fs::read_to_string(path) else { return "error\n".into() };
+    let bin = path.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
+    let mut sources = SourceMap::default();
+    let main = sources.add(path.display().to_string(), text);
+    let project = Project::single_file(path);
+    let Ok(mut program) = loader::load_with(main, &project, &mut sources, &Mode::Build { test: None }, bin) else {
+        return "error\n".into();
+    };
+    let target = Target { platform: Platform::host(), debug: true, heap_threshold: HEAP_THRESHOLD };
+    let (result, refs) = super::refs::collect(|| super::check(&mut program, &target));
+    let at = |s: crate::diag::Span| format!("{}:{}:{}", sources.path(s.file), s.line, s.col);
+    let mut lines: Vec<String> = refs
+        .iter()
+        .map(|r| {
+            let target = match &r.target {
+                T::Local { decl, ty } => format!("local {} {ty}", at(*decl)),
+                T::Decl(span) => format!("decl {}", at(*span)),
+                T::Item { module, owner, name } => {
+                    format!("item {module} {} {name}", owner.as_deref().unwrap_or("-"))
+                }
+                T::Module(module) => format!("module {module}"),
+                T::Builtin(key) => format!("builtin {key}"),
+            };
+            format!("{} {} -> {target}\n", at(r.at), r.name)
+        })
+        .collect();
+    lines.sort();
+    lines.dedup();
+    let mut out = lines.concat();
+    if result.is_err() {
+        out += "error\n";
+    }
+    out
+}
+
 fn on_big_stack_c(path: &Path, debug: bool, platform: Platform) -> String {
     let path = path.to_path_buf();
     std::thread::Builder::new()

@@ -2769,6 +2769,31 @@ fn debug_codegen_matches_rust() {
     partial_differential("cgen", &["--debug"], &check_fixtures(), PARSER_PIECES, rust_debug_c_code, None);
 }
 
+/// What each name leads to, as the language server records it while checking, compared with the
+/// Rust checker's on every file of the repository and their damaged copies.
+#[test]
+fn refs_match_rust() {
+    differential("refs", &check_fixtures(), PARSER_PIECES, crate::typeck::check_dump::refs);
+}
+
+/// Writes the Rust refs dump of the file `HSY_REFS`, to compare by hand.
+#[test]
+#[ignore]
+fn refs_dump_of() {
+    let path = std::env::var("HSY_REFS").expect("HSY_REFS names a file");
+    // A folder: each `.hsy` file's dump is written beside it, as `<file>.rust`.
+    if Path::new(&path).is_dir() {
+        for entry in fs::read_dir(&path).expect("a folder") {
+            let file = entry.expect("an entry").path();
+            if file.extension().is_some_and(|e| e == "hsy") {
+                fs::write(file.with_extension("rust"), crate::typeck::check_dump::refs(&file)).expect("written");
+            }
+        }
+        return;
+    }
+    print!("{}", crate::typeck::check_dump::refs(Path::new(&path)));
+}
+
 /// Writes the Rust checked dump of the file `HSY_LOWER` to standard output, to compare by
 /// hand: `HSY_LOWER=file.hsy cargo test lower_dump_of -- --ignored --nocapture`.
 #[test]

@@ -162,6 +162,64 @@ manual enum TypeForm:
     Call
 
 # Everything known about the program's top-level names.
+# A place of a source, in the program's numbering of its sources.
+manual struct Where:
+    file: size
+    line: u32
+    col: u32
+
+# What a name leads to, for the editor.
+manual enum RefTarget:
+    # A variable or parameter: where it is declared, and its type.
+    Local(decl: Where, ty: str)
+    # A function or method declared there.
+    Decl(at: Where)
+    # A type, field, enum case or constant of a module, found by name in its declarations:
+    # `owner` is the struct or enum of a field or a case.
+    Item(module: size, owner: Optional[str], name: str)
+    Module(module: size)
+    # A function or method the compiler provides, such as `print` or `vector.push`.
+    Builtin(key: str)
+
+# A name where it is used or declared, and what it is.
+manual struct Ref:
+    at: Where
+    name: str
+    target: RefTarget
+
+# `RefTarget.Item`, by its parts.
+manual fn ref_item(module: size, owned owner: Optional[str], name: &str) -> RefTarget:
+    return RefTarget.Item(module, owner, name.copy())
+
+# The place of `span` in the code being read.
+manual fn here_at(tables: &Tables, span: Span) -> Where:
+    return Where(file=tables.here, line=span.line, col=span.col)
+
+# Records a name, when recording. `dict[str, i64]`, a struct made from a template, is found by
+# its template's name; the variables the compiler makes, `hsy_...`, are nowhere in the source.
+manual fn note_ref(tables: &mut Tables, span: Span, name: &str, owned target: RefTarget):
+    if not tables.recording or name.find("[") is not None or name.starts_with("hsy_"):
+        return
+    tables.refs.push(Ref(at=here_at(tables, span), name=name.copy(), target=target))
+
+# Where a function or method of `module` is declared, in the program's numbering: the source
+# the compiler wrote it in, the trait's module for a default method, or its module's.
+manual fn decl_where(tables: &Tables, module: size, f: &FnDecl) -> Where:
+    mut file: size = source_of(tables, module)
+    const home: Optional[size] = f.home
+    if home is not None:
+        file = source_of(tables, home)
+    const written: Optional[size] = f.source
+    if written is not None:
+        file = written
+    return Where(file=file, line=f.span.line, col=f.span.col)
+
+# The source of `module`, in the program's numbering.
+manual fn source_of(tables: &Tables, module: size) -> size:
+    if module < len(tables.module_sources):
+        return tables.module_sources[module]
+    return module
+
 manual struct Tables:
     # The syntax trees of the modules, by module.
     asts: vector[Ast]
@@ -218,6 +276,14 @@ manual struct Tables:
     env: str
     # `[settings] heap_threshold`: a `managed` variable larger than this many bytes lives on the heap.
     heap_threshold: u64 = 65536
+    # For the editor: whether to record what each name leads to, in `refs`; the place of
+    # each function and method, by index; the source of each module, by module; and the
+    # source of the code being read, in the program's numbering.
+    recording: bool = False
+    refs: vector[Ref]
+    fn_spans: dict[size, Where]
+    module_sources: vector[size]
+    here: size = 0
 
     # A name as seen from inside `module`: its namespace once built, its own items before.
     method symbol(&self, module: size, name: &str) -> Optional[Symbol]:
@@ -410,18 +476,31 @@ manual struct Run:
     origin_module: size
     computed: vector[(str, vector[Value])]
     missing: Optional[Missing]
+    # The names it read, for the editor, when `tables` records them.
+    recording: bool = False
+    here: size = 0
+    refs: vector[Ref]
 
 # A run with the calls of `Computed` types `tables` knows; give them back with `finish`.
 manual fn start(tables: &mut Tables, origin: Span, origin_module: size) -> Run:
-    return Run(steps=0, origin=origin, origin_module=origin_module, computed=tables.computed.take(), missing=None)
+    return Run(steps=0, origin=origin, origin_module=origin_module, computed=tables.computed.take(), missing=None, recording=tables.recording, here=tables.here, refs=[])
 
 manual fn finish(tables: &mut Tables, run: &mut Run):
     tables.computed = run.computed.take()
+    for r in &run.refs:
+        tables.refs.push(r.copy())
+    run.refs.clear()
+
+# `note` for a type read during a run.
+manual fn note_run(run: &mut Run, span: Span, name: &str, owned target: RefTarget):
+    if not run.recording or name.find("[") is not None or name.starts_with("hsy_"):
+        return
+    run.refs.push(Ref(at=Where(file=run.here, line=span.line, col=span.col), name=name.copy(), target=target))
 
 # A run for evaluating from `tables` that cannot keep what it records: no `Computed` type is
 # made outside a signature.
 manual fn reading(tables: &Tables, origin: Span, origin_module: size) -> Run:
-    return Run(steps=0, origin=origin, origin_module=origin_module, computed=tables.computed.copy(), missing=None)
+    return Run(steps=0, origin=origin, origin_module=origin_module, computed=tables.computed.copy(), missing=None, recording=tables.recording, here=tables.here, refs=[])
 
 # Where compile-time code runs: names are looked up in `module`, with type parameters in scope
 # (`extra`), and the code is read in `arena`, the module whose file holds it; the locals of a
@@ -439,6 +518,18 @@ manual fn evaluate(tables: &Tables, module: size, id: ExprId) -> Value raises Lo
     return check evaluate_in(tables, module, module, id)
 
 # Evaluates `id`, written in `arena`'s file, with the names `module` sees.
+# `evaluate`, keeping for the editor the names it read.
+manual fn evaluate_noting(tables: &mut Tables, module: size, id: ExprId) -> Value raises Located:
+    mut frame: Frame = Frame(module=module, arena=module, extra=[], locals=[], in_fn=False, depth=0)
+    mut run: Run = reading(tables, tables.asts[module].exprs[id.at].span, module)
+    try:
+        const value: Value = check eval(tables, &mut frame, &mut run, id)
+        tables.refs.extend(run.refs.take())
+        return value
+    except Located as e:
+        tables.refs.extend(run.refs.take())
+        raise e
+
 manual fn evaluate_in(tables: &Tables, module: size, arena: size, id: ExprId) -> Value raises Located:
     mut frame: Frame = Frame(module=module, arena=arena, extra=[], locals=[], in_fn=False, depth=0)
     mut run: Run = reading(tables, tables.asts[arena].exprs[id.at].span, arena)
@@ -673,7 +764,19 @@ manual fn comptime_call(tables: &Tables, run: &mut Run, func: size, owned args: 
         run.origin_module = origin_module
         raise e
 
+# Runs a `comptime fn`; the names it reads are in its own source.
 manual fn run_fn(tables: &Tables, func: size, owned args: vector[Value], run: &mut Run, depth: size, caller: size, span: Span) -> Value raises Located:
+    const here: size = run.here
+    run.here = source_of(tables, tables.comptime_fns[func].module)
+    try:
+        const value: Value = check run_fn_body(tables, func, args, run, depth, caller, span)
+        run.here = here
+        return value
+    except Located as e:
+        run.here = here
+        raise e
+
+manual fn run_fn_body(tables: &Tables, func: size, owned args: vector[Value], run: &mut Run, depth: size, caller: size, span: Span) -> Value raises Located:
     const module: size = tables.comptime_fns[func].module
     const decl: FnDecl = tables.comptime_fns[func].decl.copy()
     if depth > DEPTH:
@@ -1243,9 +1346,11 @@ manual fn resolve_in(tables: &Tables, module: size, texpr: &TExpr, extra: &vecto
                 return e[1].copy()
     match tables.symbol(module, &name):
         case Symbol.GenericStruct(template):
+            note_run(run, span, &name, ref_item(tables.struct_templates[template].module, None, &name))
             const resolved: vector[Type] = check resolve_all(tables, module, &args, extra, run)
             return check find(tables, False, template, resolved, file, span, run)
         case Symbol.GenericEnum(template):
+            note_run(run, span, &name, ref_item(tables.enum_templates[template].module, None, &name))
             const resolved: vector[Type] = check resolve_all(tables, module, &args, extra, run)
             return check find(tables, True, template, resolved, file, span, run)
         case _:
@@ -1273,8 +1378,18 @@ manual fn resolve_in(tables: &Tables, module: size, texpr: &TExpr, extra: &vecto
             raise error(file, span, "`atomic[T]` holds an integer or a `bool`")
         return wrapping(kind, item)
     if len(args) == 0:
+        note_user_type(tables, run, module, &name, span)
         return check user_type(tables, module, file, &name, span)
     raise error(file, span, f"unknown type `{name}`")
+
+manual fn note_user_type(tables: &Tables, run: &mut Run, module: size, name: &str, span: Span):
+    match tables.symbol(module, name):
+        case Symbol.Struct(id):
+            note_run(run, span, name, ref_item(tables.types.structs[id].module, None, name))
+        case Symbol.Enum(id):
+            note_run(run, span, name, ref_item(tables.types.enums[id].module, None, name))
+        case _:
+            pass
 
 manual fn resolve_all(tables: &Tables, module: size, texprs: &vector[TExpr], extra: &vector[(str, Type)], run: &mut Run) -> vector[Type] raises Located:
     mut out: vector[Type] = []

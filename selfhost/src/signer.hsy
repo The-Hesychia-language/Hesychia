@@ -6,7 +6,7 @@
 from diag import Span, Diagnostic
 from ast import Ast, Item, FnDecl, StructDecl, EnumDecl, TraitDecl, TraitMethod, FieldDecl, Param, GenericParam, TypeId, ExprId, Level, Receiver, ExternFn
 from types import Value, Type, Kind, FieldDef, StructDef, EnumDef, VariantDef, TypeTable, typed, simple, wrapping, named_type, scalar, shown, substitute, int_type
-from tables import Tables, Symbol, Export, Located, FnSig, ParamSig, TraitDef, TraitMethodSig, Made, Missing, MethodInstance, GenericMethod, TExpr, Run, error, located, tree, resolve_in, start, finish, reading, evaluate_in, check_fits, placeholder, display
+from tables import Where, decl_where, source_of, Tables, Symbol, Export, Located, FnSig, ParamSig, TraitDef, TraitMethodSig, Made, Missing, MethodInstance, GenericMethod, TExpr, Run, error, located, tree, resolve_in, start, finish, reading, evaluate_in, check_fits, placeholder, display
 
 # The module whose syntax tree holds `decl`: its own, or the one it was copied from.
 manual fn home(decl: &FnDecl, module: size) -> size:
@@ -56,7 +56,19 @@ manual fn make(tables: &mut Tables, missing: &Missing) raises Located:
 
 # Makes `template[args]`: a struct with its fields and method signatures. Methods of concrete
 # structs wait to have their bodies checked until something calls them.
+# The names of a type made from a template are read in the template's source.
 manual fn instantiate(tables: &mut Tables, template: size, owned args: vector[Type], file: size, span: Span) -> size raises Located:
+    const here: size = tables.here
+    tables.here = source_of(tables, tables.struct_templates[template].module)
+    try:
+        const made: size = check instantiate_now(tables, template, args, file, span)
+        tables.here = here
+        return made
+    except Located as e:
+        tables.here = here
+        raise e
+
+manual fn instantiate_now(tables: &mut Tables, template: size, owned args: vector[Type], file: size, span: Span) -> size raises Located:
     const decl: StructDecl = tables.struct_templates[template].decl.copy()
     const module: size = tables.struct_templates[template].module
     const params: vector[str] = tables.struct_templates[template].params.copy()
@@ -201,7 +213,19 @@ manual fn called(tables: &mut Tables, sig: size):
         tables.pending.push(instance)
 
 # Makes `template[args]` for an enum: its variants with their fields' types.
+# The names of a type made from a template are read in the template's source.
 manual fn instantiate_enum(tables: &mut Tables, template: size, owned args: vector[Type], file: size, span: Span) -> size raises Located:
+    const here: size = tables.here
+    tables.here = source_of(tables, tables.enum_templates[template].module)
+    try:
+        const made: size = check instantiate_enum_now(tables, template, args, file, span)
+        tables.here = here
+        return made
+    except Located as e:
+        tables.here = here
+        raise e
+
+manual fn instantiate_enum_now(tables: &mut Tables, template: size, owned args: vector[Type], file: size, span: Span) -> size raises Located:
     const decl: EnumDecl = tables.enum_templates[template].decl.copy()
     const module: size = tables.enum_templates[template].module
     const params: vector[str] = tables.enum_templates[template].params.copy()
@@ -519,6 +543,7 @@ manual fn sign_all(tables: &mut Tables, items: &mut vector[vector[Item]]) raises
     mut externs: dict[str, size] = dict[str, size]()
     for module in range(len(items)):
         mut signer: Signer = Signer(module=module, self_type=None, type_params=[])
+        tables.here = source_of(tables, module)
         for item in &items[module]:
             match item:
                 case Item.Struct(s):
@@ -531,6 +556,7 @@ manual fn sign_all(tables: &mut Tables, items: &mut vector[vector[Item]]) raises
     tables.fields_known = True
     for module in range(len(items)):
         mut signer: Signer = Signer(module=module, self_type=None, type_params=[])
+        tables.here = source_of(tables, module)
         for item in &items[module]:
             check sign_item(tables, &mut signer, &mut externs, item)
     check check_impls(tables, items)
@@ -558,6 +584,7 @@ manual fn sign_item(tables: &mut Tables, signer: &mut Signer, externs: &mut dict
             signer.type_params = []
             sig.generics = generic[0].copy()
             sig.values = generic[1].copy()
+            tables.fn_spans[index] = decl_where(tables, module, f)
             check fn_decorators(tables, module, f, index, &sig)
             if f.level == Level.Managed:
                 borrow_by_default(tables, index, &mut sig, f)
@@ -568,6 +595,7 @@ manual fn sign_item(tables: &mut Tables, signer: &mut Signer, externs: &mut dict
             const ret: Type = check return_type(tables, signer, e.ret, module)
             const sig: FnSig = FnSig(params=params, ret=ret, errors=[], generics=[], values=[], variadic=e.variadic, c_name=f"hsy_extern_{e.name}", receiver=None)
             check check_extern(tables, externs, module, &e.name, index, &sig, e.span)
+            tables.fn_spans[index] = Where(file=source_of(tables, module), line=e.span.line, col=e.span.col)
             tables.fns[index] = sig
         case Item.Struct(s):
             match tables.exports[module][s.name].symbol:
@@ -708,16 +736,20 @@ manual fn sign_methods(tables: &mut Tables, signer: &mut Signer, methods: &vecto
             signer.type_params.push((g[0].copy(), typed(Kind.Param, [], &g[0])))
         mut sig: FnSig = placeholder()
         mut failure: Optional[Located] = None
+        # The types of a method `@derive` wrote are read in the source it wrote.
+        tables.here = decl_where(tables, module, m).file
         try:
             sig = check signature(tables, signer, m, c_name, owner.copy())
         except Located as e:
             failure = e
+        tables.here = source_of(tables, module)
         signer.type_params = []
         if len(generic[0]) > 0:
             tables.generic_methods[index] = GenericMethod(module=module, decl=m.copy(), bindings=[], owner=owner.copy())
         if failure is not None:
             raise failure
         sig.generics = generic[0].copy()
+        tables.fn_spans[index] = decl_where(tables, module, m)
         if m.level == Level.Managed:
             tables.managed_fns.add(index)
             borrow_by_default(tables, index, &mut sig, m)
