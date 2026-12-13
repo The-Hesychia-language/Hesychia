@@ -195,9 +195,9 @@ fn settings_link_c_libraries() {
     // built with the C compiler and archiver `CC` and `AR` name, as when hsy cross-compiles.
     let libs = dir.join("libs");
     write(&libs.join("greet.c"), "int greet_twice(int x) { return 2 * x; }\n");
-    let compiler = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let c_compiler = std::env::var("CC").unwrap_or_else(|_| "cc".into());
     let archiver = std::env::var("AR").unwrap_or_else(|_| "ar".into());
-    let cc = |args: &[&str]| Command::new(&compiler).args(args).current_dir(&libs).status().expect("cc runs");
+    let cc = |args: &[&str]| Command::new(&c_compiler).args(args).current_dir(&libs).status().expect("cc runs");
     assert!(cc(&["-c", "greet.c", "-o", "greet.o"]).success());
     let ar = Command::new(&archiver).args(["rcs", "libgreet.a", "greet.o"]).current_dir(&libs).status();
     assert!(ar.expect("ar runs").success());
