@@ -1,7 +1,7 @@
-# `hsy`: the Hesychia compiler, written in Hesychia. The port of `src/main.rs`; the language
-# server, `hsy lsp`, is still the Rust compiler's.
+# `hsy`: the Hesychia compiler, written in Hesychia. The port of `src/main.rs`.
 
 from io import print, stderr, IoError
+import lsp
 import os
 import fs
 from project import Platform, ProjectError, MANIFEST, parse_platform
@@ -11,7 +11,7 @@ from driver import Input, BuildOptions, file_input, project_input, binaries, run
 
 comptime VERSION: str = "0.1.0"
 
-comptime USAGE: str = "usage:\n  hsy new <name>\n  hsy build [<file.hsy>] [--bin <name>] [--release] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]\n  hsy run [<file.hsy>] [--bin <name>] [--release] [--warn-copies]\n  hsy test [<file.hsy>] [<part of a test name>]\n  hsy --version\n\n  Without a file, hsy builds the project whose hesychia.toml is in this folder or above,\n  for each target of its [settings] targets (the host by default), and each of its\n  [[bin]] binaries (src/main.hsy without any).\n\n  --bin          build or run only this [[bin]] of the project\n\n  --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu\n  --warn-copies  show each copy that `managed` code inserts"
+comptime USAGE: str = "usage:\n  hsy new <name>\n  hsy build [<file.hsy>] [--bin <name>] [--release] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]\n  hsy run [<file.hsy>] [--bin <name>] [--release] [--warn-copies]\n  hsy test [<file.hsy>] [<part of a test name>]\n  hsy lsp\n  hsy --version\n\n  Without a file, hsy builds the project whose hesychia.toml is in this folder or above,\n  for each target of its [settings] targets (the host by default), and each of its\n  [[bin]] binaries (src/main.hsy without any).\n\n  --bin          build or run only this [[bin]] of the project\n\n  `hsy lsp` is the language server editors start: errors as you type, hover, go to\n  definition and completion.\n\n  --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu\n  --warn-copies  show each copy that `managed` code inserts"
 
 @symbol("_setmode")
 priv extern fn c_setmode(fd: i32, mode: i32) -> i32
@@ -43,7 +43,7 @@ manual fn run(args: &vector[str]) -> i32 raises Failure:
         print(f"hsy {VERSION}")
         return 0
     if command == "lsp":
-        raise Failure(message="the language server is in the Rust compiler: run its `hsy lsp`")
+        return lsp.run()
     if command == "new":
         if len(rest) != 1:
             raise Failure(message=USAGE.copy())

@@ -6,7 +6,11 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
 
-const HSY: &str = env!("CARGO_BIN_EXE_hsy");
+/// The compiler under test: this crate's, or the one `HSY_COMPILER` names, such as the
+/// self-hosted compiler.
+fn compiler() -> String {
+    std::env::var("HSY_COMPILER").unwrap_or_else(|_| env!("CARGO_BIN_EXE_hsy").to_string())
+}
 
 const PROGRAM: &str = "\
 from io import print
@@ -50,7 +54,7 @@ impl Editor {
         std::fs::create_dir_all(&dir).expect("folder");
         let path = dir.join("main.hsy");
         std::fs::write(&path, text).expect("written");
-        let mut child = Command::new(HSY)
+        let mut child = Command::new(compiler())
             .arg("lsp")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

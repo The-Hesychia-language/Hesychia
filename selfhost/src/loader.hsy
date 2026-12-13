@@ -73,9 +73,10 @@ manual struct Found:
 
 # The program whose main file, at `main_path` in the first package of `project`, holds `text`,
 # built as the binary `bin`: its modules, its files, and the methods `@derive` adds. With `test`,
-# the program runs that `@test` function of the main file instead of its `main`.
-manual fn load(project: &Project, main_path: &str, owned text: str, bin: &str, owned test: Optional[str] = None) -> Program raises LoadError:
-    mut graph: Graph = check graph(project, main_path, text, &test)
+# the program runs that `@test` function of the main file instead of its `main`. With `open`,
+# for the editor, the files open in it are read from there, and `@test` functions are kept.
+manual fn load(project: &Project, main_path: &str, owned text: str, bin: &str, owned test: Optional[str] = None, owned open: Optional[dict[str, str]] = None) -> Program raises LoadError:
+    mut graph: Graph = check graph(project, main_path, text, &test, &open)
     mut modules: vector[Module] = graph.modules.take()
     mut own: vector[Own] = []
     mut indexes: vector[size] = []
@@ -130,7 +131,7 @@ manual fn embedded_paths(file: &ParsedFile) -> vector[str]:
 # The modules of the program whose main file, at `main_path` in the first package of
 # `project`, holds `text`, in the order they are found: the main module, the prelude, then what
 # they import.
-manual fn graph(project: &Project, main_path: &str, owned text: str, test: &Optional[str]) -> Graph raises LoadError:
+manual fn graph(project: &Project, main_path: &str, owned text: str, test: &Optional[str], open: &Optional[dict[str, str]]) -> Graph raises LoadError:
     mut seen: set[str] = set[str]()
     seen.add("main")
     seen.add(PRELUDE.copy())
@@ -152,12 +153,12 @@ manual fn graph(project: &Project, main_path: &str, owned text: str, test: &Opti
             const full: str = ".".join(&found.name)
             if not seen.contains(&full):
                 seen.add(full.copy())
-                mut next_module: Pending = check read(&found, full, each.span, &pending.shown)
+                mut next_module: Pending = check read(&found, full, each.span, &pending.shown, open)
                 next_module.source = len(sources)
                 sources.push(next_module.shown.copy())
                 queue.push(next_module)
         const stdlib: bool = pending.package is None
-        if not stdlib:
+        if not stdlib and open is None:
             const root: bool = len(modules) == 0
             mut kept: Optional[str] = None
             if root:
@@ -276,13 +277,18 @@ manual fn stdlib_path(name: &str) -> str:
     return f"<stdlib>/{name}.hsy"
 
 # The text of the module `found`, named `full`, which `importer` imports at `span`.
-manual fn read(found: &Found, owned full: str, span: Span, importer: &str) -> Pending raises LoadError:
+manual fn read(found: &Found, owned full: str, span: Span, importer: &str, open: &Optional[dict[str, str]]) -> Pending raises LoadError:
     const path: Optional[str] = found.path.copy()
     if path is None:
         const text: Optional[str] = stdlib_source(&full)
         if text is None:
             panic("a standard module")
         return Pending(name=full.copy(), shown=stdlib_path(&full), text=text, package=None)
+    const editor: Optional[dict[str, str]] = open.copy()
+    if editor is not None:
+        const opened: Optional[str] = editor.get(&path)
+        if opened is not None:
+            return Pending(name=full, shown=path, text=opened, package=found.package)
     mut text: Optional[str] = None
     try:
         const bytes: vector[u8] = check fs.read_bytes(&path)
