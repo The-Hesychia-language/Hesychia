@@ -15,12 +15,17 @@ fn compiler() -> String {
     std::env::var("HSY_COMPILER").unwrap_or_else(|_| env!("CARGO_BIN_EXE_hsy").to_string())
 }
 
+/// The programs of `tests/<dir>`, but those `HSY_SKIP_PROGRAMS` names (`std_system,...`), for
+/// a machine that cannot run them as written, such as an emulator.
 fn programs(dir: &str) -> Vec<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(dir);
+    let skipped = std::env::var("HSY_SKIP_PROGRAMS").unwrap_or_default();
+    let skipped: Vec<&str> = skipped.split(',').filter(|name| !name.is_empty()).collect();
     let mut files: Vec<PathBuf> = fs::read_dir(dir)
         .expect("test directory exists")
         .map(|entry| entry.expect("readable entry").path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "hsy"))
+        .filter(|path| !path.file_stem().is_some_and(|stem| skipped.contains(&stem.to_str().unwrap_or(""))))
         .collect();
     files.sort();
     files
