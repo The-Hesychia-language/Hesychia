@@ -5,11 +5,11 @@ Hesychia is a compiled programming language with two levels:
 - **`managed`**: Python-like syntax where the compiler infers types, borrows and ownership.
 - **`manual`**: the same language with every annotation written out, plus low-level access (pointers, `extern`, assembly, SIMD).
 
-The compiler, `hsy`, is written in Rust and emits C11, which the system C compiler turns into a small native binary.
+The compiler, `hsy`, is written in Hesychia and emits C11, which the system C compiler turns into a small native binary. Its C is committed in `bootstrap/`, so a C compiler is all it takes to build it; the first compiler, written in Rust, stays in `src/` as the reference the tests compare it with.
 
 ## Install
 
-Hesychia needs a C compiler. On Linux (x86-64) and macOS (Apple Silicon), the script downloads `hsy` ready-built from the latest release; elsewhere, or when there is no release yet, it builds `hsy` from the sources, which takes `git` and [Rust](https://rustup.rs) 1.88 or later.
+Hesychia needs a C compiler. On Linux and macOS (x86-64 and AArch64), the script downloads `hsy` ready-built from the latest release; elsewhere, or when there is no release yet, it builds `hsy` from the C in the sources' `bootstrap/`, which takes `git` and that C compiler.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/The-Hesychia-language/Hesychia/main/install.sh
@@ -18,14 +18,14 @@ chmod +x install.sh && ./install.sh
 
 The script puts `hsy` in `~/.hesychia/bin`, which it adds to `PATH` in `~/.bashrc` and `~/.zshrc` (and `~/.bash_profile` on macOS); a build from the sources keeps them in `~/.hesychia/src`. Run it again to update: it replaces the old `hsy` with the latest one. `HESYCHIA_HOME` installs elsewhere than `~/.hesychia`, and `HESYCHIA_FROM_SOURCE=1` builds from the sources even where a release has a binary. To remove Hesychia, delete `~/.hesychia` and the two lines under `# Hesychia` in those files.
 
-Without Rust, the compiler builds from the C it was translated to, with a C compiler alone, on Linux (x86-64, AArch64, RISC-V), macOS (x86-64, Apple Silicon) and Windows (MinGW; x86-64, AArch64), language server included.
+From a clone, the compiler builds from that C, with a C compiler alone, on Linux (x86-64, AArch64, RISC-V), macOS (x86-64, Apple Silicon) and Windows (MinGW; x86-64, AArch64), language server included.
 
 ```sh
 bootstrap/build.sh            # bootstrap\build.bat in a Windows command prompt
 bootstrap/hsy run examples/milestone.hsy
 ```
 
-Pushing a tag `v*` publishes a release: `.github/workflows/release.yml` builds `hsy` for Linux (a static binary), macOS and Windows and attaches them, with their SHA-256 sums.
+Pushing a tag `v*` publishes a release: `.github/workflows/release.yml` builds `hsy` from `bootstrap/` for Linux (static binaries, with musl), macOS and Windows, on x86-64 and AArch64, and attaches them, with their SHA-256 sums.
 
 ## Learn
 
@@ -341,9 +341,8 @@ Only the selected branch of a `comptime if` is type-checked. `target` describes 
 ## Usage
 
 ```sh
-cargo build --release
-./target/release/hsy run examples/milestone.hsy
-./target/release/hsy build examples/milestone.hsy --release -o milestone
+hsy run examples/milestone.hsy
+hsy build examples/milestone.hsy --release -o milestone
 ```
 
 | Command | Effect |

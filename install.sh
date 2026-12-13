@@ -5,7 +5,8 @@
 #   chmod +x install.sh && ./install.sh
 #
 # `hsy` comes ready-built from the latest release when there is one for this system; else it is
-# built from the sources, cloned into ~/.hesychia/src, which needs git and Rust.
+# built from the C in the sources' `bootstrap/`, cloned into ~/.hesychia/src, which needs git
+# and the C compiler programs need anyway.
 #
 # HESYCHIA_HOME sets another folder than ~/.hesychia, HESYCHIA_REPOSITORY another repository,
 # and HESYCHIA_FROM_SOURCE=1 builds from the sources even when a release has a binary.
@@ -32,6 +33,8 @@ fi
 asset() {
     case "$(uname -s)-$(uname -m)" in
         Linux-x86_64) echo hsy-x86_64-linux ;;
+        Linux-aarch64 | Linux-arm64) echo hsy-aarch64-linux ;;
+        Darwin-x86_64) echo hsy-x86_64-macos ;;
         Darwin-arm64) echo hsy-aarch64-macos ;;
         *) echo "" ;;
     esac
@@ -53,23 +56,10 @@ download() {
     "$1" --version >/dev/null 2>&1
 }
 
-# Builds hsy from the sources into $1: cloned the first time, brought up to date after.
+# Builds hsy from the sources into $1, with the C compiler alone: cloned the first time, brought
+# up to date after.
 build() {
     command -v git >/dev/null 2>&1 || fail "git is needed to build hsy: install it, then run this script again"
-    if ! command -v cargo >/dev/null 2>&1; then
-        [ -x "$HOME/.cargo/bin/cargo" ] && PATH="$HOME/.cargo/bin:$PATH"
-    fi
-    command -v cargo >/dev/null 2>&1 || fail "Rust is needed to build hsy: install it from https://rustup.rs, then run this script again"
-    # The oldest Rust that builds hsy, as `rust-version` in Cargo.toml says.
-    need_minor=88
-    have=$(rustc --version 2>/dev/null | cut -d' ' -f2)
-    minor=$(printf '%s' "$have" | cut -d. -f2)
-    if [ "$(printf '%s' "$have" | cut -d. -f1)" = 1 ] && [ "${minor:-0}" -lt "$need_minor" ]; then
-        if command -v rustup >/dev/null 2>&1; then
-            fail "Rust $have is too old: hsy needs 1.$need_minor or later. Run \`rustup update stable\`, then this script again"
-        fi
-        fail "Rust $have is too old: hsy needs 1.$need_minor or later. Update Rust, then run this script again"
-    fi
     if [ -d "$SOURCES/.git" ]; then
         say "updating Hesychia in $SOURCES"
         git -C "$SOURCES" fetch --quiet origin
@@ -80,9 +70,13 @@ build() {
         mkdir -p "$HOME_DIR"
         git clone --quiet "$REPOSITORY" "$SOURCES"
     fi
-    say "building hsy (a few minutes the first time)"
-    cargo build --quiet --release --manifest-path "$SOURCES/Cargo.toml"
-    cp "$SOURCES/target/release/hsy" "$1"
+    say "building hsy (about a minute)"
+    if [ -z "${CC:-}" ]; then
+        CC=cc
+        command -v cc >/dev/null 2>&1 || CC=$(command -v gcc || command -v clang)
+    fi
+    CC="$CC" sh "$SOURCES/bootstrap/build.sh" >/dev/null
+    cp "$SOURCES/bootstrap/hsy" "$1"
 }
 
 mkdir -p "$BIN"

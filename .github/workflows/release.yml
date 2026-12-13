@@ -1,6 +1,6 @@
-# Pushing a tag `v*` builds `hsy` for each system and publishes the binaries in a GitHub release,
-# which `install.sh` downloads: installing Hesychia then needs no Rust. The standard library is
-# inside the binary; programs still need a C compiler.
+# Pushing a tag `v*` builds `hsy` for each system from the C in `bootstrap/`, with a C compiler
+# alone, and publishes the binaries in a GitHub release, which `install.sh` downloads. The
+# standard library is inside the binary; programs still need a C compiler.
 name: release
 
 on:
@@ -16,38 +16,57 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          # A static binary, which runs on any Linux distribution.
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-            asset: hsy-x86_64-linux
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            asset: hsy-aarch64-macos
-          # Hesychia emits C for MinGW on Windows: the compiler is built with Rust's GNU toolchain.
-          - os: windows-latest
-            target: x86_64-pc-windows-gnu
-            asset: hsy-x86_64-windows.exe
+          # Static binaries, with musl: they run on any Linux distribution.
+          - { os: ubuntu-latest, triple: x86_64-linux-gnu, asset: hsy-x86_64-linux }
+          - { os: ubuntu-24.04-arm, triple: aarch64-linux-gnu, asset: hsy-aarch64-linux }
+          - { os: macos-15-intel, triple: x86_64-macos, asset: hsy-x86_64-macos }
+          - { os: macos-latest, triple: aarch64-macos, asset: hsy-aarch64-macos }
+          - { os: windows-latest, triple: x86_64-windows-gnu, asset: hsy-x86_64-windows.exe }
+          - { os: windows-11-arm, triple: aarch64-windows-gnu, asset: hsy-aarch64-windows.exe }
     runs-on: ${{ matrix.os }}
+    env:
+      HSY_TRIPLE: ${{ matrix.triple }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Toolchain
-        shell: bash
-        run: |
-          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
-          rustup default stable
-
       - name: musl (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get install -y musl-tools
+        run: |
+          sudo apt-get install -y -q musl-tools
+          echo "CC=musl-gcc -static" >> "$GITHUB_ENV"
+
+      - name: cc (Windows x86_64)
+        if: matrix.triple == 'x86_64-windows-gnu'
+        shell: bash
+        run: |
+          /c/msys64/usr/bin/pacman -S --noconfirm --needed mingw-w64-x86_64-gcc
+          [ -e /c/msys64/mingw64/bin/cc.exe ] || cp /c/msys64/mingw64/bin/gcc.exe /c/msys64/mingw64/bin/cc.exe
+          echo 'C:\msys64\mingw64\bin' >> "$GITHUB_PATH"
+
+      - name: MSYS2 (Windows AArch64)
+        if: matrix.triple == 'aarch64-windows-gnu'
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANGARM64
+          update: false
+          install: mingw-w64-clang-aarch64-clang
+
+      - name: cc (Windows AArch64)
+        if: matrix.triple == 'aarch64-windows-gnu'
+        shell: bash
+        run: |
+          BIN="$(cygpath -u '${{ steps.msys2.outputs.msys2-location }}')/clangarm64/bin"
+          [ -e "$BIN/cc.exe" ] || cp "$BIN/clang.exe" "$BIN/cc.exe"
+          cygpath -w "$BIN" >> "$GITHUB_PATH"
 
       - name: Build
         shell: bash
         run: |
-          cargo build --release --locked --target ${{ matrix.target }}
+          bootstrap/build.sh
           exe=""; [ "${{ runner.os }}" = Windows ] && exe=".exe"
           mkdir -p dist
-          cp "target/${{ matrix.target }}/release/hsy$exe" "dist/${{ matrix.asset }}"
+          cp "bootstrap/hsy$exe" "dist/${{ matrix.asset }}"
           "dist/${{ matrix.asset }}" --version
 
       - uses: actions/upload-artifact@v4
