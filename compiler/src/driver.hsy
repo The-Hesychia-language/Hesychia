@@ -35,8 +35,8 @@ manual struct Input:
     name: str
     # The project's `target` folder; binaries of a lone file go in the current folder.
     target_dir: Optional[str]
-    # `name version` of a project, said once it is built.
-    label: Optional[str]
+    # What `Compiling` names: `name vversion (folder)` for a project, the path of a lone file.
+    label: str
     # Each binary the project builds, by name, with its file: `[[bin]]`, or the project's name
     # and `src/main.hsy`. `entry` and `name` are those of the one being built.
     bins: vector[(str, str)]
@@ -71,7 +71,7 @@ manual fn last_dot(name: &str) -> Optional[size]:
 
 manual fn file_input(path: &str) -> Input:
     const name: str = stem(path)
-    return Input(entry=path.copy(), project=single_file(path), name=name.copy(), target_dir=None, label=None, bins=[(name.copy(), path.copy())])
+    return Input(entry=path.copy(), project=single_file(path), name=name.copy(), target_dir=None, label=path.copy(), bins=[(name.copy(), path.copy())])
 
 # The project whose `hesychia.toml` is in `dir` or above, built from `src/main.hsy` or from the
 # files of its `[[bin]]`.
@@ -96,7 +96,7 @@ manual fn project_input(dir: &str) -> Input raises Failure:
     if len(bins) == 0:
         bins.push((name.copy(), join(&root, "src/main.hsy")))
     const first: (str, str) = bins[0].copy()
-    return Input(entry=first[1].copy(), project=project, name=first[0].copy(), target_dir=join(&root, "target"), label=f"{name} {version}", bins=bins)
+    return Input(entry=first[1].copy(), project=project, name=first[0].copy(), target_dir=join(&root, "target"), label=f"{name} v{version} ({root})", bins=bins)
 
 # The binaries to build: the one `--bin` names, or all of them.
 manual fn binaries(input: &Input, only: &Optional[str]) -> vector[(str, str)] raises Failure:
