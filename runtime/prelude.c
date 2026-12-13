@@ -334,3 +334,21 @@ uint64_t hsy_hash64(uint64_t x) {
     return x ^ (x >> 31);
 }
 
+/* `a * b` for 128-bit integers, true when it does not fit, as `__builtin_mul_overflow` says it:
+   on `__int128`, clang before version 18 calls `__muloti4` from its own runtime library, which
+   GCC's does not have. */
+HSY_UNUSED static inline bool hsy_mul_overflow_u128(unsigned __int128 a, unsigned __int128 b, unsigned __int128* r) {
+    if (a != 0 && b > ~(unsigned __int128)0 / a) return true;
+    *r = a * b;
+    return false;
+}
+HSY_UNUSED static inline bool hsy_mul_overflow_i128(__int128 a, __int128 b, __int128* r) {
+    unsigned __int128 ua = a < 0 ? 0 - (unsigned __int128)a : (unsigned __int128)a;
+    unsigned __int128 ub = b < 0 ? 0 - (unsigned __int128)b : (unsigned __int128)b;
+    bool negative = (a < 0) != (b < 0);
+    unsigned __int128 limit = ((unsigned __int128)1 << 127) - (negative ? 0 : 1);
+    if (ua != 0 && ub > limit / ua) return true;
+    unsigned __int128 p = ua * ub;
+    *r = negative ? (__int128)(0 - p) : (__int128)p;
+    return false;
+}

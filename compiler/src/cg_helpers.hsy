@@ -142,8 +142,20 @@ manual fn function(name: &str, ret: &str, params: &str, body: &str) -> str:
 
 manual fn overflow_op(name: &str, t: &str, builtin: &str) -> str:
     const c: str = int_c_name(t)
-    const body: str = f"{c} r;\n    if (__builtin_{builtin}_overflow(a, b, &r)) hsy_panic();\n    return r;"
+    mut checked: str = f"__builtin_{builtin}_overflow(a, b, &r)"
+    if builtin == "mul":
+        checked = multiply(&c, "a", "b", "&r")
+    const body: str = f"{c} r;\n    if ({checked}) hsy_panic();\n    return r;"
     return function(name, &c, &f"{c} a, {c} b", &body)
+
+# `x * y` into `out`, true when it overflows: the prelude's own functions for 128-bit integers,
+# where older clang would call a function GCC's runtime library lacks.
+manual fn multiply(c: &str, x: &str, y: &str, out: &str) -> str:
+    if c == "__int128":
+        return f"hsy_mul_overflow_i128({x}, {y}, {out})"
+    if c == "unsigned __int128":
+        return f"hsy_mul_overflow_u128({x}, {y}, {out})"
+    return f"__builtin_mul_overflow({x}, {y}, {out})"
 
 manual fn negation(name: &str, t: &str) -> str:
     const c: str = int_c_name(t)
@@ -156,7 +168,9 @@ manual fn power(name: &str, t: &str) -> str:
     mut negative_check: str = ""
     if signed(t):
         negative_check = "if (exp < 0) hsy_panic();\n    "
-    const body: str = f"{negative_check}{c} result = 1;\n    while (exp > 0) {{\n        if ((exp & 1) && __builtin_mul_overflow(result, base, &result)) hsy_panic();\n        exp >>= 1;\n        if (exp > 0 && __builtin_mul_overflow(base, base, &base)) hsy_panic();\n    }}\n    return result;"
+    const step: str = multiply(&c, "result", "base", "&result")
+    const square: str = multiply(&c, "base", "base", "&base")
+    const body: str = f"{negative_check}{c} result = 1;\n    while (exp > 0) {{\n        if ((exp & 1) && {step}) hsy_panic();\n        exp >>= 1;\n        if (exp > 0 && {square}) hsy_panic();\n    }}\n    return result;"
     return function(name, &c, &f"{c} base, {c} exp", &body)
 
 # The next value of a `range` loop; overflowing means the loop is over.
@@ -180,7 +194,7 @@ manual fn division(name: &str, t: &str) -> str:
     const c: str = int_c_name(t)
     mut body: str = "if (b == 0) hsy_panic();\n"
     if signed(t):
-        body += f"    if (b == -1) {{\n        {c} r;\n        if (__builtin_mul_overflow(a, b, &r)) hsy_panic();\n        return r;\n    }}\n"
+        body += f"    if (b == -1) {{\n        {c} r;\n        if ({multiply(&c, "a", "b", "&r")}) hsy_panic();\n        return r;\n    }}\n"
     body += "    return a / b;"
     return function(name, &c, &f"{c} a, {c} b", &body)
 
