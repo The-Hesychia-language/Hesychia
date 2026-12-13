@@ -27,6 +27,7 @@ manual fn new_project_runs(c: &mut Check):
     const dir: str = workspace(c, "projects/new")
     _ = printed(c, &hsy(c, &dir, &["new", "hello"]))
     const hello: str = fs.join(&dir, "hello")
+    c.expect(read(&fs.join(&hello, "AGENTS.md")).starts_with("# AGENTS.md"), "the new project has no AGENTS.md")
     c.expect(printed(c, &hsy(c, &hello, &["run"])) == "Hello, Hesychia!\n", "the new project does not greet")
     const built: Ran = hsy(c, &fs.join(&hello, "src"), &["build"])
     c.expect(built.ok() and fs.exists(&program(&fs.join(&hello, "target/debug/hello"))), &f"hsy build in src/ failed:\n{built.err}")

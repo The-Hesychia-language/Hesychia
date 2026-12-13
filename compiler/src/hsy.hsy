@@ -281,6 +281,7 @@ manual fn create(name: &str) -> str raises Failure:
     check write(&join(name, &MANIFEST), &f"[project]\nname = \"{project}\"\nversion = \"0.1.0\"\n\n[dependencies]\n")
     check write(&join(name, "src/main.hsy"), "from io import print\n\nmanaged fn main():\n    print(\"Hello, Hesychia!\")\n")
     check write(&join(name, ".gitignore"), "/target/\n/.hesychia/\n")
+    check write(&join(name, "AGENTS.md"), &embed("../templates/AGENTS.md"))
     return name.copy()
 
 manual fn write(path: &str, text: &str) raises Failure:
