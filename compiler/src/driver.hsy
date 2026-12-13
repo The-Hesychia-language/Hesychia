@@ -1,0 +1,481 @@
+# Compilation pipeline: source, C, then a native binary through the system C compiler.
+
+from io import print, stderr, IoError
+import os
+import fs
+from diag import Diagnostic
+from ast import Item
+from lexer import lex
+from parser import parse
+from token import Token
+from ast import ParsedFile
+from loader import Program, LoadError, load, is_test, check_test
+from loader import shown as module_path
+from stdlib import stdlib_source
+from project import Project, ProjectError, Platform, Manifest, single_file, find_root
+from project import open as open_project
+from paths import join, parent
+from tables import Located
+from resolve import Named, names
+from signer import sign_all, check_main
+from checker import Unsupported, Checked, check_program
+from types import Type
+from cg import Options, Signature, generate
+from platform import Failure, host, is_host, triple, exe_suffix, c_compiler
+from tables import Tables
+
+@symbol("getpid")
+priv extern fn c_getpid() -> i32
+
+# What to build: a lone file, or the project around a folder.
+manual struct Input:
+    entry: str
+    project: Project
+    # The binary's name, without `.exe`.
+    name: str
+    # The project's `target` folder; binaries of a lone file go in the current folder.
+    target_dir: Optional[str]
+    # `name version` of a project, said once it is built.
+    label: Optional[str]
+    # Each binary the project builds, by name, with its file: `[[bin]]`, or the project's name
+    # and `src/main.hsy`. `entry` and `name` are those of the one being built.
+    bins: vector[(str, str)]
+
+manual struct BuildOptions:
+    release: bool
+    output: Optional[str]
+    emit_c: bool
+    # Show each copy `managed` code inserted.
+    warn_copies: bool
+    # Build the program that runs this `@test` function of the entry file.
+    test: Optional[str]
+    # Keep warnings to oneself, as for every test of a file after the first.
+    quiet: bool
+
+# The file name without its folder and extension.
+manual fn stem(path: &str) -> str:
+    const name: str = fs.name(path)
+    const dot: Optional[size] = last_dot(&name)
+    if dot is None or dot == 0:
+        return name
+    return name.byte_slice(0, dot)
+
+# Where the last `.` of `name` is.
+manual fn last_dot(name: &str) -> Optional[size]:
+    mut i: size = byte_len(name)
+    while i > 0:
+        i -= 1
+        if name.byte(i) == 46:
+            return i
+    return None
+
+manual fn file_input(path: &str) -> Input:
+    const name: str = stem(path)
+    return Input(entry=path.copy(), project=single_file(path), name=name.copy(), target_dir=None, label=None, bins=[(name.copy(), path.copy())])
+
+# The project whose `hesychia.toml` is in `dir` or above, built from `src/main.hsy` or from the
+# files of its `[[bin]]`.
+manual fn project_input(dir: &str) -> Input raises Failure:
+    const root: Optional[str] = find_root(dir)
+    if root is None:
+        raise Failure(message="no `hesychia.toml` in this folder or above: give a `.hsy` file, or create a project with `hsy new <name>`")
+    mut project: Project = single_file(dir)
+    try:
+        project = check open_project(&root)
+    except ProjectError as e:
+        raise Failure(message=e.message.copy())
+    mut name: str = "out"
+    mut version: str = ""
+    mut bins: vector[(str, str)] = []
+    const manifest: Optional[Manifest] = project.manifest.copy()
+    if manifest is not None:
+        name = manifest.name.copy()
+        version = manifest.version.copy()
+        for bin in &manifest.bins:
+            bins.push((bin.name.copy(), bin.path.copy()))
+    if len(bins) == 0:
+        bins.push((name.copy(), join(&root, "src/main.hsy")))
+    const first: (str, str) = bins[0].copy()
+    return Input(entry=first[1].copy(), project=project, name=first[0].copy(), target_dir=join(&root, "target"), label=f"{name} {version}", bins=bins)
+
+# The binaries to build: the one `--bin` names, or all of them.
+manual fn binaries(input: &Input, only: &Optional[str]) -> vector[(str, str)] raises Failure:
+    const wanted: Optional[str] = only.copy()
+    if wanted is None:
+        return input.bins.copy()
+    if input.target_dir is None:
+        raise Failure(message="`--bin` picks a binary of a project, not of a lone file")
+    for bin in &input.bins:
+        if bin[0] == wanted:
+            return [bin.copy()]
+    raise Failure(message=f"the project has no binary `{wanted}`: it has {bin_names(input)}")
+
+# The one binary `hsy run` runs: the one `--bin` names, or the project's only one.
+manual fn runnable(input: &Input, only: &Optional[str]) -> (str, str) raises Failure:
+    const bins: vector[(str, str)] = check binaries(input, only)
+    if len(bins) > 1:
+        raise Failure(message=f"the project has several binaries: `hsy run --bin <name>`, one of {bin_names(input)}")
+    return bins[0].copy()
+
+# Builds `bin` from now on.
+manual fn select(input: &mut Input, bin: &(str, str)):
+    input.name = bin[0].copy()
+    input.entry = bin[1].copy()
+
+manual fn bin_names(input: &Input) -> str:
+    mut names_listed: vector[str] = []
+    for bin in &input.bins:
+        names_listed.push(f"`{bin[0]}`")
+    return ", ".join(&names_listed)
+
+# The targets of `[settings] targets`, or the host.
+manual fn targets(input: &Input) -> vector[Platform]:
+    const manifest: Optional[Manifest] = input.project.manifest.copy()
+    if manifest is not None and len(manifest.targets) > 0:
+        return manifest.targets.copy()
+    return [host()]
+
+# `target/debug/<name>` for the host, `target/<triple>/release/<name>.exe` for example.
+manual fn binary_path(input: &Input, platform: &Platform, release: bool) -> str:
+    const file: str = input.name + exe_suffix(platform)
+    const target_dir: Optional[str] = input.target_dir.copy()
+    if target_dir is None:
+        return file
+    mut dir: str = target_dir
+    if not is_host(platform):
+        dir = join(&dir, &triple(platform))
+    if release:
+        dir = join(&dir, "release")
+    else:
+        dir = join(&dir, "debug")
+    return join(&dir, &file)
+
+# The folder for files that do not last.
+manual fn temp_dir() -> str:
+    for variable in ["TMPDIR", "TMP", "TEMP"]:
+        const found: Optional[str] = os.env(&variable)
+        if found is not None and byte_len(found) > 0:
+            return found
+    comptime if target.os == "windows":
+        return "C:\\Windows\\Temp"
+    else:
+        return "/tmp"
+
+# A path in the temporary folder, unique to this process.
+manual fn temp_path(name: &str) -> str:
+    return join(&temp_dir(), &f"{name}-{c_getpid()}")
+
+# The text of a file, or why it cannot be read.
+manual fn read_text(path: &str) -> str raises Failure:
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(path)
+        const text: Optional[str] = str.from_bytes(&bytes)
+        if text is None:
+            raise Failure(message=f"cannot read {path}: stream did not contain valid UTF-8")
+        return text
+    except IoError as e:
+        raise Failure(message=f"cannot read {path}: {e.reason}")
+
+# The `@test` functions of a file, in order.
+manual fn tests_of(path: &str) -> vector[str] raises Failure:
+    const text: str = check read_text(path)
+    mut found: vector[str] = []
+    try:
+        const tokens: vector[Token] = check lex(&text)
+        const file: ParsedFile = check parse(tokens)
+        for item in &file.items:
+            match item:
+                case Item.Fn(f):
+                    if is_test(f):
+                        check check_test(f)
+                        found.push(f.name.copy())
+                case _:
+                    pass
+    except Diagnostic as d:
+        raise Failure(message=render("error", path, &text, &d))
+    return found
+
+# The files of a project whose tests `hsy test` runs: `src/` and `tests/`, at any depth, and each
+# `[[bin]]` file.
+manual fn test_files(input: &Input) -> vector[str]:
+    const target_dir: Optional[str] = input.target_dir.copy()
+    if target_dir is None:
+        return [input.entry.copy()]
+    const root: Optional[str] = parent(&target_dir)
+    if root is None:
+        return [input.entry.copy()]
+    mut files: vector[str] = []
+    for dir in ["src", "tests"]:
+        collect_hsy(&join(&root, &dir), &mut files)
+    for bin in &input.bins:
+        files.push(bin[1].copy())
+    sort_texts(&mut files)
+    mut unique: vector[str] = []
+    for f in &files:
+        if len(unique) == 0 or unique[len(unique) - 1] != f:
+            unique.push(f.copy())
+    return unique
+
+manual fn collect_hsy(dir: &str, out: &mut vector[str]):
+    mut entries: vector[str] = []
+    try:
+        entries = check fs.list_dir(dir)
+    except IoError as _:
+        return
+    for entry in &entries:
+        const path: str = join(dir, &entry)
+        if fs.kind(&path, fs.Kind.Dir):
+            collect_hsy(&path, out)
+        elif fs.extension(&path, "hsy"):
+            out.push(path)
+
+# Sorts in byte order, as an insertion sort.
+manual fn sort_texts(items: &mut vector[str]):
+    for i in range(1, len(items)):
+        mut j: size = i
+        while j > 0 and items[j] < items[j - 1]:
+            items.swap(j, j - 1)
+            j -= 1
+
+# Formats a diagnostic with the offending source line and a caret.
+manual fn render(label: &str, path: &str, source: &str, d: &Diagnostic) -> str:
+    mut line_text: str = ""
+    const lines: vector[str] = source.split("\n")
+    const at: size = size(d.span.line)
+    if at >= 1 and at <= len(lines):
+        line_text = lines[at - 1].copy()
+        if line_text.ends_with("\r"):
+            line_text = line_text.byte_slice(0, byte_len(line_text) - 1)
+    const number: str = f"{d.span.line}"
+    const gutter: str = spaces(len(number))
+    mut caret: str = ""
+    if d.span.col > 1:
+        caret = spaces(size(d.span.col - 1))
+    mut out: str = f"{label}: {d.message}\n"
+    out += f"{gutter}--> {path}:{d.span.line}:{d.span.col}\n"
+    out += f"{gutter} |\n{number} | {line_text}\n{gutter} | {caret}^\n"
+    const hint: Optional[str] = d.hint.copy()
+    if hint is not None:
+        out += f"{gutter} = hint: {hint}\n"
+    return out
+
+manual fn spaces(n: size) -> str:
+    mut out: str = ""
+    for _ in range(n):
+        out += " "
+    return out
+
+# The text of the source errors name by `path`: a file of the program, or a standard module.
+manual fn source_named(path: &str) -> str:
+    if path.starts_with("<stdlib>/") and path.ends_with(".hsy"):
+        const name: str = path.byte_slice(byte_len("<stdlib>/"), byte_len(path) - 4)
+        const text: Optional[str] = stdlib_source(&name)
+        if text is not None:
+            return text
+        return ""
+    if path.starts_with("<"):
+        return ""
+    try:
+        return check read_text(path)
+    except Failure as _:
+        return ""
+
+manual fn render_located(program: &Program, label: &str, l: &Located) -> str:
+    const m: size = l.module
+    return render(label, &module_path(&program.modules[m]), &program.modules[m].text, &l.diagnostic)
+
+# `path` from the current folder, as a panic names it.
+manual fn from_here(path: &str, here: &str) -> str:
+    if byte_len(here) == 0 or not path.starts_with(here):
+        return path.copy()
+    const rest: str = path.byte_slice(byte_len(here), byte_len(path))
+    if rest.starts_with("/") or rest.starts_with("\\"):
+        return rest.byte_slice(1, byte_len(rest))
+    if byte_len(rest) == 0:
+        return path.copy()
+    return path.copy()
+
+# Runs the front end and code generator, printing warnings as they come.
+manual fn compile_to_c(input: &Input, options: &BuildOptions, platform: &Platform) -> str raises Failure:
+    const text: str = check read_text(&input.entry)
+    mut program: Program = Program(modules=[], files=[], sources=[], module_files=[])
+    try:
+        program = check load(&input.project, &input.entry, text, &input.name, options.test.copy())
+    except LoadError as e:
+        raise Failure(message=render("error", &e.path, &source_named(&e.path), &e.diagnostic))
+    try:
+        return check checked_c(&mut program, input, options, platform)
+    except Located as e:
+        raise Failure(message=render_located(&program, "error", &e))
+    except Unsupported as u:
+        raise Failure(message=f"the self-hosted compiler does not build this program yet: {u.what}")
+
+# Resolves, checks and generates the loaded program.
+manual fn checked_c(program: &mut Program, input: &Input, options: &BuildOptions, platform: &Platform) -> str raises Located | Unsupported:
+    mut stdlib: vector[bool] = []
+    for m in &program.modules:
+        stdlib.push(m.stdlib)
+    mut named: Named = check names(&mut program.modules)
+    named.tables.files = program.files.copy()
+    named.tables.debug = not options.release
+    named.tables.os = platform.os.copy()
+    named.tables.arch = platform.arch.copy()
+    named.tables.env = platform.env.copy()
+    const manifest: Optional[Manifest] = input.project.manifest.copy()
+    if manifest is not None:
+        const threshold: Optional[u64] = manifest.heap_threshold
+        if threshold is not None:
+            named.tables.heap_threshold = threshold
+    for m in &program.modules:
+        named.tables.module_files.push(m.path.copy())
+        named.tables.module_keys.push(m.key.copy())
+    mut items: vector[vector[Item]] = named.items.take()
+    check sign_all(&mut named.tables, &mut items)
+    check check_main(&named.tables)
+    mut checked: Checked = check check_program(&mut named.tables, &items, &stdlib)
+    if not options.quiet:
+        for w in &checked.warnings:
+            print(render_located(program, "warning", w), end="", to=stderr)
+    if options.warn_copies:
+        for c in &checked.copies:
+            print(render_located(program, "note", c), end="", to=stderr)
+    # Files by their path from here, as a panic names them.
+    mut here: str = ""
+    try:
+        here = check os.cwd()
+    except IoError as _:
+        pass
+    mut file_names: vector[str] = []
+    for path in &program.sources:
+        file_names.push(from_here(path, &here))
+    mut handler: Optional[str] = None
+    const at: Optional[size] = named.tables.panic_handler
+    if at is not None:
+        handler = named.tables.fns[at].c_name.copy()
+    const cg_options: Options = Options(debug=not options.release, file_names=file_names, module_files=program.module_files.copy(), test=options.test.copy())
+    return generate(checked.modules.take(), named.tables.types.copy(), signatures(&named.tables), handler, cg_options)
+
+# Parameter, return and error types of every function, by C name.
+manual fn signatures(tables: &Tables) -> dict[str, Signature]:
+    mut out: dict[str, Signature] = dict[str, Signature]()
+    for f in &tables.fns:
+        if len(f.generics) == 0 and byte_len(f.c_name) > 0:
+            mut params: vector[Type] = []
+            for p in &f.params:
+                params.push(p.ty.copy())
+            out[f.c_name.copy()] = Signature(params=params, ret=f.ret.copy(), errors=f.errors.copy())
+    return out
+
+# Compiles the input into a binary for `platform` and gives its path; `only` says it is the one
+# platform this command builds for.
+manual fn build(input: &Input, options: &BuildOptions, platform: &Platform, only: bool) -> str raises Failure:
+    const compiler: str = check c_compiler(platform, only)
+    const c_code: str = check compile_to_c(input, options, platform)
+    mut output: str = binary_path(input, platform, options.release)
+    const chosen: Optional[str] = options.output.copy()
+    if chosen is not None:
+        output = chosen
+    const dir: Optional[str] = parent(&output)
+    if dir is not None and byte_len(dir) > 0:
+        try:
+            check fs.make_dir(&dir, parents=True)
+        except IoError as e:
+            raise Failure(message=f"cannot create {dir}: {e.reason}")
+    mut c_path: str = ""
+    if options.emit_c:
+        c_path = with_extension(&output, "c")
+    else:
+        c_path = temp_path(&f"hsy-{input.name}") + ".c"
+    try:
+        check fs.write_bytes(&c_path, &c_code.bytes())
+    except IoError as e:
+        raise Failure(message=f"cannot write {c_path}: {e.reason}")
+    const flags: CFlags = CFlags(release=options.release, intel_asm=has_line(&c_code, "__asm__ volatile"), threads=has_line(&c_code, "#include <pthread.h>"), net=has_line(&c_code, "#include <winsock2.h>"), tls=has_line(&c_code, "#include <openssl/ssl.h>"), links=input.project.links.copy())
+    mut failed: Optional[Failure] = None
+    try:
+        check run_c_compiler(&compiler, platform, &c_path, &output, &flags)
+    except Failure as f:
+        failed = f
+    if not options.emit_c:
+        try:
+            check fs.remove(&c_path)
+        except IoError as _:
+            pass
+    const stopped: Optional[Failure] = failed
+    if stopped is not None:
+        raise stopped
+    return output
+
+# Whether a line of the C starts with `start`: code, not a string that holds it.
+manual fn has_line(c_code: &str, start: &str) -> bool:
+    for line in c_code.split("\n"):
+        if line.strip(side=Side.Start).starts_with(start):
+            return True
+    return False
+
+# `path` with its extension replaced, or added.
+manual fn with_extension(path: &str, ext: &str) -> str:
+    const name: str = fs.name(path)
+    const dot: Optional[size] = last_dot(&name)
+    if dot is None or dot == 0:
+        return f"{path}.{ext}"
+    return path.byte_slice(0, byte_len(path) - byte_len(name) + dot) + "." + ext
+
+manual struct CFlags:
+    release: bool
+    # `asm` bodies are written in Intel syntax.
+    intel_asm: bool
+    threads: bool
+    # Sockets are used: on Windows they are in their own library.
+    net: bool
+    # TLS connections are made: OpenSSL is linked, and on Windows the system's certificate and
+    # random-number libraries it uses.
+    tls: bool
+    # `[settings] links`, after the code that uses them.
+    links: vector[str]
+
+manual fn run_c_compiler(compiler: &str, platform: &Platform, c_path: &str, output: &str, flags: &CFlags) raises Failure:
+    mut command: vector[str] = [compiler.copy(), "-std=c11", "-o", output.copy(), c_path.copy()]
+    const optimization: vector[str] = c_flags(platform, flags.release)
+    for f in &optimization:
+        command.push(f.copy())
+    if flags.intel_asm:
+        command.push("-masm=intel")
+    if flags.threads:
+        command.push("-pthread")
+    for name in &flags.links:
+        command.push(f"-l{name}")
+    if flags.tls:
+        command.push("-lssl")
+        command.push("-lcrypto")
+        if platform.os == "windows":
+            command.push("-lcrypt32")
+            command.push("-lbcrypt")
+    if flags.net and platform.os == "windows":
+        command.push("-lws2_32")
+    command.push("-lm")
+    mut code: i32 = 0
+    try:
+        code = check os.run(&command)
+    except IoError as e:
+        raise Failure(message=f"cannot run the C compiler `{compiler}` for {triple(platform)}: {e.reason}")
+    if code != 0:
+        raise Failure(message=f"the C compiler `{compiler}` failed on the generated code")
+
+# Debug keeps symbols for debuggers; release optimizes for size and drops unused code. Windows
+# binaries are linked statically, so they run without MinGW's DLLs, and their main thread gets
+# 8 MiB of stack, as on Linux and macOS (Windows gives 1 MiB).
+manual fn c_flags(platform: &Platform, release: bool) -> vector[str]:
+    mut flags: vector[str] = ["-O0", "-g"]
+    if release:
+        flags = ["-Os", "-ffunction-sections", "-fdata-sections"]
+    if platform.os == "windows":
+        flags.push("-static")
+        flags.push("-Wl,--stack,8388608")
+    if release:
+        if platform.os == "macos":
+            flags.push("-Wl,-dead_strip")
+        else:
+            flags.push("-Wl,--gc-sections")
+            flags.push("-s")
+    return flags

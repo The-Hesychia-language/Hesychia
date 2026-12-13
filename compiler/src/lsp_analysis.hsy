@@ -1,0 +1,257 @@
+# One look at a file: its program loaded and checked, what each name leads to, and the
+# declarations of every module it sees.
+
+from loader import Program, Module, LoadError, load
+from project import Project, Platform, Manifest, ProjectError, single_file, find_root
+from project import open as open_project
+from paths import parent
+from ast import Item, FnDecl
+from diag import Diagnostic, Span
+from tables import Located, Ref
+from resolve import Named, names_with
+from signer import sign_all
+from checker import Checked, Unsupported, check_program
+from platform import host
+import fs
+
+@derive(Equal)
+manual enum Kind:
+    Function
+    Method
+    Struct
+    Enum
+    Trait
+    Field
+    Variant
+    Constant
+
+# A declaration, found again by module, owner and name.
+manual struct Decl:
+    module: size
+    # The struct, enum, trait or extended type it belongs to.
+    owner: Optional[str]
+    name: str
+    kind: Kind
+    private: bool
+    # A method that takes `self`.
+    takes_self: bool
+    # Its source, by number, and its place there.
+    file: size
+    span: Span
+
+manual struct ModuleInfo:
+    name: str
+    # Its source, by number.
+    file: Optional[size]
+    # `import a.b as c` gives `c` → `a.b`; `from a import x as y` gives `y` → (`a`, `x`).
+    aliases: vector[(str, str)]
+    names: vector[(str, str, str)]
+
+# An error or a warning, in a source.
+manual struct Found:
+    file: size
+    diagnostic: Diagnostic
+    error: bool
+
+manual struct Analysis:
+    # The program's sources: their paths and texts, by number.
+    paths: vector[str]
+    texts: vector[str]
+    # The file being looked at.
+    file: size
+    modules: vector[ModuleInfo]
+    decls: vector[Decl]
+    refs: vector[Ref]
+    diagnostics: vector[Found]
+    # The program was loaded and checked without error.
+    checked: bool
+
+    method text(&self, file: size) -> str:
+        if file < len(self.texts):
+            return self.texts[file].copy()
+        return ""
+
+    method module_named(&self, name: &str) -> Optional[size]:
+        for i in range(len(self.modules)):
+            if self.modules[i].name == name:
+                return i
+        return None
+
+    method find(&self, module: size, owner: &Optional[str], name: &str) -> Optional[Decl]:
+        for d in &self.decls:
+            if d.module == module and d.owner == owner and d.name == name:
+                return d.copy()
+        return None
+
+    method decl_at(&self, file: size, line: u32, col: u32) -> Optional[Decl]:
+        for d in &self.decls:
+            if d.file == file and d.span.line == line and d.span.col == col:
+                return d.copy()
+        return None
+
+# Loads and checks `path` as the root of its project, with `text` and the other open files in
+# place of what is on disk.
+manual fn analyze(path: &str, text: &str, open: &dict[str, str]) -> Analysis:
+    mut a: Analysis = Analysis(paths=[path.copy()], texts=[text.copy()], file=0, modules=[], decls=[], refs=[], diagnostics=[], checked=False)
+    const project: Project = project_of(path)
+    mut program: Program = Program(modules=[], files=[], sources=[], module_files=[])
+    try:
+        program = check load(&project, path, text.copy(), &fs.stem(path), None, open.copy())
+    except LoadError as e:
+        mut file: size = 0
+        if e.path != path:
+            a.paths.push(e.path.copy())
+            mut shown: str = ""
+            try:
+                const bytes: vector[u8] = check fs.read_bytes(&e.path)
+                const read: Optional[str] = str.from_bytes(&bytes)
+                if read is not None:
+                    shown = read
+            except fs.IoError as _:
+                pass
+            a.texts.push(shown)
+            file = 1
+        a.diagnostics.push(Found(file=file, diagnostic=e.diagnostic.copy(), error=True))
+        return a
+    a.paths = program.sources.copy()
+    a.texts = []
+    for _ in range(len(a.paths)):
+        a.texts.push("")
+    for i in range(len(program.modules)):
+        a.texts[program.module_files[i]] = program.modules[i].text.copy()
+    a.file = program.module_files[0]
+    index(&program, &mut a)
+    check_loaded(&mut program, &project, &mut a)
+    return a
+
+manual fn project_of(path: &str) -> Project:
+    mut dir: str = "."
+    const above: Optional[str] = parent(path)
+    if above is not None:
+        dir = above
+    const root: Optional[str] = find_root(&dir)
+    if root is not None:
+        try:
+            return check open_project(&root)
+        except ProjectError as _:
+            pass
+    return single_file(path)
+
+# Resolves and checks the program, keeping what each name leads to.
+manual fn check_loaded(program: &mut Program, project: &Project, a: &mut Analysis):
+    mut stdlib: vector[bool] = []
+    for m in &program.modules:
+        stdlib.push(m.stdlib)
+    const sources: vector[size] = program.module_files.copy()
+    mut kept: vector[Ref] = []
+    try:
+        mut named: Named = check names_with(&mut program.modules, True, &sources, &mut kept)
+        named.tables.files = program.files.copy()
+        named.tables.debug = True
+        const platform: Platform = host()
+        named.tables.os = platform.os.copy()
+        named.tables.arch = platform.arch.copy()
+        named.tables.env = platform.env.copy()
+        const manifest: Optional[Manifest] = project.manifest.copy()
+        if manifest is not None:
+            const threshold: Optional[u64] = manifest.heap_threshold
+            if threshold is not None:
+                named.tables.heap_threshold = threshold
+        for m in &program.modules:
+            named.tables.module_files.push(m.path.copy())
+            named.tables.module_keys.push(m.key.copy())
+        mut items: vector[vector[Item]] = named.items.take()
+        try:
+            check sign_all(&mut named.tables, &mut items)
+            const checked: Checked = check check_program(&mut named.tables, &items, &stdlib)
+            for w in &checked.warnings:
+                a.diagnostics.push(Found(file=sources[w.module], diagnostic=w.diagnostic.copy(), error=False))
+            a.checked = True
+        except Located as e:
+            a.diagnostics.push(Found(file=sources[e.module], diagnostic=e.diagnostic.copy(), error=True))
+        except Unsupported as u:
+            const said: Diagnostic = Diagnostic(span=Span(line=1, col=1), message=f"the self-hosted compiler does not check this program yet: {u.what}")
+            a.diagnostics.push(Found(file=a.file, diagnostic=said, error=True))
+        a.refs = named.tables.refs.take()
+    except Located as e:
+        a.diagnostics.push(Found(file=sources[e.module], diagnostic=e.diagnostic.copy(), error=True))
+        a.refs = kept
+
+manual fn index(program: &Program, a: &mut Analysis):
+    for module in range(len(program.modules)):
+        mut info: ModuleInfo = ModuleInfo(name=program.modules[module].name.copy(), file=program.module_files[module], aliases=[], names=[])
+        for imported in &program.modules[module].file.imports:
+            const target: str = ".".join(&imported.module)
+            const names: Optional[vector[(str, Optional[str])]] = imported.names.copy()
+            if names is None:
+                mut name: str = imported.module[len(imported.module) - 1].copy()
+                const alias: Optional[str] = imported.alias.copy()
+                if alias is not None:
+                    name = alias
+                info.aliases.push((name, target.copy()))
+            else:
+                for pair in &names:
+                    mut shown: str = pair[0].copy()
+                    const alias: Optional[str] = pair[1].copy()
+                    if alias is not None:
+                        shown = alias
+                    info.names.push((shown, target.copy(), pair[0].copy()))
+        a.modules.push(info)
+        collect(&program.modules[module].file.items, module, program.module_files[module], &mut a.decls)
+
+manual fn decl(module: size, file: size, owner: &Optional[str], name: &str, kind: Kind, private: bool, span: Span) -> Decl:
+    return Decl(module=module, owner=owner.copy(), name=name.copy(), kind=kind, private=private, takes_self=False, file=file, span=span)
+
+manual fn method_decl(module: size, file: size, owner: &str, f: &FnDecl) -> Decl:
+    mut source: size = file
+    const written: Optional[size] = f.source
+    if written is not None:
+        source = written
+    const owned_by: Optional[str] = owner.copy()
+    mut d: Decl = decl(module, source, &owned_by, &f.name, Kind.Method, f.private, f.span)
+    d.takes_self = f.receiver is not None
+    return d
+
+manual fn collect(items: &vector[Item], module: size, file: size, out: &mut vector[Decl]):
+    const none: Optional[str] = None
+    for item in items:
+        match item:
+            case Item.Fn(f):
+                out.push(decl(module, file, &none, &f.name, Kind.Function, f.private, f.span))
+            case Item.ComptimeFn(f):
+                out.push(decl(module, file, &none, &f.name, Kind.Function, f.private, f.span))
+            case Item.Extern(e):
+                out.push(decl(module, file, &none, &e.name, Kind.Function, e.private, e.span))
+            case Item.Extend(e):
+                for f in &e.methods:
+                    out.push(method_decl(module, file, &e.ty, f))
+            case Item.Global(g):
+                out.push(decl(module, file, &none, &g.name, Kind.Constant, g.private, g.span))
+            case Item.Comptime(c):
+                out.push(decl(module, file, &none, &c.name, Kind.Constant, c.private, c.span))
+            case Item.Trait(t):
+                out.push(decl(module, file, &none, &t.name, Kind.Trait, t.private, t.span))
+                for m in &t.methods:
+                    out.push(method_decl(module, file, &t.name, &m.decl))
+            case Item.Struct(s):
+                out.push(decl(module, file, &none, &s.name, Kind.Struct, s.private, s.span))
+                const owner: Optional[str] = s.name.copy()
+                for f in &s.fields:
+                    out.push(decl(module, file, &owner, &f.name, Kind.Field, f.private, f.span))
+                for f in &s.methods:
+                    out.push(method_decl(module, file, &s.name, f))
+            case Item.Enum(e):
+                out.push(decl(module, file, &none, &e.name, Kind.Enum, e.private, e.span))
+                const owner: Optional[str] = e.name.copy()
+                for v in &e.variants:
+                    out.push(decl(module, file, &owner, &v.name, Kind.Variant, False, v.span))
+                for f in &e.methods:
+                    out.push(method_decl(module, file, &e.name, f))
+            case Item.ComptimeIf(branches, otherwise):
+                for branch in branches:
+                    collect(&branch.items, module, file, out)
+                const rest: Optional[vector[Item]] = otherwise.copy()
+                if rest is not None:
+                    collect(&rest, module, file, out)
+            case Item.ComptimeAssert(_):
+                pass

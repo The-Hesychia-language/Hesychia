@@ -149,7 +149,8 @@ priv manual fn decoded(text: &str, i: size) -> (u32, size):
         code = (code << 6) | (u32(text.byte(i + k)) & 63)
     return (code, n)
 
-priv manual fn encode(out: &mut vector[u8], code: u32):
+# Adds the UTF-8 bytes of the character `code` to `out`: `push_utf8(&mut bytes, 233)` adds "é".
+manual fn push_utf8(out: &mut vector[u8], code: u32):
     if code < 128:
         out.push(u8(code))
     elif code < 2048:
@@ -206,11 +207,11 @@ priv manual fn unicode_case(text: &str, upper: bool) -> str:
         else:
             const (code, n): (u32, size) = decoded(text, i)
             if not upper and code == 931 and cased_before(text, i) and not cased_after(text, i + n):
-                encode(&mut out, 962)
+                push_utf8(&mut out, 962)
             else:
                 const count: size = case_map(code, upper, ptr(&mut mapped[0]))
                 for k in range(count):
-                    encode(&mut out, mapped[k])
+                    push_utf8(&mut out, mapped[k])
             i += n
     return text_of(&out)
 
@@ -835,6 +836,10 @@ manual struct dict[K: Hash + Equal, V](Index, IndexSet, Contains, Len, Show):
     # Open addressing: 0 for an empty slot, else the entry's position plus one.
     priv slots: vector[size]
 
+    # The whole dict, an empty one left in its place: to move it out of a field.
+    method take(&mut self) -> dict[K, V]:
+        return dict(names=self.names.take(), entries=self.entries.take(), hashes=self.hashes.take(), slots=self.slots.take())
+
     # The slot holding `key`, or the empty slot where it would go.
     priv method slot_of(&self, key: &K, hash: u64) -> size:
         const mask: size = len(self.slots) - 1
@@ -941,6 +946,10 @@ manual struct dict[K: Hash + Equal, V](Index, IndexSet, Contains, Len, Show):
 # Values without repeats: `s = set[str]()`, `s.add("a")`, `"a" in s`.
 manual struct set[T: Hash + Equal](Contains, Len, Show):
     priv table: dict[T, bool]
+
+    # The whole set, an empty one left in its place: to move it out of a field.
+    method take(&mut self) -> set[T]:
+        return set(table=self.table.take())
 
     method add(&mut self, owned item: T):
         self.table[item] = True

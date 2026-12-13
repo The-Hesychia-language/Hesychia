@@ -1,0 +1,36 @@
+# A `,` may end any bracketed list, as when each item has its own line.
+from io import print
+
+manual struct Point:
+    x: i32
+    y: i32
+
+manual enum Shape:
+    Rect(
+        width: i32,
+        height: i32,
+    )
+
+manual fn total[T: Add,](values: &vector[T], owned start: T,) -> T:
+    mut sum: T = start
+    for i in range(len(values)):
+        sum = sum + values[i]
+    return sum
+
+manual fn main():
+    const v: vector[i32] = [
+        1,
+        2,
+        3,
+    ]
+    const p: Point = Point(
+        x=4,
+        y=5,
+    )
+    const d: dict[str, i32] = {"a": 1,}
+    const f: fn(i32, i32,) -> i32 = lambda (a: i32, b: i32,) -> i32: a + b
+    const s: Shape = Shape.Rect(width=2, height=3,)
+    match s:
+        case Shape.Rect(w, h,):
+            print(f"{total(&v, 0,)} {p.x + p.y} {d["a"]} {f(w, h)}")
+# expect: 6 9 1 5

@@ -1,0 +1,163 @@
+# Mutation fuzzing, the suite `fuzz`, long and left out by default: every test program, damaged
+# in small ways, must be compiled or rejected with a message. The compiler must never crash or
+# hang, and C it accepts must always compile.
+#
+# `HSY_FUZZ=n` sets the mutants per program (8 by default), `HSY_FUZZ_SEED` the seed, and
+# `HSY_FUZZ_ONLY` a part of the names of the programs to damage. Failing mutants stay in
+# `target/tmp/fuzz-<seed>`.
+
+import os
+import fs
+from check_util import Check, Ran, run_in, installed, read, write, remove, workspace, lines, programs
+
+# xorshift64: the same seed gives the same mutants, so a failure can be replayed.
+manual struct Rng:
+    state: u64
+
+    method below(&mut self, n: size) -> size:
+        self.state ^= self.state << 13
+        self.state ^= self.state >> 7
+        self.state ^= self.state << 17
+        mut m: u64 = u64(n)
+        if m == 0:
+            m = 1
+        return size(self.state % m)
+
+# Pieces of the language, put in at random places.
+manual fn pieces() -> vector[str]:
+    return ["&", "&mut ", "owned ", "mut ", "const ", "None", "0", "-1", "\"\"", "[]", "()", "[i]", ".copy()", " + ", " * ", " // ", " == ", " and ", " not ", ":", ",", "(", ")", "[", "]", "return", "break", "continue", "pass", "raise ", "check ", "try:", "except:", "lambda: 0", "f\"{x}\"", "i64", "str", "vector[str]", "Optional[i32]", "shared(1)", "heap", "comptime ", "match x:", "case _:", "parallel ", "select:", "\n", "\n    ", "\t", "é", "#"]
+
+# A letter, a digit or `_`; any character beyond ASCII counts as a letter.
+manual fn is_word(ch: &str) -> bool:
+    const c: u8 = ch.byte(0)
+    return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95 or c > 127
+
+# The words of a text: its runs of letters, digits and `_`.
+manual fn words(text: &str) -> vector[str]:
+    mut found: vector[str] = []
+    mut word: str = ""
+    for i in range(len(text)):
+        const ch: str = text.slice(i, i + 1)
+        if is_word(&ch):
+            word += ch
+        elif byte_len(word) > 0:
+            found.push(word.copy())
+            word = ""
+    if byte_len(word) > 0:
+        found.push(word)
+    return found
+
+manual fn mutate(source: &str, rng: &mut Rng) -> str:
+    mut all: vector[str] = lines(source)
+    if len(all) == 0:
+        return ""
+    const known: vector[str] = words(source)
+    const added: vector[str] = pieces()
+    for _ in range(1 + rng.below(3)):
+        const at: size = rng.below(len(all))
+        const kind: size = rng.below(7)
+        if kind == 0:
+            mut kept: vector[str] = []
+            for i in range(len(all)):
+                if i != at:
+                    kept.push(all[i].copy())
+            all = kept
+            if len(all) == 0:
+                break
+        elif kind == 1:
+            const copy: str = all[at].copy()
+            all.insert(rng.below(len(all) + 1), copy)
+        elif kind == 2:
+            all.swap(at, rng.below(len(all)))
+        elif kind == 3 or kind == 4:
+            # A character taken out, or a piece put in, inside a line.
+            const line: str = all[at].copy()
+            const pos: size = rng.below(len(line) + 1)
+            mut changed: str = line.slice(0, pos)
+            if rng.below(2) == 0 and pos < len(line):
+                changed += line.slice(pos + 1, len(line))
+            else:
+                changed += added[rng.below(len(added))]
+                changed += line.slice(pos, len(line))
+            all[at] = changed
+        elif kind == 5:
+            # A word replaced by another word of the program.
+            const here: vector[str] = words(&all[at])
+            if len(here) > 0 and len(known) > 0:
+                const new: str = known[rng.below(len(known))].copy()
+                const found: Optional[size] = all[at].find(&here[0])
+                if found is not None:
+                    all[at] = all[at].byte_slice(0, found) + new + all[at].byte_slice(found + byte_len(here[0]), byte_len(all[at]))
+        else:
+            const line: str = all[at].copy()
+            mut cut: size = rng.below(byte_len(line) + 1)
+            if cut > len(line):
+                cut = len(line)
+            all[at] = line.slice(0, cut)
+    return "\n".join(&all) + "\n"
+
+manual fn number(name: &str, otherwise: u64) -> u64:
+    const text: Optional[str] = os.env(name)
+    if text is None:
+        return otherwise
+    try:
+        return check u64(text.copy())
+    except ParseError as _:
+        return otherwise
+
+manual fn check_fuzz(c: &mut Check):
+    const count: u64 = number("HSY_FUZZ", 8)
+    const seed: u64 = number("HSY_FUZZ_SEED", 24301)
+    mut only: str = ""
+    const named: Optional[str] = os.env("HSY_FUZZ_ONLY")
+    if named is not None:
+        only = named
+    const dir: str = workspace(c, &f"fuzz-{seed}")
+    # A compiler stuck on a mutant is stopped after 20 seconds, where `timeout` is installed.
+    const limit: bool = installed(c, "timeout")
+    mut all: vector[str] = []
+    for kind in ["run", "fail", "panic"]:
+        for path in programs(&c.path(&f"tests/{kind}")):
+            all.push(path)
+    all.sort()
+    for index in range(len(all)):
+        const path: str = all[index].copy()
+        if not path.contains(&only):
+            continue
+        const source: str = read(&path)
+        mut rng: Rng = Rng(state=seed ^ u64(index + 1).wrapping_mul(11400714819323198485))
+        for n in range(count):
+            const mutant: str = mutate(&source, &mut rng)
+            const file: str = fs.join(&dir, &f"{fs.stem(&path)}-{n}.hsy")
+            const binary: str = fs.join(&dir, &f"{fs.stem(&path)}-{n}.bin")
+            write(&file, &mutant)
+            mut words: vector[str] = []
+            if limit:
+                words = ["timeout", "20"]
+            words.push(c.compiler.copy())
+            for w in ["build", file.copy(), "-o", binary.copy()]:
+                words.push(w)
+            const here: str = c.root.copy()
+            const ran: Ran = run_in(c, &here, &words)
+            const hung: bool = limit and ran.code == 124
+            const crashed: bool = ran.code >= 128 or ran.err.contains("panic: ")
+            # Lines of `asm` reach the assembler as written, and `extern` names the linker:
+            # an error there is the program's.
+            const theirs: bool = ran.err.contains("Assembler messages") or ran.err.contains("undefined reference")
+            const bad_c: bool = ran.err.contains("failed on the generated code") and not theirs
+            if hung:
+                c.fail(&f"hang: {file}")
+            elif crashed or bad_c:
+                mut kind: str = "bad C"
+                if crashed:
+                    kind = "crash"
+                mut first: str = ""
+                for line in lines(&ran.err):
+                    if byte_len(line.strip()) > 0:
+                        first = line
+                        break
+                c.fail(&f"{kind}: {file} ({first})")
+            else:
+                remove(&file)
+            remove(&binary)
+            remove(&(binary + ".exe"))

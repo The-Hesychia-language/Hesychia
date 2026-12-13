@@ -1,0 +1,54 @@
+# Prints every value of a TOML file, one per line, by its path, keys in order; or `error`. The
+# suite `toml` of `tests/check.hsy` compares it with `cases.json`.
+
+import toml
+import os
+import fs
+from io import print
+
+manual fn main():
+    const words: vector[str] = os.args()
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(&words[1])
+        const text: Optional[str] = str.from_bytes(&bytes)
+        if text is None:
+            print("error")
+            return
+        const value: toml.Value = check toml.parse(&text)
+        mut lines: vector[str] = []
+        show(&mut lines, "", &value)
+        for line in &lines:
+            print(line)
+    except toml.TomlError as e:
+        print("error")
+    except fs.IoError as e:
+        print("error")
+
+manual fn show(lines: &mut vector[str], path: &str, value: &toml.Value):
+    match value:
+        case toml.Value.Text(text):
+            lines.push(f"{path} = text {text.quoted()}")
+        case toml.Value.Int(number):
+            lines.push(f"{path} = int {number}")
+        case toml.Value.Float(number):
+            if number != number:
+                lines.push(f"{path} = float nan")
+            else:
+                lines.push(f"{path} = float {number}")
+        case toml.Value.Bool(flag):
+            lines.push(f"{path} = bool {flag}")
+        case toml.Value.Date(text):
+            lines.push(f"{path} = date {text}")
+        case toml.Value.List(items):
+            lines.push(f"{path} = list {len(items)}")
+            for i in range(len(items)):
+                const at: str = f"{path}[{i}]"
+                show(lines, &at, &items[i])
+        case toml.Value.Table(fields):
+            if byte_len(path) > 0:
+                lines.push(f"{path} = table {len(fields)}")
+            mut keys: vector[str] = fields.keys()
+            keys.sort()
+            for key in &keys:
+                const at: str = f"{path}.{key.quoted()}"
+                show(lines, &at, &fields[key])

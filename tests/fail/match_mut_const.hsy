@@ -1,0 +1,9 @@
+manual enum E:
+    A(n: i32)
+
+manual fn main():
+    const e: E = E.A(1)
+    match &mut e:
+        case E.A(n):
+            n = 2
+# error: `match &mut` changes `e`, which is not mutable

@@ -1,0 +1,30 @@
+# A `comptime fn` value in code takes the type the function declares, an enum case included;
+# a `comptime fn` takes and gives texts.
+from io import print
+
+manual enum Side:
+    Left
+    Right
+
+comptime fn pick(n: i64) -> Side:
+    if n > 1:
+        return Side.Right
+    return Side.Left
+
+comptime fn greet(name: str) -> str:
+    return "hi " + name
+
+comptime fn fact(n: i64) -> i64:
+    if n <= 1:
+        return 1
+    return n * fact(n - 1)
+
+manual fn main():
+    const s: Side = pick(3)
+    const n: i64 = fact(20)
+    match s:
+        case Side.Right:
+            print(f"right {n} {greet("Ada")}")
+        case Side.Left:
+            print("left")
+# expect: right 2432902008176640000 hi Ada

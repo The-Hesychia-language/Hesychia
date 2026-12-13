@@ -45,22 +45,6 @@ priv manual fn code_unit(s: &mut Scanner) -> u32 raises JsonError:
     except ParseError as _e:
         raise error(s, at, "a `\\u` escape needs four hex digits")
 
-priv manual fn push_utf8(out: &mut vector[u8], code: u32):
-    if code < 128:
-        out.push(u8(code))
-    elif code < 2048:
-        out.push(u8(192 | (code >> 6)))
-        out.push(u8(128 | (code & 63)))
-    elif code < 65536:
-        out.push(u8(224 | (code >> 12)))
-        out.push(u8(128 | ((code >> 6) & 63)))
-        out.push(u8(128 | (code & 63)))
-    else:
-        out.push(u8(240 | (code >> 18)))
-        out.push(u8(128 | ((code >> 12) & 63)))
-        out.push(u8(128 | ((code >> 6) & 63)))
-        out.push(u8(128 | (code & 63)))
-
 # A string, from its opening quote.
 priv manual fn read_text(s: &mut Scanner) -> str raises JsonError:
     s.next()

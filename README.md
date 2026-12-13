@@ -5,18 +5,27 @@ Hesychia is a compiled programming language with two levels:
 - **`managed`**: Python-like syntax where the compiler infers types, borrows and ownership.
 - **`manual`**: the same language with every annotation written out, plus low-level access (pointers, `extern`, assembly, SIMD).
 
-The compiler, `hsy`, is written in Rust and emits C11, which the system C compiler turns into a small native binary.
+The compiler, `hsy`, is written in Hesychia and emits C11, which the system C compiler turns into a small native binary. Its own C is committed in `bootstrap/`, so a C compiler is all it takes to build it.
 
 ## Install
 
-Hesychia needs `git`, [Rust](https://rustup.rs) 1.88 or later to build the compiler, and a C compiler.
+Hesychia needs a C compiler. On Linux and macOS (x86-64 and AArch64), the script downloads `hsy` ready-built from the latest release; elsewhere, or when there is no release yet, it builds `hsy` from the C in the sources' `bootstrap/`, which takes `git` and that C compiler.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/The-Hesychia-language/Hesychia/main/install.sh
 chmod +x install.sh && ./install.sh
 ```
 
-The script downloads the sources into `~/.hesychia/src`, builds `hsy` and puts it in `~/.hesychia/bin`, which it adds to `PATH` in `~/.bashrc` and `~/.zshrc` (and `~/.bash_profile` on macOS). Run it again to update: it fetches the latest sources and replaces the old `hsy`. `HESYCHIA_HOME` installs elsewhere than `~/.hesychia`. To remove Hesychia, delete `~/.hesychia` and the two lines under `# Hesychia` in those files.
+The script puts `hsy` in `~/.hesychia/bin`, which it adds to `PATH` in `~/.bashrc` and `~/.zshrc` (and `~/.bash_profile` on macOS); a build from the sources keeps them in `~/.hesychia/src`. Run it again to update: it replaces the old `hsy` with the latest one. `HESYCHIA_HOME` installs elsewhere than `~/.hesychia`, and `HESYCHIA_FROM_SOURCE=1` builds from the sources even where a release has a binary. To remove Hesychia, delete `~/.hesychia` and the two lines under `# Hesychia` in those files.
+
+From a clone, the compiler builds from that C, with a C compiler alone, on Linux (x86-64, AArch64, RISC-V), macOS (x86-64, Apple Silicon) and Windows (MinGW; x86-64, AArch64), language server included.
+
+```sh
+bootstrap/build.sh            # bootstrap\build.bat in a Windows command prompt
+bootstrap/hsy run examples/milestone.hsy
+```
+
+Pushing a tag `v*` publishes a release: `.github/workflows/release.yml` builds `hsy` from `bootstrap/` for Linux (static binaries, with musl), macOS and Windows, on x86-64 and AArch64, and attaches them, with their SHA-256 sums.
 
 ## Learn
 
@@ -32,7 +41,7 @@ Milestones 1 to 6: the `manual` level with structs, enums, ownership, strings, v
 | `mut` / `const` variables with explicit types, tuple destructuring (`a, b = pair` in `managed`) | |
 | Integers (`i8`…`i128`, `u8`…`u128`, `size`, `offset`), `f32`, `f64`, `bool`, `char`; conversions `T(x)` (stops if it does not fit), `T.checked(x)` (`Optional[T]`), `T.truncate(x)` (low bits; floats toward zero, saturated), `T.reinterpret(x)` (same bits, same size); `char(n)` stops unless `n` is a Unicode scalar value (from 0 to 0x10FFFF, surrogates excluded), `char.checked(n)` gives `None` for the others, and `u32(c)` gives a `char`'s code point | |
 | `struct` with fields, `priv` fields, methods (`&self`, `&mut self`, `owned self`) and static methods | |
-| `enum` (C-like in `managed`, with data in `manual`, recursive through a `vector` or a `dict`), `match` with exhaustiveness, `\|` patterns, `case pattern if condition:` guards, which read what the pattern binds and leave the following cases to be tried when they fail; `match x:` moves the parts it binds out of `x`, `match &x:` and a match on a reference bind them as `&` references | |
+| `enum` (C-like in `managed`, with data in `manual`, recursive through a `vector` or a `dict`), `match` with exhaustiveness, nested patterns (each field of a variant is itself a pattern: `case Tok.Sym(Sym.LParen):`, `case Pair(_, 0):`), `\|` patterns, whose options bind the same names (`case Value.Text(t) \| Value.Date(t):`), variant and literal patterns on an `Optional`, which test the value it holds, `case pattern if condition:` guards, which read what the pattern binds and leave the following cases to be tried when they fail; `match x:` moves the parts it binds out of `x`, `match &x:` and a match on a reference bind them as `&` references, and `match &mut x:` binds each as a `&mut` reference, through which `x` changes | |
 | `Optional[T]`, `None`, `is None` / `is not None` with narrowing | |
 | `for x in &v` over a vector (items by value if copied implicitly, through `&` otherwise), `for x in &mut v` (items changed through `&mut`), and in `manual` `for x in v`, which moves `v` and each item into `x`; `managed` borrows by itself, with `&mut` when the body changes the items; a `managed` loop that changes the vector it reads iterates on a copy | |
 | Tuples (`pair[0]`, by a position written in the code), `array[T, N]`, `vector[T]` (`len(v)`, push, pop, insert, remove, clear), bounds-checked indexing | |
@@ -48,7 +57,7 @@ Milestones 1 to 6: the `manual` level with structs, enums, ownership, strings, v
 | `asm(in("reg") x, out("reg") y, inout("reg") z, clobber("reg")):` with lines of Intel assembly, in `manual`; each operand is bound to its register (`-masm=intel` is passed to the C compiler) | |
 | `SIMD[T, N]` (gcc and clang vector extensions): `SIMD[f32, 4](1.0, 2.0, 3.0, 4.0)`, or one value for every lane; `+ - * /`, and `& \| ^` on integer lanes, act lane by lane; `v[i]` reads and writes a lane | |
 | `managed fn`: `x = 5` declares, types widened for the whole function, checked conversions with a warning at typed boundaries; parameter modes (`&`, `&mut`, `owned`) inferred from the body, arguments borrowed automatically; hidden copies where `manual` would refuse a move (reuse after a move, a part of a value, a loop), and moves `Drop` types; errors: no `check`, `raises` inferred, an error escaping `main` stops the program; methods take a plain `self` whose mode is inferred; `managed` uses generic types (`vector[str]`, a `Stack[T]` written in `manual`) and calls generic `manual` functions, but declares no type parameters; a list literal `[1, 2, 3]` is a `vector`, or an `array` when the type asks for one; a temporary value is lent to a `&` parameter for the call, then released; list comprehensions `[x * 2 for x in v if x > 0]`; a field holding its own struct (`next: Optional[Node]`) is placed on the heap by itself; so is a variable larger than 64 KiB (`[settings] heap_threshold` in `hesychia.toml` changes the limit); `shared(x)` gives `shared[T]`, one value with several owners, counted by reference with cycle collection; a warning points out a copy that the code seems to expect shared; `manual` cannot call `managed` | |
-| Modules and packages, `comptime` constants and tables (`comptime PRIMES: array[i32, 4] = [2, 3, 5, 7]`, whose items are values known when compiling), texts (`comptime NAME: str = "Grace"`, `+` joins texts when compiling; stored once in the binary and read-only: `manual` lends it with `&` or owns a copy with `NAME.copy()`, `managed` copies it where a value is kept), `comptime if`, `comptime assert`, `comptime fn` on values and types, `comptime for f in fields(T):` over the fields of a struct, `size_of`, `align_of`, `target.*` | |
+| Modules and packages, `comptime` constants and tables (`comptime PRIMES: array[i32, 4] = [2, 3, 5, 7]`, whose items are values known when compiling), texts (`comptime NAME: str = "Grace"`, `+` joins texts when compiling; stored once in the binary and read-only: `manual` lends it with `&` or owns a copy with `NAME.copy()`, `managed` copies it where a value is kept), `comptime if`, `comptime assert`, `comptime fn` on values and types, `comptime for f in fields(T):` over the fields of a struct, `size_of`, `align_of` (in module-level `comptime` code, of types without struct fields), `target.*` | |
 
 Integer overflow, out-of-range conversions, division by zero, oversized shifts, negative exponents and out-of-bounds indexing stop the program in both debug and release builds. Where wrapping is wanted, as in hashes and random generators, `a.wrapping_add(b)`, `wrapping_sub` and `wrapping_mul` compute modulo the type's range. Unused variables produce a warning; only the functions reachable from `main` end up in the binary.
 
@@ -209,7 +218,7 @@ manual fn show(s: &vector[u8]):
 
 ### Ownership
 
-Values that own memory (`str`, `vector`, `heap`, and anything containing them) are released when their variable goes out of scope, including on `return`, `break` and `continue`. Assigning a new value releases the old one. Moving a value out of a variable leaves it empty in the generated C, so it is never released twice; the checker refuses any later use of it.
+Values that own memory (`str`, `vector`, `heap`, and anything containing them) are released when their variable goes out of scope, including on `return`, `break` and `continue`. Assigning a new value releases the old one. Moving a value out of a variable leaves it empty in the generated C, so it is never released twice; the checker refuses any later use of it. A struct without `Drop` whose fields are all copied (numbers, `bool`, `char`, plain enums, references, and other such structs) is copied like a number: it is passed and assigned without `&` or `owned`, and stays usable. `x.take()` moves a `str`, `vector`, `Optional`, `dict` or `set` out of a field, leaving an empty one in its place. A value made on the spot, `&s.rest()` or `&f"{a}{b}"`, is lent to the call that borrows it, then released.
 
 ```python
 from io import print
@@ -233,7 +242,7 @@ The standard library is written in Hesychia, in `stdlib/`, and built into `hsy`:
 | `vector` | `contains`, `find`, `count`, `reverse`, `extend`, `sort` (stable), `v[a:b]` (a copy), `x in v`; `swap(i, j)` is the compiler's |
 | `dict[K, V]` | `d = dict[str, i32]()`, `d[k] = v`, `d[k] += 1`, `k in d`, `len(d)`, `get`, `remove`, `clear`, `keys`, `values`, `items`, in the order entries were added; a missing key in `d[k]` stops the program; a literal `{"a": 1, "b": 2}` builds one, and `{}` an empty one where its type is known; f-strings write it `{'a': 1}` |
 | `set[T]` | `add`, `remove`, `in`, `len`, `clear`, `values`, `union`, `intersection`; a literal `{1, 2}` builds one; f-strings write it `{1, 2}`, or `set()` when empty |
-| functions | `min(a, b)` and `min(v)` (`None` for an empty vector), the same for `max`, `sum(v)`, `sum(v, start)` |
+| functions | `min(a, b)` and `min(v)` (`None` for an empty vector), the same for `max`, `sum(v)`, `sum(v, start)`, `push_utf8(&mut bytes, code)` (the UTF-8 bytes of the character `code`, added to `bytes`) |
 | conversions | `i64("42")`, `u8(s)`, `f64("2.5e1")`... raise `ParseError`, with the `text` read and a `reason` (`not a whole number`, ``too large for `u8` ``); spaces around are allowed; `i64(text, base=16)` reads another base, from 2 to 36, where `0x` (16), `0o` (8) or `0b` (2) may start the digits: `u64("0x401000", base=16)`; `str(x)` writes `x` as `f"{x}"` does |
 
 | Module | |
@@ -248,6 +257,7 @@ The standard library is written in Hesychia, in `stdlib/`, and built into `hsy`:
 | `scan` | Reads a text piece by piece, for parsers written by hand: `s = scan.over(text)` gives a `Scanner`; `s.eat("=")` takes a word if it comes next and says whether it did, `s.expect("=")` raises `ScanError` if it does not, `s.next_is(word)` looks without taking, `s.peek()` and `s.next()` give the next character (`""` at the end), `s.skip_space()`, `s.take_while(scan.Class.Digit)` (`Digit`, `HexDigit`, `Letter`, `Word`, `Space`, all ASCII), `s.take_until("*/")` (the word is left to come), `s.take_except(",\n")` (characters not among those), `s.mark()` then `s.since(mark)` for what was taken between, `s.rest()`, `s.at_end()`; `s.line()` and `s.column()` count characters from 1, and `s.error(reason)` or `s.error_at(mark, reason)` make a `ScanError` with them. `json` and `csv` are written with it |
 | `csv` | `load[vector](f, sep=",")` to rows of fields, `load[dict](f)` to a `dict` per row keyed by the header; `load[User](f)` to a `User` per row, each field from the column of its name (a text, a number, a `bool` written `true`/`false`, a `managed enum` by the word of its case, or an `Optional` of them, an empty cell being `None`; other columns are passed over); `parse[vector](text)`, `parse[dict](text)` and `parse[User](text)` read a text the same way; `dump(rows, to=stdout)` writes any of them, structs with their field names as the header, and `to_text(rows, sep=",")` gives the text; `CsvError` has the `line`, the `column` at fault (or `""`) and a `reason` |
 | `json` | `parse[User](text)` reads a text as a struct, as `csv.parse` does, and `to_text(user, indent=0)` writes one: each field from the key of its name. A field is a text, a number, a `bool`, a struct, a `vector`, a `dict` from texts, an `Optional` (absent or `null` is `None`) or a `Value`, and a `managed enum` is the text of its case (`Mode.DryRun` is `"dry-run"`); keys that name no field are passed over; `parse[vector[User]](text)` reads a list. `load[User](f)` and `dump(user, to=stdout, indent=0)` do the same with a file. Without a type, `parse(text)` and `load(f)` give a `json.Value` (`Null`, `Bool`, `Number`, `Text`, `List`, `Object`). `JsonError` says what is wrong, and where: `line` and `column` in the text (from 1), or, for a value that does not fit, `0` and a `reason` that starts with where: `users[2].age: expected a number` |
+| `toml` | `parse[Config](text)` reads a TOML 1.0 document as a struct, as `json.parse` does: each field from the key of its name, a table for a struct or a `dict`, an array for a `vector`, an absent key for `None`, a `managed enum` from the text of its case; keys that name no field are passed over. `parse(text)` alone gives a `toml.Value` (`Text`, `Int`, `Float`, `Bool`, `Date`, `List`, `Table`, keys in their order), `load[T](f)` reads a file. Every form of TOML 1.0: the four kinds of strings, integers in decimal, hex, octal and binary, `inf` and `nan`, dates and times (as RFC 3339 text), arrays, inline tables, `[table]`, `[[array of tables]]` and dotted keys, and a key or table defined twice is refused. `TomlError` holds `line`, `column` and `reason` (`bin[1].path: missing` for a value that does not fit) |
 | `thread` | `spawn`, `channel`, `scope`, `atomic`, `mutex`; `parallel for` and `select` are part of the language |
 | `net` | `connect(host, port)` for a TCP connection, an `io.File` read with `io.read` and written with `print(text, to=conn)`; `connect_tls(host, port, timeout=0.0, verify=True)` for one encrypted with TLS (1.2 at least, through OpenSSL), the same `io.File`: the server must show a certificate the system trusts for `host` (a name or an IP address), and a failure raises `IoError` with the reason (`certificate rejected: hostname mismatch`); `verify=False` takes any certificate, for test and self-signed servers, still encrypted but open to anyone on the way posing as the server. `authority=ca` trusts that certificate authority alone: only certificates it signed are taken (a lab, an internal service). `listen_tls(host, port, certificate)` takes TLS clients as `listen` takes others, and `accept` gives their connections the same way; a client failing the handshake makes that `accept` raise, and the listener stays open. `certificate(name)` makes a `Certificate` (`cert` and `key`, PEM bytes, written with `fs.write_bytes`) with a new key: valid for `name` and `names=["127.0.0.1", ...]` (host names or IP addresses), signed by `signer=ca`, or by itself without one; `authority=True` makes a certificate authority, which signs others (give its `cert` to clients, keep its `key`); `days=30`; `key=net.Key.Ecdsa` (P-256), or `Key.Rsa` (3072 bits) for old clients. `load_certificate(cert_path, key_path)` reads PEM files and checks that the key goes with the certificate. Only a program that uses TLS (`connect_tls`, `listen_tls`, `certificate`, `load_certificate`) is linked with OpenSSL (`-lssl -lcrypto`, and `crypt32` and `bcrypt` on Windows, where it is linked statically as everything else, about 5 MB), whose development files must be installed where it is built (on macOS, Homebrew's `openssl`, with `LIBRARY_PATH` and `CPATH` pointing to it); `SSL_CERT_FILE` names other trusted certificates; `listen(host, port)` for a `Listener` and `accept(listener)` for each client's connection; `udp(host, port)` for a `Socket`, `send(sock, data, host, port)` with the message as bytes (`"ping".bytes()` for a text, a payload as it is) and `receive(sock)`, giving the message's bytes and its sender as `"host:port"` (`str.from_bytes` reads a text). IPv4 and IPv6; failures raise `IoError`. `connect`, `listen` and `udp` take `timeout=` in seconds: a wait that lasts longer (connecting, `accept`, a read, a write, `receive`) fails with the reason `"timed out"`; 0, the default, waits without limit |
 | `re` | Regular expressions in Python's syntax, on characters: `search(pattern, text)` gives the first `Match` or `None` (`m.group()`, `m.group(1)`, `""` for a group that took no part, `m.start()`, `m.end()`, and `m.named("year")` for a group written `(?P<year>...)`); `find_all(pattern, text)` the text of every match; `matches(pattern, text)` gives every `Match`, with its groups; `replace(pattern, text, new)`, where `\1` and `\g<12>` and `\g<year>` stand for groups; `split(pattern, text)`. A pattern may start with flags: `(?i)` ignores case (of ASCII letters in a range, of any single letter), `(?m)` makes `^` and `$` hold on each line, `(?s)` lets `.` take a line break. A pattern that cannot be read raises `PatternError` (`at`, `reason`). Matching takes a time in proportion to the pattern and the text: there are no backreferences or lookaround, a repeated group that can match nothing may stop elsewhere than in Python, `\d`, `\w`, `\s` and `\b` are ASCII, and `$` is the end of the text |
@@ -298,7 +308,7 @@ else:
 comptime assert(size_of[u64]() == 8, "u64 must be 8 bytes")
 ```
 
-A `comptime fn` runs in the compiler, on values and on types. It can declare variables, assign them, loop with `while` and `for ... in range(...)`, branch, recurse and call other `comptime fn`s; it cannot reach the system. Its value replaces the call, in code as in types:
+A `comptime fn` runs in the compiler, on values and on types. It can declare variables, assign them, loop with `while` and `for ... in range(...)`, branch, recurse and call other `comptime fn`s; it cannot reach the system. It takes and gives numbers, `bool`s, texts, cases of enums and types. Its value replaces the call, in code as in types, with the type the function declares:
 
 ```python
 comptime fn fact(n: i64) -> i64:
@@ -331,9 +341,8 @@ Only the selected branch of a `comptime if` is type-checked. `target` describes 
 ## Usage
 
 ```sh
-cargo build --release
-./target/release/hsy run examples/milestone.hsy
-./target/release/hsy build examples/milestone.hsy --release -o milestone
+hsy run examples/milestone.hsy
+hsy build examples/milestone.hsy --release -o milestone
 ```
 
 | Command | Effect |
@@ -347,7 +356,7 @@ cargo build --release
 | `hsy new <name>` | Creates a project: `hesychia.toml`, `src/main.hsy`, `.gitignore` |
 | `hsy build` / `hsy run` without a file | Builds the project whose `hesychia.toml` is in this folder or above, into `target/debug/<name>` or `target/release/<name>`; with `[[bin]]`, each of its binaries |
 | `... --bin <name>` | Builds or runs only that `[[bin]]`; `hsy run` needs it when the project has several |
-| `hsy build ... --target <triple>` | Builds for another machine: `x86_64-windows-gnu`, `aarch64-linux-gnu`, `x86_64-linux-musl`, `aarch64-macos`... A project puts the binary in `target/<triple>/debug/`; Windows binaries end in `.exe` and are linked statically |
+| `hsy build ... --target <triple>` | Builds for another machine: `x86_64-windows-gnu`, `aarch64-linux-gnu`, `x86_64-linux-musl`, `aarch64-macos`... A project puts the binary in `target/<triple>/debug/`; Windows binaries end in `.exe`, are linked statically, and give their main thread 8 MiB of stack, as Linux and macOS do |
 | `... --warn-copies` | Shows each copy that `managed` code inserts, and why |
 | `hsy lsp` | The language server editors start, on standard input and output: errors as you type, hover, go to definition, completion |
 
@@ -374,7 +383,7 @@ name = "Grace"
 path = "Grace.hsy"      # from the project folder
 ```
 
-A dependency is a project too: `import math` reads its `src/lib.hsy`, `import math.ops` its `src/ops.hsy`, and its own imports resolve inside it. A name is looked up in the project, then its dependencies, then the standard library; a name found in two of these places is an error. Git dependencies are cloned into `.hesychia/deps/`, and the commit each one was built from is written to `hesychia.lock`, which later builds follow even when the tag moves. Everything is compiled from source into one binary. With `targets`, `hsy build` makes one binary for each; `hsy run` always builds for this machine. `links` makes the C functions of a library reachable through `extern fn`: each name is given to the C compiler as `-l<name>`, so `"gtk-3"` is `libgtk-3`, found where the C compiler looks (`LIBRARY_PATH` adds folders); `":libcurl.so.4"` names the file itself, as GNU ld takes it (Linux, and Windows with MinGW; not Apple's linker), for a library installed without its development files. A dependency's `links` go to every binary that uses it. Each `[[bin]]` is a binary of its own, named `name`, built from `path` (a `.hsy` file inside the project); its imports start from `src/`, as `main.hsy`'s do, so the binaries share the project's modules. With any `[[bin]]`, `src/main.hsy` is built only when one names it; `offsec.quine` copies the manifest with only the `[[bin]]` being built. When a value cannot be used again because a `managed` function now keeps it (say, after a dependency changed), the error names the function and the line where it keeps the value.
+A dependency is a project too: `import math` reads its `src/lib.hsy`, `import math.ops` its `src/ops.hsy`, and its own imports resolve inside it. Two packages that depend on the same folder, written from each one's place (`../util` from `app` and from `lib`), share one copy of it. A name is looked up in the project, then its dependencies, then the standard library; a name found in two of these places is an error. Git dependencies are cloned into `.hesychia/deps/`, and the commit each one was built from is written to `hesychia.lock`, which later builds follow even when the tag moves. Everything is compiled from source into one binary. With `targets`, `hsy build` makes one binary for each; `hsy run` always builds for this machine. `links` makes the C functions of a library reachable through `extern fn`: each name is given to the C compiler as `-l<name>`, so `"gtk-3"` is `libgtk-3`, found where the C compiler looks (`LIBRARY_PATH` adds folders); `":libcurl.so.4"` names the file itself, as GNU ld takes it (Linux, and Windows with MinGW; not Apple's linker), for a library installed without its development files. A dependency's `links` go to every binary that uses it. Each `[[bin]]` is a binary of its own, named `name`, built from `path` (a `.hsy` file inside the project); its imports start from `src/`, as `main.hsy`'s do, so the binaries share the project's modules. With any `[[bin]]`, `src/main.hsy` is built only when one names it; `offsec.quine` copies the manifest with only the `[[bin]]` being built. When a value cannot be used again because a `managed` function now keeps it (say, after a dependency changed), the error names the function and the line where it keeps the value.
 
 ## Example
 
@@ -397,20 +406,12 @@ manual fn main():
 
 | Path | Role |
 | --- | --- |
-| `src/loader.rs` | Finds and parses the main file and every imported module, in the project, its dependencies or the standard library |
-| `src/project.rs` | `hesychia.toml`, the packages of a program, Git dependencies and `hesychia.lock`, `hsy new` |
-| `src/lexer/` | Tokens, including `INDENT` / `DEDENT` for blocks |
-| `src/parser/` | Recursive-descent parser producing the syntax tree (`src/ast.rs`) |
-| `src/typeck/` | Name resolution, `comptime` expansion and type checking; `managed.rs` for the managed level's inference, `threads.rs` for the `thread` module, `low_level.rs` for pointers, casts, SIMD and `asm`, `comptime_fn.rs` for running `comptime fn`s |
-| `src/comptime.rs` | Compile-time evaluation |
-| `src/codegen/` | C emission: types and their drop/copy functions, ownership, runtime, checked helpers; `hoist.rs` takes out what an expression computes before a fallible call, in statements, `while` conditions and `and` / `or` |
-| `src/driver.rs` | Pipeline and C compiler invocation |
-| `src/stdlib.rs`, `stdlib/` | The standard library, in Hesychia, built into the compiler; `stdlib/offsec/` holds OffSec, its modules for security work |
-| `src/platform.rs` | Target triples and the C compiler of each target |
-| `src/diag.rs` | Error and warning rendering |
-| `src/lsp/` | `hsy lsp`: each open file loaded and checked as in a build; `typeck/refs.rs` records, while checking, what each name leads to |
-| `tests/run/`, `tests/fail/`, `tests/panic/` | Programs that must run, be rejected, or stop at runtime |
-| `tools/unicode_case.py` | Writes `src/codegen/case.c`, the Unicode case tables, from Python's Unicode data |
+| `compiler/` | The compiler, `hsy`, written in Hesychia: lexer, parser, loader and projects, resolver, type checker, code generator, driver and language server (see `compiler/README.md`) |
+| `bootstrap/` | The compiler as C, one file per target of `targets.txt` (`x86_64-linux-gnu.c`...); `build.sh` and `build.bat` build the one of this machine with a C compiler, `update.sh` writes them all again from `compiler/` (see [Bootstrap](#bootstrap)) |
+| `stdlib/` | The standard library, in Hesychia, built into the compiler; `stdlib/offsec/` holds OffSec, its modules for security work |
+| `runtime/` | The C runtime that programs carry, in plain C: allocation, `str`, `vector` (a template the compiler fills in per item type), `shared`, channels, threads, `net`, TLS, arenas, Unicode case tables. The compiler writes out only the pieces a program uses |
+| `tests/` | The tests (`check.hsy`, see [Tests](#tests)), and the programs they build: `run/`, `fail/` and `panic/` must run, be rejected, or stop at runtime |
+| `tools/unicode_case.py` | Writes `runtime/case.c`, the Unicode case tables, from Python's Unicode data |
 
 ## Editor
 
@@ -450,9 +451,27 @@ Each test is built and run on its own, so the others keep running when one stops
 ## Tests
 
 ```sh
-cargo test
+tests/check.sh                 # every suite but fuzz and windows
+tests/check.sh programs lsp    # some of them
 ```
 
-Every program in `tests/run` is built in debug and release, its output is compared with its `# expect:` lines (`# expect-debug:` / `# expect-release:` for one mode), its generated C must compile with `-Wall -Wextra -Werror`, and, when `valgrind` is installed, the debug build must free all its memory and touch only valid memory. Programs in `tests/fail` must be rejected with their `# error:` text; programs in `tests/panic` must stop at runtime (built in release, or in debug with `# build: debug`), with their `# stderr:` text. Helper modules live in `lib/` subfolders. `tests/projects.rs` builds projects with path and Git dependencies, and for several targets, in `target/tmp/projects`. The `app_*` programs in `tests/run` are small whole programs: a word count through files and CSV, a search tree, accounts with errors and JSON, a pipeline of threads. With MinGW and Wine installed, `cargo test --test programs -- --ignored` also builds every program in `tests/run` for Windows and runs it under Wine.
+`tests/check.sh` builds `tests/check.hsy`, the tests, written in Hesychia, with the compiler `HSY_COMPILER` names (`bootstrap/hsy` by default, built from `bootstrap/` when missing), then runs the suites named, from the repository's folder:
 
-`cargo test --test fuzz -- --ignored` damages every test program in small ways (lines removed, swapped or cut, pieces of the language put in at random) and compiles each result: the compiler must accept it or reject it with a message, finish quickly, and write C that compiles. `HSY_FUZZ` sets the damaged copies per program (8 by default), `HSY_FUZZ_SEED` the seed, `HSY_FUZZ_ONLY` a part of the names to keep; what fails stays in `target/tmp/fuzz-<seed>`.
+| Suite | What it checks |
+| --- | --- |
+| `programs` | Every program in `tests/run` is built in debug and release, its output compared with its `# expect:` lines (`# expect-debug:` / `# expect-release:` for one mode); its generated C must compile with `-Wall -Wextra -Werror`, and, when `valgrind` is installed, the debug build must free all its memory and touch only valid memory. Programs in `tests/fail` must be rejected with their `# error:` text; programs in `tests/panic` must stop at runtime (built in release, or in debug with `# build: debug`), with their `# stderr:` text. Helper modules live in `lib/` subfolders. The `app_*` programs are small whole programs: a word count through files and CSV, a search tree, accounts with errors and JSON, a pipeline of threads |
+| `testing` | `hsy test` on `tests/testing/checks.hsy`: what each test prints, a filter by name, and the tests left out of `hsy run` |
+| `projects` | `hsy new`, path and Git dependencies and the lock, settings (targets, C libraries, `heap_threshold`), `[[bin]]`, and a quine of a project, in `target/tmp/projects` |
+| `toml` | The module `toml` on about 800 texts, valid, invalid and damaged: `tests/toml/reader.hsy` must print the values `tests/toml/cases.json` expects, or refuse the text |
+| `lsp` | `hsy lsp`, driven as an editor drives it: hover, go to definition, errors published, and completion while a line is typed |
+| `bootstrap` | The C in `bootstrap/` is what the compiler writes for its own sources, for every target: run `bootstrap/update.sh` after a change to `compiler/` |
+| `fuzz` | Not run by default, long: every test program, damaged in small ways (lines removed, swapped or cut, pieces of the language put in at random), is compiled: the compiler must accept it or reject it with a message, finish within 20 seconds, and write C that compiles. `HSY_FUZZ` sets the damaged copies per program (8 by default), `HSY_FUZZ_SEED` the seed, `HSY_FUZZ_ONLY` a part of the names to keep; what fails stays in `target/tmp/fuzz-<seed>` |
+| `windows` | Not run by default, with MinGW and Wine installed: every program in `tests/run` built for Windows and run under Wine |
+
+`HSY_SKIP_PROGRAMS=std_system,...` leaves programs out, for a machine that cannot run them as written, such as an emulator. The CI runs the tests on each target of `bootstrap/targets.txt`, on a machine of that target (RISC-V under QEMU).
+
+## Bootstrap
+
+The compiler is written in Hesychia, in `compiler/`, and compiled by itself. The C it writes for its own sources is committed in `bootstrap/`, one file per target, as `comptime if target.os` in the compiler and the standard library makes it differ by a few lines: a C compiler is enough to build Hesychia on each of them, and the compiler built from that C writes it again (a fixed point). After a change to `compiler/`, `bootstrap/update.sh` writes every file again, with `--target`, and rebuilds the compiler until it writes the C it was built from (two rounds after a change to the code generator); the suite `bootstrap` fails while a file is out of date. `HSY_TRIPLE` makes `build.sh` take another target's file, to build with a cross compiler.
+
+The first compiler was written in Rust; the one in `compiler/` was written from it, one stage at a time, each compared with it on every file of the repository until they wrote the same C, byte for byte. Then the Rust compiler was retired.

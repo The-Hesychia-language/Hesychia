@@ -1,0 +1,60 @@
+# The standard module `toml` on the texts of `tests/toml/cases.json`, valid and not, and copies
+# of the valid ones with a few characters changed: `tests/toml/reader.hsy` must print, for
+# each, what the case expects, written by the `toml` crate of Rust when the compiler was Rust's.
+
+import fs
+import json
+from json import Value, JsonError
+from check_util import Check, Ran, hsy, run_in, read, write, workspace, program, lines, unix, text_member
+
+# Two lines are the same, floats compared as numbers: `1e300` and `1.0e300`.
+manual fn same_line(a: &str, b: &str) -> bool:
+    if a == b:
+        return True
+    const x: vector[str] = a.split(" = float ")
+    const y: vector[str] = b.split(" = float ")
+    if len(x) != 2 or len(y) != 2 or x[0] != y[0]:
+        return False
+    try:
+        const one: f64 = check f64(x[1].copy())
+        const two: f64 = check f64(y[1].copy())
+        return one == two
+    except ParseError as _:
+        return False
+
+manual fn same(a: &str, b: &str) -> bool:
+    const one: vector[str] = lines(a)
+    const two: vector[str] = lines(b)
+    if len(one) != len(two):
+        return False
+    for i in range(len(one)):
+        if not same_line(&one[i], &two[i]):
+            return False
+    return True
+
+manual fn check_toml(c: &mut Check):
+    const dir: str = workspace(c, "toml")
+    const reader: str = fs.join(&dir, "reader")
+    const here: str = c.root.copy()
+    const built: Ran = hsy(c, &here, &["build", c.path("tests/toml/reader.hsy"), "-o", reader.copy()])
+    if not c.expect(built.ok(), &f"the reader does not build:\n{built.err}"):
+        return
+    mut cases: Value = Value.Null
+    try:
+        cases = check json.parse(&read(&c.path("tests/toml/cases.json")))
+    except JsonError as e:
+        c.fail(&f"tests/toml/cases.json: {e.reason}")
+        return
+    match &cases:
+        case Value.List(items):
+            for i in range(len(items)):
+                const text: str = text_member(&items[i], "text")
+                const expected: str = text_member(&items[i], "expected")
+                const path: str = fs.join(&dir, &f"case{i}.toml")
+                write(&path, &text)
+                const ran: Ran = run_in(c, &here, &[program(&reader), path.copy()])
+                if not c.expect(ran.ok(), &f"{text.quoted()}: the reader stopped\n{ran.err}"):
+                    continue
+                c.expect(same(&ran.out, &expected), &f"{text.quoted()}\n--- expected\n{expected}--- read\n{unix(&ran.out)}")
+        case _:
+            c.fail("tests/toml/cases.json is not a list")

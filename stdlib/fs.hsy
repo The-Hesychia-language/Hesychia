@@ -16,11 +16,11 @@ priv extern fn c_access(path: ptr[u8], mode: i32) -> i32
 priv extern fn c_mkdir(path: ptr[u8], mode: u32) -> i32
 @symbol("mkdir")
 priv extern fn win_mkdir(path: ptr[u8]) -> i32
-@symbol("opendir")
+@symbol("hsy_dir_open")
 priv extern fn c_opendir(path: ptr[u8]) -> Optional[ptr[u8]]
-@symbol("readdir")
+@symbol("hsy_dir_next")
 priv extern fn c_readdir(folder: ptr[u8]) -> Optional[ptr[u8]]
-@symbol("closedir")
+@symbol("hsy_dir_close")
 priv extern fn c_closedir(folder: ptr[u8]) -> i32
 @symbol("hsy_path_kind")
 priv extern fn path_kind(path: ptr[u8]) -> i32
@@ -199,15 +199,6 @@ manual fn parent(path: &str) -> str:
         return "."
     return path.byte_slice(0, end)
 
-# Where the name sits in a C `struct dirent`.
-priv manual fn name_offset() -> size:
-    comptime if target.os == "macos":
-        return 21
-    elif target.os == "windows":
-        return 8
-    else:
-        return 19
-
 # The paths of what a folder holds, without `.` and `..`, in no set order:
 # `list_dir("data")` gives "data/sales.csv".
 manual fn list_dir(path: &str) -> vector[str] raises IoError:
@@ -224,17 +215,18 @@ manual fn list_dir(path: &str) -> vector[str] raises IoError:
         if entry is None:
             done = True
         else:
-            const name: str = str.from_c(entry + name_offset())
+            const name: str = str.from_c(entry)
             if name != "." and name != "..":
                 paths.push(f"{prefix}{name}")
     c_closedir(folder)
     return paths
 
-priv manual fn create_dir(path: &str, mode: u32) -> i32:
+# Windows has no permissions to give: `_mode` is read on the other systems only.
+priv manual fn create_dir(path: &str, _mode: u32) -> i32:
     comptime if target.os == "windows":
         return win_mkdir(path.to_c())
     else:
-        return c_mkdir(path.to_c(), mode)
+        return c_mkdir(path.to_c(), _mode)
 
 # Creates the folder `path`. With `parents=True`, as `mkdir -p`: the folders missing along
 # the path are created too, and a folder already there is not an error. `mode` gives the

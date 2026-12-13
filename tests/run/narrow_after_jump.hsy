@@ -1,0 +1,30 @@
+# `if x is None:` ending in `break` or `continue` narrows `x` for the rest of the loop's body.
+from io import print
+
+manual fn first_even(values: &vector[Optional[i32]]) -> i32:
+    mut total: i32 = 0
+    for v in values:
+        if v is None:
+            continue
+        if v % 2 == 1:
+            continue
+        total += v
+    return total
+
+manual fn until_missing(values: &vector[Optional[i32]]) -> i32:
+    mut total: i32 = 0
+    for v in values:
+        if v is None:
+            break
+        total += v
+    return total
+
+manual fn main():
+    mut values: vector[Optional[i32]] = []
+    values.push(1)
+    values.push(2)
+    values.push(None)
+    values.push(4)
+    print(f"{first_even(&values)} {until_missing(&values)}")
+
+# expect: 6 3

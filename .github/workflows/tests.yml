@@ -1,4 +1,7 @@
-# The test suite on the three systems Hesychia promises to run on.
+# The compiler built from bootstrap/, with a C compiler alone, on each target of
+# bootstrap/targets.txt, then the tests of tests/check.hsy with it: the programs, `hsy test`,
+# projects, the `toml` module, the language server, and the C of bootstrap/ written again from
+# compiler/ (the fixed point). RISC-V has no runner: QEMU runs it on x86-64 Linux, cross-compiled.
 name: tests
 
 on:
@@ -6,35 +9,80 @@ on:
   pull_request:
 
 jobs:
-  test:
+  tests:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - { name: x86_64-linux-gnu, os: ubuntu-latest }
+          - { name: aarch64-linux-gnu, os: ubuntu-24.04-arm }
+          - { name: riscv64-linux-gnu, os: ubuntu-24.04, triple: riscv64-linux-gnu }
+          - { name: x86_64-macos, os: macos-15-intel }
+          - { name: aarch64-macos, os: macos-latest }
+          - { name: x86_64-windows-gnu, os: windows-latest }
+          - { name: aarch64-windows-gnu, os: windows-11-arm, triple: aarch64-windows-gnu }
+    name: tests (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    env:
+      HSY_TRIPLE: ${{ matrix.triple }}
     steps:
       - uses: actions/checkout@v4
 
-      # Hesychia emits C for MinGW on Windows: the compiler is built with Rust's GNU toolchain.
-      - name: Rust's GNU toolchain (Windows)
-        if: runner.os == 'Windows'
+      # RISC-V: a cross compiler, and QEMU registered to run RISC-V binaries as any other. OpenSSL
+      # for RISC-V, from Ubuntu's ports, goes into the cross compiler's own root: installed as a
+      # package, it would ask for RISC-V copies of the runner's newer libraries.
+      - name: Cross compiler and QEMU (RISC-V)
+        if: matrix.name == 'riscv64-linux-gnu'
         shell: bash
         run: |
-          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
-          rustup default stable-x86_64-pc-windows-gnu
+          sudo dpkg --add-architecture riscv64
+          sudo sed -i '/^Types:/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
+          release="$(. /etc/os-release && echo "$VERSION_CODENAME")"
+          printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: %s %s-updates %s-security\nComponents: main universe\nArchitectures: riscv64\n' "$release" "$release" "$release" | sudo tee /etc/apt/sources.list.d/riscv64.sources
+          sudo apt-get update -q
+          sudo apt-get install -y -q gcc-riscv64-linux-gnu qemu-user-binfmt
+          mkdir -p /tmp/ssl && cd /tmp/ssl
+          apt-get download libssl-dev:riscv64 libssl3t64:riscv64
+          for deb in *.deb; do dpkg -x "$deb" root; done
+          ROOT=/usr/riscv64-linux-gnu
+          sudo cp -r root/usr/include/openssl root/usr/include/riscv64-linux-gnu/openssl "$ROOT/include/"
+          sudo cp -a root/usr/lib/riscv64-linux-gnu/. "$ROOT/lib/"
+          # A cross gcc leaves LIBRARY_PATH alone: this one reads it, as a native gcc does.
+          printf '#!/bin/sh\nexec riscv64-linux-gnu-gcc $(echo "$LIBRARY_PATH" | tr ":" "\\n" | sed "/^$/d; s/^/-L/") "$@"\n' | sudo tee /usr/local/bin/riscv64-cc
+          sudo chmod +x /usr/local/bin/riscv64-cc
+          echo "CC=riscv64-cc" >> "$GITHUB_ENV"
+          echo "AR=riscv64-linux-gnu-ar" >> "$GITHUB_ENV"
+          echo "QEMU_LD_PREFIX=$ROOT" >> "$GITHUB_ENV"
+          # QEMU starts a program that does not exist without telling the parent: std_system
+          # expects the system's error.
+          echo "HSY_SKIP_PROGRAMS=std_system" >> "$GITHUB_ENV"
 
-      # `hsy` and the tests call the C compiler `cc`: on Windows, MinGW's gcc under that name,
-      # beside it, where gcc finds its own parts.
-      - name: cc (Windows)
-        if: runner.os == 'Windows'
+      - name: cc (Windows x86_64)
+        if: matrix.name == 'x86_64-windows-gnu'
         shell: bash
         run: |
-          GCC="$(command -v gcc)"
-          cp "$GCC" "$(dirname "$GCC")/cc.exe"
-          cc --version
+          /c/msys64/usr/bin/pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl
+          [ -e /c/msys64/mingw64/bin/cc.exe ] || cp /c/msys64/mingw64/bin/gcc.exe /c/msys64/mingw64/bin/cc.exe
+          echo 'C:\msys64\mingw64\bin' >> "$GITHUB_PATH"
 
-      # TLS (`net.connect_tls`) is OpenSSL's: Homebrew's on macOS, MSYS2's MinGW build on Windows,
-      # whose gcc then compiles the C, so the static libraries match it.
+      # Windows on Arm: MSYS2's LLVM MinGW for AArch64, under the name `cc`.
+      - name: MSYS2 (Windows AArch64)
+        if: matrix.name == 'aarch64-windows-gnu'
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANGARM64
+          update: false
+          install: mingw-w64-clang-aarch64-clang mingw-w64-clang-aarch64-openssl
+
+      - name: cc (Windows AArch64)
+        if: matrix.name == 'aarch64-windows-gnu'
+        shell: bash
+        run: |
+          BIN="$(cygpath -u '${{ steps.msys2.outputs.msys2-location }}')/clangarm64/bin"
+          [ -e "$BIN/cc.exe" ] || cp "$BIN/clang.exe" "$BIN/cc.exe"
+          cygpath -w "$BIN" >> "$GITHUB_PATH"
+
       - name: OpenSSL (macOS)
         if: runner.os == 'macOS'
         shell: bash
@@ -43,14 +91,14 @@ jobs:
           echo "CPATH=$PREFIX/include" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=$PREFIX/lib" >> "$GITHUB_ENV"
 
-      - name: OpenSSL (Windows)
-        if: runner.os == 'Windows'
+      - name: Build from bootstrap C
         shell: bash
         run: |
-          /c/msys64/usr/bin/pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl
-          [ -e /c/msys64/mingw64/bin/cc.exe ] || cp /c/msys64/mingw64/bin/gcc.exe /c/msys64/mingw64/bin/cc.exe
-          echo 'C:\msys64\mingw64\bin' >> "$GITHUB_PATH"
+          bootstrap/build.sh
+          exe=""; [ "${{ runner.os }}" = Windows ] && exe=".exe"
+          echo "HSY_COMPILER=$PWD/bootstrap/hsy$exe" >> "$GITHUB_ENV"
+          "bootstrap/hsy$exe" --version
 
       - name: Tests
         shell: bash
-        run: cargo test --release
+        run: tests/check.sh

@@ -1,13 +1,14 @@
+# The options of a `|` pattern bind the same names, of the same types.
 manual enum Shape:
     Circle(radius: f64)
-    Square(side: f64)
+    Count(sides: i64)
     Empty
 
 manual fn main():
     const s: Shape = Shape.Empty
     match s:
-        case Shape.Circle(r) | Shape.Square(r):
+        case Shape.Circle(r) | Shape.Count(r):
             pass
         case _:
             pass
-# error: the options of a `|` pattern cannot bind names
+# error: each option of a `|` pattern binds the same names, of the same types

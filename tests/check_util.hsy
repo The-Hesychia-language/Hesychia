@@ -1,0 +1,199 @@
+# What the suites of `check.hsy` share: running programs, files, and the failures found.
+
+import os
+import fs
+from io import print, IoError
+import json
+from json import Value
+
+# A program that ran: its exit code, and what it wrote.
+manual struct Ran:
+    code: i32
+    out: str
+    err: str
+
+    method ok(&self) -> bool:
+        return self.code == 0
+
+# Where the suites work, the compiler they test, and what failed.
+manual struct Check:
+    # The repository's folder.
+    root: str
+    compiler: str
+    # The files each run writes, numbered.
+    scratch: str
+    runs: size
+    failures: vector[str]
+
+    method fail(&mut self, message: &str):
+        print(f"  FAIL {message}")
+        self.failures.push(message.copy())
+
+    # Fails with `message` unless `holds`; gives `holds`.
+    method expect(&mut self, holds: bool, message: &str) -> bool:
+        if not holds:
+            self.fail(message)
+        return holds
+
+    # A path from the repository's folder.
+    method path(&self, relative: &str) -> str:
+        return fs.join(&self.root, relative)
+
+manual fn windows() -> bool:
+    return target.os == "windows"
+
+# `app`, or `app.exe` on Windows.
+manual fn program(path: &str) -> str:
+    if windows():
+        return path + ".exe"
+    return path.copy()
+
+# A word for `sh`, in single quotes; `/` in paths on Windows, which its `sh` reads as well.
+manual fn quote(word: &str) -> str:
+    mut text: str = word.copy()
+    if windows():
+        text = text.replace("\\", "/")
+    return "'" + text.replace("'", "'\\''") + "'"
+
+# Runs `words` in the folder `dir`, with the variables `env` added and `input` as its standard
+# input, through `sh`, which every system of the tests has (Git's on Windows).
+manual fn run_with(c: &mut Check, dir: &str, words: &vector[str], env: &vector[(str, str)], input: &Optional[str]) -> Ran:
+    c.runs += 1
+    const base: str = fs.join(&c.scratch, f"run{c.runs}")
+    mut line: str = f"cd {quote(dir)} || exit 127\n"
+    for pair in env:
+        line += f"{pair[0]}={quote(&pair[1])} "
+    line += "exec"
+    for word in words:
+        line += " " + quote(word)
+    const given: Optional[str] = input.copy()
+    if given is not None:
+        write(&(base + ".in"), &given)
+        line += f" <{quote(&(base + ".in"))}"
+    else:
+        line += " </dev/null"
+    line += f" >{quote(&(base + ".out"))} 2>{quote(&(base + ".err"))}\n"
+    write(&(base + ".sh"), &line)
+    mut code: i32 = 127
+    try:
+        code = check os.run(&["sh", base + ".sh"])
+    except IoError as e:
+        return Ran(code=127, out="", err=f"cannot run sh: {e.reason}")
+    const ran: Ran = Ran(code=code, out=read(&(base + ".out")), err=read(&(base + ".err")))
+    for ext in [".sh", ".in", ".out", ".err"]:
+        remove(&(base + ext))
+    return ran
+
+manual fn run_in(c: &mut Check, dir: &str, words: &vector[str]) -> Ran:
+    return run_with(c, dir, words, &[], &None)
+
+# The compiler, run in `dir` with `args`.
+manual fn hsy(c: &mut Check, dir: &str, args: &vector[str]) -> Ran:
+    mut words: vector[str] = [c.compiler.copy()]
+    for a in args:
+        words.push(a.copy())
+    return run_in(c, dir, &words)
+
+# Whether a tool answers `--version`.
+manual fn installed(c: &mut Check, tool: &str) -> bool:
+    const here: str = c.root.copy()
+    return run_in(c, &here, &[tool.copy(), "--version"]).ok()
+
+# The text of a file, "" when it cannot be read.
+manual fn read(path: &str) -> str:
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(path)
+        return str.from_any_bytes(&bytes)
+    except IoError as _:
+        return ""
+
+# Writes a file, and the folders above it.
+manual fn write(path: &str, text: &str):
+    try:
+        check fs.make_dir(&fs.parent(path), parents=True)
+        check fs.write_bytes(path, &text.bytes())
+    except IoError as e:
+        panic(f"cannot write {path}: {e.reason}")
+
+manual fn remove(path: &str):
+    try:
+        check fs.remove(path, recursive=True)
+    except IoError as _:
+        pass
+
+# A fresh folder under `target/tmp`.
+manual fn workspace(c: &Check, name: &str) -> str:
+    const dir: str = c.path(&f"target/tmp/{name}")
+    remove(&dir)
+    try:
+        check fs.make_dir(&dir, parents=True)
+    except IoError as e:
+        panic(f"cannot make {dir}: {e.reason}")
+    return dir
+
+# Text as a program prints it: Windows' text mode ends lines with `\r\n`.
+manual fn unix(text: &str) -> str:
+    return text.replace("\r\n", "\n")
+
+# The lines of a text, without the last empty one.
+manual fn lines(text: &str) -> vector[str]:
+    mut all: vector[str] = unix(text).split("\n")
+    if len(all) > 0 and byte_len(all[len(all) - 1]) == 0:
+        _ = all.pop()
+    return all
+
+# The `.hsy` files of a folder, sorted, but those `HSY_SKIP_PROGRAMS` names (`std_system,...`),
+# for a machine that cannot run them as written, such as an emulator.
+manual fn programs(dir: &str) -> vector[str]:
+    mut skipped: vector[str] = []
+    const names: Optional[str] = os.env("HSY_SKIP_PROGRAMS")
+    if names is not None:
+        skipped = names.split(",")
+    mut found: vector[str] = []
+    try:
+        for name in check fs.list_dir(dir):
+            if name.ends_with(".hsy") and fs.stem(&name) not in skipped:
+                found.push(fs.join(dir, &name))
+    except IoError as e:
+        panic(f"cannot list {dir}: {e.reason}")
+    found.sort()
+    return found
+
+# A member of a JSON object, by a path of names such as `result.contents.value`.
+manual fn member(value: &Value, path: &str) -> Optional[Value]:
+    mut now: Value = value.copy()
+    for name in path.split("."):
+        mut next: Optional[Value] = None
+        match &now:
+            case Value.Object(fields):
+                next = fields.get(&name)
+            case _:
+                pass
+        if next is None:
+            return None
+        now = next
+    return now
+
+manual fn text_member(value: &Value, path: &str) -> str:
+    const found: Optional[Value] = member(value, path)
+    if found is not None:
+        match &found:
+            case Value.Text(text):
+                return text.copy()
+            case _:
+                pass
+    return ""
+
+manual fn number_member(value: &Value, path: &str) -> f64:
+    const found: Optional[Value] = member(value, path)
+    if found is not None:
+        match &found:
+            case Value.Number(n):
+                return n
+            case _:
+                pass
+    return -1.0
+
+# A text as JSON.
+manual fn json_text(text: &str) -> str:
+    return json.to_text(&Value.Text(text.copy()))

@@ -1,0 +1,40 @@
+# A struct whose fields are all copied (numbers, `bool`, plain enums, other such structs) is copied
+# like a number: passed and assigned without `&` or `owned`, still usable afterwards.
+from io import print
+
+# Uses `Span` before declaring it: whether a struct is copied does not depend on the order.
+manual fn shifted(s: Span, by: u32) -> Span:
+    return Span(line=s.line, col=s.col + by)
+
+manual enum Side:
+    Left
+    Right
+
+manual struct Span:
+    line: u32
+    col: u32
+
+manual struct Mark:
+    at: Span
+    side: Side
+    seen: bool
+
+manual struct Pair[T]:
+    first: T
+    second: T
+
+manual fn main():
+    const a: Span = Span(line=1, col=2)
+    const b: Span = a
+    const c: Span = shifted(a, 3)
+    mut m: Mark = Mark(at=a, side=Side.Right, seen=False)
+    const kept: Mark = m
+    m.seen = True
+    const p: Pair[Span] = Pair(first=a, second=c)
+    const q: Pair[Span] = p
+    const spans: vector[Span] = [a, b, c]
+    mut total: u32 = 0
+    for s in &spans:
+        total += s.col
+    print(f"{a.col} {b.col} {c.col} {kept.seen} {m.seen} {q.second.col} {p.first.line} {total}")
+# expect: 2 2 5 False True 5 1 9

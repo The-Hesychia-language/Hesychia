@@ -1,0 +1,12 @@
+manual enum Tok:
+    Int(value: i64)
+    Float(value: f64)
+
+manual fn f(t: &Tok) -> i32:
+    match t:
+        case Tok.Int(v) | Tok.Float(_):
+            return 1
+
+manual fn main():
+    pass
+# error: each option of a `|` pattern binds the same names, of the same types

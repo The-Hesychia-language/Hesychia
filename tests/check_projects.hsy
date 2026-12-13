@@ -1,0 +1,211 @@
+# Projects: `hsy new`, `hsy run` without a file, path and Git dependencies, the lockfile,
+# settings, `[[bin]]` and a quine of a project. Each test works in a folder of `target/tmp/projects`.
+
+import os
+import fs
+from check_util import Check, Ran, run_in, run_with, hsy, installed, read, write, workspace, program, unix, windows
+
+# What `hsy` printed, when it succeeded.
+manual fn printed(c: &mut Check, ran: &Ran) -> str:
+    if not c.expect(ran.ok(), &f"hsy failed: {ran.err}"):
+        return ""
+    return unix(&ran.out)
+
+manual fn git(c: &mut Check, dir: &str, args: &vector[str]):
+    mut words: vector[str] = ["git", "-c", "user.email=test@hesychia", "-c", "user.name=test"]
+    for a in args:
+        words.push(a.copy())
+    const ran: Ran = run_in(c, dir, &words)
+    c.expect(ran.ok(), &f"git {args} failed:\n{ran.err}")
+
+# A library package at `dir` whose `lib.hsy` holds `body`.
+manual fn library(dir: &str, name: &str, body: &str):
+    write(&fs.join(dir, "hesychia.toml"), &f"[project]\nname = \"{name}\"\nversion = \"1.0.0\"\n")
+    write(&fs.join(dir, "src/lib.hsy"), body)
+
+manual fn new_project_runs(c: &mut Check):
+    const dir: str = workspace(c, "projects/new")
+    _ = printed(c, &hsy(c, &dir, &["new", "hello"]))
+    const hello: str = fs.join(&dir, "hello")
+    c.expect(printed(c, &hsy(c, &hello, &["run"])) == "Hello, Hesychia!\n", "the new project does not greet")
+    const built: Ran = hsy(c, &fs.join(&hello, "src"), &["build"])
+    c.expect(built.ok() and fs.exists(&program(&fs.join(&hello, "target/debug/hello"))), &f"hsy build in src/ failed:\n{built.err}")
+
+# A file URL with `/` only, as TOML reads `\` as an escape: file:///D:/... on Windows.
+manual fn file_url(path: &str) -> str:
+    const text: str = path.replace("\\", "/")
+    if text.starts_with("/"):
+        return "file://" + text
+    return "file:///" + text
+
+manual fn dependencies_by_path_and_git(c: &mut Check):
+    const dir: str = workspace(c, "projects/deps")
+    library(&fs.join(&dir, "numbers"), "numbers", "import ops\n\nmanaged fn double(x: i64) -> i64:\n    return ops.twice(x)\n")
+    write(&fs.join(&dir, "numbers/src/ops.hsy"), "managed fn twice(x: i64) -> i64:\n    return x * 2\n")
+    const text: str = fs.join(&dir, "text")
+    library(&text, "text", "managed fn shout(s: str) -> str:\n    return f\"{s}!\"\n")
+    git(c, &text, &["init", "-q"])
+    git(c, &text, &["add", "."])
+    git(c, &text, &["commit", "-qm", "one"])
+    git(c, &text, &["tag", "v1"])
+    write(&fs.join(&text, "src/lib.hsy"), "managed fn shout(s: str) -> str:\n    return f\"{s}?\"\n")
+    git(c, &text, &["commit", "-qam", "two"])
+    const app: str = fs.join(&dir, "app")
+    const url: str = file_url(&text)
+    write(&fs.join(&app, "hesychia.toml"), &f"[project]\nname = \"app\"\n\n[dependencies]\nnumbers = {{ path = \"../numbers\" }}\ntext = {{ git = \"{url}\", tag = \"v1\" }}\n")
+    write(&fs.join(&app, "src/main.hsy"), "from io import print\nimport numbers\nfrom text import shout\n\nmanaged fn main():\n    print(f\"{numbers.double(21)} {shout(\"hi\")}\")\n")
+    c.expect(printed(c, &hsy(c, &app, &["run"])) == "42 hi!\n", "path and Git dependencies")
+    const lock: str = read(&fs.join(&app, "hesychia.lock"))
+    c.expect(lock.contains("name = \"text\""), &f"the lock does not name the Git dependency:\n{lock}")
+    # The lock keeps the commit even when the tag moves.
+    git(c, &text, &["tag", "-f", "v1"])
+    c.expect(printed(c, &hsy(c, &app, &["run"])) == "42 hi!\n", "the lock does not keep the commit")
+
+manual fn a_dependency_reached_by_two_paths_is_one_package(c: &mut Check):
+    const dir: str = workspace(c, "projects/diamond")
+    library(&fs.join(&dir, "util"), "util", "managed fn one() -> i32:\n    return 1\n")
+    library(&fs.join(&dir, "lib"), "lib", "import util\n\nmanaged fn two() -> i32:\n    return util.one() + 1\n")
+    const manifest: str = read(&fs.join(&dir, "lib/hesychia.toml"))
+    write(&fs.join(&dir, "lib/hesychia.toml"), &f"{manifest}\n[dependencies]\nutil = {{ path = \"../util\" }}\n")
+    write(&fs.join(&dir, "app/hesychia.toml"), "[project]\nname = \"app\"\n\n[dependencies]\nlib = { path = \"../lib\" }\nutil = { path = \"../util\" }\n")
+    write(&fs.join(&dir, "app/src/main.hsy"), "from io import print\nimport lib\nimport util\n\nmanaged fn main():\n    print(f\"{lib.two() + util.one()}\")\n")
+    c.expect(printed(c, &hsy(c, &fs.join(&dir, "app"), &["run"])) == "3\n", "a dependency reached by two paths")
+
+manual fn a_name_in_two_places_is_refused(c: &mut Check):
+    const dir: str = workspace(c, "projects/clash")
+    library(&fs.join(&dir, "text"), "text", "managed fn f() -> i32:\n    return 1\n")
+    write(&fs.join(&dir, "app/hesychia.toml"), "[project]\nname = \"app\"\n\n[dependencies]\ntext = { path = \"../text\" }\n")
+    write(&fs.join(&dir, "app/src/main.hsy"), "import text\n\nmanaged fn main():\n    text.f()\n")
+    write(&fs.join(&dir, "app/src/text.hsy"), "managed fn f() -> i32:\n    return 2\n")
+    const ran: Ran = hsy(c, &fs.join(&dir, "app"), &["run"])
+    c.expect(not ran.ok() and ran.err.contains("names both a module of this package"), &f"a name in two places:\n{ran.err}")
+
+manual fn large_locals_go_to_the_heap(c: &mut Check):
+    const dir: str = workspace(c, "projects/heap")
+    write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"heap\"\n\n[settings]\nheap_threshold = 16\n")
+    write(&fs.join(&dir, "src/main.hsy"), "from io import print\n\nmanaged struct Big:\n    a: i64\n    b: i64\n    c: i64\n\nmanaged fn total(big: Big) -> i64:\n    return big.a + big.b + big.c\n\nmanaged fn main():\n    big = Big(a=1, b=2, c=3)\n    big.b = 20\n    print(f\"{total(big)} {big}\")\n    big = Big(a=0, b=0, c=7)\n    print(f\"{big.c}\")\n")
+    const built: Ran = hsy(c, &dir, &["build", "--emit-c", "-o", "target/heap"])
+    if not c.expect(built.ok(), &f"the heap project does not build:\n{built.err}"):
+        return
+    c.expect(read(&fs.join(&dir, "target/heap.c")).contains("hsy_alloc(sizeof("), "the variable is not on the heap")
+    c.expect(printed(c, &hsy(c, &dir, &["run"])) == "24 Big(a=1, b=20, c=3)\n7\n", "large locals")
+
+manual fn settings_name_the_targets(c: &mut Check):
+    const dir: str = workspace(c, "projects/targets")
+    _ = printed(c, &hsy(c, &dir, &["new", "app"]))
+    const app: str = fs.join(&dir, "app")
+    const manifest: str = read(&fs.join(&app, "hesychia.toml"))
+    write(&fs.join(&app, "hesychia.toml"), &f"{manifest}\n[settings]\ntargets = [\"sparc-linux\"]\n")
+    const refused: Ran = hsy(c, &app, &["build"])
+    c.expect(refused.err.contains("unknown target `sparc-linux`"), &f"an unknown target:\n{refused.err}")
+    # A build for Windows beside the host's: on Windows, the two are the same.
+    if windows() or not installed(c, "x86_64-w64-mingw32-gcc"):
+        return
+    const host: str = f"{target.arch}-{target.os}-gnu"
+    write(&fs.join(&app, "hesychia.toml"), &f"{manifest}\n[settings]\ntargets = [\"{host}\", \"x86_64-windows-gnu\"]\n")
+    _ = printed(c, &hsy(c, &app, &["build"]))
+    c.expect(fs.exists(&fs.join(&app, "target/debug/app")), "no binary for the host")
+    c.expect(fs.exists(&fs.join(&app, "target/x86_64-windows-gnu/debug/app.exe")), "no binary for Windows")
+    const one: Ran = hsy(c, &app, &["build", "-o", "app"])
+    c.expect(one.err.contains("several targets"), &f"-o with several targets:\n{one.err}")
+
+manual fn env_or(name: &str, otherwise: &str) -> str:
+    const found: Optional[str] = os.env(name)
+    if found is None:
+        return otherwise.copy()
+    return found
+
+manual fn settings_link_c_libraries(c: &mut Check):
+    const dir: str = workspace(c, "projects/links")
+    # A C library of our own, `libgreet.a`, found by the C compiler through `LIBRARY_PATH`;
+    # built with the C compiler and archiver `CC` and `AR` name, as when hsy cross-compiles.
+    const libs: str = fs.join(&dir, "libs")
+    write(&fs.join(&libs, "greet.c"), "int greet_twice(int x) { return 2 * x; }\n")
+    const compiled: Ran = run_in(c, &libs, &[env_or("CC", "cc"), "-c", "greet.c", "-o", "greet.o"])
+    const archived: Ran = run_in(c, &libs, &[env_or("AR", "ar"), "rcs", "libgreet.a", "greet.o"])
+    if not c.expect(compiled.ok() and archived.ok(), &f"libgreet.a:\n{compiled.err}{archived.err}"):
+        return
+    # The library declares the C function and names the C library; the app only imports it.
+    library(&fs.join(&dir, "greeting"), "greeting", "extern fn greet_twice(x: i32) -> i32\n\nmanual fn twice(x: i32) -> i32:\n    return greet_twice(x)\n")
+    const manifest: str = read(&fs.join(&dir, "greeting/hesychia.toml"))
+    write(&fs.join(&dir, "greeting/hesychia.toml"), &f"{manifest}\n[settings]\nlinks = [\"greet\"]\n")
+    const app: str = fs.join(&dir, "app")
+    write(&fs.join(&app, "hesychia.toml"), "[project]\nname = \"app\"\n\n[dependencies]\ngreeting = { path = \"../greeting\" }\n")
+    write(&fs.join(&app, "src/main.hsy"), "from io import print\nimport greeting\n\nmanaged fn main():\n    print(f\"{greeting.twice(21)}\")\n")
+    const env: vector[(str, str)] = [("LIBRARY_PATH", libs.copy())]
+    const words: vector[str] = [c.compiler.copy(), "run"]
+    c.expect(printed(c, &run_with(c, &app, &words, &env, &None)) == "42\n", "a C library named by links")
+    # `:file` names the library's file, as installed without its development files: GNU ld's
+    # form, which Apple's linker does not take.
+    if target.os != "macos":
+        write(&fs.join(&dir, "greeting/hesychia.toml"), &f"{manifest}\n[settings]\nlinks = [\":libgreet.a\"]\n")
+        c.expect(printed(c, &run_with(c, &app, &words, &env, &None)) == "42\n", "a C library named by its file")
+    # Without the library, the C compiler is told about it, and fails.
+    const missing: Ran = hsy(c, &app, &["build"])
+    c.expect(not missing.ok() and missing.err.contains("failed on the generated code"), &f"a missing library:\n{missing.err}")
+    # A flag or a path is not a library name.
+    write(&fs.join(&app, "hesychia.toml"), "[project]\nname = \"app\"\n\n[settings]\nlinks = [\"-Wl,--evil\"]\n")
+    const refused: Ran = hsy(c, &app, &["build"])
+    c.expect(refused.err.contains("`links` is a list of C library names"), &f"a flag in links:\n{refused.err}")
+
+# `offsec.quine.write` copies the project with its path dependencies, Git ones pinned by the
+# lock and left out; the copy builds and runs, and is itself a quine.
+manual fn a_quine_copies_the_project(c: &mut Check):
+    const dir: str = workspace(c, "projects/quine")
+    library(&fs.join(&dir, "numbers"), "numbers", "import ops\n\nmanaged fn double(x: i64) -> i64:\n    return ops.twice(x)\n")
+    write(&fs.join(&dir, "numbers/src/ops.hsy"), "managed fn twice(x: i64) -> i64:\n    return x * i64(embed(\"../factor.txt\").strip())\n")
+    write(&fs.join(&dir, "numbers/factor.txt"), "2\n")
+    const text: str = fs.join(&dir, "text")
+    library(&text, "text", "managed fn shout(s: str) -> str:\n    return f\"{s}!\"\n")
+    git(c, &text, &["init", "-q"])
+    git(c, &text, &["add", "."])
+    git(c, &text, &["commit", "-qm", "one"])
+    const app: str = fs.join(&dir, "app")
+    const url: str = text.replace("\\", "/")
+    write(&fs.join(&app, "hesychia.toml"), &f"[project]\nname = \"app\"\n\n[dependencies]\nnumbers = {{ path = \"../numbers\" }}  # kept\ntext = {{ git = \"{url}\" }}\n")
+    write(&fs.join(&app, "src/main.hsy"), "import numbers\nimport text\nimport offsec.quine\nfrom io import print\n\nmanaged fn main():\n    print(text.shout(f\"{numbers.double(21)}\"))\n    quine.write(to=\"../copy\", overwrite=True)\n")
+    c.expect(printed(c, &hsy(c, &app, &["run"])) == "42!\n", "the quine's program")
+    const copy: str = fs.join(&dir, "copy")
+    for entry in ["hesychia.toml", "hesychia.lock", "src/main.hsy", "deps/numbers/hesychia.toml", "deps/numbers/src/lib.hsy", "deps/numbers/src/ops.hsy", "deps/numbers/factor.txt"]:
+        c.expect(fs.exists(&fs.join(&copy, &entry)), &f"{entry} is not copied")
+    c.expect(not fs.exists(&fs.join(&copy, "deps/text")), "a Git dependency is copied")
+    const manifest: str = read(&fs.join(&copy, "hesychia.toml"))
+    c.expect(manifest.contains("numbers = { path = \"deps/numbers\" }  # kept"), &f"the copied manifest:\n{manifest}")
+    c.expect(read(&fs.join(&copy, "src/main.hsy")) == read(&fs.join(&app, "src/main.hsy")), "src/main.hsy differs in the copy")
+    c.expect(printed(c, &hsy(c, &copy, &["run"])) == "42!\n", "the copy does not run")
+
+# `[[bin]]`: `hsy build` builds each binary, `--bin` picks one, `hsy run` needs it when there
+# are several, and a wrong table is refused.
+manual fn several_binaries(c: &mut Check):
+    const dir: str = workspace(c, "projects/bins")
+    write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"tools\"\n\n[[bin]]\nname = \"hello\"\npath = \"hello.hsy\"\n\n[[bin]]\nname = \"bye\"\npath = \"src/bye.hsy\"\n")
+    write(&fs.join(&dir, "hello.hsy"), "import words\nfrom io import print\n\nmanaged fn main():\n    print(words.greet())\n")
+    write(&fs.join(&dir, "src/words.hsy"), "managed fn greet() -> str:\n    return \"hello\"\n")
+    write(&fs.join(&dir, "src/bye.hsy"), "from io import print\n\nmanaged fn main():\n    print(\"bye\")\n")
+    const built: Ran = hsy(c, &dir, &["build"])
+    if not c.expect(built.ok(), &f"the binaries do not build:\n{built.err}"):
+        return
+    for name in ["hello", "bye"]:
+        c.expect(fs.exists(&program(&fs.join(&dir, &f"target/debug/{name}"))), &f"no binary {name}")
+    c.expect(printed(c, &hsy(c, &dir, &["run", "--bin", "hello"])) == "hello\n", "--bin hello")
+    c.expect(printed(c, &hsy(c, &dir, &["run", "--bin", "bye"])) == "bye\n", "--bin bye")
+    refused(c, &dir, &["run"], "several binaries: `hsy run --bin <name>`, one of `hello`, `bye`")
+    refused(c, &dir, &["build", "--bin", "nope"], "no binary `nope`")
+    refused(c, &dir, &["build", "-o", "x"], "use `--bin`")
+    write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"tools\"\n\n[[bin]]\nname = \"x\"\npath = \"../x.hsy\"\n")
+    refused(c, &dir, &["build"], "a `.hsy` file inside the project")
+
+manual fn refused(c: &mut Check, dir: &str, args: &vector[str], message: &str):
+    const ran: Ran = hsy(c, dir, args)
+    c.expect(not ran.ok() and ran.err.contains(message), &f"{args}: expected `{message}` in:\n{ran.err}")
+
+manual fn check_projects(c: &mut Check):
+    new_project_runs(c)
+    dependencies_by_path_and_git(c)
+    a_dependency_reached_by_two_paths_is_one_package(c)
+    a_name_in_two_places_is_refused(c)
+    large_locals_go_to_the_heap(c)
+    settings_name_the_targets(c)
+    settings_link_c_libraries(c)
+    a_quine_copies_the_project(c)
+    several_binaries(c)

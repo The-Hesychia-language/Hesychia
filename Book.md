@@ -342,7 +342,7 @@ manual fn main():
 ## 6. Collections
 
 ### Lists and `vector`
-A growable list; `[1, 2, 3]` builds one.
+A growable list; `[1, 2, 3]` builds one. Any bracketed list may end with a `,`, as when each item has its own line.
 ```python
 v = [1, 2, 3]
 v.push(4)
@@ -435,11 +435,16 @@ manual fn find(v: &vector[i32], x: i32) -> Optional[size]:
 ```
 
 ### Narrowing
-After an `is not None` test, the value is used directly.
+After an `is not None` test, the value is used directly. After `if x is None:` whose block leaves (`return`, `raise`, `break` or `continue`), `x` is used directly below it.
 ```python
 found = find(v, 7)
 if found is not None:
     print(f"at {found}")
+
+for item in items:
+    if item is None:
+        continue
+    print(f"{item}")
 ```
 
 ---
@@ -546,12 +551,57 @@ match shape:
         return 0.0
 ```
 
+### Nested patterns
+Each field of a variant is itself a pattern: a name, `_`, a literal, `None` or another variant.
+```python
+match tok:
+    case Tok.Sym(Sym.LParen):
+        return "open"
+    case Tok.Int(0):
+        return "zero"
+    case Tok.Int(_) | Tok.Float(_):
+        return "number"
+    case Tok.Ident(name):
+        return name
+    case _:
+        return "other"
+```
+A `|` joins patterns; each option binds the same names, of the same types, and the one that matches gives them.
+```python
+match value:
+    case Value.Text(t) | Value.Date(t):
+        print(t)
+    case _:
+        pass
+```
+On an `Optional`, a variant or a literal tests the value it holds; `None` is a case of its own.
+```python
+match found:
+    case None:
+        print("absent")
+    case Shape.Circle(r):
+        print(f"{r}")
+    case _:
+        pass
+```
+
 ### Matching by reference
 `match &x:` binds parts as references and keeps `x` whole.
 ```python
 match &shape:
     case Shape.Circle(r):
         print(f"{r}")
+    case _:
+        pass
+```
+
+### Changing through a match
+`match &mut x:` binds each part as a `&mut` reference: changing it changes `x`.
+```python
+match &mut item:
+    case Item.Fn(name, calls):
+        calls += 1
+        name = name + "!"
     case _:
         pass
 ```
@@ -641,11 +691,36 @@ Lend a value with `&` to read or `&mut` to change.
 bump(&mut counter)
 print(f"{length(&segment)}")
 ```
+A value made on the spot is lent too, then released after the call: `length(&f"{a}{b}")`, `count(&s.rest())`.
 
 ### `.copy()`
 Make an independent duplicate.
 ```python
 const b: Point = a.copy()
+```
+
+### `take()`
+Move a `str`, `vector`, `Optional`, `dict` or `set` out of a field: an empty one stays in its place.
+```python
+manual struct Builder:
+    items: vector[str]
+
+    method finish(&mut self) -> vector[str]:
+        return self.items.take()    # `self.items` is now `[]`
+```
+
+### Copied structs
+A struct without `Drop` whose fields are all copied (numbers, `bool`, `char`, plain enums, other such structs) is copied like a number: no `&` or `owned`, and the original stays usable.
+```python
+manual struct Span:
+    line: u32
+    col: u32
+
+manual fn next_line(s: Span) -> Span:
+    return Span(line=s.line + 1, col=1)
+
+const a: Span = Span(line=1, col=4)
+const b: Span = next_line(a)    # `a` is still usable
 ```
 
 ### Automatic release
@@ -862,7 +937,7 @@ comptime assert(size_of[u64]() == 8, "u64 must be 8 bytes")
 ```
 
 ### `comptime fn`
-A function run by the compiler, on values or types.
+A function run by the compiler, on values or types: numbers, `bool`s, texts, cases of enums. In code, its value takes the type it declares.
 ```python
 comptime fn fact(n: i64) -> i64:
     if n <= 1:
@@ -894,6 +969,7 @@ Size and alignment of a type.
 size_of[i64]()      # 8
 align_of[i128]()    # 16
 ```
+Inside a function, they work on every type. Module-level `comptime` code runs before struct fields are resolved: there, they work on types laid out without a struct's or an enum's fields (numbers, pointers, plain enums, arrays and tuples of them), and the size of a struct is asked inside a function.
 
 ---
 
@@ -1168,6 +1244,23 @@ s.skip_space()
 s.expect("=")                     # raises ScanError(line, column, reason) if absent
 s.skip_space()
 port = i64(s.take_while(Class.Digit))
+```
+
+### `toml`
+Read a configuration file: the struct is its schema.
+```python
+import toml
+
+manual struct Bin:
+    name: str
+    path: str
+
+manual struct Manifest:
+    bin: vector[Bin]          # [[bin]] tables
+    links: Optional[vector[str]]
+
+m = toml.parse[Manifest](text)
+value = toml.parse(text)          # a toml.Value, without a type
 ```
 
 ### `json`
