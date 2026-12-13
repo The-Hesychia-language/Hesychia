@@ -355,6 +355,7 @@ hsy build examples/milestone.hsy --release -o milestone
 | `hsy test [<file.hsy>] [<name>]` | Runs the `@test` functions of the file, or of a project's `src/` and `tests/`, those whose name holds `<name>` |
 | `hsy new <name>` | Creates a project: `hesychia.toml`, `src/main.hsy`, `.gitignore`, `AGENTS.md` (the rules AI agents follow in the project) |
 | `hsy build` / `hsy run` without a file | Builds the project whose `hesychia.toml` is in this folder or above, into `target/debug/<name>` or `target/release/<name>`; with `[[bin]]`, each of its binaries |
+| Progress | As Cargo does, on stderr: `Creating` for `hsy new`; `Compiling`, then `Finished` with the profile and the time it took, for `hsy build` and `hsy run`; `Running` before `hsy run` starts the program. The verbs are bold green on a terminal (Linux and macOS) |
 | `... --bin <name>` | Builds or runs only that `[[bin]]`; `hsy run` needs it when the project has several |
 | `hsy build ... --target <triple>` | Builds for another machine: `x86_64-windows-gnu`, `aarch64-linux-gnu`, `x86_64-linux-musl`, `aarch64-macos`... A project puts the binary in `target/<triple>/debug/`; Windows binaries end in `.exe`, are linked statically, and give their main thread 8 MiB of stack, as Linux and macOS do |
 | `... --warn-copies` | Shows each copy that `managed` code inserts, and why |

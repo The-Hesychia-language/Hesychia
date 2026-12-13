@@ -4,9 +4,10 @@ from io import print, stderr, IoError
 import lsp
 import os
 import fs
+import time
 from project import Platform, ProjectError, MANIFEST, parse_platform
 from paths import join
-from platform import Failure, host, is_host, triple
+from platform import Failure, host
 from driver import Input, BuildOptions, file_input, project_input, binaries, runnable, select, targets, build, tests_of, test_files, temp_path
 
 comptime VERSION: str = "0.1.0"
@@ -15,6 +16,9 @@ comptime USAGE: str = "usage:\n  hsy new <name>\n  hsy build [<file.hsy>] [--bin
 
 @symbol("_setmode")
 priv extern fn c_setmode(fd: i32, mode: i32) -> i32
+
+@symbol("isatty")
+priv extern fn c_isatty(fd: i32) -> i32
 
 manual fn main():
     # What the compiler says is written as is: no `\r` before each `\n` on Windows.
@@ -47,8 +51,8 @@ manual fn run(args: &vector[str]) -> i32 raises Failure:
     if command == "new":
         if len(rest) != 1:
             raise Failure(message=USAGE.copy())
-        const dir: str = check create(&rest[0])
-        print(f"created {dir}: build it with `cd {dir} && hsy run`")
+        status("Creating", &f"project `{fs.name(&rest[0])}`")
+        check create(&rest[0])
         return 0
     if command == "test":
         return check test(&rest)
@@ -58,16 +62,19 @@ manual fn run(args: &vector[str]) -> i32 raises Failure:
         const bins: vector[(str, str)] = check binaries(&input, &parsed.bin)
         if len(bins) > 1 and parsed.options.output is not None:
             raise Failure(message="`-o` names one binary, but the project has several: use `--bin`")
+        const start: time.Instant = time.now()
+        status("Compiling", &input.label)
         for chosen in &bins:
             select(&mut input, chosen)
             check build_targets(&input, &parsed.target, &parsed.options)
+        finished(&start, parsed.options.release)
         return 0
     if command == "run":
         if parsed.target is not None:
             raise Failure(message="`hsy run` runs on this machine: use `hsy build --target`")
         const chosen: (str, str) = check runnable(&input, &parsed.bin)
         select(&mut input, &chosen)
-        return check build_and_run(&input, &parsed.options)
+        return check build_and_run(&input, &parsed.options, &chosen[0])
     raise Failure(message=USAGE.copy())
 
 # The lone file given, or the project around the current folder.
@@ -92,13 +99,24 @@ manual fn build_targets(input: &Input, target: &Optional[Platform], options: &Bu
     if len(chosen) > 1 and options.output is not None:
         raise Failure(message="`-o` names one binary, but the project has several targets: use `--target`")
     for platform in &chosen:
-        const binary: str = check build(input, options, platform, len(chosen) == 1)
-        const label: Optional[str] = input.label.copy()
-        if label is not None:
-            mut other: str = ""
-            if not is_host(platform):
-                other = f" for {triple(platform)}"
-            print(f"built {label}{other}: {binary}", to=stderr)
+        _ = check build(input, options, platform, len(chosen) == 1)
+
+# A step of the work, on stderr as Cargo writes it: the verb right-aligned, in bold green on a
+# terminal.
+manual fn status(verb: &str, text: &str):
+    mut shown: str = f"{verb:>12}"
+    comptime if target.os != "windows":
+        if c_isatty(2) == 1:
+            shown = f"\x1b[1;32m{shown}\x1b[0m"
+    print(f"{shown} {text}", to=stderr)
+
+# The last line of a build: its profile and how long it took.
+manual fn finished(start: &time.Instant, release: bool):
+    const seconds: f64 = time.elapsed(start)
+    mut profile: str = "`debug` profile [unoptimized + debuginfo]"
+    if release:
+        profile = "`release` profile [optimized]"
+    status("Finished", &f"{profile} in {seconds:.2f}s")
 
 manual struct Parsed:
     source: Optional[str]
@@ -249,11 +267,15 @@ manual fn relative(path: &str, here: &str) -> str:
     return path.copy()
 
 # Builds into a temporary binary, runs it, and gives its exit code.
-manual fn build_and_run(input: &Input, options: &BuildOptions) -> i32 raises Failure:
+manual fn build_and_run(input: &Input, options: &BuildOptions, name: &str) -> i32 raises Failure:
     const binary: str = temp_path("hsy-run")
     mut own: BuildOptions = options.copy()
     own.output = binary.copy()
+    const start: time.Instant = time.now()
+    status("Compiling", &input.label)
     _ = check build(input, &own, &host(), True)
+    finished(&start, options.release)
+    status("Running", &f"`{name}`")
     mut code: i32 = 1
     try:
         code = check os.run(&[binary.copy()])
@@ -270,7 +292,7 @@ manual fn build_and_run(input: &Input, options: &BuildOptions) -> i32 raises Fai
     return code
 
 # `hsy new <name>`: a project with a manifest, `src/main.hsy` and a `.gitignore`.
-manual fn create(name: &str) -> str raises Failure:
+manual fn create(name: &str) raises Failure:
     if fs.exists(name):
         raise Failure(message=f"`{name}` already exists")
     const project: str = fs.name(name)
@@ -282,7 +304,6 @@ manual fn create(name: &str) -> str raises Failure:
     check write(&join(name, "src/main.hsy"), "from io import print\n\nmanaged fn main():\n    print(\"Hello, Hesychia!\")\n")
     check write(&join(name, ".gitignore"), "/target/\n/.hesychia/\n")
     check write(&join(name, "AGENTS.md"), &embed("../templates/AGENTS.md"))
-    return name.copy()
 
 manual fn write(path: &str, text: &str) raises Failure:
     try:
