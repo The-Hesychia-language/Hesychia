@@ -65,7 +65,7 @@ jobs:
         include:
           - { name: x86_64-linux-gnu, os: ubuntu-latest }
           - { name: aarch64-linux-gnu, os: ubuntu-24.04-arm }
-          - { name: riscv64-linux-gnu, os: ubuntu-24.04, triple: riscv64-linux-gnu, cc: riscv64-linux-gnu-gcc }
+          - { name: riscv64-linux-gnu, os: ubuntu-24.04, triple: riscv64-linux-gnu }
           - { name: x86_64-macos, os: macos-15-intel }
           - { name: aarch64-macos, os: macos-latest }
           - { name: x86_64-windows-gnu, os: windows-latest }
@@ -96,7 +96,10 @@ jobs:
           ROOT=/usr/riscv64-linux-gnu
           sudo cp -r root/usr/include/openssl root/usr/include/riscv64-linux-gnu/openssl "$ROOT/include/"
           sudo cp -a root/usr/lib/riscv64-linux-gnu/. "$ROOT/lib/"
-          echo "CC=${{ matrix.cc }}" >> "$GITHUB_ENV"
+          # A cross gcc leaves LIBRARY_PATH alone: this one reads it, as a native gcc does.
+          printf '#!/bin/sh\nexec riscv64-linux-gnu-gcc $(echo "$LIBRARY_PATH" | tr ":" "\\n" | sed "/^$/d; s/^/-L/") "$@"\n' | sudo tee /usr/local/bin/riscv64-cc
+          sudo chmod +x /usr/local/bin/riscv64-cc
+          echo "CC=riscv64-cc" >> "$GITHUB_ENV"
           echo "AR=riscv64-linux-gnu-ar" >> "$GITHUB_ENV"
           echo "QEMU_LD_PREFIX=$ROOT" >> "$GITHUB_ENV"
           # QEMU starts a program that does not exist without telling the parent: std_system
