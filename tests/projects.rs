@@ -191,12 +191,15 @@ fn settings_name_the_targets() {
 #[test]
 fn settings_link_c_libraries() {
     let dir = workspace("links");
-    // A C library of our own, `libgreet.a`, found by the C compiler through `LIBRARY_PATH`.
+    // A C library of our own, `libgreet.a`, found by the C compiler through `LIBRARY_PATH`;
+    // built with the C compiler and archiver `CC` and `AR` name, as when hsy cross-compiles.
     let libs = dir.join("libs");
     write(&libs.join("greet.c"), "int greet_twice(int x) { return 2 * x; }\n");
-    let cc = |args: &[&str]| Command::new("cc").args(args).current_dir(&libs).status().expect("cc runs");
+    let compiler = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let archiver = std::env::var("AR").unwrap_or_else(|_| "ar".into());
+    let cc = |args: &[&str]| Command::new(&compiler).args(args).current_dir(&libs).status().expect("cc runs");
     assert!(cc(&["-c", "greet.c", "-o", "greet.o"]).success());
-    let ar = Command::new("ar").args(["rcs", "libgreet.a", "greet.o"]).current_dir(&libs).status();
+    let ar = Command::new(&archiver).args(["rcs", "libgreet.a", "greet.o"]).current_dir(&libs).status();
     assert!(ar.expect("ar runs").success());
 
     // The library declares the C function and names the C library; the app only imports it.

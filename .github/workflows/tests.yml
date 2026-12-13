@@ -97,6 +97,7 @@ jobs:
           sudo cp -r root/usr/include/openssl root/usr/include/riscv64-linux-gnu/openssl "$ROOT/include/"
           sudo cp -a root/usr/lib/riscv64-linux-gnu/. "$ROOT/lib/"
           echo "CC=${{ matrix.cc }}" >> "$GITHUB_ENV"
+          echo "AR=riscv64-linux-gnu-ar" >> "$GITHUB_ENV"
           echo "QEMU_LD_PREFIX=$ROOT" >> "$GITHUB_ENV"
           # QEMU starts a program that does not exist without telling the parent: std_system
           # expects the system's error.
