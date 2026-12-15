@@ -886,6 +886,24 @@ links = ["curl"]
 targets = ["x86_64-linux-gnu", "x86_64-windows-gnu"]
 ```
 
+### Dependencies
+`hsy` adds, updates and removes Git dependencies.
+```sh
+hsy add https://example.com/text.git --tag v1.0
+hsy update text
+hsy list
+hsy remove text
+```
+
+### `.env`
+`hsy run` gives the program the variables of the project's `.env`.
+```sh
+API_URL=https://example.com
+```
+```python
+url = os.env("API_URL")
+```
+
 ### Several binaries
 One `[[bin]]` per program; `hsy build` builds them all.
 ```toml
@@ -1203,6 +1221,7 @@ import os
 
 words = os.args()
 home = os.env("HOME")
+os.set_env("MODE", "test")
 code = os.run(["git", "status"])
 ```
 

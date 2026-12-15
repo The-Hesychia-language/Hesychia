@@ -252,7 +252,7 @@ The standard library is written in Hesychia, in `stdlib/`, and built into `hsy`:
 | `math` | `sqrt`, `floor`, `ceil`, `round`, `abs` (integers and reals), `sin`, `cos`, `tan`, `atan2`, `log(x, base=e)`, `exp`, `is_nan`; `pi`, `e`, `inf`, `nan`; powers are `x ** y` |
 | `time` | `now()` gives an `Instant`; `elapsed(start)`, `sleep(x)` and `timestamp()` count in seconds unless `unit=` is another `time.Unit`: `H`, `M`, `S`, `Ms`, `Us`, `Ns` (`unit.nanoseconds()` gives its length); `date(t)` gives a `Date` written `2026/11/16 00:06:00`, in UTC |
 | `mem` | Arenas for `manual`: `a = mem.arena(page=65536)` takes memory from the system in pages (`mmap`, `VirtualAlloc` on Windows). `a.put(value)` moves a value in and gives a `mem.Ref[T]` to it; `a.bytes(count, align=16)` gives a `Ref[u8]` of `count` bytes; a request larger than a page gets a page of its own. `a[r]` reads and writes the item (writing needs a `mut` arena), `a[r, i]` item `i`, `r.len()` the number of items, `r.copy()` a second `Ref` to the same place, `ptr(&mut a[r])` its address for C. Each use checks `r`: a `Ref` from another arena, or from before the last `reset`, or an item number past the end stops the program. `a.reset()` releases the values put in, newest first, and gives back every page but the first; the end of the arena does the same and gives back the rest. `used()` and `reserved()` count bytes |
-| `os` | `args()`, `env(name)`, `cwd()`, `run(["git", "status"])` giving the exit code, `exit(code)` |
+| `os` | `args()`, `env(name)`, `set_env(name, value)` for the program and the programs it runs after, `cwd()`, `run(["git", "status"])` giving the exit code, `exit(code)` |
 | `random` | `int(low, high)`, `float(low, high)` (0 to 1 by default), `item(v)`, `shuffle(v)`, `seed(n)`, from a generator each thread keeps (xoshiro256**, seeded by the clock); `sys_bytes(n)` asks the system for unpredictable bytes, for keys and tokens |
 | `scan` | Reads a text piece by piece, for parsers written by hand: `s = scan.over(text)` gives a `Scanner`; `s.eat("=")` takes a word if it comes next and says whether it did, `s.expect("=")` raises `ScanError` if it does not, `s.next_is(word)` looks without taking, `s.peek()` and `s.next()` give the next character (`""` at the end), `s.skip_space()`, `s.take_while(scan.Class.Digit)` (`Digit`, `HexDigit`, `Letter`, `Word`, `Space`, all ASCII), `s.take_until("*/")` (the word is left to come), `s.take_except(",\n")` (characters not among those), `s.mark()` then `s.since(mark)` for what was taken between, `s.rest()`, `s.at_end()`; `s.line()` and `s.column()` count characters from 1, and `s.error(reason)` or `s.error_at(mark, reason)` make a `ScanError` with them. `json` and `csv` are written with it |
 | `csv` | `load[vector](f, sep=",")` to rows of fields, `load[dict](f)` to a `dict` per row keyed by the header; `load[User](f)` to a `User` per row, each field from the column of its name (a text, a number, a `bool` written `true`/`false`, a `managed enum` by the word of its case, or an `Optional` of them, an empty cell being `None`; other columns are passed over); `parse[vector](text)`, `parse[dict](text)` and `parse[User](text)` read a text the same way; `dump(rows, to=stdout)` writes any of them, structs with their field names as the header, and `to_text(rows, sep=",")` gives the text; `CsvError` has the `line`, the `column` at fault (or `""`) and a `reason` |
@@ -353,9 +353,13 @@ hsy build examples/milestone.hsy --release -o milestone
 | `hsy build ... --emit-c` | Keeps the generated C file next to the binary |
 | `hsy run <file.hsy> [--release]` | Builds to a temporary binary and runs it |
 | `hsy test [<file.hsy>] [<name>]` | Runs the `@test` functions of the file, or of a project's `src/` and `tests/`, those whose name holds `<name>` |
-| `hsy new <name>` | Creates a project: `hesychia.toml`, `src/main.hsy`, `.gitignore`, `AGENTS.md` (the rules AI agents follow in the project) |
+| `hsy new <name>` | Creates a project: `hesychia.toml`, `src/main.hsy`, an empty `.env`, a `.gitignore` that leaves `.env` out of Git, `AGENTS.md` (the rules AI agents follow in the project) |
+| `hsy add <git-url> [--tag <t> \| --branch <b> \| --rev <c>] [--name <n>]` | Adds a Git dependency to `hesychia.toml`, after the last line of `[dependencies]`, fetches it and locks its commit in `hesychia.lock`. Its name is the last part of the URL, without `.git`, with `_` for `-` (`--name` gives another); a dependency that cannot be fetched leaves the manifest as it was |
+| `hsy remove <name>` | Takes the dependency out of `hesychia.toml`, `hesychia.lock` and `.hesychia/deps/` |
+| `hsy update [<name>]` | Moves every Git dependency, or the one named, to the commit its tag, branch or default branch names now, and says which commits changed |
+| `hsy list` | Shows each dependency, where it comes from, and its locked commit |
 | `hsy build` / `hsy run` without a file | Builds the project whose `hesychia.toml` is in this folder or above, into `target/debug/<name>` or `target/release/<name>`; with `[[bin]]`, each of its binaries |
-| Progress | As Cargo does, on stderr: `Creating` for `hsy new`; `Compiling`, then `Finished` with the profile and the time it took, for `hsy build` and `hsy run`; `Running` before `hsy run` starts the program. The verbs are bold green on a terminal (Linux and macOS) |
+| Progress | As Cargo does, on stderr: `Creating` for `hsy new`; `Adding` and `Locking` for `hsy add`, `Removing` for `hsy remove`, `Updating` for `hsy update`; `Compiling`, then `Finished` with the profile and the time it took, for `hsy build` and `hsy run`; `Running` before `hsy run` starts the program. The verbs are bold green on a terminal (Linux and macOS) |
 | `... --bin <name>` | Builds or runs only that `[[bin]]`; `hsy run` needs it when the project has several |
 | `hsy build ... --target <triple>` | Builds for another machine: `x86_64-windows-gnu`, `aarch64-linux-gnu`, `x86_64-linux-musl`, `aarch64-macos`... A project puts the binary in `target/<triple>/debug/`; Windows binaries end in `.exe`, are linked statically, and give their main thread 8 MiB of stack, as Linux and macOS do |
 | `... --warn-copies` | Shows each copy that `managed` code inserts, and why |
@@ -385,6 +389,20 @@ path = "Grace.hsy"      # from the project folder
 ```
 
 A dependency is a project too: `import math` reads its `src/lib.hsy`, `import math.ops` its `src/ops.hsy`, and its own imports resolve inside it. Two packages that depend on the same folder, written from each one's place (`../util` from `app` and from `lib`), share one copy of it. A name is looked up in the project, then its dependencies, then the standard library; a name found in two of these places is an error. Git dependencies are cloned into `.hesychia/deps/`, and the commit each one was built from is written to `hesychia.lock`, which later builds follow even when the tag moves. Everything is compiled from source into one binary. With `targets`, `hsy build` makes one binary for each; `hsy run` always builds for this machine. `links` makes the C functions of a library reachable through `extern fn`: each name is given to the C compiler as `-l<name>`, so `"gtk-3"` is `libgtk-3`, found where the C compiler looks (`LIBRARY_PATH` adds folders); `":libcurl.so.4"` names the file itself, as GNU ld takes it (Linux, and Windows with MinGW; not Apple's linker), for a library installed without its development files. A dependency's `links` go to every binary that uses it. Each `[[bin]]` is a binary of its own, named `name`, built from `path` (a `.hsy` file inside the project); its imports start from `src/`, as `main.hsy`'s do, so the binaries share the project's modules. With any `[[bin]]`, `src/main.hsy` is built only when one names it; `offsec.quine` copies the manifest with only the `[[bin]]` being built. When a value cannot be used again because a `managed` function now keeps it (say, after a dependency changed), the error names the function and the line where it keeps the value.
+
+`hsy add`, `remove` and `update` edit `hesychia.toml` line by line, so its comments and layout stay as written. Dependencies by `path` are written in the manifest by hand.
+
+#### `.env`
+
+`hsy run` gives the program the variables of the project's `.env` (beside `hesychia.toml`; for a lone file, the `.env` of its folder), which it reads with `os.env(name)`. A variable the environment already has keeps its value. A binary started on its own reads no `.env`.
+
+```sh
+# The variables `hsy run` gives the program, one NAME=value per line.
+API_URL=https://example.com
+export TOKEN="a b c"     # `export ` is allowed; quotes around a value are removed
+```
+
+Blank lines and lines starting with `#` are skipped; a line without `=`, or a name other than letters, digits and `_` not starting with a digit, stops `hsy run` with the file and line.
 
 ## Example
 
@@ -462,7 +480,7 @@ tests/check.sh programs lsp    # some of them
 | --- | --- |
 | `programs` | Every program in `tests/run` is built in debug and release, its output compared with its `# expect:` lines (`# expect-debug:` / `# expect-release:` for one mode); its generated C must compile with `-Wall -Wextra -Werror`, and, when `valgrind` is installed, the debug build must free all its memory and touch only valid memory. Programs in `tests/fail` must be rejected with their `# error:` text; programs in `tests/panic` must stop at runtime (built in release, or in debug with `# build: debug`), with their `# stderr:` text. Helper modules live in `lib/` subfolders. The `app_*` programs are small whole programs: a word count through files and CSV, a search tree, accounts with errors and JSON, a pipeline of threads |
 | `testing` | `hsy test` on `tests/testing/checks.hsy`: what each test prints, a filter by name, and the tests left out of `hsy run` |
-| `projects` | `hsy new`, path and Git dependencies and the lock, settings (targets, C libraries, `heap_threshold`), `[[bin]]`, and a quine of a project, in `target/tmp/projects` |
+| `projects` | `hsy new`, path and Git dependencies and the lock, `hsy add`, `remove`, `update` and `list`, `.env` read by `hsy run`, settings (targets, C libraries, `heap_threshold`), `[[bin]]`, and a quine of a project, in `target/tmp/projects` |
 | `toml` | The module `toml` on about 800 texts, valid, invalid and damaged: `tests/toml/reader.hsy` must print the values `tests/toml/cases.json` expects, or refuse the text |
 | `lsp` | `hsy lsp`, driven as an editor drives it: hover, go to definition, errors published, and completion while a line is typed |
 | `bootstrap` | The C in `bootstrap/` is what the compiler writes for its own sources, for every target: run `bootstrap/update.sh` after a change to `compiler/` |

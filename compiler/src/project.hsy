@@ -565,9 +565,15 @@ manual struct Lock:
     method record(&mut self, name: &str, url: &str, reference: &GitRef, commit: &str):
         self.used.push(LockEntry(name=name.copy(), source=lock_source(url, reference), commit=commit.copy()))
 
-    # Writes the entries used by this build, when there are any.
+    # Writes the entries used by this build; with none, a lock left from earlier is removed.
     method write(&self, dir: &str) raises ProjectError:
         if len(self.used) == 0:
+            const path: str = join(dir, &LOCKFILE)
+            if fs.exists(&path):
+                try:
+                    check fs.remove(&path)
+                except fs.IoError as e:
+                    raise failure(f"cannot remove {LOCKFILE}: {e.reason}")
             return
         mut text: str = "# Written by hsy: the commit of each Git dependency.\n"
         for e in &self.used:

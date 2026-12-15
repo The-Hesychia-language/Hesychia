@@ -10,6 +10,8 @@ priv extern fn arg(i: size) -> ptr[u8]
 priv extern fn c_getenv(name: ptr[u8]) -> Optional[ptr[u8]]
 @symbol("getcwd")
 priv extern fn c_getcwd(buffer: ptr[u8], length: size) -> Optional[ptr[u8]]
+@symbol("hsy_set_env")
+priv extern fn c_set_env(name: ptr[u8], value: ptr[u8]) -> i32
 @symbol("hsy_run")
 priv extern fn c_run(argv: ptr[Optional[ptr[u8]]]) -> i32
 @symbol("hsy_error_text")
@@ -30,6 +32,13 @@ manual fn env(name: &str) -> Optional[str]:
     if value is None:
         return None
     return str.from_c(value)
+
+# Sets an environment variable, for this program and the programs it runs from then on.
+manual fn set_env(name: &str, value: &str) raises IoError:
+    if byte_len(name) == 0 or name.contains("="):
+        raise IoError(path=name.copy(), reason="an environment variable's name is not empty and has no `=`")
+    if c_set_env(name.to_c(), value.to_c()) != 0:
+        raise IoError(path=name.copy(), reason=str.from_c(error_text()))
 
 # The folder the program works in.
 manual fn cwd() -> str raises IoError:

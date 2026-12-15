@@ -2,23 +2,22 @@
 
 from io import print, stderr, IoError
 import lsp
+import packages
+import dotenv
 import os
 import fs
 import time
-from project import Platform, ProjectError, MANIFEST, parse_platform
-from paths import join
-from platform import Failure, host
+from project import Platform, ProjectError, MANIFEST, parse_platform, find_root
+from paths import join, parent
+from platform import Failure, host, status
 from driver import Input, BuildOptions, file_input, project_input, binaries, runnable, select, targets, build, tests_of, test_files, temp_path
 
 comptime VERSION: str = "0.1.0"
 
-comptime USAGE: str = "usage:\n  hsy new <name>\n  hsy build [<file.hsy>] [--bin <name>] [--release] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]\n  hsy run [<file.hsy>] [--bin <name>] [--release] [--warn-copies]\n  hsy test [<file.hsy>] [<part of a test name>]\n  hsy lsp\n  hsy --version\n\n  Without a file, hsy builds the project whose hesychia.toml is in this folder or above,\n  for each target of its [settings] targets (the host by default), and each of its\n  [[bin]] binaries (src/main.hsy without any).\n\n  --bin          build or run only this [[bin]] of the project\n\n  `hsy lsp` is the language server editors start: errors as you type, hover, go to\n  definition and completion.\n\n  --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu\n  --warn-copies  show each copy that `managed` code inserts"
+comptime USAGE: str = "usage:\n  hsy new <name>\n  hsy add <git-url> [--tag <tag> | --branch <branch> | --rev <commit>] [--name <name>]\n  hsy remove <name>\n  hsy update [<name>]\n  hsy list\n  hsy build [<file.hsy>] [--bin <name>] [--release] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]\n  hsy run [<file.hsy>] [--bin <name>] [--release] [--warn-copies]\n  hsy test [<file.hsy>] [<part of a test name>]\n  hsy lsp\n  hsy --version\n\n  Without a file, hsy builds the project whose hesychia.toml is in this folder or above,\n  for each target of its [settings] targets (the host by default), and each of its\n  [[bin]] binaries (src/main.hsy without any).\n\n  `hsy add`, `remove` and `update` change the project's dependencies, in hesychia.toml\n  and hesychia.lock; `hsy list` shows them. `hsy run` gives the program the variables of\n  the project's .env.\n\n  --bin          build or run only this [[bin]] of the project\n\n  `hsy lsp` is the language server editors start: errors as you type, hover, go to\n  definition and completion.\n\n  --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu\n  --warn-copies  show each copy that `managed` code inserts"
 
 @symbol("_setmode")
 priv extern fn c_setmode(fd: i32, mode: i32) -> i32
-
-@symbol("isatty")
-priv extern fn c_isatty(fd: i32) -> i32
 
 manual fn main():
     # What the compiler says is written as is: no `\r` before each `\n` on Windows.
@@ -56,6 +55,18 @@ manual fn run(args: &vector[str]) -> i32 raises Failure:
         return 0
     if command == "test":
         return check test(&rest)
+    if command == "add":
+        check packages.add(&rest)
+        return 0
+    if command == "remove":
+        check packages.remove(&rest)
+        return 0
+    if command == "update":
+        check packages.update(&rest)
+        return 0
+    if command == "list":
+        check packages.list(&rest)
+        return 0
     const parsed: Parsed = check parse_options(&rest)
     mut input: Input = check input_for(&parsed.source)
     if command == "build":
@@ -74,6 +85,8 @@ manual fn run(args: &vector[str]) -> i32 raises Failure:
             raise Failure(message="`hsy run` runs on this machine: use `hsy build --target`")
         const chosen: (str, str) = check runnable(&input, &parsed.bin)
         select(&mut input, &chosen)
+        const folder: str = check env_folder(&parsed.source)
+        check dotenv.load(&folder)
         return check build_and_run(&input, &parsed.options, &chosen[0])
     raise Failure(message=USAGE.copy())
 
@@ -100,15 +113,6 @@ manual fn build_targets(input: &Input, target: &Optional[Platform], options: &Bu
         raise Failure(message="`-o` names one binary, but the project has several targets: use `--target`")
     for platform in &chosen:
         _ = check build(input, options, platform, len(chosen) == 1)
-
-# A step of the work, on stderr as Cargo writes it: the verb right-aligned, in bold green on a
-# terminal.
-manual fn status(verb: &str, text: &str):
-    mut shown: str = f"{verb:>12}"
-    comptime if target.os != "windows":
-        if c_isatty(2) == 1:
-            shown = f"\x1b[1;32m{shown}\x1b[0m"
-    print(f"{shown} {text}", to=stderr)
 
 # The last line of a build: its profile and how long it took.
 manual fn finished(start: &time.Instant, release: bool):
@@ -266,6 +270,23 @@ manual fn relative(path: &str, here: &str) -> str:
             return rest.byte_slice(1, byte_len(rest))
     return path.copy()
 
+# Where `hsy run` reads `.env`: the project's folder, or the folder of the lone file given.
+manual fn env_folder(source: &Optional[str]) -> str raises Failure:
+    const file: Optional[str] = source.copy()
+    if file is not None:
+        const above: Optional[str] = parent(&file)
+        if above is None:
+            return "."
+        return above
+    try:
+        const here: str = check os.cwd()
+        const root: Optional[str] = find_root(&here)
+        if root is None:
+            return here
+        return root
+    except IoError as e:
+        raise Failure(message=e.reason.copy())
+
 # Builds into a temporary binary, runs it, and gives its exit code.
 manual fn build_and_run(input: &Input, options: &BuildOptions, name: &str) -> i32 raises Failure:
     const binary: str = temp_path("hsy-run")
@@ -291,7 +312,8 @@ manual fn build_and_run(input: &Input, options: &BuildOptions, name: &str) -> i3
         pass
     return code
 
-# `hsy new <name>`: a project with a manifest, `src/main.hsy` and a `.gitignore`.
+# `hsy new <name>`: a project with a manifest, `src/main.hsy`, an empty `.env` and a
+# `.gitignore` that leaves the `.env` out of Git.
 manual fn create(name: &str) raises Failure:
     if fs.exists(name):
         raise Failure(message=f"`{name}` already exists")
@@ -302,7 +324,8 @@ manual fn create(name: &str) raises Failure:
         raise Failure(message=f"cannot create {name}: {e.reason}")
     check write(&join(name, &MANIFEST), &f"[project]\nname = \"{project}\"\nversion = \"0.1.0\"\n\n[dependencies]\n")
     check write(&join(name, "src/main.hsy"), "from io import print\n\nmanaged fn main():\n    print(\"Hello, Hesychia!\")\n")
-    check write(&join(name, ".gitignore"), "/target/\n/.hesychia/\n")
+    check write(&join(name, ".env"), "# The variables `hsy run` gives the program, one NAME=value per line.\n")
+    check write(&join(name, ".gitignore"), "/target/\n/.hesychia/\n/.env\n")
     check write(&join(name, "AGENTS.md"), &embed("../templates/AGENTS.md"))
 
 manual fn write(path: &str, text: &str) raises Failure:

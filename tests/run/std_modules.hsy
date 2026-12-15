@@ -13,7 +13,8 @@ managed fn main():
     print(f"{waited >= 0.02} {waited < 1.0} {time.elapsed(start, unit=time.Unit.Ms) >= 20.0} {time.timestamp() > 1700000000.0}")
     print(f"{time.date(0.0)} {time.date(1763251560.0)} {time.date(951782400.0).day} {time.date().year >= 2026}")
     words = os.args()
-    print(f"{len(words)} {os.env("PATH") is not None} {os.env("HSY_NOPE")} {len(os.cwd()) > 0}")
+    os.set_env("HSY_SET", "yes")
+    print(f"{len(words)} {os.env("PATH") is not None} {os.env("HSY_NOPE")} {len(os.cwd()) > 0} {os.env("HSY_SET")}")
     random.seed(42)
     a = random.int(1, 6)
     b = random.float()
@@ -29,6 +30,6 @@ managed fn main():
 # expect: 3 2.5 2.0 1.0
 # expect: True True True True
 # expect: 1970/01/01 00:00:00 2025/11/16 00:06:00 29 True
-# expect: 1 True None True
+# expect: 1 True None True 'yes'
 # expect: True True True True
 # expect: [1, 2, 3, 4, 5] True

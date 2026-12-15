@@ -53,6 +53,16 @@ manual fn is_letter(c: u32) -> bool:
 manual fn is_word(c: u32) -> bool:
     return is_letter(c) or is_digit(c) or c == 95
 
+# Whether `text` is a name: a letter or `_`, then letters, digits and `_`.
+manual fn is_name(text: &str) -> bool:
+    const chars: vector[u32] = decode(text)
+    if len(chars) == 0 or not (is_letter(chars[0]) or chars[0] == 95):
+        return False
+    for c in &chars:
+        if not is_word(c):
+            return False
+    return True
+
 # The value of `c` as a digit of `radix` (up to 16), or None.
 manual fn digit_value(c: u32, radix: u32) -> Optional[u32]:
     mut value: u32 = 99

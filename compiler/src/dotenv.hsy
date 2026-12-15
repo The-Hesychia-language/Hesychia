@@ -1,0 +1,57 @@
+# `.env`: the variables `hsy run` gives the program, one `NAME=value` per line. Blank lines and
+# lines starting with `#` are skipped, `export ` before a name is allowed, and a value in `"` or
+# `'` loses its quotes. A variable the environment already has keeps its value.
+
+import fs
+import os
+from paths import join
+from text import is_name
+from sources import lines_of, bare
+from platform import Failure
+
+comptime ENV_FILE: str = ".env"
+
+# Sets each variable of `dir/.env` that the environment does not have yet; nothing when there is
+# no such file.
+manual fn load(dir: &str) raises Failure:
+    const path: str = join(dir, &ENV_FILE)
+    if not fs.kind(&path, fs.Kind.File):
+        return
+    mut text: Optional[str] = None
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(&path)
+        text = str.from_bytes(&bytes)
+    except fs.IoError as e:
+        raise Failure(message=f"cannot read {path}: {e.reason}")
+    if text is None:
+        raise Failure(message=f"cannot read {path}: stream did not contain valid UTF-8")
+    mut number: size = 0
+    for line in lines_of(&text):
+        number += 1
+        const entry: Optional[(str, str)] = check variable(&bare(&line), &f"{path}:{number}")
+        if entry is not None and os.env(&entry[0]) is None:
+            try:
+                check os.set_env(&entry[0], &entry[1])
+            except os.IoError as e:
+                raise Failure(message=f"{path}:{number}: {e.reason}")
+
+# The name and value of a line; None for a blank line or a comment.
+manual fn variable(line: &str, place: &str) -> Optional[(str, str)] raises Failure:
+    mut text: str = line.strip()
+    if byte_len(text) == 0 or text.starts_with("#"):
+        return None
+    if text.starts_with("export "):
+        text = text.byte_slice(7, byte_len(text)).strip()
+    const at: Optional[size] = text.find("=")
+    if at is None:
+        raise Failure(message=f"{place}: expected `NAME=value`")
+    const name: str = text.byte_slice(0, at).strip()
+    if not is_name(&name):
+        raise Failure(message=f"{place}: `{name}` cannot name a variable: letters, digits and `_`, not starting with a digit")
+    mut value: str = text.byte_slice(at + 1, byte_len(text)).strip()
+    const end: size = byte_len(value)
+    if end >= 2:
+        const first: u8 = value.byte(0)
+        if (first == 34 or first == 39) and value.byte(end - 1) == first:
+            value = value.byte_slice(1, end - 1)
+    return (name, value)
