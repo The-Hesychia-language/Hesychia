@@ -3020,6 +3020,14 @@ manual fn builtin_call(tables: &mut Tables, c: &mut Checker, id: ExprId, callee:
     if callee == "byte_len" and t == 0 and n == 1:
         rewrite(c, id, ExprKind.Builtin(Builtin.StrBytes, [check text_operand(tables, c, args[0])]))
         return int_type("size")
+    if callee == "multiply_pairs" and t == 0 and n == 2:
+        # Two SIMD of 16-bit integers to the sums of their products by pairs of lanes, in 32 bits.
+        const a: Type = check check_expr(tables, c, args[0], None)
+        if a.kind != Kind.Simd or a.args[0].name != "i16" or a.n % 2 != 0:
+            raise error(c.file, expr_span(tables, c, args[0]), f"`multiply_pairs` takes a `SIMD[i16, N]` of an even `N`, found `{shown(&a)}`")
+        check check_value(tables, c, args[1], &a)
+        rewrite(c, id, ExprKind.Builtin(Builtin.MultiplyPairs, args.copy()))
+        return typed(Kind.Simd, [int_type("i32")], n=a.n // 2)
     if callee == "allocate" and t == 0 and n == 1:
         mut hint: Optional[Type] = None
         const wanted: Optional[Type] = expected.copy()

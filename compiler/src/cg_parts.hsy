@@ -402,6 +402,15 @@ manual fn emit_low_level_builtin(e: &mut Emitter, op: Builtin, args: &vector[Exp
             if len(values) == 1:
                 return f"((({c_type(&mut e.types, ty)}){{0}}) + ({c_type(&mut e.types, &ty.args[0])})({values[0]}))"
             return f"(({c_type(&mut e.types, ty)}){{{", ".join(values)}}})"
+        case Builtin.MultiplyPairs:
+            e.types.uses_pairs = True
+            const operand: str = c_type(&mut e.types, &ety(e, args[0]))
+            if ty.n == 4:
+                return f"(({c_type(&mut e.types, ty)})hsy_multiply_pairs4((hsy_pairs_h)({values[0]}), (hsy_pairs_h)({values[1]})))"
+            const a: str = temp(e, "pairs")
+            const b: str = temp(e, "pairs")
+            const out: str = temp(e, "pairs")
+            return f"({{ {operand} {a} = {values[0]}; {operand} {b} = {values[1]}; {c_type(&mut e.types, ty)} {out}; hsy_multiply_pairs((const int16_t*)&{a}, (const int16_t*)&{b}, (int32_t*)&{out}, {ty.n}); {out}; }})"
         case Builtin.SimdConvert:
             # Floats to integers: a lane that does not fit stops the program, as `T(x)` does.
             const source: Type = ety(e, args[0])

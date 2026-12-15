@@ -1,0 +1,8 @@
+from io import print
+
+# Four times -32768 adds up to 2^31, which `i32` cannot hold.
+manual fn main():
+    const m: SIMD[i16, 8] = SIMD[i16, 8](-32768)
+    const r: SIMD[i32, 4] = multiply_pairs(m, m)
+    print(f"{r[0]}")
+# stderr: multiply_pairs: a sum does not fit in `i32`

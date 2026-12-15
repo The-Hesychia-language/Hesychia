@@ -1153,6 +1153,14 @@ const high: SIMD[i32, 4] = (words >> 4) & SIMD[i32, 4](15)
 const f: SIMD[f32, 4] = SIMD[f32, 4](low)
 ```
 
+### `multiply_pairs`
+Multiply 16-bit lanes and add them by pairs, into 32-bit lanes.
+```python
+const a: SIMD[i16, 8] = SIMD[i16, 8](1, 2, 3, 4, 5, 6, 7, 8)
+const sums: SIMD[i32, 4] = multiply_pairs(a, a)
+print(f"{sums[0]}")
+```
+
 ### `@panic_handler`
 Run code before the program stops on a fault.
 ```python

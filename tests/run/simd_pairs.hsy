@@ -1,0 +1,15 @@
+from io import print
+
+# Products of 16-bit lanes, added by pairs into 32-bit lanes.
+manual fn main():
+    const a: SIMD[i16, 8] = SIMD[i16, 8](1, 2, 3, 4, -5, 6, 32767, 32767)
+    const b: SIMD[i16, 8] = SIMD[i16, 8](10, 20, 30, 40, 50, -60, 32767, 32767)
+    const r: SIMD[i32, 4] = multiply_pairs(a, b)
+    print(f"{r[0]} {r[1]} {r[2]} {r[3]}")
+    const c: SIMD[i16, 4] = SIMD[i16, 4](3, 4, 5, 6)
+    const s: SIMD[i32, 2] = multiply_pairs(c, c)
+    const wide: SIMD[i16, 16] = SIMD[i16, 16](-32768)
+    const big: SIMD[i32, 8] = multiply_pairs(wide, SIMD[i16, 16](32767))
+    print(f"{s[0]} {s[1]} {big[7]}")
+# expect: 50 250 -610 2147352578
+# expect: 25 61 -2147418112
