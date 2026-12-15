@@ -3,7 +3,11 @@
 # `project.parse_platform`.
 
 import os
+from io import print, stderr
 from project import Platform
+
+@symbol("isatty")
+priv extern fn c_isatty(fd: i32) -> i32
 
 # What stops a command, as it tells the user.
 manual struct Failure:
@@ -50,3 +54,12 @@ manual fn c_compiler(p: &Platform, only_target: bool) -> str raises Failure:
     if p.os == "windows":
         return f"{p.arch}-w64-mingw32-gcc"
     raise Failure(message=f"no usual C compiler builds for {triple(p)} from here: set {variable}")
+
+# A step of the work, on stderr as Cargo writes it: the verb right-aligned, in bold green on a
+# terminal.
+manual fn status(verb: &str, text: &str):
+    mut shown: str = f"{verb:>12}"
+    comptime if target.os != "windows":
+        if c_isatty(2) == 1:
+            shown = f"\x1b[1;32m{shown}\x1b[0m"
+    print(f"{shown} {text}", to=stderr)

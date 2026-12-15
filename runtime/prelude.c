@@ -290,6 +290,15 @@ int hsy_run(char** argv) {
 }
 #endif
 
+/* Sets an environment variable for this program and the programs it starts, for `os.set_env`;
+   0 when it succeeds. */
+int hsy_set_env(const char* name, const char* value);
+#ifdef _WIN32
+int hsy_set_env(const char* name, const char* value) { return _putenv_s(name, value) == 0 ? 0 : -1; }
+#else
+int hsy_set_env(const char* name, const char* value) { return setenv(name, value, 1); }
+#endif
+
 /* The state of `random`, one per thread: four words of xoshiro256**, then whether they are set. */
 uint64_t* hsy_random_state(void);
 uint64_t* hsy_random_state(void) {

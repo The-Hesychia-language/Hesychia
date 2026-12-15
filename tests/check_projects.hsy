@@ -1,5 +1,5 @@
 # Projects: `hsy new`, `hsy run` without a file, path and Git dependencies, the lockfile,
-# settings, `[[bin]]` and a quine of a project. Each test works in a folder of `target/tmp/projects`.
+# `hsy add`, `remove`, `update` and `list`, `.env`, settings, `[[bin]]` and a quine of a project. Each test works in a folder of `target/tmp/projects`.
 
 import os
 import fs
@@ -28,6 +28,8 @@ manual fn new_project_runs(c: &mut Check):
     _ = printed(c, &hsy(c, &dir, &["new", "hello"]))
     const hello: str = fs.join(&dir, "hello")
     c.expect(read(&fs.join(&hello, "AGENTS.md")).starts_with("# AGENTS.md"), "the new project has no AGENTS.md")
+    c.expect(fs.exists(&fs.join(&hello, ".env")), "the new project has no .env")
+    c.expect(read(&fs.join(&hello, ".gitignore")).contains("/.env"), "the new project's .gitignore keeps the .env")
     c.expect(printed(c, &hsy(c, &hello, &["run"])) == "Hello, Hesychia!\n", "the new project does not greet")
     const built: Ran = hsy(c, &fs.join(&hello, "src"), &["build"])
     c.expect(built.ok() and fs.exists(&program(&fs.join(&hello, "target/debug/hello"))), &f"hsy build in src/ failed:\n{built.err}")
@@ -61,6 +63,68 @@ manual fn dependencies_by_path_and_git(c: &mut Check):
     # The lock keeps the commit even when the tag moves.
     git(c, &text, &["tag", "-f", "v1"])
     c.expect(printed(c, &hsy(c, &app, &["run"])) == "42 hi!\n", "the lock does not keep the commit")
+
+# A Git repository at `dir/name` holding a library whose `shout` adds `!`, tagged `v1`, then `?`.
+manual fn tagged_library(c: &mut Check, dir: &str, name: &str) -> str:
+    const repo: str = fs.join(dir, name)
+    library(&repo, name, "managed fn shout(s: str) -> str:\n    return f\"{s}!\"\n")
+    git(c, &repo, &["init", "-q"])
+    git(c, &repo, &["add", "."])
+    git(c, &repo, &["commit", "-qm", "one"])
+    git(c, &repo, &["tag", "v1"])
+    write(&fs.join(&repo, "src/lib.hsy"), "managed fn shout(s: str) -> str:\n    return f\"{s}?\"\n")
+    git(c, &repo, &["commit", "-qam", "two"])
+    return repo
+
+manual fn dependencies_added_and_removed(c: &mut Check):
+    const dir: str = workspace(c, "projects/add")
+    const repo: str = tagged_library(c, &dir, "shout-lib")
+    const url: str = file_url(&repo)
+    _ = printed(c, &hsy(c, &dir, &["new", "app"]))
+    const app: str = fs.join(&dir, "app")
+    write(&fs.join(&app, "hesychia.toml"), "[project]\nname = \"app\"  # kept\n")
+    write(&fs.join(&app, "src/main.hsy"), "from io import print\nfrom shout_lib import shout\n\nmanaged fn main():\n    print(shout(\"hi\"))\n")
+    _ = printed(c, &hsy(c, &app, &["add", url.copy(), "--tag", "v1"]))
+    const manifest: str = read(&fs.join(&app, "hesychia.toml"))
+    c.expect(manifest.contains("# kept") and manifest.contains(&f"shout_lib = {{ git = \"{url}\", tag = \"v1\" }}"), &f"hsy add wrote:\n{manifest}")
+    c.expect(read(&fs.join(&app, "hesychia.lock")).contains("name = \"shout_lib\""), "hsy add does not lock the dependency")
+    c.expect(printed(c, &hsy(c, &app, &["run"])) == "hi!\n", "the added dependency is not used")
+    c.expect(printed(c, &hsy(c, &app, &["list"])).contains("shout_lib  git"), "hsy list does not show the dependency")
+    refused(c, &app, &["add", url.copy()], "already a dependency")
+    refused(c, &app, &["add", file_url(&fs.join(&dir, "missing")), "--name", "missing"], "git clone failed")
+    c.expect(not read(&fs.join(&app, "hesychia.toml")).contains("missing"), "a dependency that cannot be fetched stays in the manifest")
+    _ = printed(c, &hsy(c, &app, &["remove", "shout_lib"]))
+    c.expect(not read(&fs.join(&app, "hesychia.toml")).contains("shout_lib"), "hsy remove leaves the dependency")
+    c.expect(not fs.exists(&fs.join(&app, "hesychia.lock")), "hsy remove leaves the lock")
+    c.expect(not fs.exists(&fs.join(&app, ".hesychia/deps/shout_lib")), "hsy remove leaves the fetched copy")
+    refused(c, &app, &["remove", "shout_lib"], "no dependency named")
+
+manual fn dependencies_updated(c: &mut Check):
+    const dir: str = workspace(c, "projects/update")
+    const repo: str = tagged_library(c, &dir, "shout")
+    const app: str = fs.join(&dir, "app")
+    write(&fs.join(&app, "hesychia.toml"), "[project]\nname = \"app\"\n")
+    write(&fs.join(&app, "src/main.hsy"), "from io import print\nfrom shout import shout\n\nmanaged fn main():\n    print(shout(\"hi\"))\n")
+    _ = printed(c, &hsy(c, &app, &["add", file_url(&repo)]))
+    c.expect(printed(c, &hsy(c, &app, &["run"])) == "hi?\n", "the default branch is not followed")
+    write(&fs.join(&repo, "src/lib.hsy"), "managed fn shout(s: str) -> str:\n    return f\"{s}!!\"\n")
+    git(c, &repo, &["commit", "-qam", "three"])
+    c.expect(printed(c, &hsy(c, &app, &["run"])) == "hi?\n", "a build moves past the locked commit")
+    const updated: Ran = hsy(c, &app, &["update", "shout"])
+    c.expect(updated.ok() and updated.err.contains("Updating"), &f"hsy update says:\n{updated.err}")
+    c.expect(printed(c, &hsy(c, &app, &["run"])) == "hi!!\n", "hsy update does not move to the new commit")
+    refused(c, &app, &["update", "other"], "no Git dependency named")
+
+manual fn run_reads_the_env_file(c: &mut Check):
+    const dir: str = workspace(c, "projects/env")
+    write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"env\"\n")
+    write(&fs.join(&dir, "src/main.hsy"), "from io import print\nimport os\n\nmanaged fn main():\n    for name in [\"A\", \"B\", \"C\"]:\n        value = os.env(name)\n        if value is not None:\n            print(f\"{name}={value}\")\n")
+    write(&fs.join(&dir, ".env"), "# a comment\n\nA=\"one two\"\nexport B = 'b'\nC=file\n")
+    c.expect(printed(c, &hsy(c, &dir, &["run"])) == "A=one two\nB=b\nC=file\n", "hsy run does not read .env")
+    const kept: Ran = run_with(c, &dir, &[c.compiler.copy(), "run"], &[("C", "shell")], &None)
+    c.expect(printed(c, &kept).ends_with("C=shell\n"), "a variable of the environment does not win over .env")
+    write(&fs.join(&dir, ".env"), "A=1\nnot a variable\n")
+    refused(c, &dir, &["run"], ".env:2: expected `NAME=value`")
 
 manual fn a_dependency_reached_by_two_paths_is_one_package(c: &mut Check):
     const dir: str = workspace(c, "projects/diamond")
@@ -203,6 +267,9 @@ manual fn refused(c: &mut Check, dir: &str, args: &vector[str], message: &str):
 manual fn check_projects(c: &mut Check):
     new_project_runs(c)
     dependencies_by_path_and_git(c)
+    dependencies_added_and_removed(c)
+    dependencies_updated(c)
+    run_reads_the_env_file(c)
     a_dependency_reached_by_two_paths_is_one_package(c)
     a_name_in_two_places_is_refused(c)
     large_locals_go_to_the_heap(c)

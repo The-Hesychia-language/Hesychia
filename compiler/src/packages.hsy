@@ -1,0 +1,301 @@
+# The commands that manage a project's dependencies: `hsy add`, `remove`, `update` and `list`.
+# They edit `hesychia.toml` line by line, so its comments and layout stay as written, then open
+# the project, which fetches what is missing and writes `hesychia.lock`.
+
+from io import print
+import fs
+import os
+from project import Project, ProjectError, Manifest, Source, GitRef, Lock, LockEntry, MANIFEST, open, find_root, read_manifest, read_lock, shown_ref, quoted
+from sources import lines_of, trim_brackets
+from paths import join
+from text import is_name
+from platform import Failure, status
+
+# `hsy add <git-url> [--tag t | --branch b | --rev r] [--name n]`.
+manual fn add(args: &vector[str]) raises Failure:
+    mut url: Optional[str] = None
+    mut name: Optional[str] = None
+    mut reference: GitRef = GitRef.Default
+    mut references: size = 0
+    mut i: size = 0
+    while i < len(args):
+        const arg: str = args[i].copy()
+        i += 1
+        if arg == "--tag" or arg == "--branch" or arg == "--rev" or arg == "--name":
+            if i >= len(args):
+                raise Failure(message=f"`{arg}` needs a value")
+            const value: str = args[i].copy()
+            i += 1
+            if arg == "--name":
+                name = value
+            else:
+                references += 1
+                if arg == "--tag":
+                    reference = GitRef.Tag(value)
+                elif arg == "--branch":
+                    reference = GitRef.Branch(value)
+                else:
+                    reference = GitRef.Rev(value)
+        elif url is None and not arg.starts_with("-"):
+            url = arg
+        else:
+            raise Failure(message=f"unexpected argument `{arg}`")
+    if url is None:
+        raise Failure(message="usage: hsy add <git-url> [--tag <tag> | --branch <branch> | --rev <commit>] [--name <name>]")
+    if references > 1:
+        raise Failure(message="give one of `--tag`, `--branch` and `--rev`")
+    mut chosen: str = ""
+    if name is not None:
+        chosen = name
+    else:
+        chosen = name_of(&url)
+    if not is_name(&chosen):
+        raise Failure(message=f"`{chosen}` cannot name a module: give another with `--name`")
+    const dir: str = check root()
+    const manifest: Manifest = check manifest_of(&dir)
+    for dep in &manifest.dependencies:
+        if dep.name == chosen:
+            raise Failure(message=f"`{chosen}` is already a dependency: `hsy remove {chosen}` first")
+    const before: str = check read(&dir)
+    const line: str = f"{chosen} = {{ git = {quoted(&url)}{reference_text(&reference)} }}\n"
+    status("Adding", &f"`{chosen}` from {url}")
+    check write(&dir, &with_dependency(&before, &line))
+    try:
+        _ = check open(&dir)
+    except ProjectError as e:
+        # The manifest is left as it was: a dependency that cannot be fetched is not added.
+        check write(&dir, &before)
+        raise Failure(message=e.message.copy())
+    const commit: Optional[str] = locked(&dir, &chosen)
+    if commit is not None:
+        status("Locking", &f"`{chosen}` at {short(&commit)}")
+
+# `hsy remove <name>`: the dependency leaves the manifest, the lock and `.hesychia/deps/`.
+manual fn remove(args: &vector[str]) raises Failure:
+    if len(args) != 1:
+        raise Failure(message="usage: hsy remove <name>")
+    const name: str = args[0].copy()
+    const dir: str = check root()
+    const before: str = check read(&dir)
+    const after: Optional[str] = without_dependency(&before, &name)
+    if after is None:
+        raise Failure(message=f"no dependency named `{name}` in {MANIFEST}")
+    status("Removing", &f"`{name}`")
+    check write(&dir, &after)
+    const cache: str = join(&join(&dir, ".hesychia/deps"), &name)
+    if fs.exists(&cache):
+        try:
+            check fs.remove(&cache, recursive=True)
+        except fs.IoError as e:
+            raise Failure(message=f"cannot remove {cache}: {e.reason}")
+    check reopen(&dir)
+
+# `hsy update [<name>]`: the Git dependencies, or the one named, move to the commit their
+# branch, tag or default branch names now, and the lock records it.
+manual fn update(args: &vector[str]) raises Failure:
+    if len(args) > 1:
+        raise Failure(message="usage: hsy update [<name>]")
+    const dir: str = check root()
+    const lock: Lock = read_lock(&dir)
+    mut kept: vector[LockEntry] = []
+    mut found: bool = False
+    for e in &lock.entries:
+        if len(args) == 1 and e.name != args[0]:
+            kept.push(e.copy())
+        else:
+            found = True
+    if len(args) == 1 and not found:
+        raise Failure(message=f"no Git dependency named `{args[0]}` in the lock")
+    try:
+        check Lock(entries=[], used=kept).write(&dir)
+    except ProjectError as e:
+        raise Failure(message=e.message.copy())
+    check reopen(&dir)
+    mut changed: bool = False
+    const now: Lock = read_lock(&dir)
+    for e in &now.entries:
+        for old in &lock.entries:
+            if old.name == e.name and old.commit != e.commit:
+                status("Updating", &f"`{e.name}` {short(&old.commit)} -> {short(&e.commit)}")
+                changed = True
+    if not changed:
+        status("Locking", "every Git dependency is already at its latest commit")
+
+# `hsy list`: each dependency of the project, where it comes from, and its locked commit.
+manual fn list(args: &vector[str]) raises Failure:
+    if len(args) != 0:
+        raise Failure(message="usage: hsy list")
+    const dir: str = check root()
+    const manifest: Manifest = check manifest_of(&dir)
+    mut width: size = 0
+    for dep in &manifest.dependencies:
+        if byte_len(dep.name) > width:
+            width = byte_len(dep.name)
+    for dep in &manifest.dependencies:
+        mut said: str = ""
+        match &dep.source:
+            case Source.Folder(path):
+                said = f"path {relative(path, &dir)}"
+            case Source.Git(url, reference):
+                said = f"git {url}, {shown_ref(reference)}"
+                const commit: Optional[str] = locked(&dir, &dep.name)
+                if commit is None:
+                    said += ", not fetched yet"
+                else:
+                    said += f", at {short(&commit)}"
+        print(f"{padded(&dep.name, width)}  {said}")
+
+# The folder of the project around the current folder.
+manual fn root() -> str raises Failure:
+    mut here: str = ""
+    try:
+        here = check os.cwd()
+    except os.IoError as e:
+        raise Failure(message=e.reason.copy())
+    const found: Optional[str] = find_root(&here)
+    if found is None:
+        raise Failure(message=f"no `{MANIFEST}` in this folder or above: create a project with `hsy new <name>`")
+    return found
+
+manual fn manifest_of(dir: &str) -> Manifest raises Failure:
+    try:
+        return check read_manifest(dir)
+    except ProjectError as e:
+        raise Failure(message=e.message.copy())
+
+# Opens the project again, so the dependencies it names are fetched and the lock follows them.
+manual fn reopen(dir: &str) raises Failure:
+    try:
+        _ = check open(dir)
+    except ProjectError as e:
+        raise Failure(message=e.message.copy())
+
+manual fn read(dir: &str) -> str raises Failure:
+    const path: str = join(dir, &MANIFEST)
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(&path)
+        const text: Optional[str] = str.from_bytes(&bytes)
+        if text is None:
+            raise Failure(message=f"cannot read {path}: stream did not contain valid UTF-8")
+        return text
+    except fs.IoError as e:
+        raise Failure(message=f"cannot read {path}: {e.reason}")
+
+manual fn write(dir: &str, text: &str) raises Failure:
+    const path: str = join(dir, &MANIFEST)
+    try:
+        check fs.write_bytes(&path, &text.bytes())
+    except fs.IoError as e:
+        raise Failure(message=f"cannot write {path}: {e.reason}")
+
+# The commit the lock holds for `name`.
+manual fn locked(dir: &str, name: &str) -> Optional[str]:
+    const lock: Lock = read_lock(dir)
+    for e in &lock.entries:
+        if e.name == name:
+            return e.commit.copy()
+    return None
+
+# The name a repository gives its dependency: the last part of its URL, without `.git`, with `_`
+# for `-`.
+manual fn name_of(url: &str) -> str:
+    mut end: size = byte_len(url)
+    while end > 0 and url.byte(end - 1) == 47:
+        end -= 1
+    mut start: size = end
+    while start > 0 and url.byte(start - 1) != 47 and url.byte(start - 1) != 58:
+        start -= 1
+    mut name: str = url.byte_slice(start, end)
+    if name.ends_with(".git"):
+        name = name.byte_slice(0, byte_len(name) - 4)
+    return name.replace("-", "_")
+
+manual fn reference_text(reference: &GitRef) -> str:
+    match reference:
+        case GitRef.Tag(tag):
+            return f", tag = {quoted(tag)}"
+        case GitRef.Branch(branch):
+            return f", branch = {quoted(branch)}"
+        case GitRef.Rev(rev):
+            return f", rev = {quoted(rev)}"
+        case GitRef.Default:
+            return ""
+
+# The manifest with `line` at the end of `[dependencies]`, after its last entry; the table is
+# added at the end of the file when there is none.
+manual fn with_dependency(given: &str, line: &str) -> str:
+    mut text: str = given.copy()
+    if byte_len(text) > 0 and not text.ends_with("\n"):
+        text += "\n"
+    const lines: vector[str] = lines_of(&text)
+    mut section: str = ""
+    mut at: Optional[size] = None
+    for i in range(len(lines)):
+        const trimmed: str = lines[i].strip()
+        if trimmed.starts_with("["):
+            section = trim_brackets(&trimmed).strip()
+            if section == "dependencies":
+                at = i + 1
+        elif section == "dependencies" and byte_len(trimmed) > 0:
+            at = i + 1
+    if at is None:
+        if byte_len(text) > 0:
+            text += "\n"
+        return text + "[dependencies]\n" + line
+    mut out: str = ""
+    for i in range(len(lines)):
+        if i == at:
+            out += line
+        out += lines[i]
+    if at == len(lines):
+        out += line
+    return out
+
+# The manifest without dependency `name`, written `name = ...` under `[dependencies]` or as a
+# `[dependencies.name]` table; None when it has no such dependency.
+manual fn without_dependency(text: &str, name: &str) -> Optional[str]:
+    mut section: str = ""
+    mut out: str = ""
+    mut found: bool = False
+    for line in lines_of(text):
+        const trimmed: str = line.strip()
+        if trimmed.starts_with("["):
+            section = trim_brackets(&trimmed).strip()
+            if section == f"dependencies.{name}":
+                found = True
+                continue
+        if section == f"dependencies.{name}":
+            continue
+        if section == "dependencies" and names(&trimmed, name):
+            found = True
+            continue
+        out += line
+    if not found:
+        return None
+    return out
+
+# Whether a line under `[dependencies]` is the one of `name`: `name = ...`.
+manual fn names(line: &str, name: &str) -> bool:
+    if not line.starts_with(name):
+        return False
+    return line.byte_slice(byte_len(name), byte_len(line)).strip(side=Side.Start).starts_with("=")
+
+# `path` from the project's folder, when it is inside or beside it.
+manual fn relative(path: &str, dir: &str) -> str:
+    if path.starts_with(dir):
+        const rest: str = path.byte_slice(byte_len(dir), byte_len(path))
+        if rest.starts_with("/") or rest.starts_with("\\"):
+            return rest.byte_slice(1, byte_len(rest))
+    return path.copy()
+
+# The first 12 characters of a commit, as `git log --oneline` shows a commit.
+manual fn short(commit: &str) -> str:
+    if byte_len(commit) <= 12:
+        return commit.copy()
+    return commit.byte_slice(0, 12)
+
+manual fn padded(text: &str, width: size) -> str:
+    mut out: str = text.copy()
+    while byte_len(out) < width:
+        out += " "
+    return out
