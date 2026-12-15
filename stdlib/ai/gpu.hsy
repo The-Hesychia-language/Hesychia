@@ -6,6 +6,7 @@
 
 import ai.shaders
 import ai.kernels
+import ai.weights
 from thread import atomic
 from ai.weights import Tensor, DType
 from ai.transformer import Model, State, Config
@@ -173,26 +174,62 @@ priv manual fn floats(d: &Device, values: &vector[f32]) -> size raises LlmError:
     check write(d, id, 0, ptr[u8](ptr(&values[0])), len(values) * 4)
     return id
 
+# How a block lies on the card: its bytes in the file, on the card, and where two bytes of
+# padding go so that every field starts on a 4-byte word (the shaders read whole words).
+priv manual fn card_block(dtype: DType) -> (size, size, size):
+    match dtype:
+        case DType.Q4_0:
+            return (18, 20, 2)
+        case DType.Q5_0:
+            return (22, 24, 2)
+        case DType.Q8_0:
+            return (34, 36, 2)
+        case DType.Q6_K:
+            return (210, 212, 210)
+        case _:
+            const (_, bytes): (size, size) = weights.block(dtype)
+            return (bytes, bytes, bytes)
+
+# `rows` rows of `t` from `first`, laid out as on the card.
+priv manual fn card_rows(t: &Tensor, first: size, rows: size) -> vector[u8]:
+    const (file_bytes, card_bytes, pad_at): (size, size, size) = card_block(t.dtype)
+    mut out: vector[u8] = []
+    const src: ptr[u8] = t.data + first * t.row_bytes()
+    const blocks: size = rows * t.row_bytes() // file_bytes
+    for b in range(blocks):
+        const at: ptr[u8] = src + b * file_bytes
+        for i in range(pad_at):
+            out.push(at[i])
+        for _ in range(card_bytes - file_bytes):
+            out.push(0)
+        for i in range(pad_at, file_bytes):
+            out.push(at[i])
+    return out
+
 # A matrix copied to the card, in parts of at most the largest buffer the device takes.
 priv manual fn matrix(d: &Device, t: &Tensor) -> Matrix raises LlmError:
     if t.row_length() % 32 != 0:
         raise LlmError(reason=f"graphics card: the rows of `{t.name}` are not a multiple of 32 numbers")
-    const row_bytes: size = t.row_bytes()
+    const (file_bytes, card_bytes, _): (size, size, size) = card_block(t.dtype)
+    const row_bytes: size = t.row_bytes() // file_bytes * card_bytes
     const largest: size = size(gpu_max_buffer(d.handle))
-    mut per_part: size = largest // row_bytes
+    const per_part: size = largest // row_bytes
     if per_part == 0:
         raise LlmError(reason=f"graphics card: a row of `{t.name}` is larger than a buffer")
-    # Weights are read 4 bytes at a time: a part's size rounds up to a multiple of 4.
-    if per_part * row_bytes + 4 > largest and per_part > 1:
-        per_part -= 1
+    # Rows are copied some megabytes at a time.
+    const per_copy: size = max(&size(1), size(16 << 20) // row_bytes)
     mut parts: vector[Part] = []
     mut first: size = 0
     const total: size = t.rows()
     while first < total:
         const rows: size = min(&per_part, total - first)
-        const bytes: size = rows * row_bytes
-        const id: size = check buffer(d, (bytes + 3) // 4 * 4, False)
-        check write(d, id, 0, t.data + first * row_bytes, bytes)
+        const id: size = check buffer(d, rows * row_bytes, False)
+        mut done: size = 0
+        while done < rows:
+            const count: size = min(&per_copy, rows - done)
+            const bytes: vector[u8] = card_rows(t, first + done, count)
+            check write(d, id, done * row_bytes, ptr(&bytes[0]), len(bytes))
+            done += count
         parts.push(Part(buffer=id, first=first, rows=rows))
         first += rows
     return Matrix(dtype=t.dtype, cols=t.row_length(), row_bytes=row_bytes, parts=parts)

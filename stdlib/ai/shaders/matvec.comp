@@ -1,117 +1,156 @@
-// out[out_off + r] = row r of W · x[x_off ...], one workgroup to a row. W is the tensor's bytes as
-// stored in its file; the threads share the row by parts of 32 numbers.
+// out[out_off + r] = row r of W · x[x_off ...], one workgroup to a row; the threads share the
+// row by parts of 32 numbers. W holds the tensor's blocks as `ai.gpu` lays them out on the
+// card: as in the file, each block padded so that its fields start on 4-byte words (Q4_0,
+// Q5_0 and Q8_0 after their scale, Q6_K at its end). Every read takes a whole word.
 // push: rows, cols, row_bytes, x_off, out_off
 layout(std430, binding = 0) readonly buffer Weights { uint w[]; };
 layout(std430, binding = 1) readonly buffer Input { float x[]; };
 layout(std430, binding = 2) buffer Output { float y[]; };
 
-uint byte_at(uint i) { return (w[i >> 2] >> ((i & 3u) * 8u)) & 0xFFu; }
-uint u16_at(uint i) { return byte_at(i) | (byte_at(i + 1u) << 8); }
-float half_at(uint i) { return unpackHalf2x16(u16_at(i)).x; }
-int i8_at(uint i) { return int(byte_at(i) << 24) >> 24; }
-uint u32_at(uint i) { return u16_at(i) | (u16_at(i + 2u) << 16); }
+// The low and high halves of word `i` as 16-bit floats.
+vec2 halves(uint i) { return unpackHalf2x16(w[i]); }
+
+// Four numbers of x from `xi`, against four values.
+float dot4(uint xi, vec4 v) { return dot(vec4(x[xi], x[xi + 1u], x[xi + 2u], x[xi + 3u]), v); }
+
+// The four 4-bit fields of word `q` starting at bit `shift` of each byte.
+vec4 nibbles(uint q, uint shift) {
+    return vec4(bitfieldExtract(q, int(shift), 4), bitfieldExtract(q, int(shift + 8u), 4),
+                bitfieldExtract(q, int(shift + 16u), 4), bitfieldExtract(q, int(shift + 24u), 4));
+}
+
+vec4 bytes4(uint q) { return vec4(q & 0xFFu, (q >> 8) & 0xFFu, (q >> 16) & 0xFFu, q >> 24); }
+
+vec4 signed_bytes4(uint q) {
+    int s = int(q);
+    return vec4(bitfieldExtract(s, 0, 8), bitfieldExtract(s, 8, 8), bitfieldExtract(s, 16, 8), bitfieldExtract(s, 24, 8));
+}
 
 #if defined(Q4_K) || defined(Q5_K)
-// The 6-bit scale and minimum `j` of a K-quant block whose scales start at byte `q`.
-vec2 scale_min(uint q, uint j) {
-    if (j < 4u) return vec2(float(byte_at(q + j) & 63u), float(byte_at(q + j + 4u) & 63u));
-    uint d = (byte_at(q + j + 4u) & 15u) | ((byte_at(q + j - 4u) >> 6) << 4);
-    uint m = (byte_at(q + j + 4u) >> 4) | ((byte_at(q + j) >> 6) << 4);
+// The 6-bit scale and minimum `j` of a K-quant block whose 12 bytes of scales are the words
+// s0, s1, s2.
+uint scale_byte(uvec3 s, uint j) { return (s[j >> 2] >> ((j & 3u) * 8u)) & 0xFFu; }
+vec2 scale_min(uvec3 s, uint j) {
+    if (j < 4u) return vec2(float(scale_byte(s, j) & 63u), float(scale_byte(s, j + 4u) & 63u));
+    uint d = (scale_byte(s, j + 4u) & 15u) | ((scale_byte(s, j - 4u) >> 6) << 4);
+    uint m = (scale_byte(s, j + 4u) >> 4) | ((scale_byte(s, j) >> 6) << 4);
     return vec2(float(d), float(m));
 }
 #endif
 
-// Part `part` (32 numbers) of the row starting at byte `row`, times x from `xi`.
+// Part `part` (32 numbers) of the row starting at word `row`, times x from `xi`.
 float part_dot(uint row, uint part, uint xi) {
     float sum = 0.0;
 #if defined(F32)
-    uint at = row + part * 128u;
-    for (uint k = 0u; k < 32u; k++) sum += uintBitsToFloat(u32_at(at + 4u * k)) * x[xi + k];
-#elif defined(F16)
-    uint at = row + part * 64u;
-    for (uint k = 0u; k < 32u; k++) sum += half_at(at + 2u * k) * x[xi + k];
-#elif defined(BF16)
-    uint at = row + part * 64u;
-    for (uint k = 0u; k < 32u; k++) sum += uintBitsToFloat(u16_at(at + 2u * k) << 16) * x[xi + k];
-#elif defined(Q8_0)
-    uint b = row + part * 34u;
-    for (uint k = 0u; k < 32u; k++) sum += float(i8_at(b + 2u + k)) * x[xi + k];
-    sum *= half_at(b);
-#elif defined(Q4_0)
-    uint b = row + part * 18u;
-    for (uint k = 0u; k < 16u; k++) {
-        uint q = byte_at(b + 2u + k);
-        sum += float(int(q & 15u) - 8) * x[xi + k] + float(int(q >> 4) - 8) * x[xi + k + 16u];
+    uint at = row + part * 32u;
+    for (uint i = 0u; i < 8u; i++) {
+        sum += dot4(xi + 4u * i, uintBitsToFloat(uvec4(w[at + 4u * i], w[at + 4u * i + 1u], w[at + 4u * i + 2u], w[at + 4u * i + 3u])));
     }
-    sum *= half_at(b);
+#elif defined(F16)
+    uint at = row + part * 16u;
+    for (uint i = 0u; i < 8u; i++) {
+        sum += dot4(xi + 4u * i, vec4(halves(at + 2u * i), halves(at + 2u * i + 1u)));
+    }
+#elif defined(BF16)
+    uint at = row + part * 16u;
+    for (uint i = 0u; i < 16u; i++) {
+        uint v = w[at + i];
+        sum += uintBitsToFloat(v << 16) * x[xi + 2u * i] + uintBitsToFloat(v & 0xFFFF0000u) * x[xi + 2u * i + 1u];
+    }
+#elif defined(Q8_0)
+    uint b = row + part * 9u;
+    for (uint i = 0u; i < 8u; i++) sum += dot4(xi + 4u * i, signed_bytes4(w[b + 1u + i]));
+    sum *= halves(b).x;
+#elif defined(Q4_0)
+    uint b = row + part * 5u;
+    for (uint i = 0u; i < 4u; i++) {
+        uint q = w[b + 1u + i];
+        sum += dot4(xi + 4u * i, nibbles(q, 0u) - 8.0) + dot4(xi + 16u + 4u * i, nibbles(q, 4u) - 8.0);
+    }
+    sum *= halves(b).x;
 #elif defined(Q4_1)
-    uint b = row + part * 20u;
-    float d = half_at(b);
-    float m = half_at(b + 2u);
-    for (uint k = 0u; k < 16u; k++) {
-        uint q = byte_at(b + 4u + k);
-        sum += (float(q & 15u) * d + m) * x[xi + k] + (float(q >> 4) * d + m) * x[xi + k + 16u];
+    uint b = row + part * 5u;
+    vec2 dm = halves(b);
+    for (uint i = 0u; i < 4u; i++) {
+        uint q = w[b + 1u + i];
+        sum += dot4(xi + 4u * i, nibbles(q, 0u) * dm.x + dm.y) + dot4(xi + 16u + 4u * i, nibbles(q, 4u) * dm.x + dm.y);
     }
 #elif defined(Q5_0)
-    uint b = row + part * 22u;
-    uint qh = u32_at(b + 2u);
-    for (uint k = 0u; k < 16u; k++) {
-        uint q = byte_at(b + 6u + k);
-        uint h0 = ((qh >> k) << 4) & 16u;
-        uint h1 = (qh >> (k + 12u)) & 16u;
-        sum += float(int((q & 15u) | h0) - 16) * x[xi + k] + float(int((q >> 4) | h1) - 16) * x[xi + k + 16u];
+    uint b = row + part * 6u;
+    uint qh = w[b + 1u];
+    for (uint i = 0u; i < 4u; i++) {
+        uint q = w[b + 2u + i];
+        vec4 h0 = vec4(bitfieldExtract(qh, int(4u * i), 1), bitfieldExtract(qh, int(4u * i + 1u), 1), bitfieldExtract(qh, int(4u * i + 2u), 1), bitfieldExtract(qh, int(4u * i + 3u), 1)) * 16.0;
+        vec4 h1 = vec4(bitfieldExtract(qh, int(16u + 4u * i), 1), bitfieldExtract(qh, int(17u + 4u * i), 1), bitfieldExtract(qh, int(18u + 4u * i), 1), bitfieldExtract(qh, int(19u + 4u * i), 1)) * 16.0;
+        sum += dot4(xi + 4u * i, nibbles(q, 0u) + h0 - 16.0) + dot4(xi + 16u + 4u * i, nibbles(q, 4u) + h1 - 16.0);
     }
-    sum *= half_at(b);
+    sum *= halves(b).x;
 #elif defined(Q5_1)
-    uint b = row + part * 24u;
-    float d = half_at(b);
-    float m = half_at(b + 2u);
-    uint qh = u32_at(b + 4u);
-    for (uint k = 0u; k < 16u; k++) {
-        uint q = byte_at(b + 8u + k);
-        uint h0 = ((qh >> k) << 4) & 16u;
-        uint h1 = (qh >> (k + 12u)) & 16u;
-        sum += (float((q & 15u) | h0) * d + m) * x[xi + k] + (float((q >> 4) | h1) * d + m) * x[xi + k + 16u];
+    uint b = row + part * 6u;
+    vec2 dm = halves(b);
+    uint qh = w[b + 1u];
+    for (uint i = 0u; i < 4u; i++) {
+        uint q = w[b + 2u + i];
+        vec4 h0 = vec4(bitfieldExtract(qh, int(4u * i), 1), bitfieldExtract(qh, int(4u * i + 1u), 1), bitfieldExtract(qh, int(4u * i + 2u), 1), bitfieldExtract(qh, int(4u * i + 3u), 1)) * 16.0;
+        vec4 h1 = vec4(bitfieldExtract(qh, int(16u + 4u * i), 1), bitfieldExtract(qh, int(17u + 4u * i), 1), bitfieldExtract(qh, int(18u + 4u * i), 1), bitfieldExtract(qh, int(19u + 4u * i), 1)) * 16.0;
+        sum += dot4(xi + 4u * i, (nibbles(q, 0u) + h0) * dm.x + dm.y) + dot4(xi + 16u + 4u * i, (nibbles(q, 4u) + h1) * dm.x + dm.y);
     }
 #elif defined(Q4_K)
-    // 8 parts to a block of 144 bytes: part 2j takes the low halves of 32 bytes, 2j+1 the high.
-    uint b = row + (part / 8u) * 144u;
+    // 8 parts to a block of 36 words: part 2j takes the low halves of 32 bytes, 2j+1 the high.
+    uint b = row + (part / 8u) * 36u;
     uint sub = part % 8u;
-    vec2 sm = scale_min(b + 4u, sub);
-    float d = half_at(b) * sm.x;
-    float m = half_at(b + 2u) * sm.y;
-    uint q = b + 16u + (sub / 2u) * 32u;
+    vec2 dm = halves(b);
+    vec2 sm = scale_min(uvec3(w[b + 1u], w[b + 2u], w[b + 3u]), sub);
+    float d = dm.x * sm.x;
+    float m = dm.y * sm.y;
+    uint q = b + 4u + (sub / 2u) * 8u;
     uint shift = (sub % 2u) * 4u;
-    for (uint k = 0u; k < 32u; k++) sum += (d * float((byte_at(q + k) >> shift) & 15u) - m) * x[xi + k];
-#elif defined(Q5_K)
-    uint b = row + (part / 8u) * 176u;
-    uint sub = part % 8u;
-    vec2 sm = scale_min(b + 4u, sub);
-    float d = half_at(b) * sm.x;
-    float m = half_at(b + 2u) * sm.y;
-    uint ql = b + 48u + (sub / 2u) * 32u;
-    uint shift = (sub % 2u) * 4u;
-    uint bit = 1u << sub;
-    for (uint k = 0u; k < 32u; k++) {
-        uint v = ((byte_at(ql + k) >> shift) & 15u) + ((byte_at(b + 16u + k) & bit) != 0u ? 16u : 0u);
-        sum += (d * float(v) - m) * x[xi + k];
+    float xs = 0.0;
+    for (uint i = 0u; i < 8u; i++) {
+        sum += dot4(xi + 4u * i, nibbles(w[q + i], shift));
+        xs += dot4(xi + 4u * i, vec4(1.0));
     }
+    sum = d * sum - m * xs;
+#elif defined(Q5_K)
+    uint b = row + (part / 8u) * 44u;
+    uint sub = part % 8u;
+    vec2 dm = halves(b);
+    vec2 sm = scale_min(uvec3(w[b + 1u], w[b + 2u], w[b + 3u]), sub);
+    float d = dm.x * sm.x;
+    float m = dm.y * sm.y;
+    uint ql = b + 12u + (sub / 2u) * 8u;
+    uint shift = (sub % 2u) * 4u;
+    float xs = 0.0;
+    for (uint i = 0u; i < 8u; i++) {
+        uint h = w[b + 4u + i];
+        vec4 high = vec4(bitfieldExtract(h, int(sub), 1), bitfieldExtract(h, int(8u + sub), 1), bitfieldExtract(h, int(16u + sub), 1), bitfieldExtract(h, int(24u + sub), 1)) * 16.0;
+        sum += dot4(xi + 4u * i, nibbles(w[ql + i], shift) + high);
+        xs += dot4(xi + 4u * i, vec4(1.0));
+    }
+    sum = d * sum - m * xs;
 #elif defined(Q6_K)
-    // 8 parts to a block of 210 bytes; part p covers numbers 32p to 32p+31.
-    uint b = row + (part / 8u) * 210u;
+    // 8 parts to a block of 53 words; part p covers numbers 32p to 32p+31.
+    uint b = row + (part / 8u) * 53u;
     uint sub = part % 8u;
     uint half_block = sub / 4u;
     uint which = sub % 4u;
-    uint ql = b + half_block * 64u + (which % 2u) * 32u;
-    uint qh = b + 128u + half_block * 32u;
-    uint sc = b + 192u + half_block * 8u;
+    uint ql = b + half_block * 16u + (which % 2u) * 8u;
+    uint qh = b + 32u + half_block * 8u;
     uint low_shift = (which / 2u) * 4u;
     uint high_shift = which * 2u;
-    float d = half_at(b + 208u);
-    for (uint k = 0u; k < 32u; k++) {
-        int q = int(((byte_at(ql + k) >> low_shift) & 15u) | (((byte_at(qh + k) >> high_shift) & 3u) << 4)) - 32;
-        sum += d * float(i8_at(sc + k / 16u + 2u * which)) * float(q) * x[xi + k];
+    float d = halves(b + 52u).x;
+    for (uint g = 0u; g < 2u; g++) {
+        uint sc_byte = 192u + half_block * 8u + g + 2u * which;
+        float scale = float(bitfieldExtract(int(w[b + sc_byte / 4u]), int((sc_byte % 4u) * 8u), 8));
+        float part_sum = 0.0;
+        for (uint i = 0u; i < 4u; i++) {
+            uint k = g * 4u + i;
+            vec4 q = nibbles(w[ql + k], low_shift) + vec4(bitfieldExtract(w[qh + k], int(high_shift), 2), bitfieldExtract(w[qh + k], int(high_shift + 8u), 2), bitfieldExtract(w[qh + k], int(high_shift + 16u), 2), bitfieldExtract(w[qh + k], int(high_shift + 24u), 2)) * 16.0 - 32.0;
+            part_sum += dot4(xi + 4u * k, q);
+        }
+        sum += scale * part_sum;
     }
+    sum *= d;
 #endif
     return sum;
 }
@@ -122,7 +161,7 @@ void main() {
     uint parts = p[1] / 32u;
     float sum = 0.0;
     for (uint part = gl_LocalInvocationID.x; part < parts; part += 64u) {
-        sum += part_dot(r * p[2], part, p[3] + part * 32u);
+        sum += part_dot(r * (p[2] / 4u), part, p[3] + part * 32u);
     }
     float total = workgroup_sum(sum);
     if (gl_LocalInvocationID.x == 0u) y[p[4] + r] = total;
