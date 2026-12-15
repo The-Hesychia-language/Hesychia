@@ -132,7 +132,7 @@ parallel for i in range(1000):
         n += i
 ```
 
-`parallel for` runs its body on every core, over `range(...)`, `&v` or `&mut v` (in `managed`, `v`, lent with `&mut` when the body changes its item). The body reads what is outside it, and changes only its item or an `atomic`; it cannot `break`, `return` or let an error out, and `continue` ends its item's turn. The items are cut into one slice per core, and the loop ends when every slice is done.
+`parallel for` runs its body on every core, over `range(...)`, `&v` or `&mut v` (in `managed`, `v`, lent with `&mut` when the body changes its item). The body reads what is outside it, and changes only its item or an `atomic`; it cannot `break`, `return` or let an error out, and `continue` ends its item's turn. The items are cut into one slice per core, and the loop ends when every slice is done. The slices run on threads started at the first `parallel for` and kept for the rest of the program, one per core; a `parallel for` that starts while another runs, inside it or in another thread, starts threads of its own.
 
 ```python
 parallel for x in &mut values:

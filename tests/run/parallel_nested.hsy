@@ -1,0 +1,16 @@
+from io import print
+from thread import atomic
+
+# A `parallel for` inside another runs on threads of its own while the first holds the pool;
+# loops one after the other reuse the pool's threads.
+manual fn work(total: &atomic[i64]):
+    parallel for _ in range(100):
+        parallel for _ in range(10):
+            total.add(1)
+
+manual fn main():
+    const total: atomic[i64] = atomic(i64(0))
+    for _ in range(50):
+        work(&total)
+    print(f"{total.load()}")
+# expect: 50000
