@@ -344,6 +344,8 @@ manual fn emit_binary(e: &mut Emitter, op: BinOp, left: ExprId, right: ExprId) -
     const symbol: str = binop_text(op)
     if left_ty.kind == Kind.Enum:
         return f"({a}.tag {symbol} {b}.tag)"
+    if left_ty.kind == Kind.Simd and (op == BinOp.Shl or op == BinOp.Shr):
+        return emit_simd_shift(e, &left_ty, &symbol, &a, &b)
     if left_ty.kind != Kind.Int:
         match op:
             case BinOp.And:
@@ -376,6 +378,13 @@ manual fn emit_binary(e: &mut Emitter, op: BinOp, left: ExprId, right: ExprId) -
         case _:
             return f"({a} {symbol} {b})"
     return f"{call(&mut e.helpers, which, &t)}({a}, {b})"
+
+# Every lane of a SIMD of integers shifted by the same amount; the bits pushed out fall, as
+# `<<` does in `manual`. An amount outside the width of a lane stops the program.
+manual fn emit_simd_shift(e: &mut Emitter, ty: &Type, symbol: &str, value: &str, amount: &str) -> str:
+    const n: str = temp(e, "amount")
+    const width: u32 = bits(&ty.args[0].name)
+    return f"({{ __int128 {n} = (__int128)({amount}); if ({n} < 0 || {n} >= {width}) hsy_panic_says(\"shift amount out of range\"); ({value}) {symbol} (int){n}; }})"
 
 manual fn emit_shift(e: &mut Emitter, op: BinOp, t: &str, value: &str, amount: &str) -> str:
     # `<<` drops the bits that fall off the top in `manual`; in `managed` losing them is an

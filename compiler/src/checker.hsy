@@ -2183,8 +2183,10 @@ manual fn check_binary(tables: &mut Tables, c: &mut Checker, op: BinOp, left: Ex
         return simple(Kind.Bool)
     if op == BinOp.Shl or op == BinOp.Shr:
         const ty: Type = check check_expr(tables, c, left, expected)
-        if ty.kind != Kind.Int:
-            raise error(c.file, expr_span(tables, c, left), f"shifts need an integer, found `{shown(&ty)}`")
+        # A SIMD of integers shifts every lane by the same amount.
+        const lanes: bool = ty.kind == Kind.Simd and ty.args[0].kind == Kind.Int
+        if ty.kind != Kind.Int and not lanes:
+            raise error(c.file, expr_span(tables, c, left), f"shifts need an integer, found `{shown(&ty)}`", "a SIMD of integers shifts each lane")
         check check_shift_amount(tables, c, right)
         return ty
     if op == BinOp.Is or op == BinOp.IsNot:
@@ -2353,7 +2355,7 @@ manual fn check_arithmetic(tables: &Tables, c: &mut Checker, op: BinOp, ty: &Typ
             return
         if (op == BinOp.BitAnd or op == BinOp.BitOr or op == BinOp.BitXor) and ty.args[0].kind == Kind.Int:
             return
-        raise error(c.file, span, f"`{symbol}` does not apply to `{shown(ty)}`", "SIMD lanes take `+`, `-`, `*`, `/`, and `&`, `|`, `^` for integers")
+        raise error(c.file, span, f"`{symbol}` does not apply to `{shown(ty)}`", "SIMD lanes take `+`, `-`, `*`, `/`, and `&`, `|`, `^`, `<<`, `>>` for integers")
     if op == BinOp.Add and ty.kind == Kind.Str:
         return
     const integer_op: bool = op == BinOp.Mod or op == BinOp.FloorDiv or op == BinOp.BitAnd or op == BinOp.BitOr or op == BinOp.BitXor
@@ -3071,6 +3073,16 @@ manual fn builtin_call(tables: &mut Tables, c: &mut Checker, id: ExprId, callee:
         const ty: Type = check resolve(tables, c, written)
         if n != 1 and u64(n) != ty.n:
             raise error(c.file, span, f"`{shown(&ty)}(...)` takes one value for every lane, or one for all")
+        if n == 1:
+            # `SIMD[f32, 4](v)` with `v` a SIMD of another number type: each lane converted.
+            const saved: Snapshot = snapshot(tables, c)
+            const found: Type = check check_expr(tables, c, args[0], None)
+            if found.kind == Kind.Simd:
+                if found.n != ty.n:
+                    raise error(c.file, span, f"`{shown(&found)}` has {found.n} lanes, `{shown(&ty)}` {ty.n}", "a conversion keeps the number of lanes")
+                rewrite(c, id, ExprKind.Builtin(Builtin.SimdConvert, args.copy()))
+                return ty
+            restore(tables, c, &saved)
         for arg in args:
             check check_value(tables, c, arg, &ty.args[0])
         rewrite(c, id, ExprKind.Builtin(Builtin.SimdNew, args.copy()))

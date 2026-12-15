@@ -497,8 +497,8 @@ manual struct TypeTable:
                 const inner: Optional[(u64, u64)] = self.layout(&ty.args[0])
                 if inner is None:
                     return None
-                const width: u64 = inner[0] * ty.n
-                return (width, width)
+                # Aligned like one lane, as the C type is.
+                return (inner[0] * ty.n, inner[1])
             case Kind.Array:
                 const inner: Optional[(u64, u64)] = self.layout(&ty.args[0])
                 if inner is None:

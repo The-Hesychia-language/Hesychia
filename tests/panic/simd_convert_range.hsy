@@ -1,0 +1,8 @@
+from io import print
+
+# A float lane that does not fit the integer type stops the program, as `T(x)` does.
+manual fn main():
+    const f: SIMD[f32, 4] = SIMD[f32, 4](1.0, 2.0, 300.0, 4.0)
+    const b: SIMD[u8, 4] = SIMD[u8, 4](f)
+    print(f"{b[0]}")
+# stderr: a lane does not fit in `u8`

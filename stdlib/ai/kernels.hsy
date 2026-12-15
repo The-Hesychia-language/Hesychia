@@ -207,20 +207,20 @@ manual fn dot(a: ptr[f32], b: ptr[f32], n: size) -> f32:
 comptime CHUNK: size = 256
 
 # Row `row` of `t` times `x` (16-byte aligned). The common quantized types are read block by
-# block straight into the sum; the others are turned into floats a chunk at a time in
-# `scratch` (`CHUNK` floats, 16-byte aligned).
-manual fn row_dot(t: &Tensor, row: size, x: ptr[f32], scratch: ptr[f32]) -> f32:
+# block straight into the sum, against `laid`, `x` laid out by `interleave`; the others are
+# turned into floats a chunk at a time in `scratch` (`CHUNK` floats, 16-byte aligned).
+manual fn row_dot(t: &Tensor, row: size, x: ptr[f32], laid: ptr[f32], scratch: ptr[f32]) -> f32:
     const n: size = t.row_length()
     const src: ptr[u8] = t.data + row * t.row_bytes()
     match t.dtype:
         case DType.Q4_K:
-            return dot_q4_k(src, x, n)
+            return dot_q4_k(src, laid, n)
         case DType.Q6_K:
-            return dot_q6_k(src, x, n)
+            return dot_q6_k(src, laid, n)
         case DType.Q8_0:
-            return dot_q8_0(src, x, n)
+            return dot_q8_0(src, laid, n)
         case DType.Q4_0:
-            return dot_q4_0(src, x, n)
+            return dot_q4_0(src, laid, n)
         case _:
             pass
     mut total: f32 = 0.0
@@ -234,22 +234,48 @@ manual fn row_dot(t: &Tensor, row: size, x: ptr[f32], scratch: ptr[f32]) -> f32:
         i += count
     return total
 
+# The quantized types are read four bytes to a lane: lane `j` of a load of 16 bytes holds bytes
+# `4j` to `4j+3`, and a shift by `8k` brings byte `4j+k` of every lane down at once. The input
+# is laid out to match (see `interleave`): in each run of 16 numbers, number `4j+k` moves to
+# place `4k+j`, so that four inputs read together meet the four bytes taken together.
+
+priv manual fn words(p: ptr[u8]) -> SIMD[i32, 4]:
+    return ptr[SIMD[i32, 4]](p)[0]
+
+priv manual fn floats4(p: ptr[f32]) -> SIMD[f32, 4]:
+    return ptr[SIMD[f32, 4]](p)[0]
+
 priv manual fn sum4(v: SIMD[f32, 4]) -> f32:
     return v[0] + v[1] + v[2] + v[3]
 
-# The low and the high halves of four bytes, as floats.
-priv manual fn low4(q: ptr[u8]) -> SIMD[f32, 4]:
-    return SIMD[f32, 4](f32(q[0] & 15), f32(q[1] & 15), f32(q[2] & 15), f32(q[3] & 15))
+priv manual fn spread(x: f32) -> SIMD[f32, 4]:
+    return SIMD[f32, 4](x)
 
-priv manual fn high4(q: ptr[u8]) -> SIMD[f32, 4]:
-    return SIMD[f32, 4](f32(q[0] >> 4), f32(q[1] >> 4), f32(q[2] >> 4), f32(q[3] >> 4))
+# `x` laid out as the quantized kernels read it: in each run of 16 numbers, number `4j+k` at
+# place `4k+j`. `n` is a multiple of 16.
+manual fn interleave(x: ptr[f32], n: size) -> vector[f32]:
+    mut out: vector[f32] = []
+    for _ in range(n):
+        out.push(0.0)
+    mut base: size = 0
+    while base < n:
+        for j in range(size(4)):
+            for k in range(size(4)):
+                out[base + 4 * k + j] = x[base + 4 * j + k]
+        base += 16
+    return out
+
+# Whether a type is read by the interleaved kernels.
+manual fn interleaved(dtype: DType) -> bool:
+    return dtype == DType.Q4_K or dtype == DType.Q6_K or dtype == DType.Q8_0 or dtype == DType.Q4_0
 
 # `d * q - m` summed against `x` is `d * Σ q·x - m * Σ x`: each part of a block adds up its
 # quants and its inputs, and the scales come in once.
 priv manual fn dot_q4_k(src: ptr[u8], x: ptr[f32], n: size) -> f32:
-    mut total: f32 = 0.0
+    const nibble: SIMD[i32, 4] = SIMD[i32, 4](15)
+    mut acc: SIMD[f32, 4] = SIMD[f32, 4](0.0)
     mut block: ptr[u8] = src
-    mut xv: ptr[SIMD[f32, 4]] = ptr[SIMD[f32, 4]](x)
+    mut xs: ptr[f32] = x
     for _ in range(n // 256):
         const d: f32 = half_at(block)
         const dmin: f32 = half_at(block + 2)
@@ -257,28 +283,32 @@ priv manual fn dot_q4_k(src: ptr[u8], x: ptr[f32], n: size) -> f32:
         for j in range(size(4)):
             const (sc1, m1): (f32, f32) = scale_min(block + 4, 2 * j)
             const (sc2, m2): (f32, f32) = scale_min(block + 4, 2 * j + 1)
-            mut a1: SIMD[f32, 4] = SIMD[f32, 4](0.0)
-            mut a2: SIMD[f32, 4] = SIMD[f32, 4](0.0)
-            mut s1: SIMD[f32, 4] = SIMD[f32, 4](0.0)
-            mut s2: SIMD[f32, 4] = SIMD[f32, 4](0.0)
-            for k in range(size(8)):
-                const x1: SIMD[f32, 4] = xv[k]
-                const x2: SIMD[f32, 4] = xv[k + 8]
-                a1 = a1 + low4(q + 4 * k) * x1
-                a2 = a2 + high4(q + 4 * k) * x2
-                s1 = s1 + x1
-                s2 = s2 + x2
-            total += d * sc1 * sum4(a1) - dmin * m1 * sum4(s1) + d * sc2 * sum4(a2) - dmin * m2 * sum4(s2)
+            const a: SIMD[i32, 4] = words(q)
+            const b: SIMD[i32, 4] = words(q + 16)
+            mut low: SIMD[f32, 4] = SIMD[f32, 4](0.0)
+            mut high: SIMD[f32, 4] = SIMD[f32, 4](0.0)
+            mut sum_low: SIMD[f32, 4] = SIMD[f32, 4](0.0)
+            mut sum_high: SIMD[f32, 4] = SIMD[f32, 4](0.0)
+            for k in range(4):
+                const x0: SIMD[f32, 4] = floats4(xs + size(4 * k))
+                const x1: SIMD[f32, 4] = floats4(xs + size(16 + 4 * k))
+                const x2: SIMD[f32, 4] = floats4(xs + size(32 + 4 * k))
+                const x3: SIMD[f32, 4] = floats4(xs + size(48 + 4 * k))
+                low = low + SIMD[f32, 4]((a >> (8 * k)) & nibble) * x0 + SIMD[f32, 4]((b >> (8 * k)) & nibble) * x1
+                high = high + SIMD[f32, 4]((a >> (8 * k + 4)) & nibble) * x2 + SIMD[f32, 4]((b >> (8 * k + 4)) & nibble) * x3
+                sum_low = sum_low + x0 + x1
+                sum_high = sum_high + x2 + x3
+            acc = acc + low * spread(d * sc1) - sum_low * spread(dmin * m1) + high * spread(d * sc2) - sum_high * spread(dmin * m2)
             q = q + 32
-            xv = xv + 16
+            xs = xs + 64
         block = block + 144
-    return total
-
-priv manual fn six4(ql: ptr[u8], qh: ptr[u8], low_shift: u8, high_shift: u8) -> SIMD[f32, 4]:
-    return SIMD[f32, 4](f32(i32(((ql[0] >> low_shift) & 15) | (((qh[0] >> high_shift) & 3) << 4)) - 32), f32(i32(((ql[1] >> low_shift) & 15) | (((qh[1] >> high_shift) & 3) << 4)) - 32), f32(i32(((ql[2] >> low_shift) & 15) | (((qh[2] >> high_shift) & 3) << 4)) - 32), f32(i32(((ql[3] >> low_shift) & 15) | (((qh[3] >> high_shift) & 3) << 4)) - 32))
+    return sum4(acc)
 
 priv manual fn dot_q6_k(src: ptr[u8], x: ptr[f32], n: size) -> f32:
-    mut total: f32 = 0.0
+    const nibble: SIMD[i32, 4] = SIMD[i32, 4](15)
+    const two: SIMD[i32, 4] = SIMD[i32, 4](3)
+    const offset: SIMD[f32, 4] = SIMD[f32, 4](32.0)
+    mut acc: SIMD[f32, 4] = SIMD[f32, 4](0.0)
     mut block: ptr[u8] = src
     mut xs: ptr[f32] = x
     for _ in range(n // 256):
@@ -287,65 +317,81 @@ priv manual fn dot_q6_k(src: ptr[u8], x: ptr[f32], n: size) -> f32:
         mut qh: ptr[u8] = block + 128
         mut sc: ptr[u8] = block + 192
         for _ in range(2):
-            const xv: ptr[SIMD[f32, 4]] = ptr[SIMD[f32, 4]](xs)
             for g in range(size(2)):
-                mut a1: SIMD[f32, 4] = SIMD[f32, 4](0.0)
-                mut a2: SIMD[f32, 4] = SIMD[f32, 4](0.0)
-                mut a3: SIMD[f32, 4] = SIMD[f32, 4](0.0)
-                mut a4: SIMD[f32, 4] = SIMD[f32, 4](0.0)
-                for k in range(size(4)):
-                    const l: size = g * 16 + k * 4
-                    const v: size = l // 4
-                    a1 = a1 + six4(ql + l, qh + l, 0, 0) * xv[v]
-                    a2 = a2 + six4(ql + l + 32, qh + l, 0, 2) * xv[v + 8]
-                    a3 = a3 + six4(ql + l, qh + l, 4, 4) * xv[v + 16]
-                    a4 = a4 + six4(ql + l + 32, qh + l, 4, 6) * xv[v + 24]
-                total += d * (f32(i8.reinterpret(sc[g])) * sum4(a1) + f32(i8.reinterpret(sc[g + 2])) * sum4(a2) + f32(i8.reinterpret(sc[g + 4])) * sum4(a3) + f32(i8.reinterpret(sc[g + 6])) * sum4(a4))
+                const l: size = g * 16
+                const a: SIMD[i32, 4] = words(ql + l)
+                const b: SIMD[i32, 4] = words(ql + l + 32)
+                const h: SIMD[i32, 4] = words(qh + l)
+                mut s1: SIMD[f32, 4] = SIMD[f32, 4](0.0)
+                mut s2: SIMD[f32, 4] = SIMD[f32, 4](0.0)
+                mut s3: SIMD[f32, 4] = SIMD[f32, 4](0.0)
+                mut s4: SIMD[f32, 4] = SIMD[f32, 4](0.0)
+                for k in range(4):
+                    const at: size = l + size(4 * k)
+                    s1 = s1 + (SIMD[f32, 4]((a >> (8 * k)) & nibble) + SIMD[f32, 4]((h >> (8 * k)) & two) * SIMD[f32, 4](16.0) - offset) * floats4(xs + at)
+                    s2 = s2 + (SIMD[f32, 4]((b >> (8 * k)) & nibble) + SIMD[f32, 4]((h >> (8 * k + 2)) & two) * SIMD[f32, 4](16.0) - offset) * floats4(xs + at + 32)
+                    s3 = s3 + (SIMD[f32, 4]((a >> (8 * k + 4)) & nibble) + SIMD[f32, 4]((h >> (8 * k + 4)) & two) * SIMD[f32, 4](16.0) - offset) * floats4(xs + at + 64)
+                    s4 = s4 + (SIMD[f32, 4]((b >> (8 * k + 4)) & nibble) + SIMD[f32, 4]((h >> (8 * k + 6)) & two) * SIMD[f32, 4](16.0) - offset) * floats4(xs + at + 96)
+                acc = acc + s1 * spread(d * f32(i8.reinterpret(sc[g]))) + s2 * spread(d * f32(i8.reinterpret(sc[g + 2]))) + s3 * spread(d * f32(i8.reinterpret(sc[g + 4]))) + s4 * spread(d * f32(i8.reinterpret(sc[g + 6])))
             ql = ql + 64
             qh = qh + 32
             sc = sc + 8
             xs = xs + 128
         block = block + 210
-    return total
+    return sum4(acc)
+
+# Byte `k` of every lane as a signed number: shifted to the top, then back down with its sign.
+priv manual fn signed_byte(v: SIMD[i32, 4], k: i32) -> SIMD[f32, 4]:
+    return SIMD[f32, 4]((v << (24 - 8 * k)) >> 24)
 
 priv manual fn dot_q8_0(src: ptr[u8], x: ptr[f32], n: size) -> f32:
-    mut total: f32 = 0.0
+    mut acc: SIMD[f32, 4] = SIMD[f32, 4](0.0)
     mut block: ptr[u8] = src
-    mut xv: ptr[SIMD[f32, 4]] = ptr[SIMD[f32, 4]](x)
+    mut xs: ptr[f32] = x
     for _ in range(n // 32):
-        const q: ptr[u8] = block + 2
-        mut acc: SIMD[f32, 4] = SIMD[f32, 4](0.0)
-        for k in range(size(8)):
-            const p: ptr[u8] = q + 4 * k
-            acc = acc + SIMD[f32, 4](f32(i8.reinterpret(p[0])), f32(i8.reinterpret(p[1])), f32(i8.reinterpret(p[2])), f32(i8.reinterpret(p[3]))) * xv[k]
-        total += half_at(block) * sum4(acc)
+        const a: SIMD[i32, 4] = words(block + 2)
+        const b: SIMD[i32, 4] = words(block + 18)
+        mut sum: SIMD[f32, 4] = SIMD[f32, 4](0.0)
+        for k in range(4):
+            sum = sum + signed_byte(a, k) * floats4(xs + size(4 * k)) + signed_byte(b, k) * floats4(xs + size(16 + 4 * k))
+        acc = acc + sum * spread(half_at(block))
         block = block + 34
-        xv = xv + 8
-    return total
+        xs = xs + 32
+    return sum4(acc)
 
 priv manual fn dot_q4_0(src: ptr[u8], x: ptr[f32], n: size) -> f32:
-    mut total: f32 = 0.0
-    mut block: ptr[u8] = src
-    mut xv: ptr[SIMD[f32, 4]] = ptr[SIMD[f32, 4]](x)
+    const nibble: SIMD[i32, 4] = SIMD[i32, 4](15)
     const eight: SIMD[f32, 4] = SIMD[f32, 4](8.0)
+    mut acc: SIMD[f32, 4] = SIMD[f32, 4](0.0)
+    mut block: ptr[u8] = src
+    mut xs: ptr[f32] = x
     for _ in range(n // 32):
-        const q: ptr[u8] = block + 2
-        mut acc: SIMD[f32, 4] = SIMD[f32, 4](0.0)
-        for k in range(size(4)):
-            acc = acc + (low4(q + 4 * k) - eight) * xv[k] + (high4(q + 4 * k) - eight) * xv[k + 4]
-        total += half_at(block) * sum4(acc)
+        const a: SIMD[i32, 4] = words(block + 2)
+        mut sum: SIMD[f32, 4] = SIMD[f32, 4](0.0)
+        for k in range(4):
+            sum = sum + (SIMD[f32, 4]((a >> (8 * k)) & nibble) - eight) * floats4(xs + size(4 * k)) + (SIMD[f32, 4]((a >> (8 * k + 4)) & nibble) - eight) * floats4(xs + size(16 + 4 * k))
+        acc = acc + sum * spread(half_at(block))
         block = block + 18
-        xv = xv + 8
-    return total
+        xs = xs + 32
+    return sum4(acc)
 
 # Up to four matrices applied to the same input, with their rows spread over the cores:
 # `outs[m][r] = rows of mats[m] · x`. One `parallel for` for all of them costs less than one each.
 manual fn matmul(mats: &vector[Tensor], outs: &vector[ptr[f32]], x: ptr[f32]):
     mut total: size = 0
     mut starts: vector[size] = []
+    mut wants_laid: bool = False
     for m in mats:
         starts.push(total)
         total += m.rows()
+        if interleaved(m.dtype):
+            wants_laid = True
+    mut laid_out: vector[f32] = []
+    if wants_laid:
+        laid_out = interleave(x, mats[0].row_length())
+    else:
+        laid_out.push(0.0)
+    const laid: ptr[f32] = ptr(&mut laid_out[0])
     # Enough rows per item that a chunk of scratch per item costs little.
     const group: size = 16
     const groups: size = (total + group - 1) // group
@@ -361,7 +407,7 @@ manual fn matmul(mats: &vector[Tensor], outs: &vector[ptr[f32]], x: ptr[f32]):
             while m + 1 < len(starts) and r >= starts[m + 1]:
                 m += 1
             const local: size = r - starts[m]
-            outs[m][local] = row_dot(&mats[m], local, x, s)
+            outs[m][local] = row_dot(&mats[m], local, x, laid, s)
             r += 1
 
 # `out = x / sqrt(mean(x²) + eps) * weight`, over `n` numbers.

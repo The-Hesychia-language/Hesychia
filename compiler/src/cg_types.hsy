@@ -611,7 +611,7 @@ manual fn copy_fn(r: &mut TypeRegistry, ty: &Type) -> str:
     r.functions += f"static {c} {name}({c} const* v) {{\n    {c} r = *v;\n{body}    return r;\n}}\n\n"
     return name
 
-# `typedef float hsy_simd_N __attribute__((vector_size(16)));`
+# `typedef float hsy_simd_N __attribute__((vector_size(16), aligned(4)));`
 manual fn simd(r: &mut TypeRegistry, item: &Type, lanes: u64) -> str:
     const key: str = f"simd {shown(item)} {lanes}"
     const known: Optional[str] = r.made.get(&key)
@@ -624,7 +624,8 @@ manual fn simd(r: &mut TypeRegistry, item: &Type, lanes: u64) -> str:
     if layout is not None:
         size = layout[0] * lanes
     const c: str = c_type(r, item)
-    r.forwards += f"typedef {c} {name} __attribute__((vector_size({size})));\n"
+    # Aligned like one lane: a SIMD read through a pointer may start at any lane's address.
+    r.forwards += f"typedef {c} {name} __attribute__((vector_size({size}), aligned({size // lanes})));\n"
     return name
 
 # A copy of the part `v->place` of type `ty`.

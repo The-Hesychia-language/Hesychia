@@ -5,8 +5,8 @@ from diag import Span
 from ast import ExprId, StmtId, ExprKind, StmtKind, FnDecl, Param, Capture, Handler, Catch, Pattern, SelectCase, Builtin, Level
 from types import Type, Kind, typed, simple, int_type, signed, is_numeric
 from cg import Emitter, Scope, TryFrame, Signature, line, temp, ex, ety, espan, st, c_params
-from cg_types import drop_of, type_key, int_c_name, c_type, drop_fn, copy_fn, show_fn, result_type, release_fn, closure, thread_block, shared_block, shared_hooks, is_pointer, c_ident, fn_params, fn_ret, fn_type_of
-from cg_expr import emit_expr, emit_none, is_place, c_string
+from cg_types import drop_of, type_key, int_c_name, c_type, drop_fn, copy_fn, show_fn, result_type, release_fn, closure, thread_block, shared_block, shared_hooks, is_pointer, c_ident, fn_params, fn_ret, fn_type_of, int_contains
+from cg_expr import emit_expr, emit_none, is_place, c_string, bounds_of, IntBounds
 from cg_stmt import emit_stmt, emit_body, emit_block, ends_with_jump, pattern_test, emit_bindings, take_part
 from cg_helpers import call, INDEX
 
@@ -402,6 +402,20 @@ manual fn emit_low_level_builtin(e: &mut Emitter, op: Builtin, args: &vector[Exp
             if len(values) == 1:
                 return f"((({c_type(&mut e.types, ty)}){{0}}) + ({c_type(&mut e.types, &ty.args[0])})({values[0]}))"
             return f"(({c_type(&mut e.types, ty)}){{{", ".join(values)}}})"
+        case Builtin.SimdConvert:
+            # Floats to integers: a lane that does not fit stops the program, as `T(x)` does.
+            const source: Type = ety(e, args[0])
+            const target: str = c_type(&mut e.types, ty)
+            if source.args[0].kind == Kind.Float and ty.args[0].kind == Kind.Int:
+                const b: IntBounds = bounds_of(&ty.args[0].name)
+                const v: str = temp(e, "lanes")
+                return f"({{ {c_type(&mut e.types, &source)} {v} = {values[0]}; for (int i = 0; i < {ty.n}; i++) if (!({v}[i] > {b.low} - 1.0 && {v}[i] < {b.high})) hsy_panic_says(\"a lane does not fit in `{ty.args[0].name}`\"); __builtin_convertvector({v}, {target}); }})"
+            if source.args[0].kind == Kind.Int and ty.args[0].kind == Kind.Int and not int_contains(&ty.args[0].name, &source.args[0].name):
+                # Integers to a type that may not hold them: each lane checked, as `T(x)` does.
+                const v: str = temp(e, "lanes")
+                const lane: str = int_c_name(&ty.args[0].name)
+                return f"({{ {c_type(&mut e.types, &source)} {v} = {values[0]}; for (int i = 0; i < {ty.n}; i++) {{ {lane} r; if (__builtin_add_overflow({v}[i], 0, &r)) hsy_panic_says(\"a lane does not fit in `{ty.args[0].name}`\"); }} __builtin_convertvector({v}, {target}); }})"
+            return f"__builtin_convertvector({values[0]}, {target})"
         case _:
             return None
 

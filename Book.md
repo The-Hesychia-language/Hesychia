@@ -1144,6 +1144,15 @@ const p: SIMD[f32, 4] = a * twos
 print(f"{p[0]}")
 ```
 
+### SIMD conversions and shifts
+Change the type of every lane, shift every lane, and read lanes from any address.
+```python
+const words: SIMD[i32, 4] = ptr[SIMD[i32, 4]](ptr(&bytes[1]))[0]
+const low: SIMD[i32, 4] = words & SIMD[i32, 4](15)
+const high: SIMD[i32, 4] = (words >> 4) & SIMD[i32, 4](15)
+const f: SIMD[f32, 4] = SIMD[f32, 4](low)
+```
+
 ### `@panic_handler`
 Run code before the program stops on a fault.
 ```python
