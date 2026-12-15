@@ -1,0 +1,17 @@
+// out = x / sqrt(mean(x²) + eps) * weight over each of the groups of n numbers, one workgroup
+// to a group (a whole vector, or each head of one).
+// push: n, x_off, out_off, eps (bits)
+layout(std430, binding = 0) readonly buffer Input { float x[]; };
+layout(std430, binding = 1) readonly buffer Weight { float weight[]; };
+layout(std430, binding = 2) buffer Output { float y[]; };
+
+void main() {
+    uint n = p[0];
+    uint g = group_index();
+    uint xo = p[1] + g * n;
+    uint yo = p[2] + g * n;
+    float sum = 0.0;
+    for (uint i = gl_LocalInvocationID.x; i < n; i += 64u) sum += x[xo + i] * x[xo + i];
+    float scale = inversesqrt(workgroup_sum(sum) / float(n) + uintBitsToFloat(p[3]));
+    for (uint i = gl_LocalInvocationID.x; i < n; i += 64u) y[yo + i] = x[xo + i] * scale * weight[i];
+}

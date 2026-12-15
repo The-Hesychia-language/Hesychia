@@ -62,7 +62,7 @@ manual struct Model:
 # The angular speeds of rotary positions: `base^(-2i/dim)`, divided by `factors[i]` when given.
 manual fn speeds(dim: size, base: f64, factors: &vector[f32]) -> vector[f32]:
     mut out: vector[f32] = []
-    for i in range(dim / 2):
+    for i in range(dim // 2):
         mut speed: f64 = 1.0 / base ** (f64(2 * i) / f64(dim))
         if i < len(factors):
             speed = speed / f64(factors[i])
@@ -74,7 +74,7 @@ manual fn llama3_factors(dim: size, base: f64, factor: f64, low: f64, high: f64,
     mut out: vector[f32] = []
     const low_wavelength: f64 = original / low
     const high_wavelength: f64 = original / high
-    for i in range(dim / 2):
+    for i in range(dim // 2):
         const speed: f64 = 1.0 / base ** (f64(2 * i) / f64(dim))
         const wavelength: f64 = 2.0 * math.pi / speed
         if wavelength < high_wavelength:
@@ -106,7 +106,7 @@ priv manual fn config_from_gguf(w: &Weights) -> Config raises LlmError:
     const kv: Optional[i64] = weights.meta_int(w, &f"{arch}.attention.head_count_kv")
     if kv is not None and kv > 0:
         kv_heads = size(kv)
-    mut head_dim: size = dim / heads
+    mut head_dim: size = dim // heads
     const key_length: Optional[i64] = weights.meta_int(w, &f"{arch}.attention.key_length")
     if key_length is not None and key_length > 0:
         head_dim = size(key_length)
@@ -125,7 +125,7 @@ priv manual fn config_from_gguf(w: &Weights) -> Config raises LlmError:
     if scaling is not None and scaling == "linear":
         const factor: Optional[f64] = weights.meta_float(w, &f"{arch}.rope.scaling.factor")
         if factor is not None:
-            for _ in range(head_dim / 2):
+            for _ in range(head_dim // 2):
                 factors.push(f32(factor))
     elif scaling is not None and scaling != "none":
         raise LlmError(reason=f"the rope scaling `{scaling}` is not supported (linear and Llama 3's are)")
@@ -217,7 +217,7 @@ priv manual fn config_from_json(h: &HfConfig) -> Config raises LlmError:
     const kv: Optional[i64] = h.num_key_value_heads
     if kv is not None and kv > 0:
         kv_heads = size(kv)
-    mut head_dim: size = size(h.hidden_size) / heads
+    mut head_dim: size = size(h.hidden_size) // heads
     const hd: Optional[i64] = h.head_dim
     if hd is not None and hd > 0:
         head_dim = size(hd)
@@ -250,7 +250,7 @@ priv manual fn config_from_json(h: &HfConfig) -> Config raises LlmError:
             raise LlmError(reason="config.json: Llama 3 rope scaling without its factors")
         factors = llama3_factors(head_dim, base, factor, low, high, original)
     elif kind == "linear" and factor is not None:
-        for _ in range(head_dim / 2):
+        for _ in range(head_dim // 2):
             factors.push(f32(factor))
     elif kind != "" and kind != "default":
         raise LlmError(reason=f"config.json: the rope scaling `{kind}` is not supported (linear and Llama 3's are)")
@@ -401,10 +401,13 @@ priv manual fn zeros(n: size) -> vector[f32]:
         out.push(0.0)
     return out
 
-# A state for `context` positions at most.
-manual fn state(m: &Model, context: size) -> State:
+# A state for `context` positions at most; without `cache`, the key-value cache is kept
+# elsewhere (on the graphics card).
+manual fn state(m: &Model, context: size, cache: bool = True) -> State:
     const c: Config = m.config.copy()
-    const kv: size = c.layers * context * c.kv_heads * c.head_dim
+    mut kv: size = 0
+    if cache:
+        kv = c.layers * context * c.kv_heads * c.head_dim
     const wide: size = max(&c.dim, c.heads * c.head_dim)
     return State(pos=0, context=context, keys=zeros(kv), values=zeros(kv), x=zeros(c.dim), xb=zeros(wide), xb2=zeros(wide), q=zeros(c.heads * c.head_dim), hb=zeros(c.ffn), hb2=zeros(c.ffn), scores=zeros(c.heads * context), logits=zeros(c.vocab))
 
@@ -427,7 +430,6 @@ manual fn forward(m: &Model, s: &mut State, token: u32) raises LlmError:
     if size(token) >= m.config.vocab:
         raise LlmError(reason=f"the token {token} is not in the vocabulary of {m.config.vocab}")
     const kv_dim: size = m.config.kv_heads * m.config.head_dim
-    const q_dim: size = m.config.heads * m.config.head_dim
     const x: ptr[f32] = ptr(&mut s.x[0])
     const xb: ptr[f32] = ptr(&mut s.xb[0])
     const xb2: ptr[f32] = ptr(&mut s.xb2[0])
@@ -455,7 +457,7 @@ manual fn forward(m: &Model, s: &mut State, token: u32) raises LlmError:
         head_norm(key, m.config.kv_heads, m.config.head_dim, &m.layers[l].k_norm, m.config.eps)
         kernels.rope(q, m.config.heads, m.config.head_dim, s.pos, &m.config.speeds, m.config.neox)
         kernels.rope(key, m.config.kv_heads, m.config.head_dim, s.pos, &m.config.speeds, m.config.neox)
-        kernels.attend(xb2, q, keys, values, ptr(&mut s.scores[0]), m.config.heads, m.config.heads / m.config.kv_heads, m.config.head_dim, kv_dim, first, count, s.context)
+        kernels.attend(xb2, q, keys, values, ptr(&mut s.scores[0]), m.config.heads, m.config.heads // m.config.kv_heads, m.config.head_dim, kv_dim, first, count, s.context)
         kernels.matmul(&[m.layers[l].o.copy()], &[xb], xb2)
         kernels.add(x, xb, m.config.dim)
         kernels.rms_norm(xb, x, ptr(&m.layers[l].ffn_norm[0]), m.config.dim, m.config.eps)

@@ -19,6 +19,8 @@ import random
 import ai.transformer
 import ai.tokenizer
 import ai.kernels
+import ai.gpu
+from thread import atomic
 from io import File, IoError, print, flush
 
 # What went wrong with a model: a file that is not one, a setting or a tensor missing, a
@@ -33,19 +35,35 @@ manual enum Device:
     Cpu
     Gpu
 
-# A model loaded from its file: weights mapped from the disk, its tokenizer, its settings.
+# A model loaded from its file: weights mapped from the disk, its tokenizer, its settings, and
+# its copy on the graphics card when it runs there.
 manual struct Model:
     priv inner: transformer.Model
     priv context: size
+    priv runner: vector[gpu.Runner]
 
     # The most tokens a `State` of this model holds: the prompt and what is generated.
     method context(&self) -> size:
         return self.context
 
+    # Where the model runs: `Device.Gpu` or `Device.Cpu`.
+    method device(&self) -> Device:
+        if len(self.runner) > 0:
+            return Device.Gpu
+        return Device.Cpu
+
+    # The name of the graphics card the model runs on, or `""` on the processor.
+    method device_name(&self) -> str:
+        if len(self.runner) > 0:
+            return self.runner[0].device.name()
+        return ""
+
 # What a model remembers of the tokens it has read, in order: the prompt, then each token it
 # wrote. A new `State` starts a new text.
-manual struct State:
+manual struct State(Len):
     priv inner: transformer.State
+    # On the graphics card, the cache belongs to the newest state that started.
+    priv id: u64
 
     # How many tokens it holds.
     method len(&self) -> size:
@@ -61,13 +79,25 @@ manual fn load(path: &str, device: Device = Device.Auto, context: size = 4096) -
         limit = inner.config.context
     if limit == 0:
         raise LlmError(reason="a context of 0 tokens")
-    if device == Device.Gpu:
-        raise LlmError(reason="no graphics card was found")
-    return Model(inner=inner, context=limit)
+    mut runner: vector[gpu.Runner] = []
+    match device:
+        case Device.Gpu:
+            runner.push(check gpu.upload(&inner, limit, True))
+        case Device.Auto:
+            try:
+                runner.push(check gpu.upload(&inner, limit, False))
+            except LlmError as _:
+                pass
+        case Device.Cpu:
+            pass
+    return Model(inner=inner, context=limit, runner=runner)
+
+# Numbers the states, from 1.
+priv const STATES: atomic[u64] = atomic(u64(0))
 
 # A new, empty state for `model`.
 manual fn state(model: &Model) -> State:
-    return State(inner=transformer.state(&model.inner, model.context))
+    return State(inner=transformer.state(&model.inner, model.context, cache=len(model.runner) == 0), id=STATES.add(1) + 1)
 
 # The tokens of `text`, the model's start token first when it uses one. Special tokens written
 # in the text, such as `<|eot_id|>`, are read as themselves.
@@ -93,8 +123,12 @@ manual fn is_end(model: &Model, token: u32) -> bool:
 manual fn step(model: &Model, state: &mut State, tokens: &vector[u32], temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95) -> u32 raises LlmError:
     if len(tokens) == 0:
         raise LlmError(reason="no token to read")
+    const id: u64 = state.id
     for token in tokens:
-        check transformer.forward(&model.inner, &mut state.inner, token)
+        if len(model.runner) > 0:
+            check gpu.forward(&model.runner[0], &model.inner, &mut state.inner, token, id)
+        else:
+            check transformer.forward(&model.inner, &mut state.inner, token)
     return sample(&state.inner.logits, temperature, top_k, top_p)
 
 # The scores the model gave to every token of its vocabulary, after the last one read: to pick
@@ -121,7 +155,7 @@ manual fn stream(model: &Model, prompt: &str, to: &File, max_tokens: size = 256,
         for b in piece(model, next):
             out.push(b)
         written = check write_whole(&out, written, to)
-        if s.len() >= model.context:
+        if len(s) >= model.context:
             break
         next = check step(model, &mut s, &[next], temperature, top_k, top_p)
     return str.from_any_bytes(&out)
@@ -162,7 +196,7 @@ priv manual fn run(model: &Model, prompt: &str, max_tokens: size, temperature: f
         if is_end(model, next):
             break
         tokens.push(next)
-        if s.len() >= model.context:
+        if len(s) >= model.context:
             break
         next = check step(model, &mut s, &[next], temperature, top_k, top_p)
     return tokenizer.decode(&model.inner.tokenizer, &tokens)

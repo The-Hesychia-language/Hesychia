@@ -1,0 +1,10 @@
+// x[x_off + i] += y[y_off + i], over n numbers.
+// push: n, x_off, y_off
+layout(std430, binding = 0) buffer X { float x[]; };
+layout(std430, binding = 1) readonly buffer Y { float y[]; };
+
+void main() {
+    uint i = group_index() * 64u + gl_LocalInvocationID.x;
+    if (i >= p[0]) return;
+    x[p[1] + i] += y[p[2] + i];
+}

@@ -52,6 +52,8 @@ manual struct Tokenizer:
     ends: vector[u32]
     # A whole word in the vocabulary is taken as one token, without merging (Llama 3).
     whole_words: bool
+    # SentencePiece's score of each token, to merge a character it lacks by the text of the pair.
+    scores: vector[f32]
     # Byte-level BPE: the character of each byte, and the byte of each such character.
     chars: vector[u32]
     char_bytes: dict[u32, u8]
@@ -228,7 +230,7 @@ manual fn from_weights(w: &Weights) -> Tokenizer raises LlmError:
     return check from_gguf(tokens, &scores, &kinds, &merges, &model, &pre, weights.meta_int(w, "tokenizer.ggml.bos_token_id"), weights.meta_int(w, "tokenizer.ggml.eos_token_id"), weights.meta_int(w, "tokenizer.ggml.eot_token_id"), add_bos)
 
 priv manual fn new_tokenizer(family: Family, split: Split, owned tokens: vector[str]) -> Tokenizer:
-    return Tokenizer(family=family, split=split, tokens=tokens, kinds=[], pairs=dict[u64, (u32, f32)](), ids=dict[str, u32](), bytes=[], specials=dict[u8, vector[u32]](), bos=None, add_bos=False, ends=[], whole_words=False, chars=byte_chars(), char_bytes=dict[u32, u8]())
+    return Tokenizer(family=family, split=split, tokens=tokens, kinds=[], pairs=dict[u64, (u32, f32)](), ids=dict[str, u32](), bytes=[], specials=dict[u8, vector[u32]](), bos=None, add_bos=False, ends=[], whole_words=False, scores=[], chars=byte_chars(), char_bytes=dict[u32, u8]())
 
 # The end tokens: those the settings name, and the usual end-of-turn tokens of the vocabulary.
 priv manual fn ends(t: &mut Tokenizer, eos: Optional[i64], eot: Optional[i64]) raises LlmError:
@@ -246,6 +248,8 @@ priv manual fn ends(t: &mut Tokenizer, eos: Optional[i64], eot: Optional[i64]) r
 priv manual fn spm_pairs(t: &mut Tokenizer, scores: &vector[f64]) raises LlmError:
     if len(scores) != len(t.tokens):
         raise LlmError(reason="the tokenizer's scores do not match its tokens")
+    for score in scores:
+        t.scores.push(f32(score))
     for i in range(len(t.tokens)):
         if t.kinds[i] != 1:
             continue
@@ -489,7 +493,7 @@ priv manual fn encode_piece(t: &Tokenizer, bytes: &vector[u8], first: bool, out:
         else:
             symbols.push(u32(0))
             unknown.push(c)
-    merge(t, &mut symbols, &unknown)
+    merge(t, &mut symbols, &mut unknown)
     for k in range(len(symbols)):
         const c: Optional[u32] = unknown[k]
         if c is None:
@@ -524,7 +528,7 @@ priv manual fn byte_word(t: &Tokenizer, codes: &vector[u32], out: &mut vector[u3
             continue
         symbols.push(token)
         unknown.push(None)
-    merge(t, &mut symbols, &unknown)
+    merge(t, &mut symbols, &mut unknown)
     for s in &symbols:
         if s != NONE:
             out.push(s)
@@ -533,9 +537,10 @@ priv manual fn byte_word(t: &Tokenizer, codes: &vector[u32], out: &mut vector[u3
 comptime NONE: u32 = 4294967295
 
 # Merges neighbouring symbols, the pair of highest priority first (the leftmost on a tie),
-# until no pair merges. Symbols in `unknown` never merge; a merged symbol takes the place of
-# the first of its parts, and the others are left `NONE`.
-priv manual fn merge(t: &Tokenizer, symbols: &mut vector[u32], unknown: &vector[Optional[u32]]):
+# until no pair merges. A character in `unknown` merges by the text of the pair (SentencePiece)
+# or not at all; a merged symbol takes the place of the first of its parts, and the others are
+# left `NONE`.
+priv manual fn merge(t: &Tokenizer, symbols: &mut vector[u32], unknown: &mut vector[Optional[u32]]):
     const n: size = len(symbols)
     if n < 2:
         return
@@ -569,6 +574,8 @@ priv manual fn merge(t: &Tokenizer, symbols: &mut vector[u32], unknown: &vector[
             break
         const gone: size = next[at]
         symbols[at] = made[at]
+        unknown[at] = None
+        unknown[gone] = None
         alive[gone] = False
         next[at] = next[gone]
         if next[at] < n:
@@ -585,13 +592,28 @@ priv manual fn merge(t: &Tokenizer, symbols: &mut vector[u32], unknown: &vector[
 priv manual fn score_pair(t: &Tokenizer, symbols: &vector[u32], unknown: &vector[Optional[u32]], next: &vector[size], i: size, best: &mut vector[f32], made: &mut vector[u32], none: f32):
     best[i] = none
     const j: size = next[i]
-    if j >= len(symbols) or unknown[i] is not None or unknown[j] is not None:
+    if j >= len(symbols):
+        return
+    if unknown[i] is not None or unknown[j] is not None:
+        if len(t.scores) == 0:
+            return
+        const joined: str = symbol_text(t, symbols[i], unknown[i]) + symbol_text(t, symbols[j], unknown[j])
+        if joined in t.ids:
+            const id: u32 = t.ids[joined]
+            if t.kinds[size(id)] == 1:
+                best[i] = t.scores[size(id)]
+                made[i] = id
         return
     const key: u64 = pair_key(symbols[i], symbols[j])
     if key in t.pairs:
         const (token, priority): (u32, f32) = t.pairs[key]
         best[i] = priority
         made[i] = token
+
+priv manual fn symbol_text(t: &Tokenizer, symbol: u32, unknown: Optional[u32]) -> str:
+    if unknown is not None:
+        return text_of(&[unknown])
+    return t.tokens[size(symbol)].copy()
 
 # --- words of byte-level BPE -----------------------------------------------------------
 

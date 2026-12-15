@@ -54,7 +54,7 @@ manual fn unpack(dtype: DType, src: ptr[u8], first: size, count: size, out: ptr[
             const (numbers, bytes): (size, size) = block(dtype)
             mut b: size = 0
             while b * numbers < count:
-                unpack_block(dtype, src + (first / numbers + b) * bytes, out + b * numbers)
+                unpack_block(dtype, src + (first // numbers + b) * bytes, out + b * numbers)
                 b += 1
 
 priv manual fn unpack_block(dtype: DType, x: ptr[u8], y: ptr[f32]):
@@ -154,7 +154,7 @@ priv manual fn unpack_block(dtype: DType, x: ptr[u8], y: ptr[f32]):
             mut out: ptr[f32] = y
             for _ in range(2):
                 for l in range(size(32)):
-                    const group: size = l / 16
+                    const group: size = l // 16
                     const q1: i32 = i32((ql[l] & 15) | ((qh[l] & 3) << 4)) - 32
                     const q2: i32 = i32((ql[l + 32] & 15) | (((qh[l] >> 2) & 3) << 4)) - 32
                     const q3: i32 = i32((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4)) - 32
@@ -192,7 +192,7 @@ manual fn dot(a: ptr[f32], b: ptr[f32], n: size) -> f32:
     const vb: ptr[SIMD[f32, 4]] = ptr[SIMD[f32, 4]](b)
     mut i: size = 0
     while i + 8 <= n:
-        const k: size = i / 4
+        const k: size = i // 4
         acc0 = acc0 + va[k] * vb[k]
         acc1 = acc1 + va[k + 1] * vb[k + 1]
         i += 8
@@ -250,7 +250,7 @@ priv manual fn dot_q4_k(src: ptr[u8], x: ptr[f32], n: size) -> f32:
     mut total: f32 = 0.0
     mut block: ptr[u8] = src
     mut xv: ptr[SIMD[f32, 4]] = ptr[SIMD[f32, 4]](x)
-    for _ in range(n / 256):
+    for _ in range(n // 256):
         const d: f32 = half_at(block)
         const dmin: f32 = half_at(block + 2)
         mut q: ptr[u8] = block + 16
@@ -281,7 +281,7 @@ priv manual fn dot_q6_k(src: ptr[u8], x: ptr[f32], n: size) -> f32:
     mut total: f32 = 0.0
     mut block: ptr[u8] = src
     mut xs: ptr[f32] = x
-    for _ in range(n / 256):
+    for _ in range(n // 256):
         const d: f32 = half_at(block + 208)
         mut ql: ptr[u8] = block
         mut qh: ptr[u8] = block + 128
@@ -295,7 +295,7 @@ priv manual fn dot_q6_k(src: ptr[u8], x: ptr[f32], n: size) -> f32:
                 mut a4: SIMD[f32, 4] = SIMD[f32, 4](0.0)
                 for k in range(size(4)):
                     const l: size = g * 16 + k * 4
-                    const v: size = l / 4
+                    const v: size = l // 4
                     a1 = a1 + six4(ql + l, qh + l, 0, 0) * xv[v]
                     a2 = a2 + six4(ql + l + 32, qh + l, 0, 2) * xv[v + 8]
                     a3 = a3 + six4(ql + l, qh + l, 4, 4) * xv[v + 16]
@@ -312,7 +312,7 @@ priv manual fn dot_q8_0(src: ptr[u8], x: ptr[f32], n: size) -> f32:
     mut total: f32 = 0.0
     mut block: ptr[u8] = src
     mut xv: ptr[SIMD[f32, 4]] = ptr[SIMD[f32, 4]](x)
-    for _ in range(n / 32):
+    for _ in range(n // 32):
         const q: ptr[u8] = block + 2
         mut acc: SIMD[f32, 4] = SIMD[f32, 4](0.0)
         for k in range(size(8)):
@@ -328,7 +328,7 @@ priv manual fn dot_q4_0(src: ptr[u8], x: ptr[f32], n: size) -> f32:
     mut block: ptr[u8] = src
     mut xv: ptr[SIMD[f32, 4]] = ptr[SIMD[f32, 4]](x)
     const eight: SIMD[f32, 4] = SIMD[f32, 4](8.0)
-    for _ in range(n / 32):
+    for _ in range(n // 32):
         const q: ptr[u8] = block + 2
         mut acc: SIMD[f32, 4] = SIMD[f32, 4](0.0)
         for k in range(size(4)):
@@ -348,7 +348,7 @@ manual fn matmul(mats: &vector[Tensor], outs: &vector[ptr[f32]], x: ptr[f32]):
         total += m.rows()
     # Enough rows per item that a chunk of scratch per item costs little.
     const group: size = 16
-    const groups: size = (total + group - 1) / group
+    const groups: size = (total + group - 1) // group
     parallel for g in range(groups):
         mut scratch: vector[f32] = []
         for _ in range(CHUNK):
@@ -380,7 +380,7 @@ manual fn exp(x: f32) -> f32:
 # `speeds` (one per pair). `neox` pairs number `i` with `i + dim/2` (Hugging Face's layout);
 # otherwise neighbours pair up (GGUF's Llama layout).
 manual fn rope(v: ptr[f32], heads: size, dim: size, pos: size, speeds: &vector[f32], neox: bool):
-    const half_dim: size = dim / 2
+    const half_dim: size = dim // 2
     for i in range(half_dim):
         const angle: f64 = f64(pos) * f64(speeds[i])
         const c: f32 = f32(math.cos(angle))
@@ -430,7 +430,7 @@ manual fn attend(out: ptr[f32], q: ptr[f32], keys: ptr[f32], values: ptr[f32], s
     const scale: f32 = 1.0 / f32(math.sqrt(f64(dim)))
     parallel for h in range(heads):
         const qh: ptr[f32] = q + h * dim
-        const kv: size = (h / group) * dim
+        const kv: size = (h // group) * dim
         const s: ptr[f32] = scores + h * row
         for t in range(count):
             s[t] = dot_any(qh, keys + (first + t) * stride + kv, dim) * scale

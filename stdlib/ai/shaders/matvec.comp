@@ -1,0 +1,129 @@
+// out[out_off + r] = row r of W · x[x_off ...], one workgroup to a row. W is the tensor's bytes as
+// stored in its file; the threads share the row by parts of 32 numbers.
+// push: rows, cols, row_bytes, x_off, out_off
+layout(std430, binding = 0) readonly buffer Weights { uint w[]; };
+layout(std430, binding = 1) readonly buffer Input { float x[]; };
+layout(std430, binding = 2) buffer Output { float y[]; };
+
+uint byte_at(uint i) { return (w[i >> 2] >> ((i & 3u) * 8u)) & 0xFFu; }
+uint u16_at(uint i) { return byte_at(i) | (byte_at(i + 1u) << 8); }
+float half_at(uint i) { return unpackHalf2x16(u16_at(i)).x; }
+int i8_at(uint i) { return int(byte_at(i) << 24) >> 24; }
+uint u32_at(uint i) { return u16_at(i) | (u16_at(i + 2u) << 16); }
+
+#if defined(Q4_K) || defined(Q5_K)
+// The 6-bit scale and minimum `j` of a K-quant block whose scales start at byte `q`.
+vec2 scale_min(uint q, uint j) {
+    if (j < 4u) return vec2(float(byte_at(q + j) & 63u), float(byte_at(q + j + 4u) & 63u));
+    uint d = (byte_at(q + j + 4u) & 15u) | ((byte_at(q + j - 4u) >> 6) << 4);
+    uint m = (byte_at(q + j + 4u) >> 4) | ((byte_at(q + j) >> 6) << 4);
+    return vec2(float(d), float(m));
+}
+#endif
+
+// Part `part` (32 numbers) of the row starting at byte `row`, times x from `xi`.
+float part_dot(uint row, uint part, uint xi) {
+    float sum = 0.0;
+#if defined(F32)
+    uint at = row + part * 128u;
+    for (uint k = 0u; k < 32u; k++) sum += uintBitsToFloat(u32_at(at + 4u * k)) * x[xi + k];
+#elif defined(F16)
+    uint at = row + part * 64u;
+    for (uint k = 0u; k < 32u; k++) sum += half_at(at + 2u * k) * x[xi + k];
+#elif defined(BF16)
+    uint at = row + part * 64u;
+    for (uint k = 0u; k < 32u; k++) sum += uintBitsToFloat(u16_at(at + 2u * k) << 16) * x[xi + k];
+#elif defined(Q8_0)
+    uint b = row + part * 34u;
+    for (uint k = 0u; k < 32u; k++) sum += float(i8_at(b + 2u + k)) * x[xi + k];
+    sum *= half_at(b);
+#elif defined(Q4_0)
+    uint b = row + part * 18u;
+    for (uint k = 0u; k < 16u; k++) {
+        uint q = byte_at(b + 2u + k);
+        sum += float(int(q & 15u) - 8) * x[xi + k] + float(int(q >> 4) - 8) * x[xi + k + 16u];
+    }
+    sum *= half_at(b);
+#elif defined(Q4_1)
+    uint b = row + part * 20u;
+    float d = half_at(b);
+    float m = half_at(b + 2u);
+    for (uint k = 0u; k < 16u; k++) {
+        uint q = byte_at(b + 4u + k);
+        sum += (float(q & 15u) * d + m) * x[xi + k] + (float(q >> 4) * d + m) * x[xi + k + 16u];
+    }
+#elif defined(Q5_0)
+    uint b = row + part * 22u;
+    uint qh = u32_at(b + 2u);
+    for (uint k = 0u; k < 16u; k++) {
+        uint q = byte_at(b + 6u + k);
+        uint h0 = ((qh >> k) << 4) & 16u;
+        uint h1 = (qh >> (k + 12u)) & 16u;
+        sum += float(int((q & 15u) | h0) - 16) * x[xi + k] + float(int((q >> 4) | h1) - 16) * x[xi + k + 16u];
+    }
+    sum *= half_at(b);
+#elif defined(Q5_1)
+    uint b = row + part * 24u;
+    float d = half_at(b);
+    float m = half_at(b + 2u);
+    uint qh = u32_at(b + 4u);
+    for (uint k = 0u; k < 16u; k++) {
+        uint q = byte_at(b + 8u + k);
+        uint h0 = ((qh >> k) << 4) & 16u;
+        uint h1 = (qh >> (k + 12u)) & 16u;
+        sum += (float((q & 15u) | h0) * d + m) * x[xi + k] + (float((q >> 4) | h1) * d + m) * x[xi + k + 16u];
+    }
+#elif defined(Q4_K)
+    // 8 parts to a block of 144 bytes: part 2j takes the low halves of 32 bytes, 2j+1 the high.
+    uint b = row + (part / 8u) * 144u;
+    uint sub = part % 8u;
+    vec2 sm = scale_min(b + 4u, sub);
+    float d = half_at(b) * sm.x;
+    float m = half_at(b + 2u) * sm.y;
+    uint q = b + 16u + (sub / 2u) * 32u;
+    uint shift = (sub % 2u) * 4u;
+    for (uint k = 0u; k < 32u; k++) sum += (d * float((byte_at(q + k) >> shift) & 15u) - m) * x[xi + k];
+#elif defined(Q5_K)
+    uint b = row + (part / 8u) * 176u;
+    uint sub = part % 8u;
+    vec2 sm = scale_min(b + 4u, sub);
+    float d = half_at(b) * sm.x;
+    float m = half_at(b + 2u) * sm.y;
+    uint ql = b + 48u + (sub / 2u) * 32u;
+    uint shift = (sub % 2u) * 4u;
+    uint bit = 1u << sub;
+    for (uint k = 0u; k < 32u; k++) {
+        uint v = ((byte_at(ql + k) >> shift) & 15u) + ((byte_at(b + 16u + k) & bit) != 0u ? 16u : 0u);
+        sum += (d * float(v) - m) * x[xi + k];
+    }
+#elif defined(Q6_K)
+    // 8 parts to a block of 210 bytes; part p covers numbers 32p to 32p+31.
+    uint b = row + (part / 8u) * 210u;
+    uint sub = part % 8u;
+    uint half_block = sub / 4u;
+    uint which = sub % 4u;
+    uint ql = b + half_block * 64u + (which % 2u) * 32u;
+    uint qh = b + 128u + half_block * 32u;
+    uint sc = b + 192u + half_block * 8u;
+    uint low_shift = (which / 2u) * 4u;
+    uint high_shift = which * 2u;
+    float d = half_at(b + 208u);
+    for (uint k = 0u; k < 32u; k++) {
+        int q = int(((byte_at(ql + k) >> low_shift) & 15u) | (((byte_at(qh + k) >> high_shift) & 3u) << 4)) - 32;
+        sum += d * float(i8_at(sc + k / 16u + 2u * which)) * float(q) * x[xi + k];
+    }
+#endif
+    return sum;
+}
+
+void main() {
+    uint r = group_index();
+    if (r >= p[0]) return;
+    uint parts = p[1] / 32u;
+    float sum = 0.0;
+    for (uint part = gl_LocalInvocationID.x; part < parts; part += 64u) {
+        sum += part_dot(r * p[2], part, p[3] + part * 32u);
+    }
+    float total = workgroup_sum(sum);
+    if (gl_LocalInvocationID.x == 0u) y[p[4] + r] = total;
+}

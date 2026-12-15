@@ -390,7 +390,7 @@ manual fn build(input: &Input, options: &BuildOptions, platform: &Platform, only
         check fs.write_bytes(&c_path, &c_code.bytes())
     except IoError as e:
         raise Failure(message=f"cannot write {c_path}: {e.reason}")
-    const flags: CFlags = CFlags(release=options.release, intel_asm=has_line(&c_code, "__asm__ volatile"), threads=has_line(&c_code, "#include <pthread.h>"), net=has_line(&c_code, "#include <winsock2.h>"), tls=has_line(&c_code, "#include <openssl/ssl.h>"), links=input.project.links.copy())
+    const flags: CFlags = CFlags(release=options.release, intel_asm=has_line(&c_code, "__asm__ volatile"), threads=has_line(&c_code, "#include <pthread.h>"), net=has_line(&c_code, "#include <winsock2.h>"), tls=has_line(&c_code, "#include <openssl/ssl.h>"), libraries=has_line(&c_code, "#include <dlfcn.h>"), links=input.project.links.copy())
     mut failed: Optional[Failure] = None
     try:
         check run_c_compiler(&compiler, platform, &c_path, &output, &flags)
@@ -431,6 +431,9 @@ manual struct CFlags:
     # TLS connections are made: OpenSSL is linked, and on Windows the system's certificate and
     # random-number libraries it uses.
     tls: bool
+    # Libraries are opened while the program runs (`ai.gpu` opens Vulkan): `dlopen` is in
+    # `libdl` on older Linux systems.
+    libraries: bool
     # `[settings] links`, after the code that uses them.
     links: vector[str]
 
@@ -453,6 +456,8 @@ manual fn run_c_compiler(compiler: &str, platform: &Platform, c_path: &str, outp
             command.push("-lbcrypt")
     if flags.net and platform.os == "windows":
         command.push("-lws2_32")
+    if flags.libraries and platform.os != "windows":
+        command.push("-ldl")
     command.push("-lm")
     mut code: i32 = 0
     try:
