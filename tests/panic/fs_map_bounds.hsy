@@ -1,0 +1,9 @@
+import fs
+from io import print
+
+managed fn main():
+    fs.write_bytes("hsy-fs-map-bounds.bin", "ab".bytes())
+    m = fs.map("hsy-fs-map-bounds.bin")
+    fs.remove("hsy-fs-map-bounds.bin")
+    print(f"{m[2]}")
+# stderr: fs: byte 2 is out of bounds for a map of 2 bytes

@@ -1,0 +1,24 @@
+import fs
+from io import print, IoError
+
+managed fn main():
+    fs.write_bytes("hsy-fs-map.bin", "hello map".bytes())
+    m = fs.map("hsy-fs-map.bin")
+    print(f"{len(m)} {m[0]} {m[8]}")
+    m[0] = 72
+    print(str.from_any_bytes(&m.bytes(0, 5)))
+    print(str.from_any_bytes(&fs.read_bytes("hsy-fs-map.bin")))
+    fs.write_bytes("hsy-fs-map-empty.bin", vector[u8]())
+    empty = fs.map("hsy-fs-map-empty.bin")
+    print(f"{len(empty)}")
+    try:
+        _missing = fs.map("hsy-fs-map-none.bin")
+    except IoError as _e:
+        print("missing")
+    fs.remove("hsy-fs-map.bin")
+    fs.remove("hsy-fs-map-empty.bin")
+# expect: 9 104 112
+# expect: Hello
+# expect: hello map
+# expect: 0
+# expect: missing

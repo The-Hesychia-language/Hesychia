@@ -1,0 +1,744 @@
+# ai.tokenizer: text to token numbers and back, as language models read and write it.
+#
+# Three families are read, from a GGUF file or a Hugging Face `tokenizer.json`:
+# - SentencePiece (Llama 2, Mistral): spaces become `▁`, pieces merge by their score, and a
+#   character the vocabulary lacks is written as its bytes (`<0xE9>`);
+# - byte-level BPE (Llama 3, Qwen): the text is first cut into words by the model's rules, each
+#   byte becomes a character, and pairs merge in the order of the model's merge list;
+# - BPE over `▁` pieces (a Mistral or Llama 2 `tokenizer.json`): SentencePiece's text, merged by
+#   a merge list.
+# Special tokens written in the text (`<|eot_id|>`, `<s>`) are read as themselves.
+
+import json
+import ai.weights
+from ai.weights import Weights, Meta
+from ai.llm import LlmError
+from ai.classes import is_letter, is_number
+
+# How a text is cut into words before merging, for byte-level BPE.
+manual enum Split:
+    # The whole text is one piece (SentencePiece).
+    Whole
+    # Llama 3: numbers by groups of up to three digits.
+    Llama3
+    # Qwen: the same, one digit at a time.
+    Qwen2
+    # GPT-2's original rules.
+    Gpt2
+
+manual enum Family:
+    SentencePiece
+    ByteBpe
+    PieceBpe
+
+manual struct Tokenizer:
+    family: Family
+    split: Split
+    tokens: vector[str]
+    # 1 normal, 2 unknown, 3 control, 4 user-defined, 6 byte, as GGUF numbers them.
+    kinds: vector[u8]
+    # The pairs that merge, `first << 32 | second`, to the token they make and its priority
+    # (higher first: a score, or minus the rank in a merge list).
+    pairs: dict[u64, (u32, f32)]
+    ids: dict[str, u32]
+    # The token of each byte, for SentencePiece's fallback (`<0x41>`), or of each byte's
+    # character for byte-level BPE.
+    bytes: vector[Optional[u32]]
+    # Tokens matched as a whole in the text, by their first byte, longest first.
+    specials: dict[u8, vector[u32]]
+    bos: Optional[u32]
+    add_bos: bool
+    # The tokens that end a text: end of sequence, end of turn.
+    ends: vector[u32]
+    # A whole word in the vocabulary is taken as one token, without merging (Llama 3).
+    whole_words: bool
+    # Byte-level BPE: the character of each byte, and the byte of each such character.
+    chars: vector[u32]
+    char_bytes: dict[u32, u8]
+
+    method count(&self) -> size:
+        return len(self.tokens)
+
+    method is_end(&self, token: u32) -> bool:
+        return token in self.ends
+
+# --- building --------------------------------------------------------------------------
+
+# The character GPT-2's byte-level BPE writes for each byte: printable bytes stand for
+# themselves, the others take the characters from U+0100 on, in order.
+manual fn byte_chars() -> vector[u32]:
+    mut out: vector[u32] = []
+    mut shift: u32 = 0
+    for b in range(256):
+        const n: u32 = u32(b)
+        if (n >= 33 and n <= 126) or (n >= 161 and n <= 172) or n >= 174:
+            out.push(n)
+        else:
+            out.push(256 + shift)
+            shift += 1
+    return out
+
+priv manual fn text_of(codes: &vector[u32]) -> str:
+    mut out: vector[u8] = []
+    for c in codes:
+        push_utf8(&mut out, c)
+    return str.from_any_bytes(&out)
+
+# The code points of `text`, valid UTF-8.
+manual fn code_points(text: &vector[u8]) -> vector[u32]:
+    mut out: vector[u32] = []
+    mut i: size = 0
+    const n: size = len(text)
+    while i < n:
+        const b: u32 = u32(text[i])
+        mut count: size = 1
+        mut code: u32 = b
+        if b >= 0xF0:
+            count = 4
+            code = b & 0x07
+        elif b >= 0xE0:
+            count = 3
+            code = b & 0x0F
+        elif b >= 0xC0:
+            count = 2
+            code = b & 0x1F
+        for k in range(1, count):
+            if i + k < n:
+                code = (code << 6) | (u32(text[i + k]) & 0x3F)
+        out.push(code)
+        i += count
+    return out
+
+priv manual fn pair_key(first: u32, second: u32) -> u64:
+    return (u64(first) << 32) | u64(second)
+
+# Fills `ids`, the byte tokens and the special tokens, once `tokens` and `kinds` are known.
+priv manual fn index(t: &mut Tokenizer):
+    for i in range(len(t.tokens)):
+        if t.tokens[i] not in t.ids:
+            t.ids[t.tokens[i].copy()] = u32(i)
+    for b in range(256):
+        t.bytes.push(None)
+        const c: u32 = t.chars[b]
+        t.char_bytes[c] = u8(b)
+    for b in range(256):
+        if t.family == Family.ByteBpe:
+            const name: str = text_of(&[t.chars[b]])
+            if name in t.ids:
+                const id: u32 = t.ids[name]
+                t.bytes[b] = id
+        else:
+            const name: str = f"<0x{b:02X}>"
+            if name in t.ids:
+                const id: u32 = t.ids[name]
+                t.bytes[b] = id
+    # Each special token as its length, then its number, so that sorting puts the longest first.
+    mut found: vector[u64] = []
+    for i in range(len(t.tokens)):
+        if (t.kinds[i] == 3 or t.kinds[i] == 4) and byte_len(t.tokens[i]) > 0:
+            found.push((u64(byte_len(t.tokens[i])) << 32) | u64(i))
+    found.sort()
+    found.reverse()
+    for entry in &found:
+        const id: u32 = u32.truncate(entry)
+        const first: u8 = t.tokens[size(id)].byte(0)
+        if first not in t.specials:
+            t.specials[first] = vector[u32]()
+        t.specials[first].push(id)
+
+# The tokenizer GGUF settings describe.
+manual fn from_gguf(owned tokens: vector[str], scores: &vector[f64], kinds: &vector[i64], merges: &vector[str], model: &str, pre: &str, bos: Optional[i64], eos: Optional[i64], eot: Optional[i64], add_bos: Optional[bool]) -> Tokenizer raises LlmError:
+    mut family: Family = Family.SentencePiece
+    mut split: Split = Split.Whole
+    if model == "gpt2":
+        family = Family.ByteBpe
+        split = Split.Llama3
+        if pre == "qwen2" or pre == "deepseek-r1-qwen":
+            split = Split.Qwen2
+        elif pre == "gpt-2" or pre == "default":
+            split = Split.Gpt2
+    elif model != "llama":
+        raise LlmError(reason=f"the tokenizer `{model}` is not supported (`llama` and `gpt2` are)")
+    mut t: Tokenizer = new_tokenizer(family, split, tokens)
+    for k in kinds:
+        const kind: Optional[u8] = u8.checked(k)
+        if kind is None:
+            t.kinds.push(1)
+        else:
+            t.kinds.push(kind)
+    while len(t.kinds) < len(t.tokens):
+        t.kinds.push(1)
+    index(&mut t)
+    if family == Family.SentencePiece:
+        check spm_pairs(&mut t, scores)
+    else:
+        check merge_pairs(&mut t, merges)
+    t.whole_words = pre == "llama-bpe" or pre == "llama3" or pre == "llama-v3"
+    if bos is not None and bos >= 0:
+        t.bos = u32(bos)
+    t.add_bos = family == Family.SentencePiece
+    if add_bos is not None:
+        t.add_bos = add_bos
+    check ends(&mut t, eos, eot)
+    return t
+
+# The tokenizer stored in a GGUF file's settings.
+manual fn from_weights(w: &Weights) -> Tokenizer raises LlmError:
+    mut tokens: vector[str] = []
+    mut scores: vector[f64] = []
+    mut kinds: vector[i64] = []
+    mut merges: vector[str] = []
+    if "tokenizer.ggml.tokens" not in w.meta:
+        raise LlmError(reason="the file holds no tokenizer")
+    match &w.meta["tokenizer.ggml.tokens"]:
+        case Meta.Texts(values):
+            tokens = values.copy()
+        case _:
+            raise LlmError(reason="the tokenizer's tokens are not texts")
+    if "tokenizer.ggml.scores" in w.meta:
+        match &w.meta["tokenizer.ggml.scores"]:
+            case Meta.Floats(values):
+                scores = values.copy()
+            case _:
+                pass
+    if "tokenizer.ggml.token_type" in w.meta:
+        match &w.meta["tokenizer.ggml.token_type"]:
+            case Meta.Ints(values):
+                kinds = values.copy()
+            case _:
+                pass
+    if "tokenizer.ggml.merges" in w.meta:
+        match &w.meta["tokenizer.ggml.merges"]:
+            case Meta.Texts(values):
+                merges = values.copy()
+            case _:
+                pass
+    mut model: str = "llama"
+    const named: Optional[str] = weights.meta_text(w, "tokenizer.ggml.model")
+    if named is not None:
+        model = named
+    mut pre: str = "default"
+    const pre_named: Optional[str] = weights.meta_text(w, "tokenizer.ggml.pre")
+    if pre_named is not None:
+        pre = pre_named
+    mut add_bos: Optional[bool] = None
+    const flag: Optional[i64] = weights.meta_int(w, "tokenizer.ggml.add_bos_token")
+    if flag is not None:
+        add_bos = flag != 0
+    return check from_gguf(tokens, &scores, &kinds, &merges, &model, &pre, weights.meta_int(w, "tokenizer.ggml.bos_token_id"), weights.meta_int(w, "tokenizer.ggml.eos_token_id"), weights.meta_int(w, "tokenizer.ggml.eot_token_id"), add_bos)
+
+priv manual fn new_tokenizer(family: Family, split: Split, owned tokens: vector[str]) -> Tokenizer:
+    return Tokenizer(family=family, split=split, tokens=tokens, kinds=[], pairs=dict[u64, (u32, f32)](), ids=dict[str, u32](), bytes=[], specials=dict[u8, vector[u32]](), bos=None, add_bos=False, ends=[], whole_words=False, chars=byte_chars(), char_bytes=dict[u32, u8]())
+
+# The end tokens: those the settings name, and the usual end-of-turn tokens of the vocabulary.
+priv manual fn ends(t: &mut Tokenizer, eos: Optional[i64], eot: Optional[i64]) raises LlmError:
+    for id in [eos, eot]:
+        if id is not None and id >= 0 and size(id) < len(t.tokens):
+            t.ends.push(u32(id))
+    for name in ["</s>", "<|eot_id|>", "<|end_of_text|>", "<|im_end|>", "<|endoftext|>", "<|eom_id|>"]:
+        if name in t.ids and t.ids[name] not in t.ends:
+            t.ends.push(t.ids[name])
+    if len(t.ends) == 0:
+        raise LlmError(reason="the tokenizer names no end-of-text token")
+
+# SentencePiece: every token split in two known tokens is a pair that merges into it, with
+# the token's score as its priority.
+priv manual fn spm_pairs(t: &mut Tokenizer, scores: &vector[f64]) raises LlmError:
+    if len(scores) != len(t.tokens):
+        raise LlmError(reason="the tokenizer's scores do not match its tokens")
+    for i in range(len(t.tokens)):
+        if t.kinds[i] != 1:
+            continue
+        const codes: vector[u32] = code_points(&t.tokens[i].bytes())
+        for k in range(1, len(codes)):
+            const left: str = text_of(&codes[0:k])
+            const right: str = text_of(&codes[k:len(codes)])
+            if left in t.ids and right in t.ids:
+                const key: u64 = pair_key(t.ids[left], t.ids[right])
+                if key not in t.pairs:
+                    t.pairs[key] = (u32(i), f32(scores[i]))
+
+# A merge list, `"a b"` per line, first first.
+priv manual fn merge_pairs(t: &mut Tokenizer, merges: &vector[str]) raises LlmError:
+    for rank in range(len(merges)):
+        const line: str = merges[rank].copy()
+        const space: Optional[size] = line.find(" ")
+        if space is None:
+            raise LlmError(reason=f"the merge `{line}` is not two tokens")
+        check add_merge(t, &line[0:space], &line[space + 1:len(line)], rank)
+
+priv manual fn add_merge(t: &mut Tokenizer, left: &str, right: &str, rank: size) raises LlmError:
+    if left not in t.ids or right not in t.ids:
+        return
+    const joined: str = left + right
+    if joined not in t.ids:
+        return
+    const key: u64 = pair_key(t.ids[left], t.ids[right])
+    if key not in t.pairs:
+        t.pairs[key] = (t.ids[joined], -f32(rank))
+
+# --- tokenizer.json --------------------------------------------------------------------
+
+priv manual fn field(value: &json.Value, name: &str) -> json.Value:
+    match value:
+        case json.Value.Object(fields):
+            if name in fields:
+                return fields[name].copy()
+        case _:
+            pass
+    return json.Value.Null
+
+priv manual fn text_field(value: &json.Value, name: &str) -> str:
+    match field(value, name):
+        case json.Value.Text(t):
+            return t
+        case _:
+            return ""
+
+priv manual fn flag_field(value: &json.Value, name: &str) -> bool:
+    match field(value, name):
+        case json.Value.Bool(b):
+            return b
+        case _:
+            return False
+
+# Every text inside `value`, to look for the markers of a pre-tokenizer.
+priv manual fn all_text(value: &json.Value) -> str:
+    match value:
+        case json.Value.Text(t):
+            return t.copy()
+        case json.Value.List(items):
+            mut out: str = ""
+            for item in &items:
+                out += all_text(item) + " "
+            return out
+        case json.Value.Object(fields):
+            mut out: str = ""
+            for key, item in fields.items():
+                out += key + " " + all_text(&item) + " "
+            return out
+        case _:
+            return ""
+
+# The tokenizer of a Hugging Face `tokenizer.json`, given the ids of its start and end tokens
+# and whether a start token comes first.
+manual fn from_json(text: &str, bos: Optional[i64], eos: &vector[i64], add_bos: bool) -> Tokenizer raises LlmError:
+    mut root: json.Value = json.Value.Null
+    try:
+        root = check json.parse(text)
+    except json.JsonError as e:
+        raise LlmError(reason=f"tokenizer.json is not valid JSON: {e.reason}")
+    const model: json.Value = field(&root, "model")
+    if text_field(&model, "type") != "BPE":
+        raise LlmError(reason=f"tokenizer.json: the model `{text_field(&model, "type")}` is not supported (BPE is)")
+    const pre: str = all_text(&field(&root, "pre_tokenizer"))
+    const normalizer: str = all_text(&field(&root, "normalizer"))
+    mut family: Family = Family.PieceBpe
+    mut split: Split = Split.Whole
+    if pre.find("ByteLevel") is not None:
+        family = Family.ByteBpe
+        split = Split.Gpt2
+        if pre.find("\\p{N}{1,3}") is not None:
+            split = Split.Llama3
+        elif pre.find("[^\\r\\n\\p{L}\\p{N}]?\\p{L}+") is not None:
+            split = Split.Qwen2
+    elif pre.find("Metaspace") is None and normalizer.find("▁") is None:
+        raise LlmError(reason="tokenizer.json: its pre-tokenizer is neither byte-level nor SentencePiece's")
+    mut tokens: vector[str] = []
+    mut kinds: vector[u8] = []
+    match field(&model, "vocab"):
+        case json.Value.Object(vocab):
+            for _ in range(len(vocab)):
+                tokens.push("")
+                kinds.push(1)
+            for name, id in vocab.items():
+                match id:
+                    case json.Value.Number(n):
+                        if n < 0.0 or size(n) >= len(tokens):
+                            raise LlmError(reason=f"tokenizer.json: the id of `{name}` is out of range")
+                        tokens[size(n)] = name
+                    case _:
+                        raise LlmError(reason="tokenizer.json: a vocabulary id is not a number")
+        case _:
+            raise LlmError(reason="tokenizer.json: the model has no vocabulary")
+    match field(&root, "added_tokens"):
+        case json.Value.List(added):
+            for item in &added:
+                const content: str = text_field(item, "content")
+                match field(item, "id"):
+                    case json.Value.Number(n):
+                        while len(tokens) <= size(n):
+                            tokens.push("")
+                            kinds.push(1)
+                        tokens[size(n)] = content
+                        kinds[size(n)] = 4
+                        if flag_field(item, "special"):
+                            kinds[size(n)] = 3
+                    case _:
+                        pass
+        case _:
+            pass
+    for i in range(len(tokens)):
+        if family != Family.ByteBpe and tokens[i].starts_with("<0x") and byte_len(tokens[i]) == 6 and tokens[i].ends_with(">"):
+            kinds[i] = 6
+    mut t: Tokenizer = new_tokenizer(family, split, tokens)
+    t.kinds = kinds
+    index(&mut t)
+    match field(&model, "merges"):
+        case json.Value.List(merges):
+            for rank in range(len(merges)):
+                match &merges[rank]:
+                    case json.Value.Text(line):
+                        const space: Optional[size] = line.find(" ")
+                        if space is None:
+                            raise LlmError(reason=f"tokenizer.json: the merge `{line}` is not two tokens")
+                        check add_merge(&mut t, &line[0:space], &line[space + 1:len(line)], rank)
+                    case json.Value.List(parts):
+                        if len(parts) == 2:
+                            match &parts[0]:
+                                case json.Value.Text(left):
+                                    match &parts[1]:
+                                        case json.Value.Text(right):
+                                            check add_merge(&mut t, left, right, rank)
+                                        case _:
+                                            pass
+                                case _:
+                                    pass
+                    case _:
+                        pass
+        case _:
+            raise LlmError(reason="tokenizer.json: the model has no merge list")
+    t.whole_words = flag_field(&model, "ignore_merges")
+    if bos is not None and bos >= 0:
+        t.bos = u32(bos)
+    t.add_bos = add_bos and t.bos is not None
+    for id in eos:
+        if id >= 0 and size(id) < len(t.tokens) and u32(id) not in t.ends:
+            t.ends.push(u32(id))
+    check ends(&mut t, None, None)
+    return t
+
+# --- encoding --------------------------------------------------------------------------
+
+# The tokens of `text`, a start token first when the model wants one.
+manual fn encode(t: &Tokenizer, text: &str, start: bool = True) -> vector[u32]:
+    mut out: vector[u32] = []
+    if start and t.add_bos:
+        const bos: Optional[u32] = t.bos
+        if bos is not None:
+            out.push(bos)
+    const bytes: vector[u8] = text.bytes()
+    mut piece_start: size = 0
+    mut i: size = 0
+    mut after_special: bool = True
+    while i < len(bytes):
+        const special: Optional[u32] = special_at(t, &bytes, i)
+        if special is None:
+            i += 1
+            continue
+        if i > piece_start:
+            encode_piece(t, &bytes[piece_start:i], after_special, &mut out)
+        out.push(special)
+        i += byte_len(t.tokens[size(special)])
+        piece_start = i
+        after_special = True
+    if piece_start < len(bytes):
+        encode_piece(t, &bytes[piece_start:len(bytes)], after_special, &mut out)
+    return out
+
+# The special token written at byte `at`, the longest one, or None.
+priv manual fn special_at(t: &Tokenizer, bytes: &vector[u8], at: size) -> Optional[u32]:
+    if bytes[at] not in t.specials:
+        return None
+    for id in &t.specials[bytes[at]]:
+        const name: str = t.tokens[size(id)].copy()
+        const n: size = byte_len(name)
+        if at + n <= len(bytes):
+            mut same: bool = True
+            for k in range(n):
+                if bytes[at + k] != name.byte(k):
+                    same = False
+                    break
+            if same:
+                return id
+    return None
+
+# The tokens of a text without special tokens.
+priv manual fn encode_piece(t: &Tokenizer, bytes: &vector[u8], first: bool, out: &mut vector[u32]):
+    if t.family == Family.ByteBpe:
+        const codes: vector[u32] = code_points(bytes)
+        for word in words(t.split, &codes):
+            byte_word(t, &codes[word[0]:word[1]], out)
+        return
+    # SentencePiece's text: a space before it, and every space a `▁`.
+    mut codes: vector[u32] = []
+    if first:
+        codes.push(0x2581)
+    for c in code_points(bytes):
+        if c == 32:
+            codes.push(0x2581)
+        else:
+            codes.push(c)
+    mut symbols: vector[u32] = []
+    mut unknown: vector[Optional[u32]] = []
+    for c in &codes:
+        const name: str = text_of(&[c])
+        if name in t.ids:
+            symbols.push(t.ids[name])
+            unknown.push(None)
+        else:
+            symbols.push(u32(0))
+            unknown.push(c)
+    merge(t, &mut symbols, &unknown)
+    for k in range(len(symbols)):
+        const c: Optional[u32] = unknown[k]
+        if c is None:
+            if symbols[k] != NONE:
+                out.push(symbols[k])
+        else:
+            mut raw: vector[u8] = []
+            push_utf8(&mut raw, c)
+            for b in &raw:
+                const byte_token: Optional[u32] = t.bytes[size(b)]
+                if byte_token is not None:
+                    out.push(byte_token)
+
+# One word of byte-level BPE: its bytes as characters, merged.
+priv manual fn byte_word(t: &Tokenizer, codes: &vector[u32], out: &mut vector[u32]):
+    mut raw: vector[u8] = []
+    for c in codes:
+        push_utf8(&mut raw, c)
+    if t.whole_words:
+        mut mapped: vector[u32] = []
+        for b in &raw:
+            mapped.push(t.chars[size(b)])
+        const name: str = text_of(&mapped)
+        if name in t.ids:
+            out.push(t.ids[name])
+            return
+    mut symbols: vector[u32] = []
+    mut unknown: vector[Optional[u32]] = []
+    for b in &raw:
+        const token: Optional[u32] = t.bytes[size(b)]
+        if token is None:
+            continue
+        symbols.push(token)
+        unknown.push(None)
+    merge(t, &mut symbols, &unknown)
+    for s in &symbols:
+        if s != NONE:
+            out.push(s)
+
+# Marks a place left empty by a merge.
+comptime NONE: u32 = 4294967295
+
+# Merges neighbouring symbols, the pair of highest priority first (the leftmost on a tie),
+# until no pair merges. Symbols in `unknown` never merge; a merged symbol takes the place of
+# the first of its parts, and the others are left `NONE`.
+priv manual fn merge(t: &Tokenizer, symbols: &mut vector[u32], unknown: &vector[Optional[u32]]):
+    const n: size = len(symbols)
+    if n < 2:
+        return
+    mut next: vector[size] = []
+    mut prev: vector[size] = []
+    mut alive: vector[bool] = []
+    mut best: vector[f32] = []
+    mut made: vector[u32] = []
+    for i in range(n):
+        next.push(i + 1)
+        prev.push(i)
+        alive.push(True)
+        best.push(0.0)
+        made.push(0)
+    for i in range(n):
+        if i > 0:
+            prev[i] = i - 1
+    const none: f32 = -3.0e38
+    for i in range(n):
+        score_pair(t, symbols, unknown, &next, i, &mut best, &mut made, none)
+    while True:
+        mut at: size = n
+        mut top: f32 = none
+        mut i: size = 0
+        while i < n:
+            if best[i] > top:
+                top = best[i]
+                at = i
+            i = next[i]
+        if at == n:
+            break
+        const gone: size = next[at]
+        symbols[at] = made[at]
+        alive[gone] = False
+        next[at] = next[gone]
+        if next[at] < n:
+            prev[next[at]] = at
+        best[gone] = none
+        score_pair(t, symbols, unknown, &next, at, &mut best, &mut made, none)
+        if at > 0 and prev[at] != at:
+            score_pair(t, symbols, unknown, &next, prev[at], &mut best, &mut made, none)
+    # Each merged symbol takes the place of the first of its parts; the others become `NONE`.
+    for k in range(n):
+        if not alive[k]:
+            symbols[k] = NONE
+
+priv manual fn score_pair(t: &Tokenizer, symbols: &vector[u32], unknown: &vector[Optional[u32]], next: &vector[size], i: size, best: &mut vector[f32], made: &mut vector[u32], none: f32):
+    best[i] = none
+    const j: size = next[i]
+    if j >= len(symbols) or unknown[i] is not None or unknown[j] is not None:
+        return
+    const key: u64 = pair_key(symbols[i], symbols[j])
+    if key in t.pairs:
+        const (token, priority): (u32, f32) = t.pairs[key]
+        best[i] = priority
+        made[i] = token
+
+# --- words of byte-level BPE -----------------------------------------------------------
+
+priv manual fn is_space(c: u32) -> bool:
+    return c == 32 or (c >= 9 and c <= 13) or c == 0x85 or c == 0xA0 or c == 0x1680 or (c >= 0x2000 and c <= 0x200A) or c == 0x2028 or c == 0x2029 or c == 0x202F or c == 0x205F or c == 0x3000
+
+priv manual fn is_line_break(c: u32) -> bool:
+    return c == 10 or c == 13
+
+# Neither a space, a letter nor a number.
+priv manual fn is_other(c: u32) -> bool:
+    return not is_space(c) and not is_letter(c) and not is_number(c)
+
+# `'s`, `'t`, `'re`, `'ve`, `'m`, `'ll`, `'d` at `i`, in any case with `fold`: its length, or 0.
+priv manual fn contraction(codes: &vector[u32], i: size, fold: bool) -> size:
+    if codes[i] != 39 or i + 1 >= len(codes):
+        return 0
+    mut a: u32 = codes[i + 1]
+    mut b: u32 = 0
+    if i + 2 < len(codes):
+        b = codes[i + 2]
+    if fold:
+        if a >= 65 and a <= 90:
+            a += 32
+        if b >= 65 and b <= 90:
+            b += 32
+    if (a == 114 and b == 101) or (a == 118 and b == 101) or (a == 108 and b == 108):
+        return 3
+    if a == 115 or a == 116 or a == 109 or a == 100:
+        return 2
+    return 0
+
+# The words of `codes`, as `(start, end)`: the rules of the model's regular expression, written
+# out.
+manual fn words(split: Split, codes: &vector[u32]) -> vector[(size, size)]:
+    mut out: vector[(size, size)] = []
+    const n: size = len(codes)
+    mut i: size = 0
+    while i < n:
+        const end: size = word_end(split, codes, i)
+        out.push((i, end))
+        i = end
+    return out
+
+priv manual fn run(codes: &vector[u32], start: size, test: fn(u32) -> bool) -> size:
+    mut j: size = start
+    while j < len(codes) and test(codes[j]):
+        j += 1
+    return j
+
+priv manual fn word_end(split: Split, codes: &vector[u32], i: size) -> size:
+    const n: size = len(codes)
+    const c: u32 = codes[i]
+    const gpt2: bool = split == Split.Gpt2
+    const k: size = contraction(codes, i, not gpt2)
+    if k > 0:
+        return i + k
+    if gpt2:
+        # ` ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+`
+        mut j: size = i
+        if c == 32 and i + 1 < n and not is_space(codes[i + 1]):
+            j = i + 1
+        if is_letter(codes[j]):
+            return run(codes, j, is_letter)
+        if is_number(codes[j]):
+            return run(codes, j, is_number)
+        if is_other(codes[j]):
+            return run(codes, j, is_other)
+    else:
+        # `[^\r\n\p{L}\p{N}]?\p{L}+`
+        if is_letter(c):
+            return run(codes, i, is_letter)
+        if not is_line_break(c) and not is_number(c) and i + 1 < n and is_letter(codes[i + 1]):
+            return run(codes, i + 1, is_letter)
+        # `\p{N}{1,3}`, or `\p{N}` for Qwen
+        if is_number(c):
+            mut most: size = 3
+            if split == Split.Qwen2:
+                most = 1
+            mut j: size = i
+            while j < n and j - i < most and is_number(codes[j]):
+                j += 1
+            return j
+        # ` ?[^\s\p{L}\p{N}]+[\r\n]*`
+        mut j: size = i
+        if c == 32 and i + 1 < n and is_other(codes[i + 1]):
+            j = i + 1
+        if is_other(codes[j]):
+            j = run(codes, j, is_other)
+            return run(codes, j, is_line_break)
+    # Spaces: `\s*[\r\n]+` (Llama 3, Qwen), then `\s+(?!\S)`, then `\s+`.
+    const spaces: size = run(codes, i, is_space)
+    if not gpt2:
+        mut last_break: size = i
+        for j in range(i, spaces):
+            if is_line_break(codes[j]):
+                last_break = j + 1
+        if last_break > i:
+            return last_break
+    if spaces == n or spaces - i == 1:
+        return spaces
+    return spaces - 1
+
+# --- decoding --------------------------------------------------------------------------
+
+# The bytes `token` stands for: nothing for a control token.
+manual fn piece(t: &Tokenizer, token: u32) -> vector[u8]:
+    mut out: vector[u8] = []
+    if size(token) >= len(t.tokens):
+        return out
+    const kind: u8 = t.kinds[size(token)]
+    const name: str = t.tokens[size(token)].copy()
+    if kind == 3:
+        return out
+    if kind == 4:
+        return name.bytes()
+    if kind == 6 or (t.family != Family.ByteBpe and name.starts_with("<0x") and byte_len(name) == 6):
+        mut value: Optional[u8] = None
+        try:
+            value = check u8(name.byte_slice(1, 5), base=16)
+        except ParseError as _:
+            pass
+        if value is not None:
+            out.push(value)
+            return out
+    const codes: vector[u32] = code_points(&name.bytes())
+    for c in &codes:
+        if t.family == Family.ByteBpe:
+            if c in t.char_bytes:
+                out.push(t.char_bytes[c])
+        elif c == 0x2581:
+            out.push(32)
+        else:
+            push_utf8(&mut out, c)
+    return out
+
+# The text of `tokens`. SentencePiece's space before the first word is left out.
+manual fn decode(t: &Tokenizer, tokens: &vector[u32]) -> str:
+    mut out: vector[u8] = []
+    mut first: bool = True
+    for token in tokens:
+        const bytes: vector[u8] = piece(t, token)
+        mut skip: size = 0
+        if first and len(bytes) > 0 and t.family != Family.ByteBpe and bytes[0] == 32:
+            skip = 1
+        if len(bytes) > 0:
+            first = False
+        for k in range(skip, len(bytes)):
+            out.push(bytes[k])
+    return str.from_any_bytes(&out)
