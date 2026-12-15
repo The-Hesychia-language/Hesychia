@@ -430,6 +430,7 @@ manual fn main():
 | `bootstrap/` | The compiler as C, one file per target of `targets.txt` (`x86_64-linux-gnu.c`...); `build.sh` and `build.bat` build the one of this machine with a C compiler, `update.sh` writes them all again from `compiler/` (see [Bootstrap](#bootstrap)) |
 | `stdlib/` | The standard library, in Hesychia, built into the compiler; `stdlib/ai/` holds `ai.llm` and its parts (weights, tokenizers, the transformer on the processor and on the graphics card, the GLSL of its shaders in `stdlib/ai/shaders/`); `stdlib/offsec/` holds OffSec, its modules for security work |
 | `runtime/` | The C runtime that programs carry, in plain C: allocation, `str`, `vector` (a template the compiler fills in per item type), `shared`, channels, threads, `net`, TLS, arenas, file maps, Vulkan compute for `ai.llm`, Unicode case tables. The compiler writes out only the pieces a program uses |
+| `bench/` | Benchmarks against C, C++, Rust and Python, with their results (see `bench/README.md`) |
 | `tests/` | The tests (`check.hsy`, see [Tests](#tests)), and the programs they build: `run/`, `fail/` and `panic/` must run, be rejected, or stop at runtime |
 | `tools/unicode_case.py` | Writes `runtime/case.c`, the Unicode case tables, from Python's Unicode data |
 | `tools/unicode_classes.py` | Writes `stdlib/ai/classes.hsy`, the Unicode letters and numbers the tokenizers split text by |
