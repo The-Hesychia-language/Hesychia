@@ -292,8 +292,7 @@ priv manual fn read_gguf(path: &str) -> Weights raises LlmError | IoError:
     for info in infos:
         const (name, dtype, shape, offset): (str, DType, vector[u64], u64) = info
         const t: Tensor = check placed(name, dtype, shape, map.address(), len(map), start, offset)
-        const key: str = t.name.copy()
-        tensors[key] = t
+        tensors[t.name.copy()] = t
     mut maps: vector[fs.Map] = []
     maps.push(map)
     return Weights(maps=maps, tensors=tensors, meta=meta, folder="")
@@ -370,8 +369,7 @@ priv manual fn read_safetensors(path: &str, tensors: &mut dict[str, Tensor]) -> 
                 if name == "__metadata__":
                     continue
                 const t: Tensor = check safetensor(&name, &entry, map.address(), len(map), start)
-                const key: str = t.name.copy()
-                tensors[key] = t
+                tensors[t.name.copy()] = t
         case _:
             raise LlmError(reason=f"{path}: the header is not a JSON object")
     return map

@@ -1,0 +1,28 @@
+from io import print
+
+manual struct Oops:
+    reason: str
+
+manual struct Named:
+    name: str
+
+manual fn words() -> vector[str]:
+    return ["a", "b", "c"]
+
+manual fn named() -> Named:
+    return Named(name="n")
+
+manual fn show(text: &str, upper: bool = False) raises Oops:
+    if text == "x":
+        raise Oops(reason="x")
+    print(f"{text} {upper}")
+
+# A part of a temporary lent to a call that can fail: the temporary stays whole, the part is
+# lent from it.
+managed fn main():
+    show(words()[1], upper=True)
+    show(words()[2])
+    show(named().name)
+# expect: b True
+# expect: c False
+# expect: n False

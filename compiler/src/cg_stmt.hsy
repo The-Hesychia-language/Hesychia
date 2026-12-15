@@ -906,16 +906,21 @@ manual struct Walk:
     hoisted: vector[(str, ExprId)]
     count: size
 
+# A value whose part is read (`f()[i]`, `f().name`) stays in its variable, as a borrowed one
+# does: only the part is taken from it.
 manual fn walk_children(e: &mut Emitter, walk: &mut Walk, id: ExprId):
     mut borrowed: bool = False
+    mut place: Optional[ExprId] = None
     match ex(e, id):
         case ExprKind.AddrOf(_, _):
             borrowed = True
+        case ExprKind.Index(base, _) | ExprKind.Field(base, _):
+            place = base
         case _:
             pass
     const listed6: vector[ExprId] = evaluated(e, id)
     for child in &listed6:
-        visit(e, walk, child, borrowed)
+        visit(e, walk, child, borrowed or (place is not None and place == child))
 
 # Takes out `id` if it is computed before a fallible call that follows it, or is itself one; a
 # borrowed value stays where it is, in its variable.

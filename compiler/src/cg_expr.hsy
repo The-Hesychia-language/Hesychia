@@ -410,6 +410,25 @@ manual fn emit_conversion(e: &mut Emitter, value: ExprId, target: &Type) -> str:
         return f"(({c_type(&mut e.types, target)}){code})"
     return f"{helper}({code})"
 
+# Whether an argument moves a value out after one that computes something (a call, a copy):
+# one that is more than a place, a reference to one, or a literal.
+manual fn moves_after_effect(e: &Emitter, args: &vector[ExprId]) -> bool:
+    mut effect: bool = False
+    for arg in args:
+        match ex(e, arg):
+            case ExprKind.Move(_, _):
+                if effect:
+                    return True
+            case ExprKind.Int(_) | ExprKind.Float(_) | ExprKind.Bool(_) | ExprKind.Str(_):
+                pass
+            case ExprKind.AddrOf(_, inner):
+                if not is_place(e, inner):
+                    effect = True
+            case _:
+                if not is_place(e, arg):
+                    effect = True
+    return False
+
 # A call. A temporary that owns resources and is lent to the callee lives in a variable for the
 # call, and is released after it.
 manual fn emit_call(e: &mut Emitter, function: &str, args: &vector[ExprId], ty: &Type) -> str:
@@ -433,6 +452,13 @@ manual fn emit_call(e: &mut Emitter, function: &str, args: &vector[ExprId], ty: 
                 pass
         if not lent:
             values.push(emit_expr(e, arg))
+    # C evaluates arguments in any order: when one moves a value out and an argument before
+    # it may read that value (`d[t.name.copy()] = t`), each is computed in turn first.
+    if moves_after_effect(e, args):
+        for i in range(len(values)):
+            const name: str = temp(e, "arg")
+            setup += f"__typeof__({values[i]}) {name} = {values[i]}; "
+            values[i] = name
     const code: str = f"{function}({", ".join(&values)})"
     if byte_len(setup) == 0:
         return code
