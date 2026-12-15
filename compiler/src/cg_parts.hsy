@@ -8,7 +8,7 @@ from cg import Emitter, Scope, TryFrame, Signature, line, temp, ex, ety, espan, 
 from cg_types import drop_of, type_key, int_c_name, c_type, drop_fn, copy_fn, show_fn, result_type, release_fn, closure, thread_block, shared_block, shared_hooks, is_pointer, c_ident, fn_params, fn_ret, fn_type_of, int_contains
 from cg_expr import emit_expr, emit_none, is_place, c_string, bounds_of, IntBounds
 from cg_stmt import emit_stmt, emit_body, emit_block, ends_with_jump, pattern_test, emit_bindings, take_part
-from cg_helpers import call, INDEX
+from cg_helpers import call, checked_index
 
 # --- owned values ---
 
@@ -455,8 +455,7 @@ manual fn emit_bytes(e: &mut Emitter, ty: &Type, bytes: &vector[u8]) -> str:
 manual fn emit_vector_index(e: &mut Emitter, base: ExprId, index: ExprId) -> str:
     const vector: str = emit_expr(e, base)
     const position: str = emit_expr(e, index)
-    const bound: str = call(&mut e.helpers, INDEX, "")
-    return f"{vector}.data[{bound}((__int128)({position}), {vector}.len)]"
+    return f"{vector}.data[{checked_index(&mut e.helpers, &position, &ety(e, index).name, &f"{vector}.len")}]"
 
 # --- errors ---
 

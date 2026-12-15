@@ -13,6 +13,5 @@ for b in fib sieve mandel matmul hashmap sort strings; do
     c++ -O2 -o bin/cpp_$b cpp/$b.cpp
     rustc -C opt-level=3 -o bin/rs_$b rs/$b.rs
     "$HSY" build hsy/$b.hsy --release -o bin/hsy_$b --emit-c
-    cc -std=c11 -O2 -o bin/hsyO2_$b bin/hsy_$b.c -lm
 done
 echo "built bench/bin/"

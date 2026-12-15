@@ -349,7 +349,7 @@ hsy build examples/milestone.hsy --release -o milestone
 | Command | Effect |
 | --- | --- |
 | `hsy build <file.hsy>` | Debug build: no optimization, debug info, `#line` mapping to the `.hsy` source; a panic or an uncaught error says where in the program's own code it happened (`at src/main.hsy:12`) |
-| `hsy build <file.hsy> --release` | Optimized for size (`-Os`), unused code removed, symbols stripped, no file names or lines in the binary |
+| `hsy build <file.hsy> --release` | Optimized for speed (`-O2`), unused code removed, symbols stripped, no file names or lines in the binary |
 | `hsy build ... -o <path>` | Output path (default: the file name without extension) |
 | `hsy build ... --emit-c` | Keeps the generated C file next to the binary |
 | `hsy run <file.hsy> [--release]` | Builds to a temporary binary and runs it |

@@ -18,29 +18,29 @@ bench/build.sh          # every program into bench/bin/; HSY=... picks another c
 python3 bench/run.py    # times, memory, and the table below
 ```
 
-C and C++ are built with `-O2`, Rust with `opt-level=3`, Hesychia with `hsy --release`, which compiles its C with `-Os`. "Hesychia (-O2)" is that same generated C (`--emit-c`) built with `-O2`, which separates the code the compiler writes from the release profile's size setting. Each time is the median of 7 runs of the whole process after one warm-up (Python: 3 runs); memory is the peak resident size, taken by `measure.c`.
+C, C++ and Hesychia (`hsy --release`) are built with `-O2`, Rust with `opt-level=3`. Each time is the median of 7 runs of the whole process after one warm-up (Python: 3 runs); memory is the peak resident size, taken by `measure.c`.
 
 ## Results
 
-Linux x86-64, 2 cores, gcc 13.3, rustc 1.97, Python 3.13, Hesychia `experimental` at 65095c7. Median seconds; the last line is the geometric mean of each language's time divided by C's.
+Linux x86-64, 2 cores, gcc 13.3, rustc 1.97, Python 3.13, Hesychia `experimental` with release builds in `-O2` and the 64-bit bounds check. Median seconds; the last line is the geometric mean of each language's time divided by C's.
 
-| Program | C | C++ | Rust | Hesychia | Hesychia (-O2) | Python |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `fib` | 0.067 | 0.067 | 0.123 | 0.239 | 0.123 | 3.958 |
-| `sieve` | 0.199 | 0.135 | 0.212 | 0.216 | 0.204 | 3.664 |
-| `mandel` | 0.407 | 0.397 | 0.398 | 0.404 | 0.377 | 11.703 |
-| `matmul` | 0.024 | 0.023 | 0.019 | 0.052 | 0.043 | 4.950 |
-| `hashmap` | 0.136 | 0.307 | 0.143 | 0.340 | 0.235 | 0.775 |
-| `sort` | 0.134 | 0.097 | 0.031 | 1.048 | 0.788 | 0.442 |
-| `strings` | 0.169 | 0.115 | 0.107 | 0.253 | 0.175 | 0.318 |
-| **× C** | **1.00** | **0.95** | **0.81** | **2.20** | **1.65** | **15.64** |
+| Program | C | C++ | Rust | Hesychia | Python |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 0.066 | 0.069 | 0.127 | 0.156 | 3.810 |
+| `sieve` | 0.198 | 0.142 | 0.209 | 0.205 | 3.576 |
+| `mandel` | 0.399 | 0.395 | 0.401 | 0.352 | 11.413 |
+| `matmul` | 0.027 | 0.018 | 0.020 | 0.046 | 4.935 |
+| `hashmap` | 0.136 | 0.340 | 0.141 | 0.245 | 0.746 |
+| `sort` | 0.139 | 0.101 | 0.033 | 0.705 | 0.494 |
+| `strings` | 0.161 | 0.115 | 0.102 | 0.149 | 0.348 |
+| **× C** | **1.00** | **0.94** | **0.81** | **1.63** | **15.63** |
 
 A Hesychia release binary weighs about 14 KB, as a C one built for size does; Rust's, built for size and stripped, about 330 KB.
 
 ## Reading the numbers
 
-- `mandel` and `sieve` run at C's speed: floating-point loops and plain indexing compile to the same machine code.
+- `mandel`, `sieve` and `strings` run at C's speed: floating-point loops, plain indexing and appends to a `str` compile to code as fast as C's.
 - `fib` checks every `+` and `-` for overflow, in release builds too, which keeps gcc from reshaping the recursion as it does in C. Rust's release builds leave these checks out.
-- `matmul` goes through `hsy_index` for each `v[i]`, a bounds check that compares in `__int128`, and `range` loops step through `hsy_range_next_size`; together they keep gcc from vectorizing the inner loop.
+- `matmul` checks each `i * n + j` for overflow and steps its `range` loops through `hsy_range_next_size`; together they keep gcc from vectorizing the inner loop. Each `v[i]` is checked by one unsigned comparison (`hsy_index`).
 - `sort` is a merge sort of positions followed by a permutation of the items, with indirect comparisons; C uses `qsort`, C++ `std::stable_sort`, Rust's stable `sort`.
 - `hashmap` compares the `dict`, written in Hesychia and kept in insertion order, with an open-addressing table written by hand in C, `std::unordered_map` and Rust's `HashMap`.

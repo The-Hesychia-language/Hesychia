@@ -14,7 +14,6 @@ LANGS = {
     "C++": lambda b: [f"{BIN}/cpp_{b}"],
     "Rust": lambda b: [f"{BIN}/rs_{b}"],
     "Hesychia": lambda b: [f"{BIN}/hsy_{b}"],
-    "Hesychia (-O2)": lambda b: [f"{BIN}/hsyO2_{b}"],
     "Python": lambda b: [sys.executable, f"{HERE}/py/{b}.py"],
 }
 RUNS = int(os.environ.get("RUNS", "7"))

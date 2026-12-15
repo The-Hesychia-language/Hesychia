@@ -4,7 +4,7 @@ from ast import ExprId, StmtId, ExprKind, UnOp, BinOp, CastKind, Level, Capture,
 from types import Type, Kind, typed, simple, int_type, bits, signed
 from cg import Emitter, Signature, line, temp, ex, ety, global_c_name
 from cg_types import drop_of, c_type, drop_fn, copy_fn, eq_fn, closure, variant_name, is_pointer, is_aggregate, c_ident, int_c_name, unsigned_of, int_contains
-from cg_helpers import call, scalar_value, debug_float, ADD, SUB, MUL, DIV, MOD, NEG, POW, SHL, SHL_WRAP, SHR, INT_TO_INT, FLOAT_TO_INT, INT_TO_CHAR, INDEX
+from cg_helpers import call, scalar_value, debug_float, ADD, SUB, MUL, DIV, MOD, NEG, POW, SHL, SHL_WRAP, SHR, INT_TO_INT, FLOAT_TO_INT, INT_TO_CHAR, checked_index
 from cg_parts import emit_format, emit_bytes, emit_check, emit_move, emit_builtin, emit_copy, emit_str_binary, read_operand, emit_closure, emit_lambda, emit_vector_literal, emit_vector_index
 from cg_stmt import emit_comprehension, emit_hoisted_logic
 
@@ -287,11 +287,11 @@ manual fn has_value(ty: &Type, code: &str) -> str:
 manual fn emit_index(e: &mut Emitter, base: ExprId, index: ExprId) -> str:
     const array: str = emit_expr(e, base)
     const position: str = emit_expr(e, index)
-    const bound: str = call(&mut e.helpers, INDEX, "")
     const base_ty: Type = ety(e, base)
+    const checked: str = checked_index(&mut e.helpers, &position, &ety(e, index).name, &f"{base_ty.n}")
     if base_ty.kind == Kind.Simd:
-        return f"{array}[{bound}((__int128)({position}), {base_ty.n})]"
-    return f"{array}.items[{bound}((__int128)({position}), {base_ty.n})]"
+        return f"{array}[{checked}]"
+    return f"{array}.items[{checked}]"
 
 manual fn emit_unary(e: &mut Emitter, op: UnOp, operand: ExprId) -> str:
     const value: str = emit_expr(e, operand)
