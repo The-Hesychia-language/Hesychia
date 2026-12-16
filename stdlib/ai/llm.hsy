@@ -124,11 +124,11 @@ manual fn step(model: &Model, state: &mut State, tokens: &vector[u32], temperatu
     if len(tokens) == 0:
         raise LlmError(reason="no token to read")
     const id: u64 = state.id
-    for token in tokens:
-        if len(model.runner) > 0:
+    if len(model.runner) > 0:
+        for token in tokens:
             check gpu.forward(&model.runner[0], &model.inner, &mut state.inner, token, id)
-        else:
-            check transformer.forward(&model.inner, &mut state.inner, token)
+    else:
+        check transformer.forward(&model.inner, &mut state.inner, tokens)
     return sample(&state.inner.logits, temperature, top_k, top_p)
 
 # The scores the model gave to every token of its vocabulary, after the last one read: to pick

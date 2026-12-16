@@ -321,8 +321,8 @@ manual fn forward(r: &Runner, m: &Model, s: &mut State, token: u32, state_id: u6
         r.owner.store(state_id)
     const kv_dim: size = c.kv_heads * c.head_dim
     const q_dim: size = c.heads * c.head_dim
-    kernels_row(m, token, &mut s.x)
-    check write(&r.device, r.x, 0, ptr[u8](ptr(&s.x[0])), c.dim * 4)
+    kernels.unpack_row(&m.embedding, size(token), s.x.row(0))
+    check write(&r.device, r.x, 0, ptr[u8](s.x.row(0)), c.dim * 4)
     mut first: size = 0
     mut count: size = s.pos + 1
     if c.window > 0 and count > c.window:
@@ -366,8 +366,3 @@ manual fn forward(r: &Runner, m: &Model, s: &mut State, token: u32, state_id: u6
     if gpu_read(r.device.handle, r.logits, 0, ptr[u8](ptr(&mut s.logits[0])), u64(c.vocab * 4)) != 0:
         raise fail("reading the logits")
     s.pos += 1
-
-# The embedding row of `token`, as floats in `x`.
-priv manual fn kernels_row(m: &Model, token: u32, x: &mut vector[f32]):
-    kernels.unpack_row(&m.embedding, size(token), ptr(&mut x[0]))
-

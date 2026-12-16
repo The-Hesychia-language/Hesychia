@@ -5,6 +5,7 @@
 
 import math
 from ai.weights import Tensor, DType, block
+from ai.matrix import Matrix
 
 # A 16-bit IEEE float, as its bits, in 32 bits.
 manual fn half(bits: u16) -> f32:
@@ -206,33 +207,34 @@ manual fn dot(a: ptr[f32], b: ptr[f32], n: size) -> f32:
 # How many numbers are turned into floats at once: whole blocks of every type.
 comptime CHUNK: size = 256
 
-# Row `row` of `t` times `x` (16-byte aligned). The common quantized types are read block by
-# block straight into the sum, against `laid`, `x` quantized by `quantize`; the others are
-# turned into floats a chunk at a time in `scratch` (`CHUNK` floats, 16-byte aligned).
-manual fn row_dot(t: &Tensor, row: size, x: ptr[f32], laid: &Quantized, scratch: ptr[f32]) -> f32:
+# Row `row` of `t` times the first `count` rows of `x`, into `out[0 .. count]`: the row is
+# read once for all of them. The common quantized types are multiplied in integers, against
+# the rows of `x` quantized in `laid`; the others are turned into floats a chunk at a time in
+# `scratch` (`CHUNK` floats, 16-byte aligned).
+manual fn row_dots(t: &Tensor, row: size, x: &Matrix, count: size, laid: &vector[Quantized], scratch: ptr[f32], out: ptr[f32]):
     const n: size = t.row_length()
     const src: ptr[u8] = t.data + row * t.row_bytes()
-    match t.dtype:
-        case DType.Q4_K:
-            return dot_q4_k(src, laid, n)
-        case DType.Q6_K:
-            return dot_q6_k(src, laid, n)
-        case DType.Q8_0:
-            return dot_q8_0(src, laid, n)
-        case DType.Q4_0:
-            return dot_q4_0(src, laid, n)
-        case _:
-            pass
-    mut total: f32 = 0.0
+    if interleaved(t.dtype):
+        for k in range(count):
+            match t.dtype:
+                case DType.Q4_K:
+                    out[k] = dot_q4_k(src, &laid[k], n)
+                case DType.Q6_K:
+                    out[k] = dot_q6_k(src, &laid[k], n)
+                case DType.Q8_0:
+                    out[k] = dot_q8_0(src, &laid[k], n)
+                case _:
+                    out[k] = dot_q4_0(src, &laid[k], n)
+        return
+    for k in range(count):
+        out[k] = 0.0
     mut i: size = 0
     while i < n:
-        mut count: size = n - i
-        if count > CHUNK:
-            count = CHUNK
-        unpack(t.dtype, src, i, count, scratch)
-        total += dot(scratch, x + i, count)
-        i += count
-    return total
+        const chunk: size = min(&CHUNK, n - i)
+        unpack(t.dtype, src, i, chunk, scratch)
+        for k in range(count):
+            out[k] += dot(scratch, x.row(k) + i, chunk)
+        i += chunk
 
 # The common quantized types are multiplied in integers: the input is turned into 16-bit
 # integers, 32 numbers to a scale, and weights and inputs meet in `multiply_pairs`, which adds
@@ -402,9 +404,11 @@ priv manual fn dot_q4_0(src: ptr[u8], x: &Quantized, n: size) -> f32:
         scales = scales + 1
     return sum4(acc)
 
-# Up to four matrices applied to the same input, with their rows spread over the cores:
-# `outs[m][r] = rows of mats[m] · x`. One `parallel for` for all of them costs less than one each.
-manual fn matmul(mats: &vector[Tensor], outs: &vector[ptr[f32]], x: ptr[f32]):
+# Up to four matrices applied to the first `count` rows of `x`, with the rows of the
+# weights spread over the cores: `mats[m] · x.row(t)` goes to `outs[m] + t * strides[m]`. Each
+# weight row is read once for all the rows of `x`, so a block of tokens costs little more than
+# one; and one `parallel for` for all the matrices costs less than one each.
+manual fn matmul(mats: &vector[Tensor], outs: &vector[ptr[f32]], strides: &vector[size], x: &Matrix, count: size):
     mut total: size = 0
     mut starts: vector[size] = []
     mut wants_laid: bool = False
@@ -413,17 +417,22 @@ manual fn matmul(mats: &vector[Tensor], outs: &vector[ptr[f32]], x: ptr[f32]):
         total += m.rows()
         if interleaved(m.dtype):
             wants_laid = True
-    mut laid: Quantized = Quantized(values=[], scales=[], sums=[])
+    mut laid: vector[Quantized] = []
     if wants_laid:
-        laid = quantize(x, mats[0].row_length())
-    # Enough rows per item that a chunk of scratch per item costs little.
+        for k in range(count):
+            laid.push(quantize(x.row(k), mats[0].row_length()))
+    # Enough rows per item that the buffers of an item cost little.
     const group: size = 16
     const groups: size = (total + group - 1) // group
     parallel for g in range(groups):
         mut scratch: vector[f32] = []
         for _ in range(CHUNK):
             scratch.push(0.0)
+        mut results: vector[f32] = []
+        for _ in range(count):
+            results.push(0.0)
         const s: ptr[f32] = ptr(&mut scratch[0])
+        const r_out: ptr[f32] = ptr(&mut results[0])
         mut r: size = g * group
         const end: size = min(&(r + group), total)
         mut m: size = 0
@@ -431,7 +440,9 @@ manual fn matmul(mats: &vector[Tensor], outs: &vector[ptr[f32]], x: ptr[f32]):
             while m + 1 < len(starts) and r >= starts[m + 1]:
                 m += 1
             const local: size = r - starts[m]
-            outs[m][local] = row_dot(&mats[m], local, x, &laid, s)
+            row_dots(&mats[m], local, x, count, &laid, s, r_out)
+            for k in range(count):
+                outs[m][k * strides[m] + local] = results[k]
             r += 1
 
 # `out = x / sqrt(mean(x²) + eps) * weight`, over `n` numbers.
