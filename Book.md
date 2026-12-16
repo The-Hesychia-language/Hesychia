@@ -1555,6 +1555,20 @@ from io import stdout
 text = llm.stream(model, "Il était une fois", to=stdout, temperature=0.7, seed=42)
 ```
 
+### Conversations
+Ask a chat model, in the format it was trained on.
+```python
+messages = [llm.Message(role=llm.Role.System, text="Réponds en une phrase."), llm.Message(role=llm.Role.User, text="Qu'est-ce qu'un compilateur ?")]
+answer = llm.chat(model, messages)
+messages.push(llm.Message(role=llm.Role.Assistant, text=answer))
+```
+
+### Stop texts and repetition
+End the text at a marker, and make repeated tokens less likely.
+```python
+text = llm.generate(model, prompt, stop=["\n\n"], repeat_penalty=1.2)
+```
+
 ### Devices
 Run on the graphics card through Vulkan, or on the processor.
 ```python

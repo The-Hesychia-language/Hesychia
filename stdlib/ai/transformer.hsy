@@ -325,6 +325,7 @@ priv manual fn from_folder(folder: &str) -> (Config, Tokenizer) raises LlmError 
     # Whether a start token comes first: tokenizer_config.json says so, else SentencePiece's
     # Llama and Mistral want one.
     mut add_bos: bool = config.arch == "llama" or config.arch == "mistral"
+    mut template: str = ""
     const settings: str = fs.join(folder, "tokenizer_config.json")
     if fs.exists(&settings):
         try:
@@ -335,10 +336,16 @@ priv manual fn from_folder(folder: &str) -> (Config, Tokenizer) raises LlmError 
                     add_bos = b
                 case _:
                     pass
+            match field_of(&s, "chat_template"):
+                case json.Value.Text(text):
+                    template = text
+                case _:
+                    pass
         except json.JsonError as _:
             pass
     const tokens: str = str.from_any_bytes(&check fs.read_bytes(&fs.join(folder, "tokenizer.json")))
-    const t: Tokenizer = check tokenizer.from_json(&tokens, bos, &ends, add_bos)
+    mut t: Tokenizer = check tokenizer.from_json(&tokens, bos, &ends, add_bos)
+    t.chat = tokenizer.chat_format(&t, &template)
     return (config, t)
 
 priv manual fn field_of(value: &json.Value, key: &str) -> json.Value:
@@ -355,7 +362,12 @@ manual fn load(path: &str) -> Model raises LlmError | IoError:
     const w: Weights = check weights.open(path)
     if w.folder == "":
         const c: Config = check config_from_gguf(&w)
-        const t: Tokenizer = check tokenizer.from_weights(&w)
+        mut t: Tokenizer = check tokenizer.from_weights(&w)
+        mut template: str = ""
+        const found: Optional[str] = weights.meta_text(&w, "tokenizer.chat_template")
+        if found is not None:
+            template = found
+        t.chat = tokenizer.chat_format(&t, &template)
         return check assemble(w, c, t)
     const (c, t): (Config, Tokenizer) = check from_folder(&w.folder)
     return check assemble(w, c, t)

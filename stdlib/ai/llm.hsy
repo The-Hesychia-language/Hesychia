@@ -21,7 +21,7 @@ import ai.tokenizer
 import ai.kernels
 import ai.gpu
 from thread import atomic
-from io import File, IoError, print, flush
+from io import File, IoError, print, flush, stdout
 
 # What went wrong with a model: a file that is not one, a setting or a tensor missing, a
 # context full.
@@ -62,6 +62,8 @@ manual struct Model:
 # wrote. A new `State` starts a new text.
 manual struct State(Len):
     priv inner: transformer.State
+    # The last tokens read, for `repeat_penalty`.
+    priv recent: vector[u32]
     # On the graphics card, the cache belongs to the newest state that started.
     priv id: u64
 
@@ -97,7 +99,7 @@ priv const STATES: atomic[u64] = atomic(u64(0))
 
 # A new, empty state for `model`.
 manual fn state(model: &Model) -> State:
-    return State(inner=transformer.state(&model.inner, model.context, cache=len(model.runner) == 0), id=STATES.add(1) + 1)
+    return State(inner=transformer.state(&model.inner, model.context, cache=len(model.runner) == 0), id=STATES.add(1) + 1, recent=[])
 
 # The tokens of `text`, the model's start token first when it uses one. Special tokens written
 # in the text, such as `<|eot_id|>`, are read as themselves.
@@ -119,8 +121,10 @@ manual fn is_end(model: &Model, token: u32) -> bool:
 
 # Reads `tokens` after what `state` holds, then picks the token that follows. A `temperature`
 # of 0 always takes the likeliest token; above, `top_k` keeps the likeliest tokens only, and
-# `top_p` the fewest whose chances add up to it, before one is drawn.
-manual fn step(model: &Model, state: &mut State, tokens: &vector[u32], temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95) -> u32 raises LlmError:
+# `top_p` the fewest whose chances add up to it, before one is drawn. `repeat_penalty` makes
+# the tokens among the last 64 read less likely (1.0 leaves them as they are), so that small
+# models loop less.
+manual fn step(model: &Model, state: &mut State, tokens: &vector[u32], temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: f32 = 1.1) -> u32 raises LlmError:
     if len(tokens) == 0:
         raise LlmError(reason="no token to read")
     const id: u64 = state.id
@@ -129,40 +133,121 @@ manual fn step(model: &Model, state: &mut State, tokens: &vector[u32], temperatu
             check gpu.forward(&model.runner[0], &model.inner, &mut state.inner, token, id)
     else:
         check transformer.forward(&model.inner, &mut state.inner, tokens)
-    return sample(&state.inner.logits, temperature, top_k, top_p)
+    for token in tokens:
+        state.recent.push(token)
+    if len(state.recent) > RECENT:
+        state.recent = state.recent[len(state.recent) - RECENT:len(state.recent)]
+    mut logits: vector[f32] = state.inner.logits.copy()
+    if repeat_penalty != 1.0:
+        penalize(&mut logits, &state.recent, repeat_penalty)
+    return sample(&logits, temperature, top_k, top_p)
+
+# How many of the last tokens read `repeat_penalty` looks at.
+comptime RECENT: size = 64
+
+# Each token of `recent` made less likely: a positive score divided by `penalty`, a negative one
+# multiplied by it, once per token however often it came.
+priv manual fn penalize(logits: &mut vector[f32], recent: &vector[u32], penalty: f32):
+    mut seen: set[u32] = set[u32]()
+    for token in recent:
+        if token in seen or size(token) >= len(logits):
+            continue
+        seen.add(token)
+        const i: size = size(token)
+        if logits[i] > 0.0:
+            logits[i] = logits[i] / penalty
+        else:
+            logits[i] = logits[i] * penalty
 
 # The scores the model gave to every token of its vocabulary, after the last one read: to pick
 # the next token another way.
 manual fn logits(state: &State) -> vector[f32]:
     return state.inner.logits.copy()
 
-# The text that follows `prompt`, up to `max_tokens` tokens or the model's end token. `seed`
-# makes the draw repeat. See `step` for `temperature`, `top_k` and `top_p`.
-manual fn generate(model: &Model, prompt: &str, max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, seed: Optional[u64] = None) -> str raises LlmError:
-    return check run(model, prompt, max_tokens, temperature, top_k, top_p, seed)
+# The text that follows `prompt`, up to `max_tokens` tokens, the model's end token, or the
+# first of the texts of `stop`, which is left out. `seed` makes the draw repeat. See `step` for
+# `temperature`, `top_k`, `top_p` and `repeat_penalty`.
+manual fn generate(model: &Model, prompt: &str, max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: f32 = 1.1, owned stop: Optional[vector[str]] = None, seed: Optional[u64] = None) -> str raises LlmError:
+    try:
+        return check run(model, prompt, Settings(max_tokens=max_tokens, temperature=temperature, top_k=top_k, top_p=top_p, repeat_penalty=repeat_penalty, stop=stop, seed=seed), &stdout, False)
+    except IoError as e:
+        raise LlmError(reason=e.reason.copy())
 
 # As `generate`, writing the text to `to` as it comes, then giving it whole.
-manual fn stream(model: &Model, prompt: &str, to: &File, max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, seed: Optional[u64] = None) -> str raises LlmError | IoError:
-    mut out: vector[u8] = []
-    mut written: size = 0
+manual fn stream(model: &Model, prompt: &str, to: &File, max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: f32 = 1.1, owned stop: Optional[vector[str]] = None, seed: Optional[u64] = None) -> str raises LlmError | IoError:
+    return check run(model, prompt, Settings(max_tokens=max_tokens, temperature=temperature, top_k=top_k, top_p=top_p, repeat_penalty=repeat_penalty, stop=stop, seed=seed), to, True)
+
+# The settings of one generation.
+priv manual struct Settings:
+    max_tokens: size
+    temperature: f32
+    top_k: size
+    top_p: f32
+    repeat_penalty: f32
+    stop: Optional[vector[str]]
+    seed: Optional[u64]
+
+# Generates after `prompt`, writing to `to` as it goes when `write`. Bytes that could start a
+# stop text are held back until the next token shows they do not.
+priv manual fn run(model: &Model, prompt: &str, owned settings: Settings, to: &File, write: bool) -> str raises LlmError | IoError:
+    const seed: Optional[u64] = settings.seed
     if seed is not None:
         random.seed(seed)
+    mut stops: vector[vector[u8]] = []
+    mut longest: size = 0
+    const listed: Optional[vector[str]] = settings.stop.copy()
+    if listed is not None:
+        for text in &listed:
+            if byte_len(text) > 0:
+                stops.push(text.bytes())
+                longest = max(&longest, byte_len(text))
     mut s: State = state(model)
-    mut next: u32 = check step(model, &mut s, &encode(model, prompt), temperature, top_k, top_p)
-    for _ in range(max_tokens):
+    mut out: vector[u8] = []
+    mut written: size = 0
+    mut next: u32 = check step(model, &mut s, &encode(model, prompt), settings.temperature, settings.top_k, settings.top_p, settings.repeat_penalty)
+    for _ in range(settings.max_tokens):
         if is_end(model, next):
             break
         for b in piece(model, next):
             out.push(b)
-        written = check write_whole(&out, written, to)
+        const cut: Optional[size] = stop_at(&out, &stops)
+        if cut is not None:
+            out = out[0:cut]
+            break
+        if write and len(out) > written + longest:
+            written = check write_whole(&out, written, len(out) - longest, to)
         if len(s) >= model.context:
             break
-        next = check step(model, &mut s, &[next], temperature, top_k, top_p)
+        next = check step(model, &mut s, &[next], settings.temperature, settings.top_k, settings.top_p, settings.repeat_penalty)
+    if write and written < len(out):
+        print(str.from_any_bytes(&out[written:len(out)]), end="", to=to)
+        check flush(to)
     return str.from_any_bytes(&out)
 
-# Writes the bytes of `out` from `from` up to the last whole character, and gives where it stopped.
-priv manual fn write_whole(out: &vector[u8], start: size, to: &File) -> size raises IoError:
-    mut end: size = len(out)
+# Where the first stop text found in `out` starts, or None.
+priv manual fn stop_at(out: &vector[u8], stops: &vector[vector[u8]]) -> Optional[size]:
+    mut first: Optional[size] = None
+    for stop in stops:
+        const n: size = len(stop)
+        if n > len(out):
+            continue
+        for at in range(len(out) - n + 1):
+            if first is not None and at >= first:
+                break
+            mut same: bool = True
+            for k in range(n):
+                if out[at + k] != stop[k]:
+                    same = False
+                    break
+            if same:
+                first = at
+                break
+    return first
+
+# Writes the bytes of `out` from `start` up to `end`, or to the last whole character before it,
+# and gives where it stopped.
+priv manual fn write_whole(out: &vector[u8], start: size, limit: size, to: &File) -> size raises IoError:
+    mut end: size = limit
     # Back over the bytes of a character still cut: continuation bytes, then its first byte.
     mut back: size = 0
     while back < 4 and end > start and (out[end - 1] & 0xC0) == 0x80:
@@ -178,28 +263,78 @@ priv manual fn write_whole(out: &vector[u8], start: size, to: &File) -> size rai
         if back + 1 < need:
             end -= 1
         else:
-            end = len(out)
+            end = limit
     elif back > 0:
-        end = len(out)
+        end = limit
     if end > start:
         print(str.from_any_bytes(&out[start:end]), end="", to=to)
         check flush(to)
     return end
 
-priv manual fn run(model: &Model, prompt: &str, max_tokens: size, temperature: f32, top_k: size, top_p: f32, seed: Optional[u64]) -> str raises LlmError:
-    if seed is not None:
-        random.seed(seed)
-    mut s: State = state(model)
-    mut tokens: vector[u32] = []
-    mut next: u32 = check step(model, &mut s, &encode(model, prompt), temperature, top_k, top_p)
-    for _ in range(max_tokens):
-        if is_end(model, next):
-            break
-        tokens.push(next)
-        if len(s) >= model.context:
-            break
-        next = check step(model, &mut s, &[next], temperature, top_k, top_p)
-    return tokenizer.decode(&model.inner.tokenizer, &tokens)
+# --- conversations ---------------------------------------------------------------------
+
+# Who wrote a message of a conversation.
+manual enum Role:
+    # How the model is to answer: written before the conversation.
+    System
+    User
+    # What the model answered.
+    Assistant
+
+manual struct Message:
+    role: Role
+    text: str
+
+# The text of a conversation as the model was trained to read it (Llama 3, ChatML for Qwen,
+# `[INST]` for Mistral and Llama 2), ending where the model's answer starts. The format comes
+# from the model's special tokens and chat template; a model with none raises `LlmError`.
+manual fn chat_text(model: &Model, messages: &vector[Message]) -> str raises LlmError:
+    mut out: str = ""
+    match model.inner.tokenizer.chat:
+        case tokenizer.Chat.Llama3:
+            for m in messages:
+                out += f"<|start_header_id|>{role_name(m.role)}<|end_header_id|>\n\n{m.text}<|eot_id|>"
+            out += "<|start_header_id|>assistant<|end_header_id|>\n\n"
+        case tokenizer.Chat.ChatMl:
+            for m in messages:
+                out += f"<|im_start|>{role_name(m.role)}\n{m.text}<|im_end|>\n"
+            out += "<|im_start|>assistant\n"
+        case tokenizer.Chat.Inst | tokenizer.Chat.Llama2:
+            const llama2: bool = model.inner.tokenizer.chat == tokenizer.Chat.Llama2
+            mut system: str = ""
+            mut first: bool = True
+            for m in messages:
+                match m.role:
+                    case Role.System:
+                        system += m.text
+                    case Role.User:
+                        mut question: str = m.text.copy()
+                        if first and system != "":
+                            if llama2:
+                                question = f"<<SYS>>\n{system}\n<</SYS>>\n\n{question}"
+                            else:
+                                question = f"{system}\n\n{question}"
+                        out += f"[INST] {question} [/INST]"
+                        first = False
+                    case Role.Assistant:
+                        out += f"{m.text}</s>"
+        case tokenizer.Chat.Unknown:
+            raise LlmError(reason="the model names no conversation format (Llama 3, ChatML or [INST])")
+    return out
+
+priv manual fn role_name(role: Role) -> str:
+    match role:
+        case Role.System:
+            return "system"
+        case Role.User:
+            return "user"
+        case Role.Assistant:
+            return "assistant"
+
+# The model's answer to a conversation: `generate` on its `chat_text`.
+manual fn chat(model: &Model, messages: &vector[Message], max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: f32 = 1.1, owned stop: Optional[vector[str]] = None, seed: Optional[u64] = None) -> str raises LlmError:
+    const text: str = check chat_text(model, messages)
+    return check generate(model, &text, max_tokens, temperature, top_k, top_p, repeat_penalty, stop, seed)
 
 # --- inside ----------------------------------------------------------------------------
 

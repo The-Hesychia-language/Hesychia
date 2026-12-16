@@ -26,6 +26,19 @@ manual enum Split:
     # GPT-2's original rules.
     Gpt2
 
+# How a model's conversations are written, found from its special tokens and its template.
+manual enum Chat:
+    # No format this module knows.
+    Unknown
+    # `<|start_header_id|>role<|end_header_id|>`, then the text and `<|eot_id|>`.
+    Llama3
+    # ChatML (Qwen): `<|im_start|>role`, the text, `<|im_end|>`.
+    ChatMl
+    # Mistral: `[INST] question [/INST]answer</s>`, a system text before the first question.
+    Inst
+    # Llama 2: as Mistral, the system text in `<<SYS>>` inside the first `[INST]`.
+    Llama2
+
 manual enum Family:
     SentencePiece
     ByteBpe
@@ -54,6 +67,7 @@ manual struct Tokenizer:
     whole_words: bool
     # SentencePiece's score of each token, to merge a character it lacks by the text of the pair.
     scores: vector[f32]
+    chat: Chat
     # Byte-level BPE: the character of each byte, and the byte of each such character.
     chars: vector[u32]
     char_bytes: dict[u32, u8]
@@ -230,7 +244,7 @@ manual fn from_weights(w: &Weights) -> Tokenizer raises LlmError:
     return check from_gguf(tokens, &scores, &kinds, &merges, &model, &pre, weights.meta_int(w, "tokenizer.ggml.bos_token_id"), weights.meta_int(w, "tokenizer.ggml.eos_token_id"), weights.meta_int(w, "tokenizer.ggml.eot_token_id"), add_bos)
 
 priv manual fn new_tokenizer(family: Family, split: Split, owned tokens: vector[str]) -> Tokenizer:
-    return Tokenizer(family=family, split=split, tokens=tokens, kinds=[], pairs=dict[u64, (u32, f32)](), ids=dict[str, u32](), bytes=[], specials=dict[u8, vector[u32]](), bos=None, add_bos=False, ends=[], whole_words=False, scores=[], chars=byte_chars(), char_bytes=dict[u32, u8]())
+    return Tokenizer(family=family, split=split, tokens=tokens, kinds=[], pairs=dict[u64, (u32, f32)](), ids=dict[str, u32](), bytes=[], specials=dict[u8, vector[u32]](), bos=None, add_bos=False, ends=[], whole_words=False, chat=Chat.Unknown, scores=[], chars=byte_chars(), char_bytes=dict[u32, u8]())
 
 # The end tokens: those the settings name, and the usual end-of-turn tokens of the vocabulary.
 priv manual fn ends(t: &mut Tokenizer, eos: Optional[i64], eot: Optional[i64]) raises LlmError:
@@ -421,6 +435,19 @@ manual fn from_json(text: &str, bos: Optional[i64], eos: &vector[i64], add_bos: 
             t.ends.push(u32(id))
     check ends(&mut t, None, None)
     return t
+
+# The conversation format of a tokenizer, from its special tokens, then from the model's
+# chat template (a Jinja text that is not run, only looked at).
+manual fn chat_format(t: &Tokenizer, template: &str) -> Chat:
+    if "<|start_header_id|>" in t.ids:
+        return Chat.Llama3
+    if "<|im_start|>" in t.ids:
+        return Chat.ChatMl
+    if template.find("<<SYS>>") is not None:
+        return Chat.Llama2
+    if "[INST]" in t.ids or template.find("[INST]") is not None or t.family == Family.SentencePiece:
+        return Chat.Inst
+    return Chat.Unknown
 
 # --- encoding --------------------------------------------------------------------------
 
