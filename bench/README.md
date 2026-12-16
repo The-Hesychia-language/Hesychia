@@ -22,24 +22,24 @@ C, C++ and Hesychia (`hsy --release`) are built with `-O2`, Rust with `opt-level
 
 ## Results
 
-Linux x86-64, 2 cores, gcc 13.3, rustc 1.97, Python 3.13, Hesychia `experimental`. Median seconds; the last line is the geometric mean of each language's time divided by C's.
+Linux x86-64, 2 cores, gcc 13.3, rustc 1.97, Python 3.13, Hesychia `experimental`. Median seconds of 15 runs (`RUNS=15`), as this machine's times drift by up to 20 % between runs; the last line is the geometric mean of each language's time divided by C's.
 
 | Program | C | C++ | Rust | Hesychia | Python |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `fib` | 0.065 | 0.066 | 0.120 | 0.121 | 3.320 |
-| `sieve` | 0.194 | 0.135 | 0.165 | 0.195 | 3.308 |
-| `mandel` | 0.352 | 0.332 | 0.388 | 0.310 | 11.155 |
-| `matmul` | 0.021 | 0.021 | 0.018 | 0.043 | 4.563 |
-| `hashmap` | 0.130 | 0.277 | 0.110 | 0.167 | 0.721 |
-| `sort` | 0.127 | 0.096 | 0.031 | 0.129 | 0.479 |
-| `strings` | 0.166 | 0.109 | 0.098 | 0.166 | 0.340 |
-| **× C** | **1.00** | **0.95** | **0.79** | **1.24** | **15.92** |
+| `fib` | 0.057 | 0.063 | 0.121 | 0.153 | 3.697 |
+| `sieve` | 0.202 | 0.120 | 0.213 | 0.204 | 3.491 |
+| `mandel` | 0.395 | 0.364 | 0.397 | 0.395 | 11.398 |
+| `matmul` | 0.019 | 0.020 | 0.018 | 0.033 | 4.712 |
+| `hashmap` | 0.133 | 0.318 | 0.152 | 0.170 | 0.801 |
+| `sort` | 0.134 | 0.097 | 0.031 | 0.128 | 0.464 |
+| `strings` | 0.162 | 0.110 | 0.100 | 0.171 | 0.339 |
+| **× C** | **1.00** | **0.96** | **0.86** | **1.30** | **16.67** |
 
 A Hesychia release binary weighs about 14 KB, as a C one built for size does; Rust's, built for size and stripped, about 330 KB.
 
 ## Reading the numbers
 
 - `mandel`, `sieve`, `sort` and `strings` run at C's speed: floating-point loops, indexing, sorting numbers and appending to a `str` compile to code as fast as C's. `sort` merges numbers as values, like C's `qsort` but stable; Rust's sort is faster still on numbers.
-- `fib` checks every `+` and `-` for overflow, in release builds too, which keeps gcc from reshaping the recursion as it does in C. Rust's release builds leave these checks out; its time is Hesychia's.
-- `matmul` checks each `i * n + j` for overflow and each `v[i * n + j]` against the length: the compiler leaves out bounds checks for `v[i]` in `for i in range(len(v))` only, so this loop keeps them, and gcc does not vectorize it.
+- `fib` checks every `+` and `-` for overflow, in release builds too, which keeps gcc from reshaping the recursion as it does in C. Rust's release builds leave these checks out.
+- `matmul` runs its inner loop without bounds checks: the compiler checks `c[i * n + j]` and `b[k * n + j]` once before the loop, for every `j`, and writes the loop twice, without checks for when that passes and as written for when it fails. The rest of the gap is C's freedom to keep `c.data` in a register, which the generated code does not give gcc.
 - `hashmap` compares the `dict`, written in Hesychia and kept in insertion order (an extra step from slot to entry), with an open-addressing table written by hand in C, `std::unordered_map` and Rust's `HashMap`.

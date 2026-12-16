@@ -451,8 +451,12 @@ manual fn emit_bytes(e: &mut Emitter, ty: &Type, bytes: &vector[u8]) -> str:
     const n: size = len(bytes)
     return f"({{ static const uint8_t {data}[] = {{{",".join(&listed)}}}; {c} {name} = {{0}}; {c}_reserve(&{name}, {n}); memcpy({name}.data, {data}, {n}); {name}.len = {n}; {name}; }})"
 
-# Whether `base[index]` is known to be in bounds: a pair of `e.unchecked`.
+# Whether `base[index]` is known to be in bounds: checked before its loop, or a pair of
+# `e.unchecked`.
 manual fn in_bounds(e: &Emitter, base: ExprId, index: ExprId) -> bool:
+    for id in &e.unchecked_at:
+        if id.at == index.at:
+            return True
     const vector: Optional[str] = vector_name(e, base)
     if vector is None:
         return False
@@ -476,8 +480,31 @@ manual fn vector_name(e: &Emitter, id: ExprId) -> Optional[str]:
         case _:
             return None
 
+# `f()[i]`: the vector is computed once, the item taken out of it (copied, when it owns
+# memory), and the vector released, as `emit_field` does for `f().name`.
+manual fn emit_temporary_index(e: &mut Emitter, base: ExprId, index: ExprId) -> str:
+    const vector_ty: Type = ety(e, base)
+    const item_ty: Type = vector_ty.args[0].copy()
+    const whole: str = c_type(&mut e.types, &vector_ty)
+    const item: str = c_type(&mut e.types, &item_ty)
+    const held: str = temp(e, "whole")
+    const part: str = temp(e, "item")
+    const base_code: str = emit_expr(e, base)
+    const position: str = emit_expr(e, index)
+    const slot: str = f"{held}.data[{checked_index(&mut e.helpers, &position, &ety(e, index).name, &f"{held}.len")}]"
+    mut taken: str = slot.copy()
+    if e.types.table.needs_drop(&item_ty):
+        taken = f"{copy_fn(&mut e.types, &item_ty)}(&{slot})"
+    mut release: str = ""
+    const drop: Optional[str] = drop_fn(&mut e.types, &vector_ty)
+    if drop is not None:
+        release = f"{drop}(&{held}); "
+    return f"({{ {whole} {held} = {base_code}; {item} {part} = {taken}; {release}{part}; }})"
+
 # `v[i]` on a vector, checked against its current length.
 manual fn emit_vector_index(e: &mut Emitter, base: ExprId, index: ExprId) -> str:
+    if not is_place(e, base):
+        return emit_temporary_index(e, base, index)
     const vector: str = emit_expr(e, base)
     const position: str = emit_expr(e, index)
     if in_bounds(e, base, index):

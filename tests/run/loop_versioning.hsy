@@ -1,0 +1,36 @@
+from io import print
+
+# Loops whose indexes are checked once, before the loop: `v[base + j]` over the whole range of
+# `j`. When that check passes, the loop runs without its own; when it fails, as where the body
+# itself keeps the index in bounds, the loop runs as written.
+
+manual fn product(a: &vector[f64], b: &vector[f64], n: size) -> vector[f64]:
+    mut c: vector[f64] = []
+    for _x in range(n * n):
+        c.push(0.0)
+    for i in range(n):
+        for k in range(n):
+            const aik: f64 = a[i * n + k]
+            for j in range(n):
+                c[i * n + j] += aik * b[k * n + j]
+    return c
+
+manual fn guarded(v: &vector[i64], base: size, n: size) -> i64:
+    mut total: i64 = 0
+    for j in range(n):
+        if base + j < len(v):
+            total += v[base + j]
+    return total
+
+manual fn main():
+    mut a: vector[f64] = []
+    mut b: vector[f64] = []
+    for i in range(9):
+        a.push(f64(i))
+        b.push(f64(9 - i))
+    const c: vector[f64] = product(&a, &b, 3)
+    print(f"{c}")
+    const v: vector[i64] = [1, 2, 3, 4, 5]
+    print(f"{guarded(&v, 1, 3)} {guarded(&v, 3, 10)} {guarded(&v, 0, 0)}")
+# expect: [12.0, 9.0, 6.0, 66.0, 54.0, 42.0, 120.0, 99.0, 78.0]
+# expect: 9 9 0

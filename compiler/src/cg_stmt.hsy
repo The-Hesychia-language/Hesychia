@@ -194,14 +194,39 @@ manual fn emit_for(e: &mut Emitter, var: &str, iter: ExprId, body: &vector[StmtI
                 next = f"{call(&mut e.helpers, RANGE_NEXT, &t)}({v}, {step_name}, {end_name})"
             if not literal_step:
                 line(e, &f"if ({step_name} == 0) hsy_panic();")
-            line(e, &f"for ({c} {v} = {start_code}; {comparison}; {v} = {next}) {{")
+            const header: str = f"for ({c} {v} = {start_code}; {comparison}; {v} = {next}) {{"
             const known: Optional[str] = indexed_vector(e, var, start, end, step, &t, body)
             if known is not None:
                 e.unchecked.push((known.copy(), var.copy()))
-            emit_block(e, body, True)
+            const spans: vector[Versioned] = versioned_indexes(e, var, start, step, &t, body)
+            if len(spans) == 0:
+                line(e, &header)
+                emit_block(e, body, True)
+                line(e, "}")
+            else:
+                # Loop versioning: the indexes of `spans` checked once, before the loop, over
+                # the whole range of the variable; the loop runs without their checks when they
+                # pass, and as written, every check in place, when one fails.
+                line(e, &f"if ({span_check(e, &spans, start, &end_name, &t)}) {{")
+                e.indent += 1
+                line(e, &header)
+                const before: size = len(e.unchecked_at)
+                for each in &spans:
+                    e.unchecked_at.push(each.index)
+                emit_block(e, body, True)
+                while len(e.unchecked_at) > before:
+                    _ = e.unchecked_at.pop()
+                line(e, "}")
+                e.indent -= 1
+                line(e, "} else {")
+                e.indent += 1
+                line(e, &header)
+                emit_block(e, body, True)
+                line(e, "}")
+                e.indent -= 1
+                line(e, "}")
             if known is not None:
                 e.unchecked.pop()
-            line(e, "}")
             e.indent -= 1
             line(e, "}")
         case _:
@@ -1075,3 +1100,243 @@ manual fn expr_keeps_length(e: &Emitter, id: ExprId, vector: &str) -> bool:
             return expr_keeps_length(e, called, vector)
         case _:
             return False
+
+# --- loop versioning ------------------------------------------------------------------
+
+# An index checked once before its loop: `vector[index]`, with `index` the loop variable plus
+# `base`, or the variable alone.
+manual struct Versioned:
+    vector: ExprId
+    index: ExprId
+    base: Optional[ExprId]
+
+# The indexes of `for var in range(start, end)` that one check before the loop can cover:
+# each `v[var]` or `v[base + var]`, where `v` keeps its length in the body and `base` is made
+# of integer variables the body does not assign, and literals, with `+` and `*`. The body must
+# be plain arithmetic on numbers (no call, no value to release), as it is written out twice.
+manual fn versioned_indexes(e: &Emitter, var: &str, start: ExprId, step: Optional[ExprId], t: &str, body: &vector[StmtId]) -> vector[Versioned]:
+    mut found: vector[Versioned] = []
+    if step is not None or signed(t) or not plain_stmts(e, body):
+        return found
+    match ex(e, start):
+        case ExprKind.Int(_):
+            pass
+        case _:
+            return found
+    mut accesses: vector[(str, ExprId, ExprId)] = []
+    indexes_in_stmts(e, body, &mut accesses)
+    for access in &accesses:
+        const vector: ExprId = access[1]
+        const index: ExprId = access[2]
+        if ety(e, index).name != t or not stmts_keep_length(e, body, &access[0], var):
+            continue
+        if is_name(e, index, var):
+            found.push(Versioned(vector=vector, index=index, base=None))
+            continue
+        match ex(e, index):
+            case ExprKind.Binary(op, left, right):
+                if op == BinOp.Add:
+                    if is_name(e, right, var) and invariant(e, left, body, var, t):
+                        found.push(Versioned(vector=vector, index=index, base=left))
+                    elif is_name(e, left, var) and invariant(e, right, body, var, t):
+                        found.push(Versioned(vector=vector, index=index, base=right))
+            case _:
+                pass
+    return found
+
+manual fn is_name(e: &Emitter, id: ExprId, var: &str) -> bool:
+    match ex(e, id):
+        case ExprKind.Name(name):
+            return name == var
+        case _:
+            return False
+
+# Whether `id` is literals and variables of type `t`, with `+` and `*`, none of them `var` or
+# assigned or declared in the body: its value is the same in every turn of the loop.
+manual fn invariant(e: &Emitter, id: ExprId, body: &vector[StmtId], var: &str, t: &str) -> bool:
+    if ety(e, id).name != t:
+        return False
+    match ex(e, id):
+        case ExprKind.Int(n):
+            return n >= 0
+        case ExprKind.Name(name):
+            return name != var and not stmts_bind(e, body, &name)
+        case ExprKind.Binary(op, left, right):
+            if op != BinOp.Add and op != BinOp.Mul:
+                return False
+            return invariant(e, left, body, var, t) and invariant(e, right, body, var, t)
+        case _:
+            return False
+
+# Whether the statements assign `name`, or a part of it, or declare a variable of that name;
+# an assignment whose target is not reached from a variable counts as one.
+manual fn stmts_bind(e: &Emitter, body: &vector[StmtId], name: &str) -> bool:
+    for stmt in body:
+        match st(e, stmt):
+            case StmtKind.Var(_, names, _, _, _):
+                for each in &names:
+                    if each == name:
+                        return True
+            case StmtKind.Assign(target, _, _):
+                const root: Optional[str] = place_root(e, target)
+                if root is None or root == name:
+                    return True
+            case StmtKind.If(branches, otherwise):
+                for branch in &branches:
+                    if stmts_bind(e, &branch.body, name):
+                        return True
+                const other: Optional[vector[StmtId]] = otherwise.copy()
+                if other is not None and stmts_bind(e, &other, name):
+                    return True
+            case StmtKind.While(_, inner) | StmtKind.Block(inner):
+                if stmts_bind(e, &inner, name):
+                    return True
+            case StmtKind.For(each, _, inner):
+                if each == name or stmts_bind(e, &inner, name):
+                    return True
+            case _:
+                pass
+    return False
+
+# The variable a place starts from: `v` for `v[i]`, `p.x` or `*p`.
+manual fn place_root(e: &Emitter, id: ExprId) -> Optional[str]:
+    match ex(e, id):
+        case ExprKind.Name(name):
+            return name.copy()
+        case ExprKind.Index(base, _) | ExprKind.Field(base, _) | ExprKind.Deref(base) | ExprKind.AddrOf(_, base):
+            return place_root(e, base)
+        case _:
+            return None
+
+# Whether the statements are plain arithmetic: variables, assignments, `if`, `while` and
+# `range` loops over expressions that call nothing and hold nothing to release.
+manual fn plain_stmts(e: &Emitter, body: &vector[StmtId]) -> bool:
+    for stmt in body:
+        match st(e, stmt):
+            case StmtKind.Var(_, _, _, _, value):
+                if not plain_expr(e, value):
+                    return False
+            case StmtKind.Assign(target, _, value):
+                if not plain_expr(e, target) or not plain_expr(e, value):
+                    return False
+            case StmtKind.If(branches, otherwise):
+                for branch in &branches:
+                    if not plain_expr(e, branch.cond) or not plain_stmts(e, &branch.body):
+                        return False
+                const other: Optional[vector[StmtId]] = otherwise.copy()
+                if other is not None and not plain_stmts(e, &other):
+                    return False
+            case StmtKind.While(cond, inner):
+                if not plain_expr(e, cond) or not plain_stmts(e, &inner):
+                    return False
+            case StmtKind.For(_, iter, inner):
+                match ex(e, iter):
+                    case ExprKind.Range(first, last, by):
+                        if not plain_expr(e, first) or not plain_expr(e, last):
+                            return False
+                        const step: Optional[ExprId] = by
+                        if step is not None and not plain_expr(e, step):
+                            return False
+                    case _:
+                        return False
+                if not plain_stmts(e, &inner):
+                    return False
+            case StmtKind.Block(inner):
+                if not plain_stmts(e, &inner):
+                    return False
+            case StmtKind.Break | StmtKind.Continue | StmtKind.Pass:
+                pass
+            case _:
+                return False
+    return True
+
+manual fn plain_expr(e: &Emitter, id: ExprId) -> bool:
+    const ty: Type = ety(e, id)
+    match ex(e, id):
+        case ExprKind.Int(_) | ExprKind.Float(_) | ExprKind.Bool(_) | ExprKind.Char(_) | ExprKind.Name(_):
+            return True
+        case ExprKind.Unary(_, inner) | ExprKind.Convert(inner) | ExprKind.Cast(inner, _) | ExprKind.Deref(inner) | ExprKind.AddrOf(_, inner):
+            return plain_expr(e, inner)
+        case ExprKind.Field(inner, _):
+            return plain_number(&ty) and plain_expr(e, inner)
+        case ExprKind.Binary(_, left, right):
+            return plain_expr(e, left) and plain_expr(e, right)
+        case ExprKind.Index(base, index):
+            return plain_number(&ty) and plain_expr(e, base) and plain_expr(e, index)
+        case _:
+            return False
+
+manual fn plain_number(ty: &Type) -> bool:
+    return ty.kind == Kind.Int or ty.kind == Kind.Float or ty.kind == Kind.Bool or ty.kind == Kind.Char
+
+# Each `vector[index]` of the statements, outside nested loops: the vector's variable, the
+# vector, and the index.
+manual fn indexes_in_stmts(e: &Emitter, body: &vector[StmtId], out: &mut vector[(str, ExprId, ExprId)]):
+    for stmt in body:
+        match st(e, stmt):
+            case StmtKind.Var(_, _, _, _, value):
+                indexes_in(e, value, out)
+            case StmtKind.Assign(target, _, value):
+                indexes_in(e, target, out)
+                indexes_in(e, value, out)
+            case StmtKind.If(branches, otherwise):
+                for branch in &branches:
+                    indexes_in(e, branch.cond, out)
+                    indexes_in_stmts(e, &branch.body, out)
+                const other: Optional[vector[StmtId]] = otherwise.copy()
+                if other is not None:
+                    indexes_in_stmts(e, &other, out)
+            case StmtKind.Block(inner):
+                indexes_in_stmts(e, &inner, out)
+            case _:
+                pass
+
+manual fn indexes_in(e: &Emitter, id: ExprId, out: &mut vector[(str, ExprId, ExprId)]):
+    match ex(e, id):
+        case ExprKind.Index(base, index):
+            if ety(e, base).kind == Kind.Vector:
+                const name: Optional[str] = vector_name(e, base)
+                if name is not None:
+                    out.push((name, base, index))
+            indexes_in(e, base, out)
+            indexes_in(e, index, out)
+        case ExprKind.Unary(_, inner) | ExprKind.Convert(inner) | ExprKind.Cast(inner, _) | ExprKind.Deref(inner) | ExprKind.AddrOf(_, inner) | ExprKind.Field(inner, _):
+            indexes_in(e, inner, out)
+        case ExprKind.Binary(_, left, right):
+            indexes_in(e, left, out)
+            indexes_in(e, right, out)
+        case _:
+            pass
+
+# The C test, before the loop, that every index of `spans` is in bounds for every value of the
+# variable, from `start` up to the end held in `end_name`; true when the loop does not run.
+# Each base is computed again with its overflow noted: nothing here stops the program.
+manual fn span_check(e: &mut Emitter, spans: &vector[Versioned], start: ExprId, end_name: &str, t: &str) -> str:
+    const c: str = int_c_name(t)
+    const first: str = emit_expr(e, start)
+    mut tests: vector[str] = []
+    for span in spans:
+        const over: str = temp(e, "over")
+        const base_name: str = temp(e, "base")
+        const last: str = temp(e, "last")
+        mut base_code: str = f"(({c})0)"
+        const base: Optional[ExprId] = span.base
+        if base is not None:
+            base_code = noted_overflow(e, base, &over, &c)
+        const length: str = f"{emit_expr(e, span.vector)}.len"
+        tests.push(f"({{ bool {over} = false; {c} {base_name} = {base_code}; {c} {last}; !{over} && !__builtin_add_overflow({base_name}, ({c})({end_name} - 1), &{last}) && (uint64_t){last} < (uint64_t){length}; }})")
+    return f"{first} >= {end_name} || ({" && ".join(&tests)})"
+
+# An invariant base in C, each `+` and `*` setting `over` when it overflows instead of stopping.
+manual fn noted_overflow(e: &mut Emitter, id: ExprId, over: &str, c: &str) -> str:
+    match ex(e, id):
+        case ExprKind.Binary(op, left, right):
+            const a: str = noted_overflow(e, left, over, c)
+            const b: str = noted_overflow(e, right, over, c)
+            mut builtin: str = "add"
+            if op == BinOp.Mul:
+                builtin = "mul"
+            const r: str = temp(e, "part")
+            return f"({{ {c} {r}; {over} |= __builtin_{builtin}_overflow({a}, {b}, &{r}); {r}; }})"
+        case _:
+            return emit_expr(e, id)

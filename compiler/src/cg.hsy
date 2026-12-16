@@ -72,9 +72,11 @@ manual struct Emitter:
     # Pairs (vector, index) whose `vector[index]` needs no bounds check in the loop being
     # written: `for index in range(len(vector))` whose body cannot change the vector's length.
     unchecked: vector[(str, str)]
+    # Indexes checked before the loop being written, which needs them no more (loop versioning).
+    unchecked_at: vector[ExprId]
 
 manual fn generate(owned modules: vector[Lowered], owned table: TypeTable, owned signatures: dict[str, Signature], owned panic_handler: Optional[str], owned options: Options) -> str:
-    mut e: Emitter = Emitter(out="", indent=0, temps=0, helpers=no_helpers(), types=new_registry(table, panic_handler), tracks_where=False, scopes=[], borrowed_match=[], signatures=signatures, fn_ret=simple(Kind.Void), fn_raises=[], fn_level=Level.Manual, tries=[], lambdas="", options=options, modules=modules, m=0, file=0, unchecked=[])
+    mut e: Emitter = Emitter(out="", indent=0, temps=0, helpers=no_helpers(), types=new_registry(table, panic_handler), tracks_where=False, scopes=[], borrowed_match=[], signatures=signatures, fn_ret=simple(Kind.Void), fn_raises=[], fn_level=Level.Manual, tries=[], lambdas="", options=options, modules=modules, m=0, file=0, unchecked=[], unchecked_at=[])
     return emit_program(&mut e)
 
 # --- reading the checked program ---
