@@ -451,10 +451,37 @@ manual fn emit_bytes(e: &mut Emitter, ty: &Type, bytes: &vector[u8]) -> str:
     const n: size = len(bytes)
     return f"({{ static const uint8_t {data}[] = {{{",".join(&listed)}}}; {c} {name} = {{0}}; {c}_reserve(&{name}, {n}); memcpy({name}.data, {data}, {n}); {name}.len = {n}; {name}; }})"
 
+# Whether `base[index]` is known to be in bounds: a pair of `e.unchecked`.
+manual fn in_bounds(e: &Emitter, base: ExprId, index: ExprId) -> bool:
+    const vector: Optional[str] = vector_name(e, base)
+    if vector is None:
+        return False
+    match ex(e, index):
+        case ExprKind.Name(name):
+            for pair in &e.unchecked:
+                if pair[0] == vector and pair[1] == name:
+                    return True
+            return False
+        case _:
+            return False
+
+# The variable a vector is read from: `v`, or `v` borrowed or read through (`&*v` for a
+# reference parameter).
+manual fn vector_name(e: &Emitter, id: ExprId) -> Optional[str]:
+    match ex(e, id):
+        case ExprKind.Name(name):
+            return name.copy()
+        case ExprKind.AddrOf(_, inner) | ExprKind.Deref(inner):
+            return vector_name(e, inner)
+        case _:
+            return None
+
 # `v[i]` on a vector, checked against its current length.
 manual fn emit_vector_index(e: &mut Emitter, base: ExprId, index: ExprId) -> str:
     const vector: str = emit_expr(e, base)
     const position: str = emit_expr(e, index)
+    if in_bounds(e, base, index):
+        return f"{vector}.data[{position}]"
     return f"{vector}.data[{checked_index(&mut e.helpers, &position, &ety(e, index).name, &f"{vector}.len")}]"
 
 # --- errors ---

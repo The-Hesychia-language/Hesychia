@@ -625,45 +625,152 @@ extend vector[T]:
             i += 1
         return out
 
-# The positions of `values` in sorted order: a bottom-up merge sort, stable.
-priv manual fn sort_order[T: Order](values: &vector[T]) -> vector[size]:
-    const n: size = len(values)
-    mut order: vector[size] = []
-    mut merged: vector[size] = []
-    for i in range(n):
-        order.push(i)
-        merged.push(i)
-    mut width: size = 1
-    while width < n:
-        mut start: size = 0
-        while start < n:
-            const middle: size = min(&(start + width), n)
-            const end: size = min(&(start + 2 * width), n)
+# Sorting: a stable bottom-up merge sort. Runs of `SORT_RUN` items are first sorted in place by
+# insertion; merges then double the runs' length, from one buffer to the other, and copy a pair
+# of runs already in order as it is. Items copied implicitly (numbers, `char`, `bool`) are
+# merged as values; others through their positions, which are then applied to the items.
+comptime SORT_RUN: size = 16
+
+# Each run of `run` items of `v` sorted in place, by insertion; equal items keep their order.
+priv manual fn sort_runs[T: Order](v: &mut vector[T], run: size):
+    const n: size = len(v)
+    mut start: size = 0
+    while start < n:
+        const end: size = min(&(start + run), n)
+        for i in range(start + 1, end):
+            mut j: size = i
+            while j > start and v[j] < v[j - 1]:
+                v.swap(j, j - 1)
+                j -= 1
+        start = end
+
+# The sorted runs of `width` items of `src` merged two by two into `dst`, which has as many items.
+priv manual fn merge_values[T: Order](src: &vector[T], dst: &mut vector[T], width: size):
+    const n: size = len(src)
+    mut start: size = 0
+    while start < n:
+        const middle: size = min(&(start + width), n)
+        const end: size = min(&(middle + width), n)
+        mut k: size = start
+        if middle == end or not (src[middle] < src[middle - 1]):
+            while k < end:
+                dst[k] = src[k].copy()
+                k += 1
+        else:
             mut left: size = start
             mut right: size = middle
-            for k in range(start, end):
-                if left < middle and (right >= end or not (values[order[right]] < values[order[left]])):
-                    merged[k] = order[left]
-                    left += 1
-                else:
-                    merged[k] = order[right]
+            while left < middle and right < end:
+                if src[right] < src[left]:
+                    dst[k] = src[right].copy()
                     right += 1
-            start += 2 * width
-        for k in range(n):
-            order[k] = merged[k]
+                else:
+                    dst[k] = src[left].copy()
+                    left += 1
+                k += 1
+            while left < middle:
+                dst[k] = src[left].copy()
+                left += 1
+                k += 1
+            while right < end:
+                dst[k] = src[right].copy()
+                right += 1
+                k += 1
+        start = end
+
+# `merge_values` on positions of `values`: `src` and `dst` hold positions, compared by their items.
+priv manual fn merge_positions[T: Order](values: &vector[T], src: &vector[size], dst: &mut vector[size], width: size):
+    const n: size = len(src)
+    mut start: size = 0
+    while start < n:
+        const middle: size = min(&(start + width), n)
+        const end: size = min(&(middle + width), n)
+        mut k: size = start
+        if middle == end or not (values[src[middle]] < values[src[middle - 1]]):
+            while k < end:
+                dst[k] = src[k]
+                k += 1
+        else:
+            mut left: size = start
+            mut right: size = middle
+            while left < middle and right < end:
+                if values[src[right]] < values[src[left]]:
+                    dst[k] = src[right]
+                    right += 1
+                else:
+                    dst[k] = src[left]
+                    left += 1
+                k += 1
+            while left < middle:
+                dst[k] = src[left]
+                left += 1
+                k += 1
+            while right < end:
+                dst[k] = src[right]
+                right += 1
+                k += 1
+        start = end
+
+# Items copied implicitly, sorted as values: each pass merges `v` into `spare` or back.
+priv manual fn sort_values[T: Order](v: &mut vector[T]):
+    const n: size = len(v)
+    mut spare: vector[T] = []
+    for x in v:
+        spare.push(x.copy())
+    mut width: size = SORT_RUN
+    mut in_spare: bool = False
+    while width < n:
+        if in_spare:
+            merge_values(&spare, v, width)
+        else:
+            merge_values(v, &mut spare, width)
+        in_spare = not in_spare
         width *= 2
-    return order
+    if in_spare:
+        for k in range(n):
+            v[k] = spare[k].copy()
+
+# Other items, sorted through their positions, then moved in place by following the cycles of
+# the permutation: each item is swapped once.
+priv manual fn sort_through_positions[T: Order](v: &mut vector[T]):
+    const n: size = len(v)
+    mut order: vector[size] = []
+    mut spare: vector[size] = []
+    for i in range(n):
+        order.push(i)
+        spare.push(i)
+    mut width: size = SORT_RUN
+    mut in_spare: bool = False
+    while width < n:
+        if in_spare:
+            merge_positions(v, &spare, &mut order, width)
+        else:
+            merge_positions(v, &order, &mut spare, width)
+        in_spare = not in_spare
+        width *= 2
+    if in_spare:
+        for k in range(n):
+            order[k] = spare[k]
+    # Position `k` takes the item at `order[k]`; a position done points to itself.
+    for first in range(n):
+        mut at: size = first
+        while order[at] != at:
+            const next: size = order[at]
+            order[at] = at
+            if next == first:
+                break
+            v.swap(at, next)
+            at = next
 
 extend vector[T: Order]:
     # Smallest first; equal items keep their order.
     method sort(&mut self):
-        const order: vector[size] = sort_order(self)
-        # Item `k` comes from `order[k]`, which earlier swaps may have moved further.
-        for k in range(len(self)):
-            mut source: size = order[k]
-            while source < k:
-                source = order[source]
-            self.swap(k, source)
+        sort_runs(self, SORT_RUN)
+        if len(self) <= SORT_RUN:
+            return
+        comptime if is_int(T) or is_float(T) or T == char or T == bool:
+            sort_values(self)
+        else:
+            sort_through_positions(self)
 
 # A value inside a collection, where text is quoted: `'a'`, as in `['a']`.
 priv manual fn shown[T](x: &T) -> str:
@@ -826,6 +933,11 @@ manual fn sum[T: Add](values: &vector[T], owned start: T = 0) -> T:
 
 # --- dict and set ---------------------------------------------------------------
 
+# One slot of a dict's table: the entry's position plus one (0 for an empty slot), and its hash.
+priv manual struct DictSlot:
+    entry: size
+    hash: u64
+
 # A hash table: `d = dict[str, i32]()`, `d["a"] = 1`, `d["a"] += 1`, `"a" in d`.
 # Entries keep the order they were added in; a missing key in `d[k]` stops the program,
 # `d.get(k)` gives `None` instead.
@@ -833,8 +945,9 @@ manual struct dict[K: Hash + Equal, V](Index, IndexSet, Contains, Len, Show):
     priv names: vector[K]
     priv entries: vector[V]
     priv hashes: vector[u64]
-    # Open addressing: 0 for an empty slot, else the entry's position plus one.
-    priv slots: vector[size]
+    # Open addressing, linear probing: each slot holds the hash beside the entry, so a probe
+    # compares hashes in the table itself and reads a key only when they match.
+    priv slots: vector[DictSlot]
 
     # The whole dict, an empty one left in its place: to move it out of a field.
     method take(&mut self) -> dict[K, V]:
@@ -844,9 +957,8 @@ manual struct dict[K: Hash + Equal, V](Index, IndexSet, Contains, Len, Show):
     priv method slot_of(&self, key: &K, hash: u64) -> size:
         const mask: size = len(self.slots) - 1
         mut at: size = size(hash) & mask
-        while self.slots[at] != 0:
-            const entry: size = self.slots[at] - 1
-            if self.hashes[entry] == hash and self.names[entry] == key:
+        while self.slots[at].entry != 0:
+            if self.slots[at].hash == hash and self.names[self.slots[at].entry - 1] == key:
                 return at
             at = (at + 1) & mask
         return at
@@ -855,18 +967,18 @@ manual struct dict[K: Hash + Equal, V](Index, IndexSet, Contains, Len, Show):
         if len(self.slots) == 0:
             return None
         const at: size = self.slot_of(key, key.hash())
-        if self.slots[at] == 0:
+        if self.slots[at].entry == 0:
             return None
-        return self.slots[at] - 1
+        return self.slots[at].entry - 1
 
     # Lays the entries out again over `count` slots, a power of two.
     priv method rebuild(&mut self, count: size):
         self.slots.clear()
         for _ in range(count):
-            self.slots.push(0)
+            self.slots.push(DictSlot(entry=0, hash=0))
         for entry in range(len(self.names)):
             const at: size = self.slot_of(&self.names[entry], self.hashes[entry])
-            self.slots[at] = entry + 1
+            self.slots[at] = DictSlot(entry=entry + 1, hash=self.hashes[entry])
 
     method index(&self, key: &K) -> ptr[V]:
         const entry: Optional[size] = self.entry_of(key)
@@ -875,15 +987,20 @@ manual struct dict[K: Hash + Equal, V](Index, IndexSet, Contains, Len, Show):
         return ptr(&self.entries[entry])
 
     method set_index(&mut self, owned key: K, owned value: V):
+        # The key is hashed and looked up once; the table grows only for a new key.
         const hash: u64 = key.hash()
-        const found: Optional[size] = self.entry_of(&key)
-        if found is not None:
-            self.entries[found] = value
-            return
-        if (len(self.names) + 1) * 4 > len(self.slots) * 3:
+        mut at: size = 0
+        if len(self.slots) > 0:
+            at = self.slot_of(&key, hash)
+            const entry: size = self.slots[at].entry
+            if entry != 0:
+                self.entries[entry - 1] = value
+                return
+        # At most half the slots in use: a missing key ends its probe after a few slots.
+        if (len(self.names) + 1) * 2 > len(self.slots):
             self.rebuild(max(&size(8), len(self.slots) * 2))
-        const at: size = self.slot_of(&key, hash)
-        self.slots[at] = len(self.names) + 1
+            at = self.slot_of(&key, hash)
+        self.slots[at] = DictSlot(entry=len(self.names) + 1, hash=hash)
         self.names.push(key)
         self.entries.push(value)
         self.hashes.push(hash)

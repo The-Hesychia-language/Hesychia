@@ -1,13 +1,13 @@
 # Statement emission, and the values taken out of an expression ahead of a fallible call.
 
 from diag import Span
-from ast import FnDecl, ExprId, StmtId, ExprKind, StmtKind, Branch, Case, Pattern, MatchBy, BinOp, UnOp, AsmOperand, AsmKind
-from types import Type, Kind, typed, simple
+from ast import FnDecl, ExprId, StmtId, ExprKind, StmtKind, Branch, Case, Pattern, MatchBy, BinOp, UnOp, AsmOperand, AsmKind, Builtin
+from types import Type, Kind, typed, simple, signed
 from cg import Emitter, line, temp, ex, ety, espan, st, sspan, add_node, set_node
 from cg_types import c_type, drop_fn, variant_fields, variant_name, is_pointer, c_ident, int_c_name
 from cg_helpers import call, RANGE_NEXT
 from cg_expr import emit_expr, emit_binary, has_value, is_place, c_string
-from cg_parts import open_scope, close_scope, own, has_owned, drop_for_jump, drop_temporary, wrap_return, emit_raise, emit_nested_fn, emit_try, emit_with, emit_locked, emit_parallel_for, emit_select, emit_str_append
+from cg_parts import vector_name, open_scope, close_scope, own, has_owned, drop_for_jump, drop_temporary, wrap_return, emit_raise, emit_nested_fn, emit_try, emit_with, emit_locked, emit_parallel_for, emit_select, emit_str_append
 
 manual fn emit_body(e: &mut Emitter, stmts: &vector[StmtId]):
     emit_block(e, stmts, False)
@@ -167,25 +167,40 @@ manual fn emit_for(e: &mut Emitter, var: &str, iter: ExprId, body: &vector[StmtI
             mut step_code: str = f"(({c})1)"
             mut comparison: str = f"{v} < {end_name}"
             mut literal_step: bool = True
+            # A step of 1 or -1 cannot overflow: the loop variable cannot be assigned, and it
+            # moves only while it is on the near side of the end.
+            mut unit_step: str = "+ 1"
             const by: Optional[ExprId] = step
             if by is not None:
                 step_code = emit_expr(e, by)
+                unit_step = ""
                 match ex(e, by):
                     case ExprKind.Int(n):
                         if n <= 0:
                             comparison = f"{v} > {end_name}"
+                        if n == 1:
+                            unit_step = "+ 1"
+                        elif n == -1:
+                            unit_step = "- 1"
                     case _:
                         literal_step = False
                         comparison = f"{step_name} > 0 ? {v} < {end_name} : {v} > {end_name}"
-            const next: str = call(&mut e.helpers, RANGE_NEXT, &t)
             line(e, "{")
             e.indent += 1
             line(e, &f"const {c} {end_name} = {end_code};")
-            line(e, &f"const {c} {step_name} = {step_code};")
+            mut next: str = f"{v} {unit_step}"
+            if unit_step == "":
+                line(e, &f"const {c} {step_name} = {step_code};")
+                next = f"{call(&mut e.helpers, RANGE_NEXT, &t)}({v}, {step_name}, {end_name})"
             if not literal_step:
                 line(e, &f"if ({step_name} == 0) hsy_panic();")
-            line(e, &f"for ({c} {v} = {start_code}; {comparison}; {v} = {next}({v}, {step_name}, {end_name})) {{")
+            line(e, &f"for ({c} {v} = {start_code}; {comparison}; {v} = {next}) {{")
+            const known: Optional[str] = indexed_vector(e, var, start, end, step, &t, body)
+            if known is not None:
+                e.unchecked.push((known.copy(), var.copy()))
             emit_block(e, body, True)
+            if known is not None:
+                e.unchecked.pop()
             line(e, "}")
             e.indent -= 1
             line(e, "}")
@@ -954,5 +969,109 @@ manual fn produces(e: &Emitter, id: ExprId, ty: &Type) -> bool:
             return True
         case ExprKind.Binary(op, _, _):
             return op == BinOp.Add and ty.kind == Kind.Str
+        case _:
+            return False
+
+# --- indexes known to be in bounds ------------------------------------------------------
+
+# The vector `v` of `for var in range(start, len(v))` when every `v[var]` of the body is in
+# bounds: `var` starts at 0 or more, steps by 1, and the body cannot change `v`'s length. The
+# body may read and write `v[...]`, and nothing else of `v`: a call, a method, a borrow, an
+# assignment or a new variable of the same name would keep the checks. Statements and
+# expressions this does not know keep them too.
+manual fn indexed_vector(e: &Emitter, var: &str, start: ExprId, end: ExprId, step: Optional[ExprId], t: &str, body: &vector[StmtId]) -> Optional[str]:
+    if step is not None:
+        return None
+    if signed(t):
+        match ex(e, start):
+            case ExprKind.Int(n):
+                if n < 0:
+                    return None
+            case _:
+                return None
+    mut vector: str = ""
+    match ex(e, end):
+        case ExprKind.Builtin(op, args):
+            if op != Builtin.VecLen or len(args) != 1:
+                return None
+            const name: Optional[str] = vector_name(e, args[0])
+            if name is None:
+                return None
+            vector = name
+        case _:
+            return None
+    if vector == var or not stmts_keep_length(e, body, &vector, var):
+        return None
+    return vector
+
+# Whether the statements use `vector` only through `vector[...]` and declare neither name.
+manual fn stmts_keep_length(e: &Emitter, body: &vector[StmtId], vector: &str, var: &str) -> bool:
+    for stmt in body:
+        if not stmt_keeps_length(e, stmt, vector, var):
+            return False
+    return True
+
+manual fn stmt_keeps_length(e: &Emitter, id: StmtId, vector: &str, var: &str) -> bool:
+    match st(e, id):
+        case StmtKind.Var(_, names, _, _, value):
+            for name in &names:
+                if name == vector or name == var:
+                    return False
+            return expr_keeps_length(e, value, vector)
+        case StmtKind.Assign(target, _, value):
+            return expr_keeps_length(e, target, vector) and expr_keeps_length(e, value, vector)
+        case StmtKind.Expr(value):
+            return expr_keeps_length(e, value, vector)
+        case StmtKind.Return(value):
+            const returned: Optional[ExprId] = value
+            return returned is None or expr_keeps_length(e, returned, vector)
+        case StmtKind.If(branches, otherwise):
+            for branch in &branches:
+                if not expr_keeps_length(e, branch.cond, vector) or not stmts_keep_length(e, &branch.body, vector, var):
+                    return False
+            const other: Optional[vector[StmtId]] = otherwise.copy()
+            return other is None or stmts_keep_length(e, &other, vector, var)
+        case StmtKind.While(cond, inner):
+            return expr_keeps_length(e, cond, vector) and stmts_keep_length(e, &inner, vector, var)
+        case StmtKind.For(name, iter, inner):
+            if name == vector or name == var:
+                return False
+            return expr_keeps_length(e, iter, vector) and stmts_keep_length(e, &inner, vector, var)
+        case StmtKind.Block(inner):
+            return stmts_keep_length(e, &inner, vector, var)
+        case StmtKind.Break | StmtKind.Continue | StmtKind.Pass:
+            return True
+        case _:
+            return False
+
+manual fn exprs_keep_length(e: &Emitter, ids: &vector[ExprId], vector: &str) -> bool:
+    for id in ids:
+        if not expr_keeps_length(e, id, vector):
+            return False
+    return True
+
+# Whether the expression uses `vector` only as the base of an index, `vector[...]`.
+manual fn expr_keeps_length(e: &Emitter, id: ExprId, vector: &str) -> bool:
+    match ex(e, id):
+        case ExprKind.Name(name):
+            return name != vector
+        case ExprKind.Index(base, index):
+            const name: Optional[str] = vector_name(e, base)
+            if name is None or name != vector:
+                if not expr_keeps_length(e, base, vector):
+                    return False
+            return expr_keeps_length(e, index, vector)
+        case ExprKind.Int(_) | ExprKind.Float(_) | ExprKind.Bool(_) | ExprKind.Str(_) | ExprKind.Char(_) | ExprKind.NoneValue | ExprKind.FnRef(_) | ExprKind.GlobalRef(_, _) | ExprKind.Bytes(_):
+            return True
+        case ExprKind.Unary(_, inner) | ExprKind.Convert(inner) | ExprKind.Field(inner, _) | ExprKind.Named(_, inner) | ExprKind.AddrOf(_, inner) | ExprKind.Deref(inner) | ExprKind.CopyOf(inner) | ExprKind.Cast(inner, _) | ExprKind.Wrap(inner) | ExprKind.Unwrap(inner) | ExprKind.Move(inner, _) | ExprKind.Formatted(inner, _):
+            return expr_keeps_length(e, inner, vector)
+        case ExprKind.Binary(_, left, right):
+            return expr_keeps_length(e, left, vector) and expr_keeps_length(e, right, vector)
+        case ExprKind.CallTo(_, _, args, _) | ExprKind.Tuple(args) | ExprKind.List(args) | ExprKind.Construct(args) | ExprKind.Variant(_, args) | ExprKind.Format(args) | ExprKind.Builtin(_, args):
+            return exprs_keep_length(e, &args, vector)
+        case ExprKind.CallValue(callee, args):
+            return expr_keeps_length(e, callee, vector) and exprs_keep_length(e, &args, vector)
+        case ExprKind.CheckOf(called, _):
+            return expr_keeps_length(e, called, vector)
         case _:
             return False

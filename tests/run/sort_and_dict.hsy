@@ -1,0 +1,60 @@
+from io import print
+from random import int as random_int, seed
+
+# Sorting below and above a run of 16 items, as values (numbers) and through positions (text,
+# structs, whose equal items must keep their order); a dict growing past several rebuilds.
+
+manual struct Item(Order):
+    key: i64
+    tag: i64
+
+    method compare(&self, other: &Item) -> i32:
+        return i32(self.key) - i32(other.key)
+
+manual fn sorted_numbers(n: size) -> bool:
+    mut v: vector[i64] = []
+    for _i in range(n):
+        v.push(random_int(-50, 50))
+    v.sort()
+    for i in range(1, n):
+        if v[i] < v[i - 1]:
+            return False
+    return True
+
+manual fn main():
+    seed(7)
+    mut numbers: bool = True
+    for n in [0, 1, 2, 15, 16, 17, 31, 33, 100, 1000, 4097]:
+        numbers = numbers and sorted_numbers(size(n))
+    mut words: vector[str] = []
+    for i in range(300):
+        words.push(f"w{(i * 7919) % 300}")
+    words.sort()
+    mut in_order: bool = True
+    for i in range(1, len(words)):
+        if words[i] < words[i - 1]:
+            in_order = False
+    mut items: vector[Item] = []
+    for i in range(200):
+        items.push(Item(key=i64((i * 37) % 10), tag=i64(i)))
+    items.sort()
+    mut stable: bool = True
+    for i in range(1, len(items)):
+        if items[i].key == items[i - 1].key and items[i].tag < items[i - 1].tag:
+            stable = False
+    mut reals: vector[f64] = [3.5, -1.0, 2.25, 0.0, 9.0, -7.5, 1.0, 1.0, 4.0, 8.0, 2.0, 6.0, 5.0, 7.0, 3.0, 0.5, -2.0, 10.0]
+    reals.sort()
+    print(f"{numbers} {in_order} {words[0]} {words[299]} {stable}")
+    print(f"{reals}")
+    mut d: dict[str, i64] = {}
+    for i in range(2000):
+        d[f"k{i % 700}"] = i64(i)
+    mut total: i64 = 0
+    for i in range(700):
+        total += d[f"k{i}"]
+    const removed: Optional[i64] = d.remove("k3")
+    const keys: vector[str] = d.keys()
+    print(f"{len(d)} {total} {"k5" in d} {"x" in d} {removed} {"k3" in d} {keys[2]}")
+# expect: True True w0 w99 True
+# expect: [-7.5, -2.0, -1.0, 0.0, 0.5, 1.0, 1.0, 2.0, 2.25, 3.0, 3.5, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]
+# expect: 699 1154650 True False 1403 False k2
