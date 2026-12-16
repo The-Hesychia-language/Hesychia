@@ -1,0 +1,470 @@
+# ai.transformer: a decoder-only transformer of the Llama family (Llama, Mistral, Qwen 2 and 3), its
+# settings read from a GGUF file or a Hugging Face `config.json`, run one token at a time.
+
+import fs
+import json
+import math
+import ai.weights
+import ai.kernels
+from io import IoError
+from ai.weights import Weights, Tensor, DType
+import ai.tokenizer
+from ai.tokenizer import Tokenizer
+from ai.llm import LlmError
+
+manual struct Config:
+    arch: str
+    dim: size
+    layers: size
+    heads: size
+    kv_heads: size
+    head_dim: size
+    ffn: size
+    vocab: size
+    context: size
+    eps: f32
+    # The angular speed of each pair of a head, for rotary positions.
+    speeds: vector[f32]
+    # Pairs of a head are `i` and `i + dim/2` (Hugging Face's layout, Qwen in GGUF), or
+    # neighbours (Llama in GGUF).
+    neox: bool
+    # Attention sees at most this many past positions (Mistral 7B v0.1); 0 for all.
+    window: size
+
+manual struct Layer:
+    attn_norm: vector[f32]
+    q: Tensor
+    k: Tensor
+    v: Tensor
+    o: Tensor
+    q_bias: vector[f32]
+    k_bias: vector[f32]
+    v_bias: vector[f32]
+    # Qwen 3 normalizes each head of the queries and keys.
+    q_norm: vector[f32]
+    k_norm: vector[f32]
+    ffn_norm: vector[f32]
+    gate: Tensor
+    up: Tensor
+    down: Tensor
+
+manual struct Model:
+    config: Config
+    weights: Weights
+    tokenizer: Tokenizer
+    embedding: Tensor
+    layers: vector[Layer]
+    out_norm: vector[f32]
+    output: Tensor
+
+# --- settings --------------------------------------------------------------------------
+
+# The angular speeds of rotary positions: `base^(-2i/dim)`, divided by `factors[i]` when given.
+manual fn speeds(dim: size, base: f64, factors: &vector[f32]) -> vector[f32]:
+    mut out: vector[f32] = []
+    for i in range(dim // 2):
+        mut speed: f64 = 1.0 / base ** (f64(2 * i) / f64(dim))
+        if i < len(factors):
+            speed = speed / f64(factors[i])
+        out.push(f32(speed))
+    return out
+
+# Llama 3's stretching of slow rotations for long contexts, as the factor of each pair.
+manual fn llama3_factors(dim: size, base: f64, factor: f64, low: f64, high: f64, original: f64) -> vector[f32]:
+    mut out: vector[f32] = []
+    const low_wavelength: f64 = original / low
+    const high_wavelength: f64 = original / high
+    for i in range(dim // 2):
+        const speed: f64 = 1.0 / base ** (f64(2 * i) / f64(dim))
+        const wavelength: f64 = 2.0 * math.pi / speed
+        if wavelength < high_wavelength:
+            out.push(1.0)
+        elif wavelength > low_wavelength:
+            out.push(f32(factor))
+        else:
+            const smooth: f64 = (original / wavelength - low) / (high - low)
+            const scaled: f64 = (1.0 - smooth) * speed / factor + smooth * speed
+            out.push(f32(speed / scaled))
+    return out
+
+priv manual fn need_int(w: &Weights, key: &str) -> size raises LlmError:
+    const v: Optional[i64] = weights.meta_int(w, key)
+    if v is None or v <= 0:
+        raise LlmError(reason=f"the file has no setting `{key}`")
+    return size(v)
+
+priv manual fn config_from_gguf(w: &Weights) -> Config raises LlmError:
+    const named: Optional[str] = weights.meta_text(w, "general.architecture")
+    if named is None:
+        raise LlmError(reason="the file names no architecture")
+    const arch: str = named
+    if arch != "llama" and arch != "mistral" and arch != "qwen2" and arch != "qwen3":
+        raise LlmError(reason=f"the architecture `{arch}` is not supported (llama, mistral, qwen2 and qwen3 are)")
+    const dim: size = check need_int(w, &f"{arch}.embedding_length")
+    const heads: size = check need_int(w, &f"{arch}.attention.head_count")
+    mut kv_heads: size = heads
+    const kv: Optional[i64] = weights.meta_int(w, &f"{arch}.attention.head_count_kv")
+    if kv is not None and kv > 0:
+        kv_heads = size(kv)
+    mut head_dim: size = dim // heads
+    const key_length: Optional[i64] = weights.meta_int(w, &f"{arch}.attention.key_length")
+    if key_length is not None and key_length > 0:
+        head_dim = size(key_length)
+    mut eps: f64 = 0.00001
+    const e: Optional[f64] = weights.meta_float(w, &f"{arch}.attention.layer_norm_rms_epsilon")
+    if e is not None:
+        eps = e
+    mut base: f64 = 10000.0
+    const b: Optional[f64] = weights.meta_float(w, &f"{arch}.rope.freq_base")
+    if b is not None:
+        base = b
+    mut factors: vector[f32] = []
+    if w.has("rope_freqs.weight"):
+        factors = kernels.floats(&check w.tensor("rope_freqs.weight"))
+    const scaling: Optional[str] = weights.meta_text(w, &f"{arch}.rope.scaling.type")
+    if scaling is not None and scaling == "linear":
+        const factor: Optional[f64] = weights.meta_float(w, &f"{arch}.rope.scaling.factor")
+        if factor is not None:
+            for _ in range(head_dim // 2):
+                factors.push(f32(factor))
+    elif scaling is not None and scaling != "none":
+        raise LlmError(reason=f"the rope scaling `{scaling}` is not supported (linear and Llama 3's are)")
+    mut context: size = 4096
+    const c: Optional[i64] = weights.meta_int(w, &f"{arch}.context_length")
+    if c is not None and c > 0:
+        context = size(c)
+    mut window: size = 0
+    const sw: Optional[i64] = weights.meta_int(w, &f"{arch}.attention.sliding_window")
+    if sw is not None and sw > 0:
+        window = size(sw)
+    const embedding: Tensor = check w.tensor("token_embd.weight")
+    const layers: size = check need_int(w, &f"{arch}.block_count")
+    const ffn: size = check need_int(w, &f"{arch}.feed_forward_length")
+    const neox: bool = arch == "qwen2" or arch == "qwen3"
+    return Config(arch=arch, dim=dim, layers=layers, heads=heads, kv_heads=kv_heads, head_dim=head_dim, ffn=ffn, vocab=embedding.rows(), context=context, eps=f32(eps), speeds=speeds(head_dim, base, &factors), neox=neox, window=window)
+
+# What a Hugging Face `config.json` says, the fields a Llama-family model uses.
+manual struct HfConfig:
+    model_type: str
+    hidden_size: i64
+    num_hidden_layers: i64
+    num_attention_heads: i64
+    num_key_value_heads: Optional[i64]
+    head_dim: Optional[i64]
+    intermediate_size: i64
+    vocab_size: i64
+    max_position_embeddings: i64 = 4096
+    rms_norm_eps: f64 = 0.000001
+    rope_theta: Optional[f64]
+    rope_scaling: Optional[json.Value]
+    rope_parameters: Optional[json.Value]
+    sliding_window: Optional[i64]
+    use_sliding_window: Optional[bool]
+    bos_token_id: Optional[json.Value]
+    eos_token_id: Optional[json.Value]
+
+priv manual fn number(value: &json.Value, key: &str) -> Optional[f64]:
+    match value:
+        case json.Value.Object(fields):
+            if key in fields:
+                match &fields[key]:
+                    case json.Value.Number(n):
+                        return n
+                    case _:
+                        pass
+        case _:
+            pass
+    return None
+
+priv manual fn text(value: &json.Value, key: &str) -> str:
+    match value:
+        case json.Value.Object(fields):
+            if key in fields:
+                match &fields[key]:
+                    case json.Value.Text(t):
+                        return t.copy()
+                    case _:
+                        pass
+        case _:
+            pass
+    return ""
+
+# The numbers of a JSON value: one number, or a list of them.
+manual fn numbers(value: &json.Value) -> vector[i64]:
+    mut out: vector[i64] = []
+    match value:
+        case json.Value.Number(n):
+            out.push(i64.truncate(n))
+        case json.Value.List(items):
+            for item in &items:
+                match item:
+                    case json.Value.Number(n):
+                        out.push(i64.truncate(n))
+                    case _:
+                        pass
+        case _:
+            pass
+    return out
+
+priv manual fn config_from_json(h: &HfConfig) -> Config raises LlmError:
+    const arch: str = h.model_type.copy()
+    if arch != "llama" and arch != "mistral" and arch != "qwen2" and arch != "qwen3":
+        raise LlmError(reason=f"config.json: the model type `{arch}` is not supported (llama, mistral, qwen2 and qwen3 are)")
+    if h.hidden_size <= 0 or h.num_hidden_layers <= 0 or h.num_attention_heads <= 0 or h.intermediate_size <= 0:
+        raise LlmError(reason="config.json: a size is missing")
+    const heads: size = size(h.num_attention_heads)
+    mut kv_heads: size = heads
+    const kv: Optional[i64] = h.num_key_value_heads
+    if kv is not None and kv > 0:
+        kv_heads = size(kv)
+    mut head_dim: size = size(h.hidden_size) // heads
+    const hd: Optional[i64] = h.head_dim
+    if hd is not None and hd > 0:
+        head_dim = size(hd)
+    # transformers 5 writes the rope settings in `rope_parameters`, earlier versions in
+    # `rope_theta` and `rope_scaling`.
+    mut scaling: json.Value = json.Value.Null
+    const old: Optional[json.Value] = h.rope_scaling.copy()
+    const new: Optional[json.Value] = h.rope_parameters.copy()
+    if new is not None:
+        scaling = new
+    elif old is not None:
+        scaling = old
+    mut base: f64 = 10000.0
+    const theta: Optional[f64] = h.rope_theta
+    const inner: Optional[f64] = number(&scaling, "rope_theta")
+    if theta is not None:
+        base = theta
+    elif inner is not None:
+        base = inner
+    mut kind: str = text(&scaling, "rope_type")
+    if kind == "":
+        kind = text(&scaling, "type")
+    mut factors: vector[f32] = []
+    const factor: Optional[f64] = number(&scaling, "factor")
+    if kind == "llama3":
+        const low: Optional[f64] = number(&scaling, "low_freq_factor")
+        const high: Optional[f64] = number(&scaling, "high_freq_factor")
+        const original: Optional[f64] = number(&scaling, "original_max_position_embeddings")
+        if factor is None or low is None or high is None or original is None:
+            raise LlmError(reason="config.json: Llama 3 rope scaling without its factors")
+        factors = llama3_factors(head_dim, base, factor, low, high, original)
+    elif kind == "linear" and factor is not None:
+        for _ in range(head_dim // 2):
+            factors.push(f32(factor))
+    elif kind != "" and kind != "default":
+        raise LlmError(reason=f"config.json: the rope scaling `{kind}` is not supported (linear and Llama 3's are)")
+    mut window: size = 0
+    const sw: Optional[i64] = h.sliding_window
+    const use: Optional[bool] = h.use_sliding_window
+    if sw is not None and sw > 0 and (use is None or use):
+        window = size(sw)
+    return Config(arch=arch, dim=size(h.hidden_size), layers=size(h.num_hidden_layers), heads=heads, kv_heads=kv_heads, head_dim=head_dim, ffn=size(h.intermediate_size), vocab=size(h.vocab_size), context=size(h.max_position_embeddings), eps=f32(h.rms_norm_eps), speeds=speeds(head_dim, base, &factors), neox=True, window=window)
+
+# --- loading ---------------------------------------------------------------------------
+
+priv manual fn floats_of(w: &Weights, name: &str) -> vector[f32] raises LlmError:
+    if not w.has(name):
+        return []
+    return kernels.floats(&check w.tensor(name))
+
+priv manual fn layer(w: &Weights, c: &Config, i: size) -> Layer raises LlmError:
+    const p: str = f"blk.{i}."
+    const l: Layer = Layer(attn_norm=check floats_of(w, &f"{p}attn_norm.weight"), q=check w.tensor(&f"{p}attn_q.weight"), k=check w.tensor(&f"{p}attn_k.weight"), v=check w.tensor(&f"{p}attn_v.weight"), o=check w.tensor(&f"{p}attn_output.weight"), q_bias=check floats_of(w, &f"{p}attn_q.bias"), k_bias=check floats_of(w, &f"{p}attn_k.bias"), v_bias=check floats_of(w, &f"{p}attn_v.bias"), q_norm=check floats_of(w, &f"{p}attn_q_norm.weight"), k_norm=check floats_of(w, &f"{p}attn_k_norm.weight"), ffn_norm=check floats_of(w, &f"{p}ffn_norm.weight"), gate=check w.tensor(&f"{p}ffn_gate.weight"), up=check w.tensor(&f"{p}ffn_up.weight"), down=check w.tensor(&f"{p}ffn_down.weight"))
+    check expect(&l.q, c.dim, c.heads * c.head_dim)
+    check expect(&l.k, c.dim, c.kv_heads * c.head_dim)
+    check expect(&l.v, c.dim, c.kv_heads * c.head_dim)
+    check expect(&l.o, c.heads * c.head_dim, c.dim)
+    check expect(&l.gate, c.dim, c.ffn)
+    check expect(&l.up, c.dim, c.ffn)
+    check expect(&l.down, c.ffn, c.dim)
+    if len(l.attn_norm) != c.dim or len(l.ffn_norm) != c.dim:
+        raise LlmError(reason=f"layer {i}: a norm has the wrong size")
+    return l
+
+# Checks a matrix maps `inputs` numbers to `outputs`.
+priv manual fn expect(t: &Tensor, inputs: size, outputs: size) raises LlmError:
+    if t.row_length() != inputs or t.rows() != outputs:
+        raise LlmError(reason=f"`{t.name}` is {t.row_length()} by {t.rows()}, where {inputs} by {outputs} was expected")
+
+# The settings and tokenizer of a Hugging Face model folder.
+priv manual fn from_folder(folder: &str) -> (Config, Tokenizer) raises LlmError | IoError:
+    const text: str = str.from_any_bytes(&check fs.read_bytes(&fs.join(folder, "config.json")))
+    mut parsed: Optional[HfConfig] = None
+    try:
+        parsed = check json.parse[HfConfig](&text)
+    except json.JsonError as e:
+        raise LlmError(reason=f"config.json: {e.reason}")
+    if parsed is None:
+        raise LlmError(reason="config.json: unreadable")
+    const h: HfConfig = parsed
+    const config: Config = check config_from_json(&h)
+    # The end tokens: config.json's, and generation_config.json's when there is one.
+    mut ends: vector[i64] = []
+    const eos: Optional[json.Value] = h.eos_token_id.copy()
+    if eos is not None:
+        ends = numbers(&eos)
+    const generation: str = fs.join(folder, "generation_config.json")
+    if fs.exists(&generation):
+        try:
+            const raw: vector[u8] = check fs.read_bytes(&generation)
+            const g: json.Value = check json.parse(&str.from_any_bytes(&raw))
+            for id in numbers(&field_of(&g, "eos_token_id")):
+                if id not in ends:
+                    ends.push(id)
+        except json.JsonError as _:
+            pass
+    mut bos: Optional[i64] = None
+    const bos_value: Optional[json.Value] = h.bos_token_id.copy()
+    if bos_value is not None:
+        const bos_ids: vector[i64] = numbers(&bos_value)
+        if len(bos_ids) > 0:
+            bos = bos_ids[0]
+    # Whether a start token comes first: tokenizer_config.json says so, else SentencePiece's
+    # Llama and Mistral want one.
+    mut add_bos: bool = config.arch == "llama" or config.arch == "mistral"
+    const settings: str = fs.join(folder, "tokenizer_config.json")
+    if fs.exists(&settings):
+        try:
+            const raw: vector[u8] = check fs.read_bytes(&settings)
+            const s: json.Value = check json.parse(&str.from_any_bytes(&raw))
+            match field_of(&s, "add_bos_token"):
+                case json.Value.Bool(b):
+                    add_bos = b
+                case _:
+                    pass
+        except json.JsonError as _:
+            pass
+    const tokens: str = str.from_any_bytes(&check fs.read_bytes(&fs.join(folder, "tokenizer.json")))
+    const t: Tokenizer = check tokenizer.from_json(&tokens, bos, &ends, add_bos)
+    return (config, t)
+
+priv manual fn field_of(value: &json.Value, key: &str) -> json.Value:
+    match value:
+        case json.Value.Object(fields):
+            if key in fields:
+                return fields[key].copy()
+        case _:
+            pass
+    return json.Value.Null
+
+# The model at `path`: a GGUF file, or a folder holding a Hugging Face model.
+manual fn load(path: &str) -> Model raises LlmError | IoError:
+    const w: Weights = check weights.open(path)
+    if w.folder == "":
+        const c: Config = check config_from_gguf(&w)
+        const t: Tokenizer = check tokenizer.from_weights(&w)
+        return check assemble(w, c, t)
+    const (c, t): (Config, Tokenizer) = check from_folder(&w.folder)
+    return check assemble(w, c, t)
+
+priv manual fn assemble(owned w: Weights, owned c: Config, owned t: Tokenizer) -> Model raises LlmError:
+    const embedding: Tensor = check w.tensor("token_embd.weight")
+    check expect(&embedding, c.dim, embedding.rows())
+    mut layers: vector[Layer] = []
+    for i in range(c.layers):
+        layers.push(check layer(&w, &c, i))
+    mut output: Tensor = embedding.copy()
+    if w.has("output.weight"):
+        output = check w.tensor("output.weight")
+    check expect(&output, c.dim, embedding.rows())
+    const out_norm: vector[f32] = check floats_of(&w, "output_norm.weight")
+    if len(out_norm) != c.dim:
+        raise LlmError(reason="the output norm has the wrong size")
+    if t.count() > embedding.rows():
+        raise LlmError(reason=f"the tokenizer has {t.count()} tokens, the model {embedding.rows()}")
+    mut config: Config = c
+    config.vocab = embedding.rows()
+    return Model(config=config, weights=w, tokenizer=t, embedding=embedding, layers=layers, out_norm=out_norm, output=output)
+
+# --- running ---------------------------------------------------------------------------
+
+# What a model remembers of the tokens it has read: the keys and values of every layer at
+# every position (the KV cache), and the buffers of one step.
+manual struct State:
+    pos: size
+    context: size
+    keys: vector[f32]
+    values: vector[f32]
+    x: vector[f32]
+    xb: vector[f32]
+    xb2: vector[f32]
+    q: vector[f32]
+    hb: vector[f32]
+    hb2: vector[f32]
+    scores: vector[f32]
+    logits: vector[f32]
+
+priv manual fn zeros(n: size) -> vector[f32]:
+    mut out: vector[f32] = []
+    for _ in range(n):
+        out.push(0.0)
+    return out
+
+# A state for `context` positions at most; without `cache`, the key-value cache is kept
+# elsewhere (on the graphics card).
+manual fn state(m: &Model, context: size, cache: bool = True) -> State:
+    const c: Config = m.config.copy()
+    mut kv: size = 0
+    if cache:
+        kv = c.layers * context * c.kv_heads * c.head_dim
+    const wide: size = max(&c.dim, c.heads * c.head_dim)
+    return State(pos=0, context=context, keys=zeros(kv), values=zeros(kv), x=zeros(c.dim), xb=zeros(wide), xb2=zeros(wide), q=zeros(c.heads * c.head_dim), hb=zeros(c.ffn), hb2=zeros(c.ffn), scores=zeros(c.heads * context), logits=zeros(c.vocab))
+
+priv manual fn add_bias(x: ptr[f32], bias: &vector[f32]):
+    for i in range(len(bias)):
+        x[i] += bias[i]
+
+# Normalizes each of `heads` heads of `v` by `weight`, when there is one (Qwen 3).
+priv manual fn head_norm(v: ptr[f32], heads: size, dim: size, weight: &vector[f32], eps: f32):
+    if len(weight) == 0:
+        return
+    for h in range(heads):
+        kernels.rms_norm(v + h * dim, v + h * dim, ptr(&weight[0]), dim, eps)
+
+# Reads `token` at the next position: the keys and values of every layer go to the cache, and
+# `s.logits` holds the scores of the token that follows.
+manual fn forward(m: &Model, s: &mut State, token: u32) raises LlmError:
+    if s.pos >= s.context:
+        raise LlmError(reason=f"the context of {s.context} tokens is full")
+    if size(token) >= m.config.vocab:
+        raise LlmError(reason=f"the token {token} is not in the vocabulary of {m.config.vocab}")
+    const kv_dim: size = m.config.kv_heads * m.config.head_dim
+    const x: ptr[f32] = ptr(&mut s.x[0])
+    const xb: ptr[f32] = ptr(&mut s.xb[0])
+    const xb2: ptr[f32] = ptr(&mut s.xb2[0])
+    const q: ptr[f32] = ptr(&mut s.q[0])
+    const hb: ptr[f32] = ptr(&mut s.hb[0])
+    const hb2: ptr[f32] = ptr(&mut s.hb2[0])
+    kernels.unpack_row(&m.embedding, size(token), x)
+    mut first: size = 0
+    mut count: size = s.pos + 1
+    if m.config.window > 0 and count > m.config.window:
+        first = count - m.config.window
+        count = m.config.window
+    for l in range(m.config.layers):
+        const cache: size = l * s.context * kv_dim
+        const keys: ptr[f32] = ptr(&mut s.keys[cache])
+        const values: ptr[f32] = ptr(&mut s.values[cache])
+        const key: ptr[f32] = keys + s.pos * kv_dim
+        const value: ptr[f32] = values + s.pos * kv_dim
+        kernels.rms_norm(xb, x, ptr(&m.layers[l].attn_norm[0]), m.config.dim, m.config.eps)
+        kernels.matmul(&[m.layers[l].q.copy(), m.layers[l].k.copy(), m.layers[l].v.copy()], &[q, key, value], xb)
+        add_bias(q, &m.layers[l].q_bias)
+        add_bias(key, &m.layers[l].k_bias)
+        add_bias(value, &m.layers[l].v_bias)
+        head_norm(q, m.config.heads, m.config.head_dim, &m.layers[l].q_norm, m.config.eps)
+        head_norm(key, m.config.kv_heads, m.config.head_dim, &m.layers[l].k_norm, m.config.eps)
+        kernels.rope(q, m.config.heads, m.config.head_dim, s.pos, &m.config.speeds, m.config.neox)
+        kernels.rope(key, m.config.kv_heads, m.config.head_dim, s.pos, &m.config.speeds, m.config.neox)
+        kernels.attend(xb2, q, keys, values, ptr(&mut s.scores[0]), m.config.heads, m.config.heads // m.config.kv_heads, m.config.head_dim, kv_dim, first, count, s.context)
+        kernels.matmul(&[m.layers[l].o.copy()], &[xb], xb2)
+        kernels.add(x, xb, m.config.dim)
+        kernels.rms_norm(xb, x, ptr(&m.layers[l].ffn_norm[0]), m.config.dim, m.config.eps)
+        kernels.matmul(&[m.layers[l].gate.copy(), m.layers[l].up.copy()], &[hb, hb2], xb)
+        kernels.swiglu(hb, hb2, m.config.ffn)
+        kernels.matmul(&[m.layers[l].down.copy()], &[xb], hb)
+        kernels.add(x, xb, m.config.dim)
+    kernels.rms_norm(x, x, ptr(&m.out_norm[0]), m.config.dim, m.config.eps)
+    kernels.matmul(&[m.output.copy()], &[ptr(&mut s.logits[0])], x)
+    s.pos += 1

@@ -49,6 +49,8 @@ manual fn before(a: &Helper, b: &Helper) -> bool:
     if a.which != b.which:
         return a.which < b.which
     if a.source != b.source:
+        if type_rank(&a.source) == type_rank(&b.source):
+            return len(a.source) < len(b.source)
         return type_rank(&a.source) < type_rank(&b.source)
     return type_rank(&a.to) < type_rank(&b.to)
 
@@ -99,6 +101,8 @@ manual fn name(helper: &Helper) -> str:
         case 13:
             return f"hsy_conv_{t}_char"
         case _:
+            if t == "wide":
+                return "hsy_index_wide"
             return "hsy_index"
 
 manual fn definition(helper: &Helper) -> str:
@@ -135,7 +139,16 @@ manual fn definition(helper: &Helper) -> str:
             const body: str = f"if (!{scalar_value("x")}) hsy_panic();\n    return (uint32_t)x;"
             return function(&fname, "uint32_t", &f"{int_c_name(&t)} x", &body)
         case _:
-            return function(&fname, "size_t", "__int128 i, size_t len", "if (i < 0 || i >= (__int128)len) hsy_panic();\n    return (size_t)i;")
+            if t == "wide":
+                return function(&fname, "size_t", "__int128 i, size_t len", "if (i < 0 || i >= (__int128)len) hsy_panic();\n    return (size_t)i;")
+            return function(&fname, "size_t", "uint64_t i, size_t len", "if (__builtin_expect(i >= (uint64_t)len, 0)) hsy_panic();\n    return (size_t)i;")
+
+# `position` checked against `length`. Up to 64 bits, one unsigned comparison does: a negative
+# index converted to `uint64_t` is larger than any length. 128-bit indexes compare as `__int128`.
+manual fn checked_index(h: &mut Helpers, position: &str, position_type: &str, length: &str) -> str:
+    if bits(position_type) == 128:
+        return f"{call(h, INDEX, "wide")}((__int128)({position}), {length})"
+    return f"{call(h, INDEX, "")}((uint64_t)({position}), {length})"
 
 manual fn function(name: &str, ret: &str, params: &str, body: &str) -> str:
     return f"static inline {ret} {name}({params}) {{\n    {body}\n}}\n\n"

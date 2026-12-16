@@ -4,7 +4,7 @@ from ast import ExprId, StmtId, ExprKind, UnOp, BinOp, CastKind, Level, Capture,
 from types import Type, Kind, typed, simple, int_type, bits, signed
 from cg import Emitter, Signature, line, temp, ex, ety, global_c_name
 from cg_types import drop_of, c_type, drop_fn, copy_fn, eq_fn, closure, variant_name, is_pointer, is_aggregate, c_ident, int_c_name, unsigned_of, int_contains
-from cg_helpers import call, scalar_value, debug_float, ADD, SUB, MUL, DIV, MOD, NEG, POW, SHL, SHL_WRAP, SHR, INT_TO_INT, FLOAT_TO_INT, INT_TO_CHAR, INDEX
+from cg_helpers import call, scalar_value, debug_float, ADD, SUB, MUL, DIV, MOD, NEG, POW, SHL, SHL_WRAP, SHR, INT_TO_INT, FLOAT_TO_INT, INT_TO_CHAR, checked_index
 from cg_parts import emit_format, emit_bytes, emit_check, emit_move, emit_builtin, emit_copy, emit_str_binary, read_operand, emit_closure, emit_lambda, emit_vector_literal, emit_vector_index
 from cg_stmt import emit_comprehension, emit_hoisted_logic
 
@@ -287,11 +287,11 @@ manual fn has_value(ty: &Type, code: &str) -> str:
 manual fn emit_index(e: &mut Emitter, base: ExprId, index: ExprId) -> str:
     const array: str = emit_expr(e, base)
     const position: str = emit_expr(e, index)
-    const bound: str = call(&mut e.helpers, INDEX, "")
     const base_ty: Type = ety(e, base)
+    const checked: str = checked_index(&mut e.helpers, &position, &ety(e, index).name, &f"{base_ty.n}")
     if base_ty.kind == Kind.Simd:
-        return f"{array}[{bound}((__int128)({position}), {base_ty.n})]"
-    return f"{array}.items[{bound}((__int128)({position}), {base_ty.n})]"
+        return f"{array}[{checked}]"
+    return f"{array}.items[{checked}]"
 
 manual fn emit_unary(e: &mut Emitter, op: UnOp, operand: ExprId) -> str:
     const value: str = emit_expr(e, operand)
@@ -344,6 +344,8 @@ manual fn emit_binary(e: &mut Emitter, op: BinOp, left: ExprId, right: ExprId) -
     const symbol: str = binop_text(op)
     if left_ty.kind == Kind.Enum:
         return f"({a}.tag {symbol} {b}.tag)"
+    if left_ty.kind == Kind.Simd and (op == BinOp.Shl or op == BinOp.Shr):
+        return emit_simd_shift(e, &left_ty, &symbol, &a, &b)
     if left_ty.kind != Kind.Int:
         match op:
             case BinOp.And:
@@ -376,6 +378,13 @@ manual fn emit_binary(e: &mut Emitter, op: BinOp, left: ExprId, right: ExprId) -
         case _:
             return f"({a} {symbol} {b})"
     return f"{call(&mut e.helpers, which, &t)}({a}, {b})"
+
+# Every lane of a SIMD of integers shifted by the same amount; the bits pushed out fall, as
+# `<<` does in `manual`. An amount outside the width of a lane stops the program.
+manual fn emit_simd_shift(e: &mut Emitter, ty: &Type, symbol: &str, value: &str, amount: &str) -> str:
+    const n: str = temp(e, "amount")
+    const width: u32 = bits(&ty.args[0].name)
+    return f"({{ __int128 {n} = (__int128)({amount}); if ({n} < 0 || {n} >= {width}) hsy_panic_says(\"shift amount out of range\"); ({value}) {symbol} (int){n}; }})"
 
 manual fn emit_shift(e: &mut Emitter, op: BinOp, t: &str, value: &str, amount: &str) -> str:
     # `<<` drops the bits that fall off the top in `manual`; in `managed` losing them is an
@@ -410,6 +419,25 @@ manual fn emit_conversion(e: &mut Emitter, value: ExprId, target: &Type) -> str:
         return f"(({c_type(&mut e.types, target)}){code})"
     return f"{helper}({code})"
 
+# Whether an argument moves a value out after one that computes something (a call, a copy):
+# one that is more than a place, a reference to one, or a literal.
+manual fn moves_after_effect(e: &Emitter, args: &vector[ExprId]) -> bool:
+    mut effect: bool = False
+    for arg in args:
+        match ex(e, arg):
+            case ExprKind.Move(_, _):
+                if effect:
+                    return True
+            case ExprKind.Int(_) | ExprKind.Float(_) | ExprKind.Bool(_) | ExprKind.Str(_):
+                pass
+            case ExprKind.AddrOf(_, inner):
+                if not is_place(e, inner):
+                    effect = True
+            case _:
+                if not is_place(e, arg):
+                    effect = True
+    return False
+
 # A call. A temporary that owns resources and is lent to the callee lives in a variable for the
 # call, and is released after it.
 manual fn emit_call(e: &mut Emitter, function: &str, args: &vector[ExprId], ty: &Type) -> str:
@@ -433,6 +461,13 @@ manual fn emit_call(e: &mut Emitter, function: &str, args: &vector[ExprId], ty: 
                 pass
         if not lent:
             values.push(emit_expr(e, arg))
+    # C evaluates arguments in any order: when one moves a value out and an argument before
+    # it may read that value (`d[t.name.copy()] = t`), each is computed in turn first.
+    if moves_after_effect(e, args):
+        for i in range(len(values)):
+            const name: str = temp(e, "arg")
+            setup += f"__typeof__({values[i]}) {name} = {values[i]}; "
+            values[i] = name
     const code: str = f"{function}({", ".join(&values)})"
     if byte_len(setup) == 0:
         return code

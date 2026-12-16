@@ -1,0 +1,522 @@
+# ai.kernels: the arithmetic of a language model on the processor, over raw `f32` buffers.
+#
+# Weights stay in the format of their file and are turned into floats one block at a time,
+# as a row is used; activations are `f32`. Rows are spread over every core with `parallel for`.
+
+import math
+from ai.weights import Tensor, DType, block
+
+# A 16-bit IEEE float, as its bits, in 32 bits.
+manual fn half(bits: u16) -> f32:
+    const h: u32 = u32(bits)
+    const sign: u32 = (h >> 15) << 31
+    const exponent: u32 = (h >> 10) & 31
+    const mantissa: u32 = h & 1023
+    if exponent == 0:
+        const value: f32 = f32(mantissa) * 0.000000059604645
+        if sign != 0:
+            return -value
+        return value
+    if exponent == 31:
+        return f32.reinterpret(sign | 0x7F800000 | (mantissa << 13))
+    return f32.reinterpret(sign | ((exponent + 112) << 23) | (mantissa << 13))
+
+priv manual fn u16_at(p: ptr[u8]) -> u16:
+    return u16(p[0]) | (u16(p[1]) << 8)
+
+priv manual fn half_at(p: ptr[u8]) -> f32:
+    return half(u16_at(p))
+
+# The 6-bit scale and minimum `j` of a K-quant block's packed scales.
+priv manual fn scale_min(q: ptr[u8], j: size) -> (f32, f32):
+    if j < 4:
+        return (f32(q[j] & 63), f32(q[j + 4] & 63))
+    const scale: u8 = (q[j + 4] & 15) | ((q[j - 4] >> 6) << 4)
+    const least: u8 = (q[j + 4] >> 4) | ((q[j] >> 6) << 4)
+    return (f32(scale), f32(least))
+
+# The `count` numbers of a row of type `dtype` starting at `src`, from number `first` on, as
+# floats in `out`. `first` and `count` are whole blocks, or any numbers for plain floats.
+manual fn unpack(dtype: DType, src: ptr[u8], first: size, count: size, out: ptr[f32]):
+    match dtype:
+        case DType.F32:
+            const start: ptr[u8] = src + first * 4
+            for i in range(count):
+                const p: ptr[u8] = start + i * 4
+                out[i] = f32.reinterpret(u32(p[0]) | (u32(p[1]) << 8) | (u32(p[2]) << 16) | (u32(p[3]) << 24))
+        case DType.F16:
+            for i in range(count):
+                out[i] = half_at(src + (first + i) * 2)
+        case DType.BF16:
+            for i in range(count):
+                out[i] = f32.reinterpret(u32(u16_at(src + (first + i) * 2)) << 16)
+        case _:
+            const (numbers, bytes): (size, size) = block(dtype)
+            mut b: size = 0
+            while b * numbers < count:
+                unpack_block(dtype, src + (first // numbers + b) * bytes, out + b * numbers)
+                b += 1
+
+priv manual fn unpack_block(dtype: DType, x: ptr[u8], y: ptr[f32]):
+    match dtype:
+        case DType.Q8_0:
+            const d: f32 = half_at(x)
+            for j in range(size(32)):
+                y[j] = f32(i8.reinterpret(x[2 + j])) * d
+        case DType.Q4_0:
+            const d: f32 = half_at(x)
+            const qs: ptr[u8] = x + 2
+            for j in range(size(16)):
+                y[j] = f32(i32(qs[j] & 15) - 8) * d
+                y[j + 16] = f32(i32(qs[j] >> 4) - 8) * d
+        case DType.Q4_1:
+            const d: f32 = half_at(x)
+            const m: f32 = half_at(x + 2)
+            const qs: ptr[u8] = x + 4
+            for j in range(size(16)):
+                y[j] = f32(qs[j] & 15) * d + m
+                y[j + 16] = f32(qs[j] >> 4) * d + m
+        case DType.Q5_0:
+            const d: f32 = half_at(x)
+            const qh: u32 = u32(x[2]) | (u32(x[3]) << 8) | (u32(x[4]) << 16) | (u32(x[5]) << 24)
+            const qs: ptr[u8] = x + 6
+            for j in range(size(16)):
+                const high0: u32 = ((qh >> u32(j)) << 4) & 16
+                const high1: u32 = (qh >> u32(j + 12)) & 16
+                y[j] = f32(i32(u32(qs[j] & 15) | high0) - 16) * d
+                y[j + 16] = f32(i32(u32(qs[j] >> 4) | high1) - 16) * d
+        case DType.Q5_1:
+            const d: f32 = half_at(x)
+            const m: f32 = half_at(x + 2)
+            const qh: u32 = u32(x[4]) | (u32(x[5]) << 8) | (u32(x[6]) << 16) | (u32(x[7]) << 24)
+            const qs: ptr[u8] = x + 8
+            for j in range(size(16)):
+                const high0: u32 = ((qh >> u32(j)) << 4) & 16
+                const high1: u32 = (qh >> u32(j + 12)) & 16
+                y[j] = f32(u32(qs[j] & 15) | high0) * d + m
+                y[j + 16] = f32(u32(qs[j] >> 4) | high1) * d + m
+        case DType.Q4_K:
+            const d: f32 = half_at(x)
+            const dmin: f32 = half_at(x + 2)
+            const scales: ptr[u8] = x + 4
+            mut q: ptr[u8] = x + 16
+            mut out: ptr[f32] = y
+            mut sub: size = 0
+            for _ in range(4):
+                const (sc1, m1): (f32, f32) = scale_min(scales, sub)
+                const (sc2, m2): (f32, f32) = scale_min(scales, sub + 1)
+                const d1: f32 = d * sc1
+                const d2: f32 = d * sc2
+                const min1: f32 = dmin * m1
+                const min2: f32 = dmin * m2
+                for l in range(size(32)):
+                    out[l] = d1 * f32(q[l] & 15) - min1
+                    out[l + 32] = d2 * f32(q[l] >> 4) - min2
+                q = q + 32
+                out = out + 64
+                sub += 2
+        case DType.Q5_K:
+            const d: f32 = half_at(x)
+            const dmin: f32 = half_at(x + 2)
+            const scales: ptr[u8] = x + 4
+            const qh: ptr[u8] = x + 16
+            mut ql: ptr[u8] = x + 48
+            mut out: ptr[f32] = y
+            mut sub: size = 0
+            mut u1: u8 = 1
+            mut u2: u8 = 2
+            for _ in range(4):
+                const (sc1, m1): (f32, f32) = scale_min(scales, sub)
+                const (sc2, m2): (f32, f32) = scale_min(scales, sub + 1)
+                const d1: f32 = d * sc1
+                const d2: f32 = d * sc2
+                const min1: f32 = dmin * m1
+                const min2: f32 = dmin * m2
+                for l in range(size(32)):
+                    mut low: u32 = u32(ql[l] & 15)
+                    mut high: u32 = u32(ql[l] >> 4)
+                    if qh[l] & u1 != 0:
+                        low += 16
+                    if qh[l] & u2 != 0:
+                        high += 16
+                    out[l] = d1 * f32(low) - min1
+                    out[l + 32] = d2 * f32(high) - min2
+                ql = ql + 32
+                out = out + 64
+                sub += 2
+                u1 = u1 << 2
+                u2 = u2 << 2
+        case DType.Q6_K:
+            const d: f32 = half_at(x + 208)
+            mut ql: ptr[u8] = x
+            mut qh: ptr[u8] = x + 128
+            mut sc: ptr[u8] = x + 192
+            mut out: ptr[f32] = y
+            for _ in range(2):
+                for l in range(size(32)):
+                    const group: size = l // 16
+                    const q1: i32 = i32((ql[l] & 15) | ((qh[l] & 3) << 4)) - 32
+                    const q2: i32 = i32((ql[l + 32] & 15) | (((qh[l] >> 2) & 3) << 4)) - 32
+                    const q3: i32 = i32((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4)) - 32
+                    const q4: i32 = i32((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) - 32
+                    out[l] = d * f32(i8.reinterpret(sc[group])) * f32(q1)
+                    out[l + 32] = d * f32(i8.reinterpret(sc[group + 2])) * f32(q2)
+                    out[l + 64] = d * f32(i8.reinterpret(sc[group + 4])) * f32(q3)
+                    out[l + 96] = d * f32(i8.reinterpret(sc[group + 6])) * f32(q4)
+                out = out + 128
+                ql = ql + 64
+                qh = qh + 32
+                sc = sc + 8
+        case _:
+            pass
+
+# The numbers of a whole tensor of one dimension (a norm, a bias), as floats.
+manual fn floats(t: &Tensor) -> vector[f32]:
+    const n: size = t.row_length() * t.rows()
+    mut out: vector[f32] = []
+    for _ in range(n):
+        out.push(0.0)
+    if n > 0:
+        unpack(t.dtype, t.data, 0, n, ptr(&mut out[0]))
+    return out
+
+# Row `row` of a matrix, as floats in `out`.
+manual fn unpack_row(t: &Tensor, row: size, out: ptr[f32]):
+    unpack(t.dtype, t.data + row * t.row_bytes(), 0, t.row_length(), out)
+
+# The sum of `a[i] * b[i]` over `n` numbers, both buffers 16-byte aligned.
+manual fn dot(a: ptr[f32], b: ptr[f32], n: size) -> f32:
+    mut acc0: SIMD[f32, 4] = SIMD[f32, 4](0.0)
+    mut acc1: SIMD[f32, 4] = SIMD[f32, 4](0.0)
+    const va: ptr[SIMD[f32, 4]] = ptr[SIMD[f32, 4]](a)
+    const vb: ptr[SIMD[f32, 4]] = ptr[SIMD[f32, 4]](b)
+    mut i: size = 0
+    while i + 8 <= n:
+        const k: size = i // 4
+        acc0 = acc0 + va[k] * vb[k]
+        acc1 = acc1 + va[k + 1] * vb[k + 1]
+        i += 8
+    const acc: SIMD[f32, 4] = acc0 + acc1
+    mut total: f32 = acc[0] + acc[1] + acc[2] + acc[3]
+    while i < n:
+        total += a[i] * b[i]
+        i += 1
+    return total
+
+# How many numbers are turned into floats at once: whole blocks of every type.
+comptime CHUNK: size = 256
+
+# Row `row` of `t` times `x` (16-byte aligned). The common quantized types are read block by
+# block straight into the sum, against `laid`, `x` quantized by `quantize`; the others are
+# turned into floats a chunk at a time in `scratch` (`CHUNK` floats, 16-byte aligned).
+manual fn row_dot(t: &Tensor, row: size, x: ptr[f32], laid: &Quantized, scratch: ptr[f32]) -> f32:
+    const n: size = t.row_length()
+    const src: ptr[u8] = t.data + row * t.row_bytes()
+    match t.dtype:
+        case DType.Q4_K:
+            return dot_q4_k(src, laid, n)
+        case DType.Q6_K:
+            return dot_q6_k(src, laid, n)
+        case DType.Q8_0:
+            return dot_q8_0(src, laid, n)
+        case DType.Q4_0:
+            return dot_q4_0(src, laid, n)
+        case _:
+            pass
+    mut total: f32 = 0.0
+    mut i: size = 0
+    while i < n:
+        mut count: size = n - i
+        if count > CHUNK:
+            count = CHUNK
+        unpack(t.dtype, src, i, count, scratch)
+        total += dot(scratch, x + i, count)
+        i += count
+    return total
+
+# The common quantized types are multiplied in integers: the input is turned into 16-bit
+# integers, 32 numbers to a scale, and weights and inputs meet in `multiply_pairs`, which adds
+# the products of two lanes into one 32-bit lane. Weights are read 16 bytes at a time as eight
+# 16-bit lanes: a shift by 0 or 8 (and 4 or 12 for the high halves of bytes) brings down the
+# even or the odd bytes, so the input is laid out to match: in each run of 16 numbers, the 8 at
+# even places, then the 8 at odd places.
+
+# The input of a product, as the quantized kernels read it.
+manual struct Quantized:
+    # 16-bit numbers, each run of 16 laid out evens first.
+    values: vector[i16]
+    # One per 32 numbers: `x ≈ value * scale`.
+    scales: vector[f32]
+    # One per 32 numbers: their sum, as floats (for the minimums of K-quants).
+    sums: vector[f32]
+
+# `n` numbers of `x` as 16-bit integers, 32 to a scale; `n` is a multiple of 32.
+manual fn quantize(x: ptr[f32], n: size) -> Quantized:
+    mut out: Quantized = Quantized(values=[], scales=[], sums=[])
+    mut part: size = 0
+    while part < n:
+        mut top: f32 = 0.0
+        mut sum: f32 = 0.0
+        for i in range(part, part + 32):
+            sum += x[i]
+            if x[i] > top:
+                top = x[i]
+            elif -x[i] > top:
+                top = -x[i]
+        mut scale: f32 = top / 16383.0
+        mut inverse: f32 = 0.0
+        if top > 0.0:
+            inverse = 16383.0 / top
+        else:
+            scale = 0.0
+        out.scales.push(scale)
+        out.sums.push(sum)
+        for run in [part, part + 16]:
+            for odd in range(size(2)):
+                for k in range(size(8)):
+                    out.values.push(i16(math.round(f64(x[run + 2 * k + odd] * inverse))))
+        part += 32
+    return out
+
+priv manual fn lanes16(p: ptr[u8]) -> SIMD[i16, 8]:
+    return ptr[SIMD[i16, 8]](p)[0]
+
+priv manual fn inputs(q: ptr[i16]) -> SIMD[i16, 8]:
+    return ptr[SIMD[i16, 8]](q)[0]
+
+priv manual fn sum4(v: SIMD[f32, 4]) -> f32:
+    return v[0] + v[1] + v[2] + v[3]
+
+priv manual fn spread(x: f32) -> SIMD[f32, 4]:
+    return SIMD[f32, 4](x)
+
+# Whether a type is read by the integer kernels.
+manual fn interleaved(dtype: DType) -> bool:
+    return dtype == DType.Q4_K or dtype == DType.Q6_K or dtype == DType.Q8_0 or dtype == DType.Q4_0
+
+# `d * q - m` summed against `x` is `d * Σ q·x - m * Σ x`: each part of 32 adds up its quants
+# times the inputs in integers, and the scales come in once.
+priv manual fn dot_q4_k(src: ptr[u8], x: &Quantized, n: size) -> f32:
+    const nibble: SIMD[i16, 8] = SIMD[i16, 8](15)
+    mut acc: SIMD[f32, 4] = SIMD[f32, 4](0.0)
+    mut minimums: f32 = 0.0
+    mut block: ptr[u8] = src
+    mut xq: ptr[i16] = ptr(&x.values[0])
+    mut scales: ptr[f32] = ptr(&x.scales[0])
+    mut sums: ptr[f32] = ptr(&x.sums[0])
+    for _ in range(n // 256):
+        const d: f32 = half_at(block)
+        const dmin: f32 = half_at(block + 2)
+        const packed: ptr[u8] = block + 4
+        mut q: ptr[u8] = block + 16
+        for j in range(size(4)):
+            # The 6-bit scales and minimums of parts 2j and 2j+1, from 12 bytes of packed scales.
+            const k: size = 2 * j
+            mut sc1: u8 = packed[k] & 63
+            mut m1: u8 = packed[k + 4] & 63
+            mut sc2: u8 = packed[k + 1] & 63
+            mut m2: u8 = packed[k + 5] & 63
+            if j >= 2:
+                sc1 = (packed[k + 4] & 15) | ((packed[k - 4] >> 6) << 4)
+                m1 = (packed[k + 4] >> 4) | ((packed[k] >> 6) << 4)
+                sc2 = (packed[k + 5] & 15) | ((packed[k - 3] >> 6) << 4)
+                m2 = (packed[k + 5] >> 4) | ((packed[k + 1] >> 6) << 4)
+            # Part 2j is the low halves of 32 bytes, part 2j+1 the high halves.
+            const a: SIMD[i16, 8] = lanes16(q)
+            const b: SIMD[i16, 8] = lanes16(q + 16)
+            const low: SIMD[i32, 4] = multiply_pairs(a & nibble, inputs(xq)) + multiply_pairs((a >> 8) & nibble, inputs(xq + 8)) + multiply_pairs(b & nibble, inputs(xq + 16)) + multiply_pairs((b >> 8) & nibble, inputs(xq + 24))
+            const high: SIMD[i32, 4] = multiply_pairs((a >> 4) & nibble, inputs(xq + 32)) + multiply_pairs((a >> 12) & nibble, inputs(xq + 40)) + multiply_pairs((b >> 4) & nibble, inputs(xq + 48)) + multiply_pairs((b >> 12) & nibble, inputs(xq + 56))
+            acc = acc + SIMD[f32, 4](low) * spread(d * f32(sc1) * scales[0]) + SIMD[f32, 4](high) * spread(d * f32(sc2) * scales[1])
+            minimums += dmin * (f32(m1) * sums[0] + f32(m2) * sums[1])
+            q = q + 32
+            xq = xq + 64
+            scales = scales + 2
+            sums = sums + 2
+        block = block + 144
+    return sum4(acc) - minimums
+
+# Six bits from the low or high half of `w`'s bytes and two bits of `h`, centred on 0.
+priv manual fn six(w: SIMD[i16, 8], h: SIMD[i16, 8]) -> SIMD[i16, 8]:
+    return (w & SIMD[i16, 8](15)) | ((h & SIMD[i16, 8](3)) << 4)
+
+priv manual fn dot_q6_k(src: ptr[u8], x: &Quantized, n: size) -> f32:
+    const offset: SIMD[i16, 8] = SIMD[i16, 8](32)
+    mut acc: SIMD[f32, 4] = SIMD[f32, 4](0.0)
+    mut block: ptr[u8] = src
+    mut xq: ptr[i16] = ptr(&x.values[0])
+    mut scales: ptr[f32] = ptr(&x.scales[0])
+    for _ in range(n // 256):
+        const d: f32 = half_at(block + 208)
+        mut ql: ptr[u8] = block
+        mut qh: ptr[u8] = block + 128
+        mut sc: ptr[u8] = block + 192
+        for _ in range(2):
+            for g in range(size(2)):
+                const l: size = g * 16
+                const a: SIMD[i16, 8] = lanes16(ql + l)
+                const b: SIMD[i16, 8] = lanes16(ql + l + 32)
+                const h: SIMD[i16, 8] = lanes16(qh + l)
+                const at: ptr[i16] = xq + l
+                const s1: SIMD[i32, 4] = multiply_pairs(six(a, h) - offset, inputs(at)) + multiply_pairs(six(a >> 8, h >> 8) - offset, inputs(at + 8))
+                const s2: SIMD[i32, 4] = multiply_pairs(six(b, h >> 2) - offset, inputs(at + 32)) + multiply_pairs(six(b >> 8, h >> 10) - offset, inputs(at + 40))
+                const s3: SIMD[i32, 4] = multiply_pairs(six(a >> 4, h >> 4) - offset, inputs(at + 64)) + multiply_pairs(six(a >> 12, h >> 12) - offset, inputs(at + 72))
+                const s4: SIMD[i32, 4] = multiply_pairs(six(b >> 4, h >> 6) - offset, inputs(at + 96)) + multiply_pairs(six(b >> 12, h >> 14) - offset, inputs(at + 104))
+                acc = acc + SIMD[f32, 4](s1) * spread(d * f32(i8.reinterpret(sc[g])) * scales[0]) + SIMD[f32, 4](s2) * spread(d * f32(i8.reinterpret(sc[g + 2])) * scales[1]) + SIMD[f32, 4](s3) * spread(d * f32(i8.reinterpret(sc[g + 4])) * scales[2]) + SIMD[f32, 4](s4) * spread(d * f32(i8.reinterpret(sc[g + 6])) * scales[3])
+            ql = ql + 64
+            qh = qh + 32
+            sc = sc + 8
+            xq = xq + 128
+            scales = scales + 4
+        block = block + 210
+    return sum4(acc)
+
+priv manual fn dot_q8_0(src: ptr[u8], x: &Quantized, n: size) -> f32:
+    mut acc: SIMD[f32, 4] = SIMD[f32, 4](0.0)
+    mut block: ptr[u8] = src
+    mut xq: ptr[i16] = ptr(&x.values[0])
+    mut scales: ptr[f32] = ptr(&x.scales[0])
+    for _ in range(n // 32):
+        const a: SIMD[i16, 8] = lanes16(block + 2)
+        const b: SIMD[i16, 8] = lanes16(block + 18)
+        # The even byte of each lane, signed: up to the top, then back down with its sign.
+        const sum: SIMD[i32, 4] = multiply_pairs((a << 8) >> 8, inputs(xq)) + multiply_pairs(a >> 8, inputs(xq + 8)) + multiply_pairs((b << 8) >> 8, inputs(xq + 16)) + multiply_pairs(b >> 8, inputs(xq + 24))
+        acc = acc + SIMD[f32, 4](sum) * spread(half_at(block) * scales[0])
+        block = block + 34
+        xq = xq + 32
+        scales = scales + 1
+    return sum4(acc)
+
+priv manual fn dot_q4_0(src: ptr[u8], x: &Quantized, n: size) -> f32:
+    const nibble: SIMD[i16, 8] = SIMD[i16, 8](15)
+    const eight: SIMD[i16, 8] = SIMD[i16, 8](8)
+    mut acc: SIMD[f32, 4] = SIMD[f32, 4](0.0)
+    mut block: ptr[u8] = src
+    mut xq: ptr[i16] = ptr(&x.values[0])
+    mut scales: ptr[f32] = ptr(&x.scales[0])
+    for _ in range(n // 32):
+        const a: SIMD[i16, 8] = lanes16(block + 2)
+        const sum: SIMD[i32, 4] = multiply_pairs((a & nibble) - eight, inputs(xq)) + multiply_pairs(((a >> 8) & nibble) - eight, inputs(xq + 8)) + multiply_pairs(((a >> 4) & nibble) - eight, inputs(xq + 16)) + multiply_pairs(((a >> 12) & nibble) - eight, inputs(xq + 24))
+        acc = acc + SIMD[f32, 4](sum) * spread(half_at(block) * scales[0])
+        block = block + 18
+        xq = xq + 32
+        scales = scales + 1
+    return sum4(acc)
+
+# Up to four matrices applied to the same input, with their rows spread over the cores:
+# `outs[m][r] = rows of mats[m] · x`. One `parallel for` for all of them costs less than one each.
+manual fn matmul(mats: &vector[Tensor], outs: &vector[ptr[f32]], x: ptr[f32]):
+    mut total: size = 0
+    mut starts: vector[size] = []
+    mut wants_laid: bool = False
+    for m in mats:
+        starts.push(total)
+        total += m.rows()
+        if interleaved(m.dtype):
+            wants_laid = True
+    mut laid: Quantized = Quantized(values=[], scales=[], sums=[])
+    if wants_laid:
+        laid = quantize(x, mats[0].row_length())
+    # Enough rows per item that a chunk of scratch per item costs little.
+    const group: size = 16
+    const groups: size = (total + group - 1) // group
+    parallel for g in range(groups):
+        mut scratch: vector[f32] = []
+        for _ in range(CHUNK):
+            scratch.push(0.0)
+        const s: ptr[f32] = ptr(&mut scratch[0])
+        mut r: size = g * group
+        const end: size = min(&(r + group), total)
+        mut m: size = 0
+        while r < end:
+            while m + 1 < len(starts) and r >= starts[m + 1]:
+                m += 1
+            const local: size = r - starts[m]
+            outs[m][local] = row_dot(&mats[m], local, x, &laid, s)
+            r += 1
+
+# `out = x / sqrt(mean(x²) + eps) * weight`, over `n` numbers.
+manual fn rms_norm(out: ptr[f32], x: ptr[f32], weight: ptr[f32], n: size, eps: f32):
+    mut sum: f32 = 0.0
+    for i in range(n):
+        sum += x[i] * x[i]
+    const scale: f32 = 1.0 / f32(math.sqrt(f64(sum / f32(n) + eps)))
+    for i in range(n):
+        out[i] = x[i] * scale * weight[i]
+
+manual fn exp(x: f32) -> f32:
+    return f32(math.exp(f64(x)))
+
+# Rotates the `heads` heads of `v` (`dim` numbers each) by position `pos`, at the angular speeds
+# `speeds` (one per pair). `neox` pairs number `i` with `i + dim/2` (Hugging Face's layout);
+# otherwise neighbours pair up (GGUF's Llama layout).
+manual fn rope(v: ptr[f32], heads: size, dim: size, pos: size, speeds: &vector[f32], neox: bool):
+    const half_dim: size = dim // 2
+    for i in range(half_dim):
+        const angle: f64 = f64(pos) * f64(speeds[i])
+        const c: f32 = f32(math.cos(angle))
+        const s: f32 = f32(math.sin(angle))
+        for h in range(heads):
+            const base: ptr[f32] = v + h * dim
+            mut a: size = 2 * i
+            mut b: size = 2 * i + 1
+            if neox:
+                a = i
+                b = i + half_dim
+            const x0: f32 = base[a]
+            const x1: f32 = base[b]
+            base[a] = x0 * c - x1 * s
+            base[b] = x0 * s + x1 * c
+
+# `x` turned into probabilities, in place, over `n` numbers.
+manual fn softmax(x: ptr[f32], n: size):
+    if n == 0:
+        return
+    mut top: f32 = x[0]
+    for i in range(1, n):
+        if x[i] > top:
+            top = x[i]
+    mut sum: f32 = 0.0
+    for i in range(n):
+        x[i] = exp(x[i] - top)
+        sum += x[i]
+    for i in range(n):
+        x[i] = x[i] / sum
+
+# `gate = silu(gate) * up`, over `n` numbers.
+manual fn swiglu(gate: ptr[f32], up: ptr[f32], n: size):
+    for i in range(n):
+        const g: f32 = gate[i]
+        gate[i] = g / (1.0 + exp(-g)) * up[i]
+
+manual fn add(x: ptr[f32], y: ptr[f32], n: size):
+    for i in range(n):
+        x[i] += y[i]
+
+# Attention for one token: each of the `heads` query heads of `q` reads the `count` cached
+# positions from `first` on, in the key and value caches (`stride` numbers per position, a
+# key-value head of `dim` numbers shared by `group` query heads). The result goes to `out`;
+# `scores` holds `heads` rows of `count` numbers.
+manual fn attend(out: ptr[f32], q: ptr[f32], keys: ptr[f32], values: ptr[f32], scores: ptr[f32], heads: size, group: size, dim: size, stride: size, first: size, count: size, row: size):
+    const scale: f32 = 1.0 / f32(math.sqrt(f64(dim)))
+    parallel for h in range(heads):
+        const qh: ptr[f32] = q + h * dim
+        const kv: size = (h // group) * dim
+        const s: ptr[f32] = scores + h * row
+        for t in range(count):
+            s[t] = dot_any(qh, keys + (first + t) * stride + kv, dim) * scale
+        softmax(s, count)
+        const o: ptr[f32] = out + h * dim
+        for i in range(dim):
+            o[i] = 0.0
+        for t in range(count):
+            const vt: ptr[f32] = values + (first + t) * stride + kv
+            const w: f32 = s[t]
+            for i in range(dim):
+                o[i] += w * vt[i]
+
+# The sum of `a[i] * b[i]`, without alignment.
+manual fn dot_any(a: ptr[f32], b: ptr[f32], n: size) -> f32:
+    mut total: f32 = 0.0
+    for i in range(n):
+        total += a[i] * b[i]
+    return total

@@ -1,0 +1,39 @@
+from io import print
+
+# Ranges stepping by 1 and -1 up to the ends of their type, and `v[i]` in loops over
+# `range(len(v))`, whose bounds checks the compiler leaves out only where the body cannot
+# change the vector's length.
+
+manual fn total(v: &vector[i64]) -> i64:
+    mut t: i64 = 0
+    for i in range(len(v)):
+        t += v[i]
+    return t
+
+manual fn grows(v: &mut vector[i64]):
+    for i in range(len(v)):
+        if i == 0:
+            v.push(9)
+        v[i] += 1
+
+managed fn doubled(v: vector[i64]):
+    for i in range(len(v)):
+        v[i] = v[i] * 2
+
+managed fn main():
+    up = 0
+    for x in range(u8(250), u8(255)):
+        up += i32(x)
+    down = 0
+    for x in range(i8(-123), i8(-128), -1):
+        down += i32(x)
+    v = vector[i64]()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    print(f"{up} {down} {total(v)}")
+    grows(v)
+    doubled(v)
+    print(f"{v}")
+# expect: 1260 -625 6
+# expect: [4, 6, 8, 18]

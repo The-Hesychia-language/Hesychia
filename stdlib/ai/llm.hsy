@@ -1,0 +1,245 @@
+# ai.llm: language models run on this machine, from their files.
+#
+#     import ai.llm
+#     from io import stdout
+#
+#     managed fn main():
+#         model = llm.load("models/mistral-7b-instruct.Q4_K_M.gguf")
+#         text = llm.stream(model, "Il était une fois", max_tokens=200, to=stdout)
+#
+# A model is a GGUF file (llama.cpp's format, quantized or not) or a Hugging Face folder of
+# `.safetensors` with its `config.json` and `tokenizer.json`. The Llama family is supported:
+# Llama 2 and 3, Mistral, Qwen 2, 2.5 and 3. Pickle files (`.bin`, `.pt`) run code when they are
+# loaded and are refused.
+#
+# `generate` and `stream` give the text that follows a prompt. Underneath, `manual` code can go
+# token by token: `encode` the prompt, `step` the model through it, and `decode` the result.
+
+import random
+import ai.transformer
+import ai.tokenizer
+import ai.kernels
+import ai.gpu
+from thread import atomic
+from io import File, IoError, print, flush
+
+# What went wrong with a model: a file that is not one, a setting or a tensor missing, a
+# context full.
+manual struct LlmError:
+    reason: str
+
+# Where a model runs. `Auto` takes the graphics card when Vulkan finds one, and the processor
+# otherwise.
+manual enum Device:
+    Auto
+    Cpu
+    Gpu
+
+# A model loaded from its file: weights mapped from the disk, its tokenizer, its settings, and
+# its copy on the graphics card when it runs there.
+manual struct Model:
+    priv inner: transformer.Model
+    priv context: size
+    priv runner: vector[gpu.Runner]
+
+    # The most tokens a `State` of this model holds: the prompt and what is generated.
+    method context(&self) -> size:
+        return self.context
+
+    # Where the model runs: `Device.Gpu` or `Device.Cpu`.
+    method device(&self) -> Device:
+        if len(self.runner) > 0:
+            return Device.Gpu
+        return Device.Cpu
+
+    # The name of the graphics card the model runs on, or `""` on the processor.
+    method device_name(&self) -> str:
+        if len(self.runner) > 0:
+            return self.runner[0].device.name()
+        return ""
+
+# What a model remembers of the tokens it has read, in order: the prompt, then each token it
+# wrote. A new `State` starts a new text.
+manual struct State(Len):
+    priv inner: transformer.State
+    # On the graphics card, the cache belongs to the newest state that started.
+    priv id: u64
+
+    # How many tokens it holds.
+    method len(&self) -> size:
+        return self.inner.pos
+
+# The model at `path`: a `.gguf` file, or a folder holding a Hugging Face model. `context`
+# limits the tokens a text may have (the prompt and what follows), and with it the memory a
+# `State` takes; it is cut to what the model was trained for.
+manual fn load(path: &str, device: Device = Device.Auto, context: size = 4096) -> Model raises LlmError | IoError:
+    const inner: transformer.Model = check transformer.load(path)
+    mut limit: size = context
+    if inner.config.context > 0 and inner.config.context < limit:
+        limit = inner.config.context
+    if limit == 0:
+        raise LlmError(reason="a context of 0 tokens")
+    mut runner: vector[gpu.Runner] = []
+    match device:
+        case Device.Gpu:
+            runner.push(check gpu.upload(&inner, limit, True))
+        case Device.Auto:
+            try:
+                runner.push(check gpu.upload(&inner, limit, False))
+            except LlmError as _:
+                pass
+        case Device.Cpu:
+            pass
+    return Model(inner=inner, context=limit, runner=runner)
+
+# Numbers the states, from 1.
+priv const STATES: atomic[u64] = atomic(u64(0))
+
+# A new, empty state for `model`.
+manual fn state(model: &Model) -> State:
+    return State(inner=transformer.state(&model.inner, model.context, cache=len(model.runner) == 0), id=STATES.add(1) + 1)
+
+# The tokens of `text`, the model's start token first when it uses one. Special tokens written
+# in the text, such as `<|eot_id|>`, are read as themselves.
+manual fn encode(model: &Model, text: &str) -> vector[u32]:
+    return tokenizer.encode(&model.inner.tokenizer, text)
+
+# The text of `tokens`.
+manual fn decode(model: &Model, tokens: &vector[u32]) -> str:
+    return tokenizer.decode(&model.inner.tokenizer, tokens)
+
+# The bytes one token stands for: a character can be cut between tokens, so text is written
+# once its bytes are whole (`decode` does it for a list of tokens).
+manual fn piece(model: &Model, token: u32) -> vector[u8]:
+    return tokenizer.piece(&model.inner.tokenizer, token)
+
+# Whether `token` ends a text: end of sequence, end of turn.
+manual fn is_end(model: &Model, token: u32) -> bool:
+    return model.inner.tokenizer.is_end(token)
+
+# Reads `tokens` after what `state` holds, then picks the token that follows. A `temperature`
+# of 0 always takes the likeliest token; above, `top_k` keeps the likeliest tokens only, and
+# `top_p` the fewest whose chances add up to it, before one is drawn.
+manual fn step(model: &Model, state: &mut State, tokens: &vector[u32], temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95) -> u32 raises LlmError:
+    if len(tokens) == 0:
+        raise LlmError(reason="no token to read")
+    const id: u64 = state.id
+    for token in tokens:
+        if len(model.runner) > 0:
+            check gpu.forward(&model.runner[0], &model.inner, &mut state.inner, token, id)
+        else:
+            check transformer.forward(&model.inner, &mut state.inner, token)
+    return sample(&state.inner.logits, temperature, top_k, top_p)
+
+# The scores the model gave to every token of its vocabulary, after the last one read: to pick
+# the next token another way.
+manual fn logits(state: &State) -> vector[f32]:
+    return state.inner.logits.copy()
+
+# The text that follows `prompt`, up to `max_tokens` tokens or the model's end token. `seed`
+# makes the draw repeat. See `step` for `temperature`, `top_k` and `top_p`.
+manual fn generate(model: &Model, prompt: &str, max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, seed: Optional[u64] = None) -> str raises LlmError:
+    return check run(model, prompt, max_tokens, temperature, top_k, top_p, seed)
+
+# As `generate`, writing the text to `to` as it comes, then giving it whole.
+manual fn stream(model: &Model, prompt: &str, to: &File, max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, seed: Optional[u64] = None) -> str raises LlmError | IoError:
+    mut out: vector[u8] = []
+    mut written: size = 0
+    if seed is not None:
+        random.seed(seed)
+    mut s: State = state(model)
+    mut next: u32 = check step(model, &mut s, &encode(model, prompt), temperature, top_k, top_p)
+    for _ in range(max_tokens):
+        if is_end(model, next):
+            break
+        for b in piece(model, next):
+            out.push(b)
+        written = check write_whole(&out, written, to)
+        if len(s) >= model.context:
+            break
+        next = check step(model, &mut s, &[next], temperature, top_k, top_p)
+    return str.from_any_bytes(&out)
+
+# Writes the bytes of `out` from `from` up to the last whole character, and gives where it stopped.
+priv manual fn write_whole(out: &vector[u8], start: size, to: &File) -> size raises IoError:
+    mut end: size = len(out)
+    # Back over the bytes of a character still cut: continuation bytes, then its first byte.
+    mut back: size = 0
+    while back < 4 and end > start and (out[end - 1] & 0xC0) == 0x80:
+        end -= 1
+        back += 1
+    if end > start and out[end - 1] >= 0xC0:
+        const lead: u8 = out[end - 1]
+        mut need: size = 2
+        if lead >= 0xF0:
+            need = 4
+        elif lead >= 0xE0:
+            need = 3
+        if back + 1 < need:
+            end -= 1
+        else:
+            end = len(out)
+    elif back > 0:
+        end = len(out)
+    if end > start:
+        print(str.from_any_bytes(&out[start:end]), end="", to=to)
+        check flush(to)
+    return end
+
+priv manual fn run(model: &Model, prompt: &str, max_tokens: size, temperature: f32, top_k: size, top_p: f32, seed: Optional[u64]) -> str raises LlmError:
+    if seed is not None:
+        random.seed(seed)
+    mut s: State = state(model)
+    mut tokens: vector[u32] = []
+    mut next: u32 = check step(model, &mut s, &encode(model, prompt), temperature, top_k, top_p)
+    for _ in range(max_tokens):
+        if is_end(model, next):
+            break
+        tokens.push(next)
+        if len(s) >= model.context:
+            break
+        next = check step(model, &mut s, &[next], temperature, top_k, top_p)
+    return tokenizer.decode(&model.inner.tokenizer, &tokens)
+
+# --- inside ----------------------------------------------------------------------------
+
+# The next token from `logits`: the likeliest at temperature 0, else drawn among the likeliest.
+manual fn sample(logits: &vector[f32], temperature: f32, top_k: size, top_p: f32) -> u32:
+    const n: size = len(logits)
+    if temperature <= 0.0 or top_k == 1:
+        mut best: size = 0
+        for i in range(1, n):
+            if logits[i] > logits[best]:
+                best = i
+        return u32(best)
+    mut top: f32 = logits[0]
+    for i in range(1, n):
+        if logits[i] > top:
+            top = logits[i]
+    # Each token as its chance (the bits of a positive float sort as the float), then its number.
+    mut ranked: vector[u64] = []
+    mut total: f32 = 0.0
+    for i in range(n):
+        const p: f32 = kernels.exp((logits[i] - top) / temperature)
+        total += p
+        ranked.push((u64(u32.reinterpret(p)) << 32) | u64(i))
+    ranked.sort()
+    ranked.reverse()
+    mut keep: size = n
+    if top_k > 0 and top_k < keep:
+        keep = top_k
+    mut kept: f32 = 0.0
+    for k in range(keep):
+        kept += f32.reinterpret(u32.truncate(ranked[k] >> 32)) / total
+        if kept >= top_p:
+            keep = k + 1
+            break
+    mut sum: f32 = 0.0
+    for k in range(keep):
+        sum += f32.reinterpret(u32.truncate(ranked[k] >> 32))
+    mut draw: f32 = f32(random.float()) * sum
+    for k in range(keep):
+        draw -= f32.reinterpret(u32.truncate(ranked[k] >> 32))
+        if draw <= 0.0:
+            return u32.truncate(ranked[k])
+    return u32.truncate(ranked[keep - 1])

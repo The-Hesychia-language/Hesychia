@@ -1144,6 +1144,23 @@ const p: SIMD[f32, 4] = a * twos
 print(f"{p[0]}")
 ```
 
+### SIMD conversions and shifts
+Change the type of every lane, shift every lane, and read lanes from any address.
+```python
+const words: SIMD[i32, 4] = ptr[SIMD[i32, 4]](ptr(&bytes[1]))[0]
+const low: SIMD[i32, 4] = words & SIMD[i32, 4](15)
+const high: SIMD[i32, 4] = (words >> 4) & SIMD[i32, 4](15)
+const f: SIMD[f32, 4] = SIMD[f32, 4](low)
+```
+
+### `multiply_pairs`
+Multiply 16-bit lanes and add them by pairs, into 32-bit lanes.
+```python
+const a: SIMD[i16, 8] = SIMD[i16, 8](1, 2, 3, 4, 5, 6, 7, 8)
+const sums: SIMD[i32, 4] = multiply_pairs(a, a)
+print(f"{sums[0]}")
+```
+
 ### `@panic_handler`
 Run code before the program stops on a fault.
 ```python
@@ -1192,6 +1209,14 @@ f = fs.open("out.txt", fs.Mode.Write)
 print("hi", to=f)
 data = fs.read_bytes("in.bin")
 path = fs.join("data", "sales.csv")
+```
+
+### `fs.map`
+A file's bytes in memory, read from the disk as they are used.
+```python
+m = fs.map("model.gguf")
+print(f"{len(m)} {m[0]}")
+header = m.bytes(0, 16)
 ```
 
 ### `math`
@@ -1508,3 +1533,52 @@ from offsec.tube import interactive
 
 interactive(conn)     # until Ctrl-D
 ```
+
+---
+
+## 20. AI
+
+### `ai.llm`
+Run a language model on this machine, from a GGUF file or a Hugging Face folder.
+```python
+import ai.llm
+
+model = llm.load("models/mistral-7b-instruct.Q4_K_M.gguf")
+text = llm.generate(model, "Il était une fois", max_tokens=200)
+```
+
+### Streaming
+Write the text as it comes.
+```python
+from io import stdout
+
+text = llm.stream(model, "Il était une fois", to=stdout, temperature=0.7, seed=42)
+```
+
+### Devices
+Run on the graphics card through Vulkan, or on the processor.
+```python
+model = llm.load(path, device=llm.Device.Gpu, context=8192)
+print(f"{model.device()} {model.device_name()}")
+```
+
+### Token by token
+Read a prompt, then pick each token yourself.
+```python
+manual fn main():
+    const model: llm.Model = check llm.load("models/llama-3.2-1b")
+    mut state: llm.State = llm.state(&model)
+    mut next: u32 = check llm.step(&model, &mut state, &llm.encode(&model, "Bonjour"))
+    mut tokens: vector[u32] = []
+    while not llm.is_end(&model, next):
+        tokens.push(next)
+        next = check llm.step(&model, &mut state, &[next], temperature=0.0)
+    print(llm.decode(&model, &tokens))
+```
+
+### Logits
+The scores of every token after the last one read.
+```python
+scores = llm.logits(state)
+```
+

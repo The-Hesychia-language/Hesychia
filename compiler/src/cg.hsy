@@ -69,9 +69,14 @@ manual struct Emitter:
     m: size
     # The source file of the function being written, as `options.file_names` indexes it.
     file: size
+    # Pairs (vector, index) whose `vector[index]` needs no bounds check in the loop being
+    # written: `for index in range(len(vector))` whose body cannot change the vector's length.
+    unchecked: vector[(str, str)]
+    # Indexes checked before the loop being written, which needs them no more (loop versioning).
+    unchecked_at: vector[ExprId]
 
 manual fn generate(owned modules: vector[Lowered], owned table: TypeTable, owned signatures: dict[str, Signature], owned panic_handler: Optional[str], owned options: Options) -> str:
-    mut e: Emitter = Emitter(out="", indent=0, temps=0, helpers=no_helpers(), types=new_registry(table, panic_handler), tracks_where=False, scopes=[], borrowed_match=[], signatures=signatures, fn_ret=simple(Kind.Void), fn_raises=[], fn_level=Level.Manual, tries=[], lambdas="", options=options, modules=modules, m=0, file=0)
+    mut e: Emitter = Emitter(out="", indent=0, temps=0, helpers=no_helpers(), types=new_registry(table, panic_handler), tracks_where=False, scopes=[], borrowed_match=[], signatures=signatures, fn_ret=simple(Kind.Void), fn_raises=[], fn_level=Level.Manual, tries=[], lambdas="", options=options, modules=modules, m=0, file=0, unchecked=[], unchecked_at=[])
     return emit_program(&mut e)
 
 # --- reading the checked program ---
@@ -290,6 +295,10 @@ manual fn emit_declarations(e: &mut Emitter, bodies: &vector[Body], used: &set[s
                             e.types.uses_case = True
                         if x.symbol.starts_with("hsy_arena_"):
                             e.types.uses_arena = True
+                        if x.symbol.starts_with("hsy_map_"):
+                            e.types.uses_map = True
+                        if x.symbol.starts_with("hsy_gpu_"):
+                            e.types.uses_gpu = True
                         if x.symbol.starts_with("hsy_net_") or x.symbol.starts_with("hsy_tls_"):
                             e.types.uses_net = True
                             e.types.uses_alloc = True

@@ -1,0 +1,25 @@
+from io import print
+
+manual fn main():
+    const size_px: i64 = 1500
+    const max_iter: i64 = 200
+    mut inside: i64 = 0
+    mut py: i64 = 0
+    while py < size_px:
+        const ci: f64 = 2.0 * f64(py) / f64(size_px) - 1.0
+        mut px: i64 = 0
+        while px < size_px:
+            const cr: f64 = 2.5 * f64(px) / f64(size_px) - 2.0
+            mut zr: f64 = 0.0
+            mut zi: f64 = 0.0
+            mut k: i64 = 0
+            while k < max_iter and zr * zr + zi * zi <= 4.0:
+                const t: f64 = zr * zr - zi * zi + cr
+                zi = 2.0 * zr * zi + ci
+                zr = t
+                k += 1
+            if k == max_iter:
+                inside += 1
+            px += 1
+        py += 1
+    print(f"{inside}")

@@ -5,10 +5,10 @@ from diag import Span
 from ast import ExprId, StmtId, ExprKind, StmtKind, FnDecl, Param, Capture, Handler, Catch, Pattern, SelectCase, Builtin, Level
 from types import Type, Kind, typed, simple, int_type, signed, is_numeric
 from cg import Emitter, Scope, TryFrame, Signature, line, temp, ex, ety, espan, st, c_params
-from cg_types import drop_of, type_key, int_c_name, c_type, drop_fn, copy_fn, show_fn, result_type, release_fn, closure, thread_block, shared_block, shared_hooks, is_pointer, c_ident, fn_params, fn_ret, fn_type_of
-from cg_expr import emit_expr, emit_none, is_place, c_string
+from cg_types import drop_of, type_key, int_c_name, c_type, drop_fn, copy_fn, show_fn, result_type, release_fn, closure, thread_block, shared_block, shared_hooks, is_pointer, c_ident, fn_params, fn_ret, fn_type_of, int_contains
+from cg_expr import emit_expr, emit_none, is_place, c_string, bounds_of, IntBounds
 from cg_stmt import emit_stmt, emit_body, emit_block, ends_with_jump, pattern_test, emit_bindings, take_part
-from cg_helpers import call, INDEX
+from cg_helpers import call, checked_index
 
 # --- owned values ---
 
@@ -402,6 +402,29 @@ manual fn emit_low_level_builtin(e: &mut Emitter, op: Builtin, args: &vector[Exp
             if len(values) == 1:
                 return f"((({c_type(&mut e.types, ty)}){{0}}) + ({c_type(&mut e.types, &ty.args[0])})({values[0]}))"
             return f"(({c_type(&mut e.types, ty)}){{{", ".join(values)}}})"
+        case Builtin.MultiplyPairs:
+            e.types.uses_pairs = True
+            const operand: str = c_type(&mut e.types, &ety(e, args[0]))
+            if ty.n == 4:
+                return f"(({c_type(&mut e.types, ty)})hsy_multiply_pairs4((hsy_pairs_h)({values[0]}), (hsy_pairs_h)({values[1]})))"
+            const a: str = temp(e, "pairs")
+            const b: str = temp(e, "pairs")
+            const out: str = temp(e, "pairs")
+            return f"({{ {operand} {a} = {values[0]}; {operand} {b} = {values[1]}; {c_type(&mut e.types, ty)} {out}; hsy_multiply_pairs((const int16_t*)&{a}, (const int16_t*)&{b}, (int32_t*)&{out}, {ty.n}); {out}; }})"
+        case Builtin.SimdConvert:
+            # Floats to integers: a lane that does not fit stops the program, as `T(x)` does.
+            const source: Type = ety(e, args[0])
+            const target: str = c_type(&mut e.types, ty)
+            if source.args[0].kind == Kind.Float and ty.args[0].kind == Kind.Int:
+                const b: IntBounds = bounds_of(&ty.args[0].name)
+                const v: str = temp(e, "lanes")
+                return f"({{ {c_type(&mut e.types, &source)} {v} = {values[0]}; for (int i = 0; i < {ty.n}; i++) if (!({v}[i] > {b.low} - 1.0 && {v}[i] < {b.high})) hsy_panic_says(\"a lane does not fit in `{ty.args[0].name}`\"); __builtin_convertvector({v}, {target}); }})"
+            if source.args[0].kind == Kind.Int and ty.args[0].kind == Kind.Int and not int_contains(&ty.args[0].name, &source.args[0].name):
+                # Integers to a type that may not hold them: each lane checked, as `T(x)` does.
+                const v: str = temp(e, "lanes")
+                const lane: str = int_c_name(&ty.args[0].name)
+                return f"({{ {c_type(&mut e.types, &source)} {v} = {values[0]}; for (int i = 0; i < {ty.n}; i++) {{ {lane} r; if (__builtin_add_overflow({v}[i], 0, &r)) hsy_panic_says(\"a lane does not fit in `{ty.args[0].name}`\"); }} __builtin_convertvector({v}, {target}); }})"
+            return f"__builtin_convertvector({values[0]}, {target})"
         case _:
             return None
 
@@ -428,12 +451,65 @@ manual fn emit_bytes(e: &mut Emitter, ty: &Type, bytes: &vector[u8]) -> str:
     const n: size = len(bytes)
     return f"({{ static const uint8_t {data}[] = {{{",".join(&listed)}}}; {c} {name} = {{0}}; {c}_reserve(&{name}, {n}); memcpy({name}.data, {data}, {n}); {name}.len = {n}; {name}; }})"
 
+# Whether `base[index]` is known to be in bounds: checked before its loop, or a pair of
+# `e.unchecked`.
+manual fn in_bounds(e: &Emitter, base: ExprId, index: ExprId) -> bool:
+    for id in &e.unchecked_at:
+        if id.at == index.at:
+            return True
+    const vector: Optional[str] = vector_name(e, base)
+    if vector is None:
+        return False
+    match ex(e, index):
+        case ExprKind.Name(name):
+            for pair in &e.unchecked:
+                if pair[0] == vector and pair[1] == name:
+                    return True
+            return False
+        case _:
+            return False
+
+# The variable a vector is read from: `v`, or `v` borrowed or read through (`&*v` for a
+# reference parameter).
+manual fn vector_name(e: &Emitter, id: ExprId) -> Optional[str]:
+    match ex(e, id):
+        case ExprKind.Name(name):
+            return name.copy()
+        case ExprKind.AddrOf(_, inner) | ExprKind.Deref(inner):
+            return vector_name(e, inner)
+        case _:
+            return None
+
+# `f()[i]`: the vector is computed once, the item taken out of it (copied, when it owns
+# memory), and the vector released, as `emit_field` does for `f().name`.
+manual fn emit_temporary_index(e: &mut Emitter, base: ExprId, index: ExprId) -> str:
+    const vector_ty: Type = ety(e, base)
+    const item_ty: Type = vector_ty.args[0].copy()
+    const whole: str = c_type(&mut e.types, &vector_ty)
+    const item: str = c_type(&mut e.types, &item_ty)
+    const held: str = temp(e, "whole")
+    const part: str = temp(e, "item")
+    const base_code: str = emit_expr(e, base)
+    const position: str = emit_expr(e, index)
+    const slot: str = f"{held}.data[{checked_index(&mut e.helpers, &position, &ety(e, index).name, &f"{held}.len")}]"
+    mut taken: str = slot.copy()
+    if e.types.table.needs_drop(&item_ty):
+        taken = f"{copy_fn(&mut e.types, &item_ty)}(&{slot})"
+    mut release: str = ""
+    const drop: Optional[str] = drop_fn(&mut e.types, &vector_ty)
+    if drop is not None:
+        release = f"{drop}(&{held}); "
+    return f"({{ {whole} {held} = {base_code}; {item} {part} = {taken}; {release}{part}; }})"
+
 # `v[i]` on a vector, checked against its current length.
 manual fn emit_vector_index(e: &mut Emitter, base: ExprId, index: ExprId) -> str:
+    if not is_place(e, base):
+        return emit_temporary_index(e, base, index)
     const vector: str = emit_expr(e, base)
     const position: str = emit_expr(e, index)
-    const bound: str = call(&mut e.helpers, INDEX, "")
-    return f"{vector}.data[{bound}((__int128)({position}), {vector}.len)]"
+    if in_bounds(e, base, index):
+        return f"{vector}.data[{position}]"
+    return f"{vector}.data[{checked_index(&mut e.helpers, &position, &ety(e, index).name, &f"{vector}.len")}]"
 
 # --- errors ---
 

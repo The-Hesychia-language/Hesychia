@@ -1,0 +1,18 @@
+from io import print
+
+manual struct Item:
+    name: str
+
+manual fn pair(owned label: str, owned item: Item) -> str:
+    return f"{label}:{item.name}"
+
+# An argument that reads a value is computed before a later one moves it away, as written.
+manual fn main():
+    mut d: dict[str, Item] = dict[str, Item]()
+    const a: Item = Item(name="a")
+    d[a.name.copy()] = a
+    print(f"{d.keys()}")
+    const b: Item = Item(name="b")
+    print(pair(b.name.copy(), b))
+# expect: ['a']
+# expect: b:b

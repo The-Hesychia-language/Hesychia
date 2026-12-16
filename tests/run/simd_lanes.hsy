@@ -1,0 +1,21 @@
+from io import print
+
+# SIMD lanes converted to another number type, shifted, and read from any address.
+manual fn main():
+    const bytes: vector[u8] = [0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0, 1, 2, 3, 4, 5, 6, 7, 8, 0xFF]
+    const q: SIMD[u8, 16] = ptr[SIMD[u8, 16]](ptr(&bytes[1]))[0]
+    const low: SIMD[u8, 16] = q & SIMD[u8, 16](15)
+    const high: SIMD[u8, 16] = q >> 4
+    const f: SIMD[f32, 16] = SIMD[f32, 16](low)
+    print(f"{low[0]} {high[0]} {f[1]} {(q << 4)[0]}")
+    const w: SIMD[i32, 4] = SIMD[i32, 4](-3, 7, 100, -100)
+    const half: SIMD[f32, 4] = SIMD[f32, 4](w) * SIMD[f32, 4](0.5)
+    const ints: SIMD[i32, 4] = SIMD[i32, 4](half)
+    print(f"{half[0]} {half[3]} {ints[1]} {(w >> 1)[0]}")
+    const wide: SIMD[i64, 4] = SIMD[i64, 4](w)
+    const narrow: SIMD[u8, 4] = SIMD[u8, 4](w & SIMD[i32, 4](255))
+    mut n: i32 = 9
+    print(f"{(w << n)[1]} {wide[3]} {narrow[3]} {size_of[SIMD[f32, 4]]()} {align_of[SIMD[f32, 4]]()}")
+# expect: 4 3 6.0 64
+# expect: -1.5 -50.0 3 -2
+# expect: 3584 -100 156 16 4

@@ -1,0 +1,42 @@
+import ai.llm
+import fs
+from io import print, IoError
+
+# A tiny Llama: a SentencePiece vocabulary, and tensors in F32, F16, BF16, Q8_0, Q4_0, Q5_0,
+# Q5_1 and Q4_K. The tokens and logits expected are those of transformers on the same weights
+# (the processor multiplies the quantized weights by the input turned into 16-bit integers, so
+# the logits agree to about 1e-3).
+managed fn main():
+    fs.write_bytes("hsy-ai-tiny.gguf", embed_bytes("lib/tiny.gguf"))
+    model = llm.load("hsy-ai-tiny.gguf", device=llm.Device.Cpu)
+    tokens = llm.encode(model, "the cat is")
+    print(f"{tokens}")
+    state = llm.state(model)
+    next = llm.step(model, state, tokens, temperature=0.0)
+    logits = llm.logits(state)
+    print(f"{logits[0]:.2f} {logits[1]:.2f} {logits[2]:.2f} {logits[3]:.2f}")
+    out = vector[u32]()
+    for _ in range(8):
+        out.push(next)
+        next = llm.step(model, state, [next], temperature=0.0)
+    print(f"{out} {len(state)}")
+    print(llm.decode(model, llm.encode(model, "the dog sat on the mat")))
+    print(f"{llm.is_end(model, 2)} {llm.is_end(model, 3)} {model.context()}")
+    fs.write_bytes("hsy-ai-cut.gguf", fs.read_bytes("hsy-ai-tiny.gguf")[0:1000])
+    for path in ["hsy-ai-cut.gguf", "model.bin", "hsy-ai-none.gguf"]:
+        try:
+            _model = llm.load(path)
+        except llm.LlmError as e:
+            print(e.reason)
+        except IoError as e:
+            print(f"io: {e.reason}")
+    fs.remove("hsy-ai-tiny.gguf")
+    fs.remove("hsy-ai-cut.gguf")
+# expect: [1, 272, 277, 287]
+# expect: -0.83 0.17 0.80 0.93
+# expect: [89, 201, 201, 172, 201, 248, 39, 248] 12
+# expect: the dog sat on the mat
+# expect: True False 128
+# expect: the file ends before byte 996 + 8: it is cut or damaged
+# expect: model.bin is a pickle file, which runs code when loaded: use a .safetensors or .gguf version
+# expect: io: No such file or directory

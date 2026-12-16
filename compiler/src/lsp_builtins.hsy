@@ -19,6 +19,7 @@ manual fn builtins() -> vector[Builtin]:
     all.push(Builtin(name="atomic", signature="atomic(value) -> atomic[T]", doc="An integer or a `bool` that threads read and change without a lock."))
     all.push(Builtin(name="mutex", signature="mutex(value) -> mutex[T]", doc="A value that one thread at a time reaches, with `with m as x:`."))
     all.push(Builtin(name="scope", signature="scope() -> scope", doc="A block whose threads may borrow local values: `with scope() as s:`, then `s.spawn(...)`. They are joined at its end."))
+    all.push(Builtin(name="multiply_pairs", signature="multiply_pairs(a: SIMD[i16, 2N], b: SIMD[i16, 2N]) -> SIMD[i32, N]", doc="Lane `i` is `a[2i]*b[2i] + a[2i+1]*b[2i+1]`: products of 16-bit lanes added by pairs, in 32 bits."))
     all.push(Builtin(name="allocate", signature="allocate[T](value) -> heap[T]", doc="Puts `value` on the heap."))
     all.push(Builtin(name="deallocate", signature="deallocate(owned value: heap[T]) -> T", doc="Takes the value back from the heap."))
     all.push(Builtin(name="size_of", signature="size_of[T]() -> size", doc="The size of `T` in bytes."))

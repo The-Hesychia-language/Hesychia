@@ -52,6 +52,14 @@ priv extern fn copy_mode(path: ptr[u8], like: ptr[u8]) -> i32
 priv extern fn replace(old: ptr[u8], new: ptr[u8]) -> i32
 @symbol("hsy_real_path")
 priv extern fn real_path(path: ptr[u8]) -> Optional[ptr[u8]]
+@symbol("hsy_map_open")
+priv extern fn map_open(path: ptr[u8]) -> Optional[ptr[u8]]
+@symbol("hsy_map_data")
+priv extern fn map_data(map: ptr[u8]) -> ptr[u8]
+@symbol("hsy_map_length")
+priv extern fn map_length(map: ptr[u8]) -> size
+@symbol("hsy_map_close")
+priv extern fn map_close(map: ptr[u8])
 
 # What `kind` tests a path for.
 manual enum Kind:
@@ -299,6 +307,48 @@ manual fn read_bytes(path: &str, limit: Optional[size] = None) -> vector[u8] rai
     if failed:
         raise IoError(path=f"{path}", reason=reason)
     return data
+
+# A file's bytes, mapped into memory by `map`: `m[i]` reads byte `i`, `len(m)` counts them.
+# The system reads a part of the file only when it is used, so a file of several gigabytes
+# costs nothing until it is read. A write changes the program's copy, never the file. The
+# mapping is released at the end of the scope.
+manual struct Map(Index, Len, Drop):
+    priv handle: ptr[u8]
+    priv at: ptr[u8]
+    priv length: size
+
+    method index(&self, i: &size) -> ptr[u8]:
+        if i >= self.length:
+            panic(f"fs: byte {i} is out of bounds for a map of {self.length} bytes")
+        return self.at + i
+
+    method len(&self) -> size:
+        return self.length
+
+    # A copy of the bytes from `start` to `end`.
+    method bytes(&self, start: size, end: size) -> vector[u8]:
+        if start > end or end > self.length:
+            panic(f"fs: bytes {start} to {end} are out of bounds for a map of {self.length} bytes")
+        mut out: vector[u8] = []
+        for i in range(start, end):
+            out.push(self.at[i])
+        return out
+
+    # The address of the first byte, for code that reads the bytes in place (`manual`, C);
+    # it is valid as long as the map is.
+    method address(&self) -> ptr[u8]:
+        return self.at
+
+    method drop(&mut self):
+        map_close(self.handle)
+
+# The file at `path`, mapped into memory (`mmap`, `MapViewOfFile` on Windows): its bytes are
+# read only when used, which suits files too large to read at once.
+manual fn map(path: &str) -> Map raises IoError:
+    const handle: Optional[ptr[u8]] = map_open(path.to_c())
+    if handle is None:
+        raise failure(path)
+    return Map(handle=handle, at=map_data(handle), length=map_length(handle))
 
 # Writes `bytes` and closes the file; with `flush_to_disk`, the bytes reach the disk first.
 priv manual fn write_stream(handle: ptr[u8], path: &str, bytes: &vector[u8], flush_to_disk: bool) raises IoError:

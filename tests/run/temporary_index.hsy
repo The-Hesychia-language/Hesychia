@@ -1,0 +1,23 @@
+from io import print
+
+# `f()[i]` computes the vector once, takes the item out of it and releases it, as `f().name`
+# does with a struct: nothing leaks, whether the item owns memory or not.
+
+manual struct Named:
+    name: str
+
+manual fn words() -> vector[str]:
+    return ["a", "b"]
+
+manual fn numbers() -> vector[i64]:
+    return [4, 5]
+
+manual fn make() -> Named:
+    return Named(name="z")
+
+manual fn main():
+    const word: str = words()[1].copy()
+    print(f"{word} {words()[0]} {len(words()[1])}")
+    print(f"{numbers()[0] + numbers()[1]} {make().name}")
+# expect: b a 1
+# expect: 9 z

@@ -1,0 +1,20 @@
+from io import print
+
+manual fn main():
+    const n: size = 400
+    mut a: vector[f64] = []
+    mut b: vector[f64] = []
+    mut c: vector[f64] = []
+    for i in range(n * n):
+        a.push(f64(i % 7) * 0.5)
+        b.push(f64(i % 5) * 0.25)
+        c.push(0.0)
+    for i in range(n):
+        for k in range(n):
+            const aik: f64 = a[i * n + k]
+            for j in range(n):
+                c[i * n + j] += aik * b[k * n + j]
+    mut total: f64 = 0.0
+    for i in range(n * n):
+        total += c[i]
+    print(f"{total}")

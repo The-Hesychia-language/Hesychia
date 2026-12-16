@@ -1,0 +1,373 @@
+# ai.gpu: a language model run on the graphics card, through Vulkan compute.
+#
+# The weights are copied to the card once, in the format of their file, and each step records
+# every layer's work in one list of dispatches, run at once; only the logits come back. The
+# shaders are GLSL, in `stdlib/ai/shaders/`, compiled to SPIR-V in `ai.shaders`.
+
+import ai.shaders
+import ai.kernels
+import ai.weights
+from thread import atomic
+from ai.weights import Tensor, DType
+from ai.transformer import Model, State, Config
+from ai.llm import LlmError
+
+@symbol("hsy_gpu_open")
+priv extern fn gpu_open() -> Optional[ptr[u8]]
+@symbol("hsy_gpu_error")
+priv extern fn gpu_error() -> ptr[u8]
+@symbol("hsy_gpu_name")
+priv extern fn gpu_name(g: ptr[u8]) -> ptr[u8]
+@symbol("hsy_gpu_is_processor")
+priv extern fn gpu_is_processor(g: ptr[u8]) -> i32
+@symbol("hsy_gpu_max_buffer")
+priv extern fn gpu_max_buffer(g: ptr[u8]) -> u64
+@symbol("hsy_gpu_buffer")
+priv extern fn gpu_buffer(g: ptr[u8], bytes: u64, host: i32) -> size
+@symbol("hsy_gpu_write")
+priv extern fn gpu_write(g: ptr[u8], id: size, offset: u64, src: ptr[u8], bytes: u64) -> i32
+@symbol("hsy_gpu_read")
+priv extern fn gpu_read(g: ptr[u8], id: size, offset: u64, dst: ptr[u8], bytes: u64) -> i32
+@symbol("hsy_gpu_pipeline")
+priv extern fn gpu_pipeline(g: ptr[u8], code: ptr[u32], words: size, bindings: u32) -> size
+@symbol("hsy_gpu_begin")
+priv extern fn gpu_begin(g: ptr[u8])
+@symbol("hsy_gpu_dispatch")
+priv extern fn gpu_dispatch(g: ptr[u8], pipeline: size, buffers: ptr[size], count: u32, push: ptr[u32], x: u32, y: u32) -> i32
+@symbol("hsy_gpu_run")
+priv extern fn gpu_run(g: ptr[u8]) -> i32
+@symbol("hsy_gpu_close")
+priv extern fn gpu_close(g: ptr[u8])
+
+# The device: its Vulkan context, closed with it.
+manual struct Device(Drop):
+    priv handle: ptr[u8]
+
+    # The name the driver gives the card.
+    method name(&self) -> str:
+        return str.from_c(gpu_name(self.handle))
+
+    # Whether Vulkan runs on the processor itself (Mesa's lavapipe, SwiftShader): no faster
+    # than the processor path.
+    method is_processor(&self) -> bool:
+        return gpu_is_processor(self.handle) != 0
+
+    method drop(&mut self):
+        gpu_close(self.handle)
+
+# The graphics card Vulkan finds; `LlmError` says why there is none.
+manual fn open() -> Device raises LlmError:
+    const handle: Optional[ptr[u8]] = gpu_open()
+    if handle is None:
+        raise LlmError(reason=f"no graphics card: {str.from_c(gpu_error())}")
+    return Device(handle=handle)
+
+# Rows `first` to `first + rows` of a matrix, in one buffer.
+manual struct Part:
+    buffer: size
+    first: size
+    rows: size
+
+# A matrix on the card, cut in parts when it is larger than one buffer may be.
+manual struct Matrix:
+    dtype: DType
+    cols: size
+    row_bytes: size
+    parts: vector[Part]
+
+manual struct Layer:
+    attn_norm: size
+    q: Matrix
+    k: Matrix
+    v: Matrix
+    o: Matrix
+    q_bias: size
+    k_bias: size
+    v_bias: size
+    q_norm: size
+    k_norm: size
+    ffn_norm: size
+    gate: Matrix
+    up: Matrix
+    down: Matrix
+
+# A model's weights on the card, the buffers of one step, and the key-value cache. The cache
+# belongs to one `State` at a time: the newest one that started from its first token.
+manual struct Runner:
+    device: Device
+    # The pipeline of each matrix type (by `DType` order), then the other shaders.
+    matvec: vector[size]
+    rmsnorm: size
+    rope: size
+    attention: size
+    swiglu: size
+    add: size
+    layers: vector[Layer]
+    out_norm: size
+    output: Matrix
+    speeds: size
+    keys: vector[size]
+    values: vector[size]
+    x: size
+    xb: size
+    xb2: size
+    q: size
+    hb: size
+    hb2: size
+    scores: size
+    logits: size
+    context: size
+    owner: atomic[u64]
+
+priv manual fn fail(what: &str) -> LlmError:
+    return LlmError(reason=f"graphics card: {what}: {str.from_c(gpu_error())}")
+
+priv manual fn dtype_index(dtype: DType) -> size:
+    match dtype:
+        case DType.F32:
+            return 0
+        case DType.F16:
+            return 1
+        case DType.BF16:
+            return 2
+        case DType.Q4_0:
+            return 3
+        case DType.Q4_1:
+            return 4
+        case DType.Q5_0:
+            return 5
+        case DType.Q5_1:
+            return 6
+        case DType.Q8_0:
+            return 7
+        case DType.Q4_K:
+            return 8
+        case DType.Q5_K:
+            return 9
+        case DType.Q6_K:
+            return 10
+
+priv manual fn pipeline[N: size](d: &Device, code: &array[u32, N], bindings: u32) -> size raises LlmError:
+    const id: size = gpu_pipeline(d.handle, ptr(&code[0]), N, bindings)
+    if id == 0:
+        raise fail("a shader")
+    return id
+
+priv manual fn buffer(d: &Device, bytes: size, host: bool) -> size raises LlmError:
+    mut flag: i32 = 0
+    if host:
+        flag = 1
+    const id: size = gpu_buffer(d.handle, u64(bytes), flag)
+    if id == 0:
+        raise fail("a buffer")
+    return id
+
+priv manual fn write(d: &Device, id: size, offset: size, src: ptr[u8], bytes: size) raises LlmError:
+    if gpu_write(d.handle, id, u64(offset), src, u64(bytes)) != 0:
+        raise fail("a copy to the card")
+
+# A buffer holding `values`, or 0 when there are none.
+priv manual fn floats(d: &Device, values: &vector[f32]) -> size raises LlmError:
+    if len(values) == 0:
+        return 0
+    const id: size = check buffer(d, len(values) * 4, False)
+    check write(d, id, 0, ptr[u8](ptr(&values[0])), len(values) * 4)
+    return id
+
+# How a block lies on the card: its bytes in the file, on the card, and where two bytes of
+# padding go so that every field starts on a 4-byte word (the shaders read whole words).
+priv manual fn card_block(dtype: DType) -> (size, size, size):
+    match dtype:
+        case DType.Q4_0:
+            return (18, 20, 2)
+        case DType.Q5_0:
+            return (22, 24, 2)
+        case DType.Q8_0:
+            return (34, 36, 2)
+        case DType.Q6_K:
+            return (210, 212, 210)
+        case _:
+            const (_, bytes): (size, size) = weights.block(dtype)
+            return (bytes, bytes, bytes)
+
+# `rows` rows of `t` from `first`, laid out as on the card.
+priv manual fn card_rows(t: &Tensor, first: size, rows: size) -> vector[u8]:
+    const (file_bytes, card_bytes, pad_at): (size, size, size) = card_block(t.dtype)
+    mut out: vector[u8] = []
+    const src: ptr[u8] = t.data + first * t.row_bytes()
+    const blocks: size = rows * t.row_bytes() // file_bytes
+    for b in range(blocks):
+        const at: ptr[u8] = src + b * file_bytes
+        for i in range(pad_at):
+            out.push(at[i])
+        for _ in range(card_bytes - file_bytes):
+            out.push(0)
+        for i in range(pad_at, file_bytes):
+            out.push(at[i])
+    return out
+
+# A matrix copied to the card, in parts of at most the largest buffer the device takes.
+priv manual fn matrix(d: &Device, t: &Tensor) -> Matrix raises LlmError:
+    if t.row_length() % 32 != 0:
+        raise LlmError(reason=f"graphics card: the rows of `{t.name}` are not a multiple of 32 numbers")
+    const (file_bytes, card_bytes, _): (size, size, size) = card_block(t.dtype)
+    const row_bytes: size = t.row_bytes() // file_bytes * card_bytes
+    const largest: size = size(gpu_max_buffer(d.handle))
+    const per_part: size = largest // row_bytes
+    if per_part == 0:
+        raise LlmError(reason=f"graphics card: a row of `{t.name}` is larger than a buffer")
+    # Rows are copied some megabytes at a time.
+    const per_copy: size = max(&size(1), size(16 << 20) // row_bytes)
+    mut parts: vector[Part] = []
+    mut first: size = 0
+    const total: size = t.rows()
+    while first < total:
+        const rows: size = min(&per_part, total - first)
+        const id: size = check buffer(d, rows * row_bytes, False)
+        mut done: size = 0
+        while done < rows:
+            const count: size = min(&per_copy, rows - done)
+            const bytes: vector[u8] = card_rows(t, first + done, count)
+            check write(d, id, done * row_bytes, ptr(&bytes[0]), len(bytes))
+            done += count
+        parts.push(Part(buffer=id, first=first, rows=rows))
+        first += rows
+    return Matrix(dtype=t.dtype, cols=t.row_length(), row_bytes=row_bytes, parts=parts)
+
+# Copies a model's weights to the card, and makes the buffers of its steps for `context`
+# positions. Unless `any_device`, a Vulkan device that is the processor itself is refused.
+manual fn upload(m: &Model, context: size, any_device: bool) -> Runner raises LlmError:
+    const d: Device = check open()
+    if not any_device and d.is_processor():
+        raise LlmError(reason=f"no graphics card: Vulkan runs on the processor ({d.name()})")
+    mut matvec: vector[size] = []
+    matvec.push(check pipeline(&d, &shaders.MATVEC_F32, 3))
+    matvec.push(check pipeline(&d, &shaders.MATVEC_F16, 3))
+    matvec.push(check pipeline(&d, &shaders.MATVEC_BF16, 3))
+    matvec.push(check pipeline(&d, &shaders.MATVEC_Q4_0, 3))
+    matvec.push(check pipeline(&d, &shaders.MATVEC_Q4_1, 3))
+    matvec.push(check pipeline(&d, &shaders.MATVEC_Q5_0, 3))
+    matvec.push(check pipeline(&d, &shaders.MATVEC_Q5_1, 3))
+    matvec.push(check pipeline(&d, &shaders.MATVEC_Q8_0, 3))
+    matvec.push(check pipeline(&d, &shaders.MATVEC_Q4_K, 3))
+    matvec.push(check pipeline(&d, &shaders.MATVEC_Q5_K, 3))
+    matvec.push(check pipeline(&d, &shaders.MATVEC_Q6_K, 3))
+    const c: Config = m.config.copy()
+    mut layers: vector[Layer] = []
+    for l in &m.layers:
+        layers.push(Layer(attn_norm=check floats(&d, &l.attn_norm), q=check matrix(&d, &l.q), k=check matrix(&d, &l.k), v=check matrix(&d, &l.v), o=check matrix(&d, &l.o), q_bias=check floats(&d, &l.q_bias), k_bias=check floats(&d, &l.k_bias), v_bias=check floats(&d, &l.v_bias), q_norm=check floats(&d, &l.q_norm), k_norm=check floats(&d, &l.k_norm), ffn_norm=check floats(&d, &l.ffn_norm), gate=check matrix(&d, &l.gate), up=check matrix(&d, &l.up), down=check matrix(&d, &l.down)))
+    const kv: size = context * c.kv_heads * c.head_dim * 4
+    mut keys: vector[size] = []
+    mut values: vector[size] = []
+    for _ in range(c.layers):
+        keys.push(check buffer(&d, kv, False))
+        values.push(check buffer(&d, kv, False))
+    const wide: size = max(&c.dim, c.heads * c.head_dim) * 4
+    const out_norm: size = check floats(&d, &m.out_norm)
+    const output: Matrix = check matrix(&d, &m.output)
+    const speeds: size = check floats(&d, &c.speeds)
+    const x: size = check buffer(&d, c.dim * 4, True)
+    const xb: size = check buffer(&d, wide, False)
+    const xb2: size = check buffer(&d, wide, False)
+    const q: size = check buffer(&d, c.heads * c.head_dim * 4, False)
+    const hb: size = check buffer(&d, c.ffn * 4, False)
+    const hb2: size = check buffer(&d, c.ffn * 4, False)
+    const scores: size = check buffer(&d, c.heads * context * 4, False)
+    const logits: size = check buffer(&d, c.vocab * 4, True)
+    const rmsnorm: size = check pipeline(&d, &shaders.RMSNORM, 3)
+    const rope: size = check pipeline(&d, &shaders.ROPE, 2)
+    const attention: size = check pipeline(&d, &shaders.ATTENTION, 5)
+    const swiglu: size = check pipeline(&d, &shaders.SWIGLU, 2)
+    const add: size = check pipeline(&d, &shaders.ADD, 2)
+    return Runner(device=d, matvec=matvec, rmsnorm=rmsnorm, rope=rope, attention=attention, swiglu=swiglu, add=add, layers=layers, out_norm=out_norm, output=output, speeds=speeds, keys=keys, values=values, x=x, xb=xb, xb2=xb2, q=q, hb=hb, hb2=hb2, scores=scores, logits=logits, context=context, owner=atomic(u64(0)))
+
+# --- one step --------------------------------------------------------------------------
+
+comptime MOST_GROUPS: size = 65535
+
+priv manual fn dispatch(r: &Runner, pipeline: size, buffers: &vector[size], push: &vector[u32], groups: size) raises LlmError:
+    mut words: array[u32, 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in range(len(push)):
+        words[i] = push[i]
+    mut x: size = groups
+    mut y: size = 1
+    if groups > MOST_GROUPS:
+        x = MOST_GROUPS
+        y = (groups + MOST_GROUPS - 1) // MOST_GROUPS
+    if gpu_dispatch(r.device.handle, pipeline, ptr(&buffers[0]), u32(len(buffers)), ptr(&mut words[0]), u32(x), u32(y)) != 0:
+        raise fail("a dispatch")
+
+# `out[out_off + row] = matrix · x[x_off ...]`, part by part.
+priv manual fn matvec(r: &Runner, w: &Matrix, x: size, x_off: size, out: size, out_off: size) raises LlmError:
+    for part in &w.parts:
+        check dispatch(r, r.matvec[dtype_index(w.dtype)], &[part.buffer, x, out], &[u32(part.rows), u32(w.cols), u32(w.row_bytes), u32(x_off), u32(out_off + part.first)], part.rows)
+
+priv manual fn add(r: &Runner, x: size, x_off: size, y: size, n: size) raises LlmError:
+    check dispatch(r, r.add, &[x, y], &[u32(n), u32(x_off), 0], (n + 63) // 64)
+
+priv manual fn norm(r: &Runner, x: size, x_off: size, weight: size, out: size, n: size, groups: size, eps: f32) raises LlmError:
+    check dispatch(r, r.rmsnorm, &[x, weight, out], &[u32(n), u32(x_off), u32(x_off), u32.reinterpret(eps)], groups)
+
+# Reads `token` at the next position of `s`, as `transformer.forward` does, on the card.
+manual fn forward(r: &Runner, m: &Model, s: &mut State, token: u32, state_id: u64) raises LlmError:
+    const c: Config = m.config.copy()
+    if s.pos >= s.context or s.pos >= r.context:
+        raise LlmError(reason=f"the context of {s.context} tokens is full")
+    if size(token) >= c.vocab:
+        raise LlmError(reason=f"the token {token} is not in the vocabulary of {c.vocab}")
+    if r.owner.load() != state_id:
+        if s.pos != 0:
+            raise LlmError(reason="on the graphics card, one State at a time keeps its tokens: a newer State has taken the cache of this one")
+        r.owner.store(state_id)
+    const kv_dim: size = c.kv_heads * c.head_dim
+    const q_dim: size = c.heads * c.head_dim
+    kernels_row(m, token, &mut s.x)
+    check write(&r.device, r.x, 0, ptr[u8](ptr(&s.x[0])), c.dim * 4)
+    mut first: size = 0
+    mut count: size = s.pos + 1
+    if c.window > 0 and count > c.window:
+        first = count - c.window
+        count = c.window
+    gpu_begin(r.device.handle)
+    for l in range(c.layers):
+        const layer: Layer = r.layers[l].copy()
+        const keys: size = r.keys[l]
+        const values: size = r.values[l]
+        const at: size = s.pos * kv_dim
+        check dispatch(r, r.rmsnorm, &[r.x, layer.attn_norm, r.xb], &[u32(c.dim), 0, 0, u32.reinterpret(c.eps)], 1)
+        check matvec(r, &layer.q, r.xb, 0, r.q, 0)
+        check matvec(r, &layer.k, r.xb, 0, keys, at)
+        check matvec(r, &layer.v, r.xb, 0, values, at)
+        if layer.q_bias != 0:
+            check add(r, r.q, 0, layer.q_bias, q_dim)
+            check add(r, keys, at, layer.k_bias, kv_dim)
+            check add(r, values, at, layer.v_bias, kv_dim)
+        if layer.q_norm != 0:
+            check norm(r, r.q, 0, layer.q_norm, r.q, c.head_dim, c.heads, c.eps)
+            check norm(r, keys, at, layer.k_norm, keys, c.head_dim, c.kv_heads, c.eps)
+        mut neox: u32 = 0
+        if c.neox:
+            neox = 1
+        check dispatch(r, r.rope, &[r.q, r.speeds], &[u32(c.heads), u32(c.head_dim), u32(s.pos), neox, 0], (c.heads * c.head_dim // 2 + 63) // 64)
+        check dispatch(r, r.rope, &[keys, r.speeds], &[u32(c.kv_heads), u32(c.head_dim), u32(s.pos), neox, u32(at)], (c.kv_heads * c.head_dim // 2 + 63) // 64)
+        check dispatch(r, r.attention, &[r.q, keys, values, r.scores, r.xb2], &[u32(c.head_dim), u32(c.heads // c.kv_heads), u32(kv_dim), u32(first), u32(count), u32(r.context)], c.heads)
+        check matvec(r, &layer.o, r.xb2, 0, r.xb, 0)
+        check add(r, r.x, 0, r.xb, c.dim)
+        check dispatch(r, r.rmsnorm, &[r.x, layer.ffn_norm, r.xb], &[u32(c.dim), 0, 0, u32.reinterpret(c.eps)], 1)
+        check matvec(r, &layer.gate, r.xb, 0, r.hb, 0)
+        check matvec(r, &layer.up, r.xb, 0, r.hb2, 0)
+        check dispatch(r, r.swiglu, &[r.hb, r.hb2], &[u32(c.ffn)], (c.ffn + 63) // 64)
+        check matvec(r, &layer.down, r.hb, 0, r.xb, 0)
+        check add(r, r.x, 0, r.xb, c.dim)
+    check dispatch(r, r.rmsnorm, &[r.x, r.out_norm, r.xb], &[u32(c.dim), 0, 0, u32.reinterpret(c.eps)], 1)
+    check matvec(r, &r.output, r.xb, 0, r.logits, 0)
+    if gpu_run(r.device.handle) != 0:
+        raise fail("running a step")
+    if gpu_read(r.device.handle, r.logits, 0, ptr[u8](ptr(&mut s.logits[0])), u64(c.vocab * 4)) != 0:
+        raise fail("reading the logits")
+    s.pos += 1
+
+# The embedding row of `token`, as floats in `x`.
+priv manual fn kernels_row(m: &Model, token: u32, x: &mut vector[f32]):
+    kernels.unpack_row(&m.embedding, size(token), ptr(&mut x[0]))
+

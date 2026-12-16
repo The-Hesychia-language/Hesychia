@@ -1,0 +1,18 @@
+from io import print
+
+manual fn main():
+    const n: u64 = 1000000
+    mut d: dict[u64, u64] = {}
+    mut x: u64 = 42
+    mut i: u64 = 0
+    while i < n:
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        d[(x >> 33) % 2000000] = i
+        i += 1
+    mut hits: u64 = 0
+    mut k: u64 = 0
+    while k < 2000000:
+        if k in d:
+            hits += 1
+        k += 1
+    print(f"{len(d)} {hits}")

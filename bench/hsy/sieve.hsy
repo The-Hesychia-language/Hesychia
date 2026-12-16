@@ -1,0 +1,18 @@
+from io import print
+
+manual fn main():
+    const n: size = 30000000
+    mut composite: vector[bool] = []
+    for _i in range(n + 1):
+        composite.push(False)
+    mut count: i64 = 0
+    mut i: size = 2
+    while i <= n:
+        if not composite[i]:
+            count += 1
+            mut j: size = i * i
+            while j <= n:
+                composite[j] = True
+                j += i
+        i += 1
+    print(f"{count}")

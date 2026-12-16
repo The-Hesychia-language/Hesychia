@@ -1,0 +1,22 @@
+// Rotates `heads` heads of `dim` numbers at v_off by position `pos`, one thread to a pair.
+// push: heads, dim, pos, neox, v_off
+layout(std430, binding = 0) buffer Vectors { float v[]; };
+layout(std430, binding = 1) readonly buffer Speeds { float speed[]; };
+
+void main() {
+    uint half_dim = p[1] / 2u;
+    uint id = group_index() * 64u + gl_LocalInvocationID.x;
+    if (id >= p[0] * half_dim) return;
+    uint h = id / half_dim;
+    uint i = id % half_dim;
+    float angle = float(p[2]) * speed[i];
+    float c = cos(angle);
+    float s = sin(angle);
+    uint base = p[4] + h * p[1];
+    uint a = p[3] != 0u ? base + i : base + 2u * i;
+    uint b = p[3] != 0u ? base + i + half_dim : base + 2u * i + 1u;
+    float x0 = v[a];
+    float x1 = v[b];
+    v[a] = x0 * c - x1 * s;
+    v[b] = x0 * s + x1 * c;
+}
