@@ -311,6 +311,61 @@ manual fn emit_comprehension(e: &mut Emitter, result: &str, fill: StmtId, ty: &T
     # Kept on separate lines: the body carries `#line` directives.
     return f"({{\n{body}{name}; }})"
 
+# `yes if cond else no`, from the `if` the checker filled its hidden variable with. Each branch
+# computes its value in a block of its own, run only when chosen, as the right side of `and` /
+# `or` is; the variable starts empty, so nothing is released when a branch sets it, and it is
+# given away as the value.
+manual fn emit_ternary(e: &mut Emitter, result: &str, fill: StmtId, ty: &Type) -> str:
+    mut cond: ExprId = ExprId(at=0)
+    mut yes: ExprId = ExprId(at=0)
+    mut no: ExprId = ExprId(at=0)
+    match st(e, fill):
+        case StmtKind.If(branches, otherwise):
+            const rest: Optional[vector[StmtId]] = otherwise
+            if len(branches) != 1 or rest is None:
+                panic("a conditional expression has one branch and an `else`")
+            cond = branches[0].cond
+            yes = assigned_value(e, &branches[0].body)
+            no = assigned_value(e, &rest)
+        case _:
+            panic("a conditional expression is filled by an `if`")
+    const out: str = e.out.take()
+    const indent: size = e.indent
+    e.indent = 0
+    const c: str = c_type(&mut e.types, ty)
+    const name: str = c_ident(result)
+    line(e, &f"{c} {name} = {{0}};")
+    const test: str = emit_condition(e, cond)
+    line(e, &f"if ({test}) {{")
+    emit_ternary_branch(e, &name, yes)
+    line(e, "} else {")
+    emit_ternary_branch(e, &name, no)
+    line(e, "}")
+    const body: str = e.out.take()
+    e.out = out
+    e.indent = indent
+    # Kept on separate lines: the body may carry `#line` directives.
+    return f"({{\n{body}{name}; }})"
+
+manual fn emit_ternary_branch(e: &mut Emitter, name: &str, value: ExprId):
+    e.indent += 1
+    open_scope(e, False)
+    _ = hoist_expr(e, value)
+    const code: str = emit_expr(e, value)
+    line(e, &f"{name} = {code};")
+    close_scope(e, False)
+    e.indent -= 1
+
+# The value of the one assignment a branch of a conditional expression holds.
+manual fn assigned_value(e: &Emitter, body: &vector[StmtId]) -> ExprId:
+    if len(body) == 1:
+        match st(e, body[0]):
+            case StmtKind.Assign(_, _, value):
+                return value
+            case _:
+                pass
+    panic("a branch of a conditional expression assigns its value")
+
 # Assigning an owning value releases the old one, after the new one is computed.
 manual fn emit_assign(e: &mut Emitter, target: ExprId, op: Optional[BinOp], value: ExprId):
     const lhs: str = emit_expr(e, target)
@@ -868,6 +923,9 @@ manual fn fails_here(e: &Emitter, id: ExprId) -> bool:
             if op == BinOp.And or op == BinOp.Or:
                 return checks(e, right) > 0
             return False
+        # A branch, run only when chosen, fails in its own block: the whole counts once.
+        case ExprKind.TernaryOf(_, yes, no, _):
+            return checks(e, yes) + checks(e, no) > 0
         case _:
             return False
 
@@ -882,6 +940,12 @@ manual fn ordered(e: &Emitter, id: ExprId, seen: &mut size, total: size) -> bool
                     seen += 1
                     return fine
                 return fine and (seen == total or not calls(e, right))
+        case ExprKind.TernaryOf(cond, yes, no, _):
+            const fine: bool = ordered(e, cond, seen, total)
+            if fails_here(e, id):
+                seen += 1
+                return fine
+            return fine and (seen == total or not (calls(e, yes) or calls(e, no)))
         case _:
             pass
     mut fine: bool = True
@@ -901,6 +965,8 @@ manual fn calls(e: &Emitter, id: ExprId) -> bool:
             return True
         case ExprKind.Binary(_, left, right):
             return calls(e, left) or calls(e, right)
+        case ExprKind.TernaryOf(cond, yes, no, _):
+            return calls(e, cond) or calls(e, yes) or calls(e, no)
         case _:
             const listed5: vector[ExprId] = evaluated(e, id)
             for part in &listed5:
@@ -918,6 +984,9 @@ manual fn evaluated(e: &Emitter, id: ExprId) -> vector[ExprId]:
             if op == BinOp.And or op == BinOp.Or:
                 return [a]
             return [a, b]
+        # The branches are evaluated in blocks of their own, after the condition.
+        case ExprKind.TernaryOf(cond, _, _, _):
+            return [cond]
         case ExprKind.Index(a, b):
             return [a, b]
         case ExprKind.Range(start, end, step):
@@ -996,6 +1065,8 @@ manual fn produces(e: &Emitter, id: ExprId, ty: &Type) -> bool:
             return True
         case ExprKind.Binary(op, _, _):
             return op == BinOp.Add and ty.kind == Kind.Str
+        case ExprKind.TernaryOf(_, _, _, _):
+            return True
         case _:
             return False
 

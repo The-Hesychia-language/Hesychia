@@ -386,6 +386,14 @@ for name, age in ages.items():
     print(f"{name} {age}")
 ```
 
+### Conditional expressions
+Choose between two values in one line; only the chosen one is computed.
+```python
+label = "even" if n % 2 == 0 else "odd"
+size = len(name) if name is not None else 0
+grade = "A" if score >= 90 else "B" if score >= 80 else "C"
+```
+
 ### List comprehensions
 Build a list from another in one line.
 ```python

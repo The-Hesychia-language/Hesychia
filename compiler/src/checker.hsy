@@ -1946,6 +1946,8 @@ manual fn infer(tables: &mut Tables, c: &mut Checker, id: ExprId, owned expected
             return check check_formatted(tables, c, id, value, &spec, span)
         case ExprKind.Lambda(_, _, _, _):
             return check check_lambda(tables, c, id, False)
+        case ExprKind.Ternary(cond, yes, no):
+            return check check_ternary(tables, c, id, cond, yes, no, &expected, span)
         case _:
             panic("every expression is checked")
 
@@ -4914,6 +4916,8 @@ manual fn names(tables: &Tables, file: size, id: ExprId, name: &str) -> bool:
             return names(tables, file, e, name)
         case ExprKind.Binary(_, a, b):
             return names(tables, file, a, name) or names(tables, file, b, name)
+        case ExprKind.Ternary(a, b, d):
+            return names(tables, file, a, name) or names(tables, file, b, name) or names(tables, file, d, name)
         case ExprKind.Index(a, b):
             return names(tables, file, a, name) or names(tables, file, b, name)
         case ExprKind.Call(_, type_args, args):
@@ -5595,6 +5599,10 @@ manual fn mark_names(tables: &Tables, c: &mut Checker, id: ExprId):
         case ExprKind.Binary(_, left, right):
             mark_names(tables, c, left)
             mark_names(tables, c, right)
+        case ExprKind.Ternary(cond, yes, no):
+            mark_names(tables, c, cond)
+            mark_names(tables, c, yes)
+            mark_names(tables, c, no)
         case ExprKind.Call(_, _, args):
             for a in &args:
                 mark_names(tables, c, a)
@@ -5946,6 +5954,78 @@ manual fn check_comprehension(tables: &mut Tables, c: &mut Checker, id: ExprId, 
     check fill_hidden(tables, c, &result, &ty, &[fill])
     rewrite(c, id, ExprKind.ComprehensionOf(value, var.copy(), names.copy(), iter, None, (result.copy(), fill)))
     return ty
+
+# `yes if cond else no`: a hidden variable filled by `if cond: v = yes else: v = no`, so that
+# the branches are checked as an `if` would check them: only one is run, `cond` narrows each,
+# and what one moves counts afterwards. Its type is the first branch's, or the second's when the
+# first cannot be typed alone; `None` on one side makes it an `Optional` of the other.
+manual fn check_ternary(tables: &mut Tables, c: &mut Checker, id: ExprId, cond: ExprId, yes: ExprId, no: ExprId, expected: &Optional[Type], span: Span) -> Type raises Located | Unsupported:
+    const yes_ty: Optional[Type] = check probe_branch(tables, c, cond, yes, True, expected)
+    const no_ty: Optional[Type] = check probe_branch(tables, c, cond, no, False, expected)
+    mut ty: Type = simple(Kind.Void)
+    if yes_ty is not None:
+        ty = yes_ty
+        if is_none_literal(tables, c, no) and ty.kind != Kind.Optional:
+            ty = typed(Kind.Optional, [ty])
+    elif no_ty is not None:
+        ty = no_ty
+        if is_none_literal(tables, c, yes) and ty.kind != Kind.Optional:
+            ty = typed(Kind.Optional, [ty])
+    elif is_none_literal(tables, c, yes) and is_none_literal(tables, c, no):
+        raise error(c.file, span, "both branches are `None`: the type of this expression cannot be inferred", "give the variable an `Optional` type")
+    else:
+        # Neither branch can be typed alone: the first one's error is the one to show.
+        _ = check check_expr(tables, c, yes, expected.copy())
+        raise error(c.file, span, "the type of this conditional expression cannot be inferred", "give the variable a type")
+    c.comprehensions += 1
+    const result: str = f"hsy_ternary{c.comprehensions}"
+    const yes_target: ExprId = add_expr(tables, c, ExprKind.Name(result.copy()), span)
+    const no_target: ExprId = add_expr(tables, c, ExprKind.Name(result.copy()), span)
+    const take_yes: StmtId = add_stmt(tables, c, StmtKind.Assign(yes_target, None, yes), expr_span(tables, c, yes))
+    const take_no: StmtId = add_stmt(tables, c, StmtKind.Assign(no_target, None, no), expr_span(tables, c, no))
+    const then: vector[StmtId] = [take_yes]
+    const otherwise: vector[StmtId] = [take_no]
+    const fill: StmtId = add_stmt(tables, c, StmtKind.If([Branch(cond=cond, body=then)], otherwise), span)
+    check fill_hidden(tables, c, &result, &ty, &[fill])
+    rewrite(c, id, ExprKind.TernaryOf(cond, yes, no, (result.copy(), fill)))
+    return ty
+
+manual fn is_none_literal(tables: &Tables, c: &Checker, id: ExprId) -> bool:
+    match expr_kind(tables, c, id):
+        case ExprKind.NoneValue:
+            return True
+        case _:
+            return False
+
+# The type a branch of `yes if cond else no` would have, found on a copy with `cond` narrowing
+# it as it holds or fails; None when it cannot be typed alone, such as `None`.
+manual fn probe_branch(tables: &mut Tables, c: &mut Checker, cond: ExprId, branch: ExprId, holds: bool, expected: &Optional[Type]) -> Optional[Type] raises Unsupported:
+    const proven: vector[(size, str)] = narrowing(tables, c, cond, holds)
+    const outer: vector[(size, str)] = c.narrowed.copy()
+    for p in &proven:
+        add_narrowed(c, p)
+    const saved: Snapshot = snapshot(tables, c)
+    const moved: dict[size, Span] = c.moved.copy()
+    const warnings: size = len(c.warnings)
+    const lambdas: size = c.lambdas
+    const depth: size = len(c.scopes)
+    mut found: Optional[Type] = None
+    try:
+        found = check check_expr(tables, c, branch, expected.copy())
+    except Located as _failed:
+        found = None
+    except Unsupported as u:
+        c.narrowed = outer
+        raise u
+    while len(c.scopes) > depth:
+        _ = c.scopes.pop()
+    restore(tables, c, &saved)
+    c.moved = moved
+    c.lambdas = lambdas
+    c.narrowed = outer
+    while len(c.warnings) > warnings:
+        _ = c.warnings.pop()
+    return found
 
 # `a, b = item`, the names a comprehension's item is taken apart into.
 manual fn take_apart(tables: &mut Tables, c: &Checker, names: &vector[str], var: &str, span: Span) -> StmtId:
@@ -7105,6 +7185,10 @@ manual fn expr_names(tables: &Tables, c: &Checker, id: ExprId, out: &mut vector[
         case ExprKind.Lambda(captures, _, _, _):
             for capture in &captures:
                 out.push(capture.name.copy())
+        case ExprKind.Ternary(cond, yes, no) | ExprKind.TernaryOf(cond, yes, no, _):
+            expr_names(tables, c, cond, out)
+            expr_names(tables, c, yes, out)
+            expr_names(tables, c, no, out)
         case _:
             pass
 
@@ -7448,6 +7532,10 @@ manual fn copy_expr(tables: &mut Tables, c: &mut Checker, id: ExprId, var: &str,
             if values is not None:
                 vs = copy_exprs(tables, c, &values, var, part, misuse)
             kind = ExprKind.Collection(k, vs)
+        case ExprKind.Ternary(cond, yes, no):
+            const t: ExprId = copy_expr(tables, c, cond, var, part, misuse)
+            const y: ExprId = copy_expr(tables, c, yes, var, part, misuse)
+            kind = ExprKind.Ternary(t, y, copy_expr(tables, c, no, var, part, misuse))
         case _:
             pass
     const copy: ExprId = add_expr(tables, c, kind, span)

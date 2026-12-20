@@ -572,6 +572,14 @@ manual fn eval(tables: &Tables, frame: &mut Frame, run: &mut Run, id: ExprId) ->
             const a: Value = check eval(tables, frame, run, left)
             const b: Value = check eval(tables, frame, run, right)
             return check binary(tables, file, op, a, b, span)
+        case ExprKind.Ternary(cond, yes, no):
+            match check eval(tables, frame, run, cond):
+                case Value.Bool(holds):
+                    if holds:
+                        return check eval(tables, frame, run, yes)
+                    return check eval(tables, frame, run, no)
+                case _:
+                    raise error(file, tables.asts[file].exprs[cond.at].span, "the condition of a conditional expression must be a `bool`")
         case ExprKind.Call(callee, type_args, args):
             if len(args) == 0 and len(type_args) == 1:
                 const layout: (u64, u64) = check layout_of(tables, frame, run, &tree(&tables.asts[file], file, type_args[0]))

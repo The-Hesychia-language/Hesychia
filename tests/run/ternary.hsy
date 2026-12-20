@@ -1,0 +1,99 @@
+from io import print
+
+comptime LIMIT: i32 = 10
+comptime WIDTH: i32 = 64 if LIMIT > 5 else 32
+comptime NAME: str = "big" if WIDTH > 40 else "small"
+
+manual struct Point:
+    x: i32
+    y: i32
+
+manual fn sign(n: i32) -> str:
+    return "negative" if n < 0 else "zero" if n == 0 else "positive"
+
+manual fn noisy(text: &str, value: i32) -> i32:
+    print(text)
+    return value
+
+manual fn pick(owned a: str, owned b: str, first: bool) -> str:
+    # One of the two is moved out, the other released at the end of the function.
+    return a if first else b
+
+manual fn find(items: &vector[i32], wanted: i32) -> Optional[size]:
+    for i in range(len(items)):
+        if items[i] == wanted:
+            return i
+    return None
+
+manual fn run_manual():
+    const n: i32 = 7
+    const big: i32 = 100 if n > 5 else 0
+    print(f"{big} {sign(-3)} {sign(0)} {sign(9)}")
+    # Only the chosen branch is evaluated.
+    const chosen: i32 = noisy("yes", 1) if n == 7 else noisy("no", 2)
+    print(f"chosen {chosen}")
+    # Owned values: a copy of each, or a new text.
+    const name: str = "Grace"
+    const greeting: str = f"hello {name}" if len(name) > 3 else name.copy()
+    print(greeting)
+    print(pick("first", "second", False))
+    # `None` on one side gives an `Optional`.
+    const maybe: Optional[i32] = None if n > 10 else n
+    if maybe is not None:
+        print(f"maybe {maybe}")
+    const items: vector[i32] = [4, 8, 15]
+    const at: Optional[size] = find(&items, 8)
+    # The condition narrows the branch it guards.
+    const index: size = at if at is not None else 99
+    print(f"index {index}")
+    # Inside other expressions, and in a struct.
+    const p: Point = Point(x=1 if n > 0 else -1, y=(2 if n > 100 else 3) * 10)
+    print(f"{p.x} {p.y} {len("abc" if p.x > 0 else "de")}")
+    const flag: bool = True if p.x == 1 and p.y == 30 else False
+    print(f"{flag}")
+    comptime LOCAL: i32 = 1 if WIDTH == 64 else 2
+    print(f"{WIDTH} {NAME} {LOCAL}")
+
+managed fn labels(values: vector[i32]) -> vector[str]:
+    return ["even" if v % 2 == 0 else "odd" for v in values if v > 0]
+
+managed fn describe(score: i32) -> str:
+    grade = "A" if score >= 90 else "B" if score >= 80 else "C"
+    return f"{score}: {grade}"
+
+managed fn run_managed():
+    words = labels([1, 2, 3, -4])
+    print(f"{len(words)} {words[0]} {words[1]}")
+    print(describe(95))
+    print(describe(85))
+    print(describe(10))
+    text = "kept"
+    copy = text if len(text) > 0 else "empty"
+    print(f"{text} {copy}")
+    total = 0
+    for i in range(5):
+        total += i if i % 2 == 0 else -i
+    print(f"total {total}")
+    square = lambda (x: i32) -> i32: x * x if x > 0 else 0
+    print(f"{square(4)} {square(-4)}")
+
+managed fn main():
+    run_manual()
+    run_managed()
+# expect: 100 negative zero positive
+# expect: yes
+# expect: chosen 1
+# expect: hello Grace
+# expect: second
+# expect: maybe 7
+# expect: index 1
+# expect: 1 30 3
+# expect: True
+# expect: 64 big 1
+# expect: 3 odd even
+# expect: 95: A
+# expect: 85: B
+# expect: 10: C
+# expect: kept kept
+# expect: total 2
+# expect: 16 0
