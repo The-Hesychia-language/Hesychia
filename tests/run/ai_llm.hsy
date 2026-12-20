@@ -32,6 +32,11 @@ managed fn main():
     cut = llm.generate(model, "the cat is", max_tokens=8, temperature=0.0, repeat_penalty=1.0, stop=["$"])
     print(f"{free.starts_with(cut) and len(cut) < len(free)}")
     print(f"{llm.is_end(model, 2)} {llm.is_end(model, 3)} {model.context()}")
+    # A state saved and read back goes on as the one it came from.
+    llm.save_state(model, whole, "hsy-ai-state.bin")
+    back = llm.load_state(model, "hsy-ai-state.bin")
+    print(f"{len(back)} {llm.step(model, back, [5], temperature=0.0) == llm.step(model, whole, [5], temperature=0.0)}")
+    fs.remove("hsy-ai-state.bin")
     fs.write_bytes("hsy-ai-cut.gguf", fs.read_bytes("hsy-ai-tiny.gguf")[0:1000])
     for path in ["hsy-ai-cut.gguf", "model.bin", "hsy-ai-none.gguf"]:
         try:
@@ -50,6 +55,7 @@ managed fn main():
 # expect: "[INST] be brief\n\nthe cat [/INST]"
 # expect: True
 # expect: True False 128
+# expect: 4 True
 # expect: the file ends before byte 996 + 8: it is cut or damaged
 # expect: model.bin is a pickle file, which runs code when loaded: use a .safetensors or .gguf version
 # expect: io: No such file or directory

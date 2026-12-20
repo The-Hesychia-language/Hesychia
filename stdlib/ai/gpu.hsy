@@ -366,3 +366,21 @@ manual fn forward(r: &Runner, m: &Model, s: &mut State, token: u32, state_id: u6
     if gpu_read(r.device.handle, r.logits, 0, ptr[u8](ptr(&mut s.logits[0])), u64(c.vocab * 4)) != 0:
         raise fail("reading the logits")
     s.pos += 1
+
+# The first `bytes` of the key (or value) cache of layer `layer`, copied to or from `at`: to
+# save a state's tokens and read them back. Writing gives the cache to `state_id`.
+manual fn read_cache(r: &Runner, layer: size, keys: bool, at: ptr[u8], bytes: size) raises LlmError:
+    mut id: size = r.values[layer]
+    if keys:
+        id = r.keys[layer]
+    if bytes > 0 and gpu_read(r.device.handle, id, 0, at, u64(bytes)) != 0:
+        raise fail("reading the cache")
+
+manual fn write_cache(r: &Runner, layer: size, keys: bool, at: ptr[u8], bytes: size, state_id: u64) raises LlmError:
+    mut id: size = r.values[layer]
+    if keys:
+        id = r.keys[layer]
+    if bytes > 0:
+        check write(&r.device, id, 0, at, bytes)
+    r.owner.store(state_id)
+

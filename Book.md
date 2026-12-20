@@ -1590,6 +1590,13 @@ manual fn main():
     print(llm.decode(&model, &tokens))
 ```
 
+### Saved states
+Read a long prompt once, and start from it again later.
+```python
+llm.save_state(model, state, "prompt.state")
+state = llm.load_state(model, "prompt.state")
+```
+
 ### Logits
 The scores of every token after the last one read.
 ```python

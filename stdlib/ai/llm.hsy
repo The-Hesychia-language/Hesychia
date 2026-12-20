@@ -20,6 +20,8 @@ import ai.transformer
 import ai.tokenizer
 import ai.kernels
 import ai.gpu
+import ai.weights
+import fs
 from thread import atomic
 from io import File, IoError, print, flush, stdout
 
@@ -270,6 +272,123 @@ priv manual fn write_whole(out: &vector[u8], start: size, limit: size, to: &File
         print(str.from_any_bytes(&out[start:end]), end="", to=to)
         check flush(to)
     return end
+
+# --- saving a state --------------------------------------------------------------------
+
+# Writes what `state` holds to `path`: its tokens' keys and values at every layer, and the
+# scores after the last one, so that a long prompt read once is read back in an instant by
+# `load_state`. The file is bound to the model: another model refuses it.
+manual fn save_state(model: &Model, state: &State, path: &str) raises LlmError | IoError:
+    const c: transformer.Config = model.inner.config.copy()
+    const kv_dim: size = c.kv_heads * c.head_dim
+    const pos: size = state.inner.pos
+    mut out: vector[u8] = "HSYSTATE".bytes()
+    push_word(&mut out, u64(STATE_VERSION), 4)
+    push_word(&mut out, fingerprint(model), 8)
+    push_word(&mut out, u64(c.layers), 4)
+    push_word(&mut out, u64(kv_dim), 4)
+    push_word(&mut out, u64(c.vocab), 4)
+    push_word(&mut out, u64(pos), 8)
+    push_word(&mut out, u64(len(state.recent)), 4)
+    for token in &state.recent:
+        push_word(&mut out, u64(token), 4)
+    push_floats(&mut out, ptr(&state.inner.logits[0]), c.vocab)
+    mut part: vector[f32] = []
+    for _ in range(max(&(pos * kv_dim), size(1))):
+        part.push(0.0)
+    for l in range(c.layers):
+        for keys in [True, False]:
+            if len(model.runner) > 0:
+                check gpu.read_cache(&model.runner[0], l, keys, ptr[u8](ptr(&mut part[0])), pos * kv_dim * 4)
+                push_floats(&mut out, ptr(&part[0]), pos * kv_dim)
+            elif keys:
+                push_floats(&mut out, state.inner.keys[l].row(0), pos * kv_dim)
+            else:
+                push_floats(&mut out, state.inner.values[l].row(0), pos * kv_dim)
+    check fs.write_bytes(path, &out)
+
+# A state read from a file `save_state` wrote for this model.
+manual fn load_state(model: &Model, path: &str) -> State raises LlmError | IoError:
+    const data: vector[u8] = check fs.read_bytes(path)
+    const c: transformer.Config = model.inner.config.copy()
+    const kv_dim: size = c.kv_heads * c.head_dim
+    mut r: Reading = Reading(at=8)
+    if len(data) < 8 or str.from_any_bytes(&data[0:8]) != "HSYSTATE":
+        raise LlmError(reason=f"{path} is not a saved state")
+    if check r.word(&data, 4) != u64(STATE_VERSION):
+        raise LlmError(reason=f"{path}: a saved state of another version")
+    if check r.word(&data, 8) != fingerprint(model):
+        raise LlmError(reason=f"{path} was saved for another model")
+    if check r.word(&data, 4) != u64(c.layers) or check r.word(&data, 4) != u64(kv_dim) or check r.word(&data, 4) != u64(c.vocab):
+        raise LlmError(reason=f"{path} was saved for another model")
+    const pos: size = size(check r.word(&data, 8))
+    if pos > model.context:
+        raise LlmError(reason=f"{path} holds {pos} tokens, more than the context of {model.context}")
+    mut s: State = state(model)
+    const recent: size = size(check r.word(&data, 4))
+    if recent > RECENT:
+        raise LlmError(reason=f"{path} is damaged")
+    for _ in range(recent):
+        s.recent.push(u32(check r.word(&data, 4)))
+    check r.floats(&data, ptr(&mut s.inner.logits[0]), c.vocab)
+    mut part: vector[f32] = []
+    for _ in range(max(&(pos * kv_dim), size(1))):
+        part.push(0.0)
+    for l in range(c.layers):
+        for keys in [True, False]:
+            if len(model.runner) > 0:
+                check r.floats(&data, ptr(&mut part[0]), pos * kv_dim)
+                check gpu.write_cache(&model.runner[0], l, keys, ptr[u8](ptr(&part[0])), pos * kv_dim * 4, s.id)
+            elif keys:
+                check r.floats(&data, s.inner.keys[l].row(0), pos * kv_dim)
+            else:
+                check r.floats(&data, s.inner.values[l].row(0), pos * kv_dim)
+    if r.at != len(data):
+        raise LlmError(reason=f"{path} is damaged")
+    s.inner.pos = pos
+    return s
+
+comptime STATE_VERSION: u32 = 1
+
+# A number that tells models apart: their sizes, and the first bytes of their embeddings.
+priv manual fn fingerprint(model: &Model) -> u64:
+    const e: weights.Tensor = model.inner.embedding.copy()
+    mut h: u64 = 14695981039346656037
+    const n: size = min(&size(e.bytes), size(4096))
+    for i in range(n):
+        h = (h ^ u64(e.data[i])).wrapping_mul(1099511628211)
+    return h ^ u64(model.inner.config.dim)
+
+# `value` as `count` little-endian bytes.
+priv manual fn push_word(out: &mut vector[u8], value: u64, count: size):
+    for k in range(count):
+        out.push(u8.truncate(value >> u64(8 * k)))
+
+priv manual fn push_floats(out: &mut vector[u8], at: ptr[f32], count: size):
+    const bytes: ptr[u8] = ptr[u8](at)
+    for i in range(count * 4):
+        out.push(bytes[i])
+
+# Reads a saved state's numbers in order, a cut file raising `LlmError`.
+priv manual struct Reading:
+    at: size
+
+    method word(&mut self, data: &vector[u8], count: size) -> u64 raises LlmError:
+        if self.at + count > len(data):
+            raise LlmError(reason="a saved state is cut")
+        mut value: u64 = 0
+        for k in range(count):
+            value = value | (u64(data[self.at + k]) << u64(8 * k))
+        self.at += count
+        return value
+
+    method floats(&mut self, data: &vector[u8], to: ptr[f32], count: size) raises LlmError:
+        if count * 4 > len(data) - self.at:
+            raise LlmError(reason="a saved state is cut")
+        const bytes: ptr[u8] = ptr[u8](to)
+        for i in range(count * 4):
+            bytes[i] = data[self.at + i]
+        self.at += count * 4
 
 # --- conversations ---------------------------------------------------------------------
 
