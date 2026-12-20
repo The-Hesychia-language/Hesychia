@@ -12,7 +12,7 @@ from paths import join, parent
 from platform import Failure, host, status
 from driver import Input, BuildOptions, file_input, project_input, binaries, runnable, select, targets, build, tests_of, test_files, temp_path
 
-comptime VERSION: str = "0.1.0"
+comptime VERSION: str = "0.2.0"
 
 comptime USAGE: str = "usage:\n  hsy new <name>\n  hsy add <git-url> [--tag <tag> | --branch <branch> | --rev <commit>] [--name <name>]\n  hsy remove <name>\n  hsy update [<name>]\n  hsy list\n  hsy build [<file.hsy>] [--bin <name>] [--release] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]\n  hsy run [<file.hsy>] [--bin <name>] [--release] [--warn-copies]\n  hsy test [<file.hsy>] [<part of a test name>]\n  hsy lsp\n  hsy --version\n\n  Without a file, hsy builds the project whose hesychia.toml is in this folder or above,\n  for each target of its [settings] targets (the host by default), and each of its\n  [[bin]] binaries (src/main.hsy without any).\n\n  `hsy add`, `remove` and `update` change the project's dependencies, in hesychia.toml\n  and hesychia.lock; `hsy list` shows them. `hsy run` gives the program the variables of\n  the project's .env.\n\n  --bin          build or run only this [[bin]] of the project\n\n  `hsy lsp` is the language server editors start: errors as you type, hover, go to\n  definition and completion.\n\n  --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu\n  --warn-copies  show each copy that `managed` code inserts"
 
