@@ -293,18 +293,20 @@ manual fn save_state(model: &Model, state: &State, path: &str) raises LlmError |
     for token in &state.recent:
         push_word(&mut out, u64(token), 4)
     push_floats(&mut out, ptr(&state.inner.logits[0]), c.vocab)
-    mut part: vector[f32] = []
-    for _ in range(max(&(pos * kv_dim), size(1))):
-        part.push(0.0)
+    # The cache, 16-bit floats, 2 bytes a number.
+    const bytes: size = pos * kv_dim * 2
+    mut part: vector[u8] = []
+    for _ in range(max(&bytes, size(1))):
+        part.push(0)
     for l in range(c.layers):
         for keys in [True, False]:
             if len(model.runner) > 0:
-                check gpu.read_cache(&model.runner[0], l, keys, ptr[u8](ptr(&mut part[0])), pos * kv_dim * 4)
-                push_floats(&mut out, ptr(&part[0]), pos * kv_dim)
+                check gpu.read_cache(&model.runner[0], l, keys, ptr(&mut part[0]), bytes)
+                push_bytes(&mut out, ptr(&part[0]), bytes)
             elif keys:
-                push_floats(&mut out, state.inner.keys[l].row(0), pos * kv_dim)
+                push_bytes(&mut out, ptr[u8](state.inner.keys[l].row(0)), bytes)
             else:
-                push_floats(&mut out, state.inner.values[l].row(0), pos * kv_dim)
+                push_bytes(&mut out, ptr[u8](state.inner.values[l].row(0)), bytes)
     check fs.write_bytes(path, &out)
 
 # A state read from a file `save_state` wrote for this model.
@@ -331,24 +333,25 @@ manual fn load_state(model: &Model, path: &str) -> State raises LlmError | IoErr
     for _ in range(recent):
         s.recent.push(u32(check r.word(&data, 4)))
     check r.floats(&data, ptr(&mut s.inner.logits[0]), c.vocab)
-    mut part: vector[f32] = []
-    for _ in range(max(&(pos * kv_dim), size(1))):
-        part.push(0.0)
+    const bytes: size = pos * kv_dim * 2
+    mut part: vector[u8] = []
+    for _ in range(max(&bytes, size(1))):
+        part.push(0)
     for l in range(c.layers):
         for keys in [True, False]:
             if len(model.runner) > 0:
-                check r.floats(&data, ptr(&mut part[0]), pos * kv_dim)
-                check gpu.write_cache(&model.runner[0], l, keys, ptr[u8](ptr(&part[0])), pos * kv_dim * 4, s.id)
+                check r.bytes(&data, ptr(&mut part[0]), bytes)
+                check gpu.write_cache(&model.runner[0], l, keys, ptr(&part[0]), bytes, s.id)
             elif keys:
-                check r.floats(&data, s.inner.keys[l].row(0), pos * kv_dim)
+                check r.bytes(&data, ptr[u8](s.inner.keys[l].row(0)), bytes)
             else:
-                check r.floats(&data, s.inner.values[l].row(0), pos * kv_dim)
+                check r.bytes(&data, ptr[u8](s.inner.values[l].row(0)), bytes)
     if r.at != len(data):
         raise LlmError(reason=f"{path} is damaged")
     s.inner.pos = pos
     return s
 
-comptime STATE_VERSION: u32 = 1
+comptime STATE_VERSION: u32 = 2
 
 # A number that tells models apart: their sizes, and the first bytes of their embeddings.
 priv manual fn fingerprint(model: &Model) -> u64:
@@ -365,9 +368,11 @@ priv manual fn push_word(out: &mut vector[u8], value: u64, count: size):
         out.push(u8.truncate(value >> u64(8 * k)))
 
 priv manual fn push_floats(out: &mut vector[u8], at: ptr[f32], count: size):
-    const bytes: ptr[u8] = ptr[u8](at)
-    for i in range(count * 4):
-        out.push(bytes[i])
+    push_bytes(out, ptr[u8](at), count * 4)
+
+priv manual fn push_bytes(out: &mut vector[u8], at: ptr[u8], count: size):
+    for i in range(count):
+        out.push(at[i])
 
 # Reads a saved state's numbers in order, a cut file raising `LlmError`.
 priv manual struct Reading:
@@ -383,12 +388,14 @@ priv manual struct Reading:
         return value
 
     method floats(&mut self, data: &vector[u8], to: ptr[f32], count: size) raises LlmError:
-        if count * 4 > len(data) - self.at:
+        check self.bytes(data, ptr[u8](to), count * 4)
+
+    method bytes(&mut self, data: &vector[u8], to: ptr[u8], count: size) raises LlmError:
+        if count > len(data) - self.at:
             raise LlmError(reason="a saved state is cut")
-        const bytes: ptr[u8] = ptr[u8](to)
-        for i in range(count * 4):
-            bytes[i] = data[self.at + i]
-        self.at += count * 4
+        for i in range(count):
+            to[i] = data[self.at + i]
+        self.at += count
 
 # --- conversations ---------------------------------------------------------------------
 

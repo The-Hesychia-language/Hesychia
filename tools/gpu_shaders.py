@@ -42,5 +42,5 @@ print("""# ai.shaders: the compute shaders of `ai.gpu`, as SPIR-V. Written by `t
 """)
 for kind in TYPES:
     print(table(f"MATVEC_{kind}", compile_shader("matvec", kind)))
-for name in ["rmsnorm", "rope", "attention", "swiglu", "add"]:
+for name in ["rmsnorm", "rope", "attention", "swiglu", "add", "store"]:
     print(table(name.upper(), compile_shader(name)))

@@ -12,7 +12,7 @@ import ai.tokenizer
 from ai.tokenizer import Tokenizer
 from ai.llm import LlmError
 import ai.matrix
-from ai.matrix import Matrix
+from ai.matrix import Matrix, Halves
 
 manual struct Config:
     arch: str
@@ -402,8 +402,11 @@ comptime BATCH: size = 32
 manual struct State:
     pos: size
     context: size
-    keys: vector[Matrix]
-    values: vector[Matrix]
+    keys: vector[Halves]
+    values: vector[Halves]
+    # The keys and values of the block, before they go to the cache.
+    k: Matrix
+    v: Matrix
     x: Matrix
     xb: Matrix
     xb2: Matrix
@@ -419,18 +422,18 @@ manual fn state(m: &Model, context: size, cache: bool = True) -> State:
     const c: Config = m.config.copy()
     const kv_dim: size = c.kv_heads * c.head_dim
     const wide: size = max(&c.dim, c.heads * c.head_dim)
-    mut keys: vector[Matrix] = []
-    mut values: vector[Matrix] = []
+    mut keys: vector[Halves] = []
+    mut values: vector[Halves] = []
     mut batch: size = 1
     if cache:
         batch = BATCH
         for _ in range(c.layers):
-            keys.push(matrix.zeros(context, kv_dim))
-            values.push(matrix.zeros(context, kv_dim))
+            keys.push(matrix.halves(context, kv_dim))
+            values.push(matrix.halves(context, kv_dim))
     mut logits: vector[f32] = []
     for _ in range(c.vocab):
         logits.push(0.0)
-    return State(pos=0, context=context, keys=keys, values=values, x=matrix.zeros(batch, c.dim), xb=matrix.zeros(batch, wide), xb2=matrix.zeros(batch, wide), q=matrix.zeros(batch, c.heads * c.head_dim), hb=matrix.zeros(batch, c.ffn), hb2=matrix.zeros(batch, c.ffn), scores=matrix.zeros(c.heads, context), logits=logits)
+    return State(pos=0, context=context, keys=keys, values=values, k=matrix.zeros(batch, kv_dim), v=matrix.zeros(batch, kv_dim), x=matrix.zeros(batch, c.dim), xb=matrix.zeros(batch, wide), xb2=matrix.zeros(batch, wide), q=matrix.zeros(batch, c.heads * c.head_dim), hb=matrix.zeros(batch, c.ffn), hb2=matrix.zeros(batch, c.ffn), scores=matrix.zeros(c.heads, context), logits=logits)
 
 priv manual fn add_bias(x: ptr[f32], bias: &vector[f32]):
     for i in range(len(bias)):
@@ -477,17 +480,19 @@ priv manual fn through_layer(c: &Config, layer: &Layer, s: &mut State, l: size, 
     const wide: size = s.xb.cols
     for k in range(count):
         kernels.rms_norm(s.xb.row(k), s.x.row(k), ptr(&layer.attn_norm[0]), c.dim, c.eps)
-    kernels.matmul(&[layer.q.copy(), layer.k.copy(), layer.v.copy()], &[s.q.row(0), s.keys[l].row(s.pos), s.values[l].row(s.pos)], &[q_dim, kv_dim, kv_dim], &s.xb, count)
+    kernels.matmul(&[layer.q.copy(), layer.k.copy(), layer.v.copy()], &[s.q.row(0), s.k.row(0), s.v.row(0)], &[q_dim, kv_dim, kv_dim], &s.xb, count)
     for k in range(count):
         const q: ptr[f32] = s.q.row(k)
-        const key: ptr[f32] = s.keys[l].row(s.pos + k)
+        const key: ptr[f32] = s.k.row(k)
         add_bias(q, &layer.q_bias)
         add_bias(key, &layer.k_bias)
-        add_bias(s.values[l].row(s.pos + k), &layer.v_bias)
+        add_bias(s.v.row(k), &layer.v_bias)
         head_norm(q, c.heads, c.head_dim, &layer.q_norm, c.eps)
         head_norm(key, c.kv_heads, c.head_dim, &layer.k_norm, c.eps)
         kernels.rope(q, c.heads, c.head_dim, s.pos + k, &c.speeds, c.neox)
         kernels.rope(key, c.kv_heads, c.head_dim, s.pos + k, &c.speeds, c.neox)
+        s.keys[l].store(s.pos + k, key)
+        s.values[l].store(s.pos + k, s.v.row(k))
     for k in range(count):
         # Token `k` sees the positions up to its own, or its window of them.
         mut first: size = 0

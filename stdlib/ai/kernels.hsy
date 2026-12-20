@@ -5,7 +5,7 @@
 
 import math
 from ai.weights import Tensor, DType, block
-from ai.matrix import Matrix
+from ai.matrix import Matrix, from_half
 
 # A 16-bit IEEE float, as its bits, in 32 bits.
 manual fn half(bits: u16) -> f32:
@@ -504,26 +504,30 @@ manual fn add(x: ptr[f32], y: ptr[f32], n: size):
         x[i] += y[i]
 
 # Attention for one token: each of the `heads` query heads of `q` reads the `count` cached
-# positions from `first` on, in the key and value caches (`stride` numbers per position, a
-# key-value head of `dim` numbers shared by `group` query heads). The result goes to `out`;
-# `scores` holds `heads` rows of `count` numbers.
-manual fn attend(out: ptr[f32], q: ptr[f32], keys: ptr[f32], values: ptr[f32], scores: ptr[f32], heads: size, group: size, dim: size, stride: size, first: size, count: size, row: size):
+# positions from `first` on, in the key and value caches (16-bit floats, `stride` numbers per
+# position, a key-value head of `dim` numbers shared by `group` query heads). The result goes to
+# `out`; `scores` holds `heads` rows of `count` numbers.
+manual fn attend(out: ptr[f32], q: ptr[f32], keys: ptr[u16], values: ptr[u16], scores: ptr[f32], heads: size, group: size, dim: size, stride: size, first: size, count: size, row: size):
     const scale: f32 = 1.0 / f32(math.sqrt(f64(dim)))
     parallel for h in range(heads):
         const qh: ptr[f32] = q + h * dim
         const kv: size = (h // group) * dim
         const s: ptr[f32] = scores + h * row
         for t in range(count):
-            s[t] = dot_any(qh, keys + (first + t) * stride + kv, dim) * scale
+            const kt: ptr[u16] = keys + (first + t) * stride + kv
+            mut total: f32 = 0.0
+            for i in range(dim):
+                total += qh[i] * from_half(kt[i])
+            s[t] = total * scale
         softmax(s, count)
         const o: ptr[f32] = out + h * dim
         for i in range(dim):
             o[i] = 0.0
         for t in range(count):
-            const vt: ptr[f32] = values + (first + t) * stride + kv
+            const vt: ptr[u16] = values + (first + t) * stride + kv
             const w: f32 = s[t]
             for i in range(dim):
-                o[i] += w * vt[i]
+                o[i] += w * from_half(vt[i])
 
 # The sum of `a[i] * b[i]`, without alignment.
 manual fn dot_any(a: ptr[f32], b: ptr[f32], n: size) -> f32:

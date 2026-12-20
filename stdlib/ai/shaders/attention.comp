@@ -1,9 +1,13 @@
 // Attention of one token, one workgroup to a query head: scores against the `count` cached
-// positions from `first`, softmax, then the weighted sum of the values.
+// positions from `first`, softmax, then the weighted sum of the values. The caches hold 16-bit
+// floats, two to a word.
 // push: dim, group, stride, first, count, row
 layout(std430, binding = 0) readonly buffer Query { float q[]; };
-layout(std430, binding = 1) readonly buffer Keys { float k[]; };
-layout(std430, binding = 2) readonly buffer Values { float v[]; };
+layout(std430, binding = 1) readonly buffer Keys { uint k[]; };
+layout(std430, binding = 2) readonly buffer Values { uint v[]; };
+
+float key(uint i) { return unpackHalf2x16(k[i >> 1])[i & 1u]; }
+float value(uint i) { return unpackHalf2x16(v[i >> 1])[i & 1u]; }
 layout(std430, binding = 3) buffer Scores { float s[]; };
 layout(std430, binding = 4) buffer Output { float o[]; };
 
@@ -17,7 +21,7 @@ void main() {
     for (uint t = gl_LocalInvocationID.x; t < p[4]; t += 64u) {
         uint ko = (p[3] + t) * p[2] + kv;
         float dot_qk = 0.0;
-        for (uint i = 0u; i < dim; i++) dot_qk += q[h * dim + i] * k[ko + i];
+        for (uint i = 0u; i < dim; i++) dot_qk += q[h * dim + i] * key(ko + i);
         s[so + t] = dot_qk * scale;
         top = max(top, dot_qk * scale);
     }
@@ -33,7 +37,7 @@ void main() {
     barrier();
     for (uint i = gl_LocalInvocationID.x; i < dim; i += 64u) {
         float acc = 0.0;
-        for (uint t = 0u; t < p[4]; t++) acc += s[so + t] * v[(p[3] + t) * p[2] + kv + i];
+        for (uint t = 0u; t < p[4]; t++) acc += s[so + t] * value((p[3] + t) * p[2] + kv + i);
         o[h * dim + i] = acc / sum;
     }
 }

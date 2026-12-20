@@ -102,6 +102,7 @@ manual struct Runner:
     attention: size
     swiglu: size
     add: size
+    store: size
     layers: vector[Layer]
     out_norm: size
     output: Matrix
@@ -112,6 +113,9 @@ manual struct Runner:
     xb: size
     xb2: size
     q: size
+    # The keys and values of the token, before they go to the cache.
+    k: size
+    v: size
     hb: size
     hb2: size
     scores: size
@@ -256,7 +260,8 @@ manual fn upload(m: &Model, context: size, any_device: bool) -> Runner raises Ll
     mut layers: vector[Layer] = []
     for l in &m.layers:
         layers.push(Layer(attn_norm=check floats(&d, &l.attn_norm), q=check matrix(&d, &l.q), k=check matrix(&d, &l.k), v=check matrix(&d, &l.v), o=check matrix(&d, &l.o), q_bias=check floats(&d, &l.q_bias), k_bias=check floats(&d, &l.k_bias), v_bias=check floats(&d, &l.v_bias), q_norm=check floats(&d, &l.q_norm), k_norm=check floats(&d, &l.k_norm), ffn_norm=check floats(&d, &l.ffn_norm), gate=check matrix(&d, &l.gate), up=check matrix(&d, &l.up), down=check matrix(&d, &l.down)))
-    const kv: size = context * c.kv_heads * c.head_dim * 4
+    # The cache holds 16-bit floats.
+    const kv: size = (context * c.kv_heads * c.head_dim * 2 + 3) // 4 * 4
     mut keys: vector[size] = []
     mut values: vector[size] = []
     for _ in range(c.layers):
@@ -270,6 +275,8 @@ manual fn upload(m: &Model, context: size, any_device: bool) -> Runner raises Ll
     const xb: size = check buffer(&d, wide, False)
     const xb2: size = check buffer(&d, wide, False)
     const q: size = check buffer(&d, c.heads * c.head_dim * 4, False)
+    const k: size = check buffer(&d, c.kv_heads * c.head_dim * 4, False)
+    const v: size = check buffer(&d, c.kv_heads * c.head_dim * 4, False)
     const hb: size = check buffer(&d, c.ffn * 4, False)
     const hb2: size = check buffer(&d, c.ffn * 4, False)
     const scores: size = check buffer(&d, c.heads * context * 4, False)
@@ -279,7 +286,8 @@ manual fn upload(m: &Model, context: size, any_device: bool) -> Runner raises Ll
     const attention: size = check pipeline(&d, &shaders.ATTENTION, 5)
     const swiglu: size = check pipeline(&d, &shaders.SWIGLU, 2)
     const add: size = check pipeline(&d, &shaders.ADD, 2)
-    return Runner(device=d, matvec=matvec, rmsnorm=rmsnorm, rope=rope, attention=attention, swiglu=swiglu, add=add, layers=layers, out_norm=out_norm, output=output, speeds=speeds, keys=keys, values=values, x=x, xb=xb, xb2=xb2, q=q, hb=hb, hb2=hb2, scores=scores, logits=logits, context=context, owner=atomic(u64(0)))
+    const store: size = check pipeline(&d, &shaders.STORE, 2)
+    return Runner(device=d, matvec=matvec, rmsnorm=rmsnorm, rope=rope, attention=attention, swiglu=swiglu, add=add, store=store, layers=layers, out_norm=out_norm, output=output, speeds=speeds, keys=keys, values=values, x=x, xb=xb, xb2=xb2, q=q, k=k, v=v, hb=hb, hb2=hb2, scores=scores, logits=logits, context=context, owner=atomic(u64(0)))
 
 # --- one step --------------------------------------------------------------------------
 
@@ -336,20 +344,22 @@ manual fn forward(r: &Runner, m: &Model, s: &mut State, token: u32, state_id: u6
         const at: size = s.pos * kv_dim
         check dispatch(r, r.rmsnorm, &[r.x, layer.attn_norm, r.xb], &[u32(c.dim), 0, 0, u32.reinterpret(c.eps)], 1)
         check matvec(r, &layer.q, r.xb, 0, r.q, 0)
-        check matvec(r, &layer.k, r.xb, 0, keys, at)
-        check matvec(r, &layer.v, r.xb, 0, values, at)
+        check matvec(r, &layer.k, r.xb, 0, r.k, 0)
+        check matvec(r, &layer.v, r.xb, 0, r.v, 0)
         if layer.q_bias != 0:
             check add(r, r.q, 0, layer.q_bias, q_dim)
-            check add(r, keys, at, layer.k_bias, kv_dim)
-            check add(r, values, at, layer.v_bias, kv_dim)
+            check add(r, r.k, 0, layer.k_bias, kv_dim)
+            check add(r, r.v, 0, layer.v_bias, kv_dim)
         if layer.q_norm != 0:
             check norm(r, r.q, 0, layer.q_norm, r.q, c.head_dim, c.heads, c.eps)
-            check norm(r, keys, at, layer.k_norm, keys, c.head_dim, c.kv_heads, c.eps)
+            check norm(r, r.k, 0, layer.k_norm, r.k, c.head_dim, c.kv_heads, c.eps)
         mut neox: u32 = 0
         if c.neox:
             neox = 1
         check dispatch(r, r.rope, &[r.q, r.speeds], &[u32(c.heads), u32(c.head_dim), u32(s.pos), neox, 0], (c.heads * c.head_dim // 2 + 63) // 64)
-        check dispatch(r, r.rope, &[keys, r.speeds], &[u32(c.kv_heads), u32(c.head_dim), u32(s.pos), neox, u32(at)], (c.kv_heads * c.head_dim // 2 + 63) // 64)
+        check dispatch(r, r.rope, &[r.k, r.speeds], &[u32(c.kv_heads), u32(c.head_dim), u32(s.pos), neox, 0], (c.kv_heads * c.head_dim // 2 + 63) // 64)
+        check dispatch(r, r.store, &[r.k, keys], &[u32(kv_dim // 2), 0, u32(at // 2)], (kv_dim // 2 + 63) // 64)
+        check dispatch(r, r.store, &[r.v, values], &[u32(kv_dim // 2), 0, u32(at // 2)], (kv_dim // 2 + 63) // 64)
         check dispatch(r, r.attention, &[r.q, keys, values, r.scores, r.xb2], &[u32(c.head_dim), u32(c.heads // c.kv_heads), u32(kv_dim), u32(first), u32(count), u32(r.context)], c.heads)
         check matvec(r, &layer.o, r.xb2, 0, r.xb, 0)
         check add(r, r.x, 0, r.xb, c.dim)
