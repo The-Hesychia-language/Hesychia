@@ -1,0 +1,12 @@
+# The loop declares `n` again: what `if n < 2` showed is about the parameter, not about the
+# loop's `n`, whose `n - 1` keeps its check and stops the program.
+manual fn last(n: i64) -> i64:
+    if n < 2:
+        return 0
+    mut t: i64 = 0
+    for n in [i64(-9223372036854775807) - 1]:
+        t = n - 1
+    return t
+
+manual fn main() -> i32:
+    return i32(last(5))

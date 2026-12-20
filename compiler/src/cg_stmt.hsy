@@ -3,7 +3,8 @@
 from diag import Span
 from ast import FnDecl, ExprId, StmtId, ExprKind, StmtKind, Branch, Case, Pattern, MatchBy, BinOp, UnOp, AsmOperand, AsmKind, Builtin
 from types import Type, Kind, typed, simple, signed
-from cg import Emitter, line, temp, ex, ety, espan, st, sspan, add_node, set_node
+from cg import Emitter, Fact, line, temp, ex, ety, espan, st, sspan, add_node, set_node
+from cg_facts import fact_of
 from cg_types import c_type, drop_fn, variant_fields, variant_name, is_pointer, c_ident, int_c_name
 from cg_helpers import call, RANGE_NEXT
 from cg_expr import emit_expr, emit_binary, has_value, is_place, c_string
@@ -17,8 +18,12 @@ manual fn emit_body(e: &mut Emitter, stmts: &vector[StmtId]):
 manual fn emit_block(e: &mut Emitter, stmts: &vector[StmtId], is_loop: bool):
     e.indent += 1
     open_scope(e, is_loop)
+    # What conditions showed inside the block holds only there.
+    const facts: size = len(e.facts)
     for s in stmts:
         emit_stmt(e, s)
+    while len(e.facts) > facts:
+        _ = e.facts.pop()
     close_scope(e, ends_with_jump(e, stmts))
     e.indent -= 1
 
@@ -409,19 +414,36 @@ manual fn emit_var(e: &mut Emitter, names: &vector[str], tuple: bool, value: Exp
             line(e, &f"{item} {name} = {whole}.f{i};")
             own(e, &name, &ty.args[i])
 
+# A lone `if` tells its branch what its condition shows, and its `else` the opposite; when its
+# branch always leaves, the rest of the block knows the opposite too.
 manual fn emit_if(e: &mut Emitter, branches: &vector[Branch], otherwise: &Optional[vector[StmtId]]):
+    const lone: bool = len(branches) == 1
     for i in range(len(branches)):
         const cond: str = emit_condition(e, branches[i].cond)
         if i == 0:
             line(e, &f"if ({cond}) {{")
         else:
             line(e, &f"}} else if ({cond}) {{")
-        emit_body(e, &branches[i].body)
+        emit_knowing(e, &branches[i].body, lone, branches[i].cond, True)
     const rest: Optional[vector[StmtId]] = otherwise.copy()
     if rest is not None:
         line(e, "} else {")
-        emit_body(e, &rest)
+        emit_knowing(e, &rest, lone, branches[0].cond, False)
     line(e, "}")
+    if lone and rest is None and ends_with_jump(e, &branches[0].body):
+        const after: Optional[Fact] = fact_of(e, branches[0].cond, False)
+        if after is not None:
+            e.facts.push(after)
+
+# A branch written knowing what `cond` shows, when `knows`: true, or false with `holds` False.
+manual fn emit_knowing(e: &mut Emitter, body: &vector[StmtId], knows: bool, cond: ExprId, holds: bool):
+    mut fact: Optional[Fact] = None
+    if knows:
+        fact = fact_of(e, cond, holds)
+    const known: Optional[Fact] = fact
+    if known is not None:
+        e.facts.push(known)
+    emit_body(e, body)
 
 # A `match` is an `if` chain on the subject, read through a pointer when it is a place.
 manual fn emit_match(e: &mut Emitter, subject: ExprId, cases: &vector[Case], by: MatchBy):

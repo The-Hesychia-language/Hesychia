@@ -1,0 +1,29 @@
+from io import print
+
+# Sums and differences whose operands' bounds the conditions before them show, written without
+# an overflow check: in the branch of an `if`, in its `else`, and after an `if` that leaves.
+
+manual fn fib(n: i64) -> i64:
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+manual fn step(n: u8) -> u8:
+    if n == 0:
+        return 0
+    return n - 1
+
+manual fn clamp_up(n: i32) -> i32:
+    if n <= 100:
+        return n + 1
+    else:
+        return n - 1
+
+manual fn below(n: u64) -> u64:
+    if 10 > n:
+        return n + 5
+    return n
+
+manual fn main():
+    print(f"{fib(20)} {step(0)} {step(200)} {clamp_up(-2147483648)} {clamp_up(2147483647)} {below(3)} {below(18446744073709551615)}")
+# expect: 6765 0 199 -2147483647 2147483646 8 18446744073709551615

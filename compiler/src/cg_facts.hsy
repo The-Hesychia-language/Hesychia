@@ -1,0 +1,225 @@
+# What conditions show about integer parameters, so that `n - 1` after `if n < 2: return`
+# needs no overflow check: the bounds a condition gives hold in its branch, the opposite ones
+# in the `else`, and after an `if` whose branch always leaves, for the rest of the block. Only
+# parameters that keep their value count: those of a `manual` function (which cannot be
+# assigned or lent with `&mut`) that the body never declares again.
+
+from ast import ExprId, StmtId, ExprKind, StmtKind, BinOp, FnDecl, Level
+from types import bits, signed
+from cg import Emitter, Fact, ex, st, ety
+
+manual fn steady_params(e: &Emitter, f: &FnDecl, names: &vector[str]) -> vector[str]:
+    mut steady: vector[str] = []
+    if f.level != Level.Manual:
+        return steady
+    for name in names:
+        if not stmts_rebind(e, &f.body, name):
+            steady.push(name.copy())
+    return steady
+
+# Whether the statements may declare `name` again: a variable, a loop variable, or anything
+# this does not read through (a `match`, a lambda...), which counts as one.
+manual fn stmts_rebind(e: &Emitter, body: &vector[StmtId], name: &str) -> bool:
+    for stmt in body:
+        match st(e, stmt):
+            case StmtKind.Var(_, names, _, _, value):
+                for each in &names:
+                    if each == name:
+                        return True
+                if expr_binds(e, value):
+                    return True
+            case StmtKind.Assign(target, _, value):
+                if expr_binds(e, target) or expr_binds(e, value):
+                    return True
+            case StmtKind.Expr(value) | StmtKind.Raise(value):
+                if expr_binds(e, value):
+                    return True
+            case StmtKind.Return(value):
+                const returned: Optional[ExprId] = value
+                if returned is not None and expr_binds(e, returned):
+                    return True
+            case StmtKind.If(branches, otherwise):
+                for branch in &branches:
+                    if expr_binds(e, branch.cond) or stmts_rebind(e, &branch.body, name):
+                        return True
+                const other: Optional[vector[StmtId]] = otherwise.copy()
+                if other is not None and stmts_rebind(e, &other, name):
+                    return True
+            case StmtKind.While(cond, inner):
+                if expr_binds(e, cond) or stmts_rebind(e, &inner, name):
+                    return True
+            case StmtKind.For(var, iter, inner):
+                if var == name or expr_binds(e, iter) or stmts_rebind(e, &inner, name):
+                    return True
+            case StmtKind.Block(inner):
+                if stmts_rebind(e, &inner, name):
+                    return True
+            case StmtKind.Break | StmtKind.Continue | StmtKind.Pass:
+                pass
+            case _:
+                return True
+    return False
+
+# Whether an expression may declare names of its own (a lambda, a comprehension...): anything
+# but plain operations, calls and values counts as one.
+manual fn expr_binds(e: &Emitter, id: ExprId) -> bool:
+    match ex(e, id):
+        case ExprKind.Int(_) | ExprKind.Float(_) | ExprKind.Bool(_) | ExprKind.Str(_) | ExprKind.Char(_) | ExprKind.NoneValue | ExprKind.Name(_) | ExprKind.FnRef(_) | ExprKind.GlobalRef(_, _) | ExprKind.Bytes(_):
+            return False
+        case ExprKind.Unary(_, inner) | ExprKind.Convert(inner) | ExprKind.Field(inner, _) | ExprKind.Named(_, inner) | ExprKind.AddrOf(_, inner) | ExprKind.Deref(inner) | ExprKind.CopyOf(inner) | ExprKind.Cast(inner, _) | ExprKind.Wrap(inner) | ExprKind.Unwrap(inner) | ExprKind.Move(inner, _) | ExprKind.Formatted(inner, _):
+            return expr_binds(e, inner)
+        case ExprKind.Binary(_, left, right) | ExprKind.Index(left, right):
+            return expr_binds(e, left) or expr_binds(e, right)
+        case ExprKind.CallTo(_, _, args, _) | ExprKind.Tuple(args) | ExprKind.List(args) | ExprKind.Construct(args) | ExprKind.Variant(_, args) | ExprKind.Format(args) | ExprKind.Builtin(_, args):
+            for arg in &args:
+                if expr_binds(e, arg):
+                    return True
+            return False
+        case ExprKind.CallValue(callee, args):
+            if expr_binds(e, callee):
+                return True
+            for arg in &args:
+                if expr_binds(e, arg):
+                    return True
+            return False
+        case ExprKind.CheckOf(called, _):
+            return expr_binds(e, called)
+        case _:
+            return True
+
+# The fact a condition shows when it is true, or when it is false with `holds` False: only
+# `x < k`, `x <= k`, `x > k`, `x >= k`, `x == k` and `x != k`, `x` a steady parameter and `k`
+# a literal, either way round.
+manual fn fact_of(e: &Emitter, cond: ExprId, holds: bool) -> Optional[Fact]:
+    match ex(e, cond):
+        case ExprKind.Binary(op, left, right):
+            mut name: str = ""
+            mut k: i128 = 0
+            mut flipped: bool = False
+            match ex(e, left):
+                case ExprKind.Name(x):
+                    match ex(e, right):
+                        case ExprKind.Int(v):
+                            name = x.copy()
+                            k = v
+                        case _:
+                            return None
+                case ExprKind.Int(v):
+                    match ex(e, right):
+                        case ExprKind.Name(x):
+                            name = x.copy()
+                            k = v
+                            flipped = True
+                        case _:
+                            return None
+                case _:
+                    return None
+            if not in_list(&e.steady, &name):
+                return None
+            mut relation: BinOp = op
+            if flipped:
+                relation = mirrored(op)
+            if not holds:
+                relation = negated(relation)
+            const t: str = ety(e, left).name.copy()
+            match relation:
+                case BinOp.Lt:
+                    return Fact(name=name, low=None, high=k - 1)
+                case BinOp.Le:
+                    return Fact(name=name, low=None, high=k)
+                case BinOp.Gt:
+                    return Fact(name=name, low=k + 1, high=None)
+                case BinOp.Ge:
+                    return Fact(name=name, low=k, high=None)
+                case BinOp.Eq:
+                    return Fact(name=name, low=k, high=k)
+                case BinOp.Ne:
+                    if bits(&t) <= 64 and k == lowest(&t):
+                        return Fact(name=name, low=k + 1, high=None)
+                    if bits(&t) <= 64 and k == highest(&t):
+                        return Fact(name=name, low=None, high=k - 1)
+                    return None
+                case _:
+                    return None
+        case _:
+            return None
+
+# `k < x` read as `x > k`.
+manual fn mirrored(op: BinOp) -> BinOp:
+    match op:
+        case BinOp.Lt:
+            return BinOp.Gt
+        case BinOp.Le:
+            return BinOp.Ge
+        case BinOp.Gt:
+            return BinOp.Lt
+        case BinOp.Ge:
+            return BinOp.Le
+        case _:
+            return op
+
+manual fn negated(op: BinOp) -> BinOp:
+    match op:
+        case BinOp.Lt:
+            return BinOp.Ge
+        case BinOp.Le:
+            return BinOp.Gt
+        case BinOp.Gt:
+            return BinOp.Le
+        case BinOp.Ge:
+            return BinOp.Lt
+        case BinOp.Eq:
+            return BinOp.Ne
+        case BinOp.Ne:
+            return BinOp.Eq
+        case _:
+            return BinOp.Pow
+
+manual fn in_list(names: &vector[str], name: &str) -> bool:
+    for each in names:
+        if each == name:
+            return True
+    return False
+
+# The smallest and largest values of an integer type of at most 64 bits.
+manual fn lowest(t: &str) -> i128:
+    if signed(t):
+        return -(i128(1) << i128(bits(t) - 1))
+    return 0
+
+manual fn highest(t: &str) -> i128:
+    if signed(t):
+        return (i128(1) << i128(bits(t) - 1)) - 1
+    return (i128(1) << i128(bits(t))) - 1
+
+# The values an operand can take: a literal's own, a steady parameter's within its facts, or
+# its type's.
+manual fn range_of(e: &Emitter, id: ExprId, t: &str) -> (i128, i128):
+    mut low: i128 = lowest(t)
+    mut high: i128 = highest(t)
+    match ex(e, id):
+        case ExprKind.Int(v):
+            return (v, v)
+        case ExprKind.Name(name):
+            for fact in &e.facts:
+                if fact.name == name:
+                    const at_least: Optional[i128] = fact.low
+                    if at_least is not None and at_least > low:
+                        low = at_least
+                    const at_most: Optional[i128] = fact.high
+                    if at_most is not None and at_most < high:
+                        high = at_most
+        case _:
+            pass
+    return (low, high)
+
+# Whether `left + right` (`subtract` False) or `left - right` stays within type `t` for every
+# value the operands can take.
+manual fn sum_fits(e: &Emitter, left: ExprId, right: ExprId, t: &str, subtract: bool) -> bool:
+    if bits(t) > 64:
+        return False
+    const a: (i128, i128) = range_of(e, left, t)
+    const b: (i128, i128) = range_of(e, right, t)
+    if subtract:
+        return a[0] - b[1] >= lowest(t) and a[1] - b[0] <= highest(t)
+    return a[0] + b[0] >= lowest(t) and a[1] + b[1] <= highest(t)
