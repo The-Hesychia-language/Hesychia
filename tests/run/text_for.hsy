@@ -1,0 +1,62 @@
+from io import print
+
+# `for c in text` gives each character as a `char`: `managed` lends the text by itself, `manual`
+# writes `for c in &text`; a temporary text is owned by the loop and released after it.
+manual fn vowels(text: &str) -> i32:
+    mut count: i32 = 0
+    for c in text:
+        if c == 'a' or c == 'e' or c == 'i' or c == 'o' or c == 'u':
+            count += 1
+    return count
+
+manual fn first_digit(text: &str) -> Optional[char]:
+    for c in text:
+        if c >= '0' and c <= '9':
+            return c
+    return None
+
+manual fn run_manual():
+    const word: str = "héllo wörld 🎉"
+    mut n: i32 = 0
+    mut wide: i32 = 0
+    for c in &word:
+        n += 1
+        if u32(c) > 127:
+            wide += 1
+    print(f"{n} {wide} {vowels(&word)} {len(word)}")
+    const digit: Optional[char] = first_digit(&"abc4d5")
+    if digit is not None:
+        print(f"{digit}")
+    for c in word.upper():
+        if c == ' ':
+            break
+        print(f"{c}", end="")
+    print("")
+
+managed fn run_managed():
+    text = "a1b22c"
+    digits = 0
+    for c in text:
+        if c < '0' or c > '9':
+            continue
+        digits += 1
+    print(f"{digits} {text}")
+    letters = [str(c) for c in "xyz"]
+    print(f"{letters}")
+    # A loop that changes the text it reads goes over a copy taken first.
+    grown = "ab"
+    for c in grown:
+        grown += str(c)
+    print(grown)
+    for _c in "":
+        print("never")
+
+managed fn main():
+    run_manual()
+    run_managed()
+# expect: 13 3 1 13
+# expect: 4
+# expect: HÉLLO
+# expect: 3 a1b22c
+# expect: ['x', 'y', 'z']
+# expect: abab
