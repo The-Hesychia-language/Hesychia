@@ -269,24 +269,30 @@ priv manual fn run_json[T](model: &Model, prompt: &str, owned settings: Settings
         mut logits: vector[f32] = s.inner.logits.copy()
         if settings.repeat_penalty != 1.0:
             penalize(&mut logits, &s.recent, settings.repeat_penalty)
-        const next: u32 = check pick_json(&grammar, &m, &pieces, &logits, &settings)
+        const next: u32 = check pick_json(&grammar, &m, &pieces, &model.inner.tokenizer.ends, &logits, &settings)
+        if is_end(model, next):
+            # A number alone, which the model ended there.
+            return check read_json[T](&out)
         _ = schema.feed_all(&grammar, &mut m, &pieces[size(next)])
         for b in &pieces[size(next)]:
             out.push(b)
         if m.is_done():
-            const text: str = str.from_any_bytes(&out)
-            try:
-                return check json.parse[T](&text)
-            except json.JsonError as e:
-                raise LlmError(reason=f"the model's JSON does not read: {e.reason}")
+            return check read_json[T](&out)
         if len(s) >= model.context:
             break
         check read(model, &mut s, &[next])
     raise LlmError(reason=f"the model's JSON is not whole after {len(out)} bytes")
 
+priv manual fn read_json[T](out: &vector[u8]) -> T raises LlmError:
+    const text: str = str.from_any_bytes(out)
+    try:
+        return check json.parse[T](&text)
+    except json.JsonError as e:
+        raise LlmError(reason=f"the model's JSON does not read: {e.reason}")
+
 # The next token of a JSON: drawn as `sample` does, among the likeliest tokens whose bytes go
-# on what `m` has read.
-priv manual fn pick_json(grammar: &schema.Schema, m: &schema.Matcher, pieces: &vector[vector[u8]], logits: &vector[f32], settings: &Settings) -> u32 raises LlmError:
+# on what `m` has read, and the end tokens where the text may stop.
+priv manual fn pick_json(grammar: &schema.Schema, m: &schema.Matcher, pieces: &vector[vector[u8]], ends: &vector[u32], logits: &vector[f32], settings: &Settings) -> u32 raises LlmError:
     mut want: size = settings.top_k
     if settings.temperature <= 0.0 or want == 0 or want > len(logits):
         want = len(logits)
@@ -307,10 +313,11 @@ priv manual fn pick_json(grammar: &schema.Schema, m: &schema.Matcher, pieces: &v
     for _ in range(len(logits)):
         kept.push(-1.0e30)
     mut found: size = 0
+    const can_end: bool = m.can_end()
     for key in &ranked:
         const id: size = size(u32.truncate(key))
         mut trial: schema.Matcher = m.copy()
-        if schema.feed_all(grammar, &mut trial, &pieces[id]):
+        if (can_end and u32(id) in ends) or schema.feed_all(grammar, &mut trial, &pieces[id]):
             kept[id] = logits[id]
             found += 1
             if found == want:

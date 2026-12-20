@@ -4,7 +4,8 @@
 # `vector` a list; a `dict` from texts an object of any keys; an enum of cases without data
 # one of its names (kebab-case, as `json` writes them); an `Optional` its value or `null`.
 # A `Matcher` then reads text a byte at a time and says whether it can still become such a
-# JSON: generation tries each token's bytes on a copy and keeps the ones that fit. The text
+# JSON: generation tries each token's bytes on a copy and keeps the ones that fit, and lets
+# the end token through where `can_end` says the text may stop. The text
 # is written without line breaks, with at most one space after `:` and `,`.
 
 import json
@@ -137,9 +138,11 @@ manual struct Matcher:
 
     # Whether the JSON is whole.
     method is_done(&self) -> bool:
-        if len(self.stack) == 0:
-            return True
-        # A number at the top level ends with the text.
+        return len(self.stack) == 0
+
+    # Whether the text may end here: a number at the top level has no mark after it, so it
+    # ends with the text once it reads as a number (`42`, not `4.`).
+    method can_end(&self) -> bool:
         return len(self.stack) == 1 and self.stack[0].what == DIGITS and number_ends(self.stack[0].at)
 
 priv manual fn frame(what: u8, node: size) -> Frame:

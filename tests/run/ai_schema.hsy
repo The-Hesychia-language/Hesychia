@@ -24,6 +24,8 @@ manual fn reads(s: &schema.Schema, text: &str) -> str:
         return "no"
     if m.is_done():
         return "whole"
+    if m.can_end():
+        return "may end"
     return "on the way"
 
 manual fn main():
@@ -34,6 +36,9 @@ manual fn main():
     # A list of numbers: the last one ends with the text.
     const list: schema.Schema = schema.schema[vector[i32]]()
     print(f"{reads(&list, "[1, 2, 30]")} {reads(&list, "[1, 2")} {reads(&list, "[1 ,2]")}")
+    # A number alone may end with the text once it reads as one.
+    const number: schema.Schema = schema.schema[f64]()
+    print(f"{reads(&number, "42")} {reads(&number, "-3.5")} {reads(&number, "4.")} {reads(&number, "1e")}")
 # expect: whole
 # expect: on the way
 # expect: no
@@ -47,3 +52,4 @@ manual fn main():
 # expect: no
 # expect: whole
 # expect: whole on the way no
+# expect: may end may end on the way on the way
