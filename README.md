@@ -16,7 +16,7 @@ curl -fsSLO https://raw.githubusercontent.com/The-Hesychia-language/Hesychia/mai
 chmod +x install.sh && ./install.sh
 ```
 
-The script puts `hsy` in `~/.hesychia/bin`, which it adds to `PATH` in `~/.bashrc` and `~/.zshrc` (and `~/.bash_profile` on macOS); a build from the sources keeps them in `~/.hesychia/src`. Run it again to update: it replaces the old `hsy` with the latest one. `HESYCHIA_HOME` installs elsewhere than `~/.hesychia`, and `HESYCHIA_FROM_SOURCE=1` builds from the sources even where a release has a binary. To remove Hesychia, delete `~/.hesychia` and the two lines under `# Hesychia` in those files.
+The script puts `hsy` in `~/.hesychia/bin`, which it adds to `PATH` in `~/.bashrc` and `~/.zshrc` (and `~/.bash_profile` on macOS); a build from the sources keeps them in `~/.hesychia/src`. Run it again to update: it deletes `~/.hesychia` first, then installs the latest `hsy` from a clean state (it refuses to delete a folder holding anything other than its own `bin` and `src`). `HESYCHIA_HOME` installs elsewhere than `~/.hesychia`, and `HESYCHIA_FROM_SOURCE=1` builds from the sources even where a release has a binary. To remove Hesychia, delete `~/.hesychia` and the two lines under `# Hesychia` in those files.
 
 From a clone, the compiler builds from that C, with a C compiler alone, on Linux (x86-64, AArch64, RISC-V), macOS (x86-64, Apple Silicon) and Windows (MinGW; x86-64, AArch64), language server included.
 
