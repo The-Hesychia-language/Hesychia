@@ -379,6 +379,14 @@ for x in &mut values:
     x *= 2
 ```
 
+### Characters of a text
+Read a text one character at a time: each one is a `char`.
+```python
+for c in "a1b2":
+    if c >= '0' and c <= '9':
+        print(f"digit {c}")
+```
+
 ### Unpacking in loops
 Take each item apart in the loop header.
 ```python

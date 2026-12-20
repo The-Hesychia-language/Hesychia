@@ -237,7 +237,42 @@ manual fn emit_for(e: &mut Emitter, var: &str, iter: ExprId, body: &vector[StmtI
             e.indent -= 1
             line(e, "}")
         case _:
-            emit_vector_for(e, var, iter, body)
+            const iterated: Type = ety(e, iter)
+            if iterated.kind == Kind.Str or (iterated.kind == Kind.Ref and iterated.args[0].kind == Kind.Str):
+                emit_text_for(e, var, iter, body)
+            else:
+                emit_vector_for(e, var, iter, body)
+
+# `for c in &text` over the characters of a text, decoded one by one from its UTF-8; a text the
+# loop owns (a temporary, or a copy the loop changes the original of) is released after it.
+manual fn emit_text_for(e: &mut Emitter, var: &str, iter: ExprId, body: &vector[StmtId]):
+    const iter_ty: Type = ety(e, iter)
+    const text: str = temp(e, "text")
+    const at: str = temp(e, "at")
+    const v: str = c_ident(var)
+    line(e, "{")
+    e.indent += 1
+    open_scope(e, False)
+    const code: str = emit_expr(e, iter)
+    if iter_ty.kind == Kind.Ref:
+        line(e, &f"{c_type(&mut e.types, &iter_ty)} {text} = {code};")
+    else:
+        const kept: str = temp(e, "kept")
+        line(e, &f"hsy_str {kept} = {code};")
+        line(e, &f"hsy_str* {text} = &{kept};")
+        own(e, &kept, &iter_ty)
+    line(e, &f"for (size_t {at} = 0; {at} < {text}->len; ) {{")
+    e.indent += 1
+    open_scope(e, True)
+    line(e, &f"uint32_t {v} = hsy_str_next_char({text}, &{at});")
+    for s in body:
+        emit_stmt(e, s)
+    close_scope(e, ends_with_jump(e, body))
+    e.indent -= 1
+    line(e, "}")
+    close_scope(e, False)
+    e.indent -= 1
+    line(e, "}")
 
 # `for x in v` over a vector: through `&` (each item by value if it is copied implicitly),
 # through `&mut`, or owning the vector, each item then moved into `x`. An owned vector, or a

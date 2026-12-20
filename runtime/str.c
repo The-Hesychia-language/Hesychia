@@ -47,6 +47,19 @@ HSY_UNUSED static size_t hsy_str_chars(const hsy_str* s) {
     return n;
 }
 
+/* The code point that starts at byte `*at` of a text, which is valid UTF-8; `*at` moves past it. */
+HSY_UNUSED static uint32_t hsy_str_next_char(const hsy_str* s, size_t* at) {
+    const unsigned char* p = (const unsigned char*)s->data + *at;
+    uint32_t c = p[0];
+    size_t n = 1;
+    if (c >= 0xF0) { c &= 0x07; n = 4; }
+    else if (c >= 0xE0) { c &= 0x0F; n = 3; }
+    else if (c >= 0xC0) { c &= 0x1F; n = 2; }
+    for (size_t i = 1; i < n; i++) c = (c << 6) | (p[i] & 0x3F);
+    *at += n;
+    return c;
+}
+
 /* Byte order, which is also the order of code points in UTF-8. */
 HSY_UNUSED static int hsy_str_cmp(const hsy_str* a, const hsy_str* b) {
     size_t n = a->len < b->len ? a->len : b->len;

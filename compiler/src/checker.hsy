@@ -1417,13 +1417,16 @@ manual fn check_for(tables: &mut Tables, c: &mut Checker, var: &str, iter: ExprI
     if changed and iter_ty.kind == Kind.Ref and iter_ty.flag:
         raise error(c.file, expr_span(tables, c, iter), "this loop changes the vector whose items it changes", "use a `range` loop and `v[i]`")
     if changed:
-        if not c.is_managed:
-            raise error(c.file, expr_span(tables, c, iter), "this loop changes the vector it iterates", "copy it into a variable first, or use a `range` loop")
-        # `managed` iterates on a copy taken first.
-        c.warnings.push(note(c.file, expr_span(tables, c, iter), "this vector is copied before the loop, which changes it"))
         mut vector: Type = iter_ty.copy()
         if iter_ty.kind == Kind.Ref:
             vector = iter_ty.args[0].copy()
+        mut what: str = "vector"
+        if vector.kind == Kind.Str:
+            what = "text"
+        if not c.is_managed:
+            raise error(c.file, expr_span(tables, c, iter), f"this loop changes the {what} it iterates", "copy it into a variable first, or use a `range` loop")
+        # `managed` iterates on a copy taken first.
+        c.warnings.push(note(c.file, expr_span(tables, c, iter), f"this {what} is copied before the loop, which changes it"))
         mut value: ExprId = iter
         match rewritten(tables, c, iter):
             case ExprKind.AddrOf(_, inner):
@@ -1491,8 +1494,18 @@ manual fn check_iterable(tables: &mut Tables, c: &mut Checker, iter: ExprId, at:
                 borrowed = True
                 rewrite(c, iter, ExprKind.AddrOf(mutable, hold(tables, c, iter, &vector)))
                 set_type(c, iter, &typed(Kind.Ref, [vector.copy()], "", 0, 0, mutable))
+    if vector.kind == Kind.Str:
+        # `for c in &text`: the characters, read one by one.
+        if mutable:
+            raise error(c.file, span, "the characters of a text cannot be changed through a loop", "build a new text, or change the variable that holds it")
+        const text_place: Optional[Place] = place_of(tables, c, root)
+        if text_place is None:
+            const none: Optional[size] = None
+            return (simple(Kind.Char), none)
+        const text_var: Optional[size] = text_place.var
+        return (simple(Kind.Char), text_var)
     if vector.kind != Kind.Vector:
-        raise error(c.file, span, "only `range(...)` can be iterated for now")
+        raise error(c.file, span, "only `range(...)` can be iterated for now", "iterate a vector, a text, or a `range`")
     const place: Optional[Place] = place_of(tables, c, root)
     if place is None:
         raise error(c.file, span, "only a vector in a variable, field or item can be iterated")
@@ -1510,8 +1523,16 @@ manual fn check_iterable(tables: &mut Tables, c: &mut Checker, iter: ExprId, at:
 
 # `for x in v` in `manual`: `v` is moved into the loop, and each item into `x`.
 manual fn iterate_owned(tables: &mut Tables, c: &mut Checker, iter: ExprId, found: &Type) -> (Type, Optional[size]) raises Located | Unsupported:
+    if found.kind == Kind.Str:
+        # Moving a text into the loop would only lose it: `manual` lends it with `&`.
+        const place: Optional[Place] = place_of(tables, c, iter)
+        if place is not None:
+            raise error(c.file, expr_span(tables, c, iter), "a text in a variable is iterated through `&` in `manual`", f"write `for c in &{place.text}`")
+        check consume(tables, c, iter)
+        const none: Optional[size] = None
+        return (simple(Kind.Char), none)
     if found.kind != Kind.Vector:
-        raise error(c.file, expr_span(tables, c, iter), "only `range(...)` can be iterated for now", "iterate a vector, or a `range`")
+        raise error(c.file, expr_span(tables, c, iter), "only `range(...)` can be iterated for now", "iterate a vector, a text, or a `range`")
     check consume(tables, c, iter)
     const none: Optional[size] = None
     return (found.args[0].copy(), none)
