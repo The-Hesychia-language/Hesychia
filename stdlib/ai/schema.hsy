@@ -5,8 +5,10 @@
 # one of its names (kebab-case, as `json` writes them); an `Optional` its value or `null`.
 # A `Matcher` then reads text a byte at a time and says whether it can still become such a
 # JSON: generation tries each token's bytes on a copy and keeps the ones that fit, and lets
-# the end token through where `can_end` says the text may stop. The text
-# is written without line breaks, with at most one space after `:` and `,`.
+# the end token through where `can_end` says the text may stop. The text is written without
+# line breaks, with at most one space after `:` and `,`. A whole number stays within its type
+# (and within ±2^53, as `json` reads them), and a float under 10^308, so that what the model
+# writes always reads.
 
 import json
 
@@ -25,6 +27,9 @@ comptime MAP: u8 = 7
 manual struct Node:
     kind: u8
     nullable: bool
+    # A whole number: the largest it may be, and the largest below zero (0 when unsigned).
+    high: u64
+    low: u64
     texts: vector[vector[u8]]
     children: vector[size]
 
@@ -34,8 +39,30 @@ manual struct Schema:
     root: size
 
 priv manual fn push_node(nodes: &mut vector[Node], kind: u8) -> size:
-    nodes.push(Node(kind=kind, nullable=False, texts=[], children=[]))
+    nodes.push(Node(kind=kind, nullable=False, high=0, low=0, texts=[], children=[]))
     return len(nodes) - 1
+
+# The whole numbers `json` reads exactly, as floats.
+comptime EXACT: u64 = 9007199254740992
+
+# The largest value of the integer type `T` and the largest below zero, both within EXACT.
+priv manual fn int_limits[T]() -> (u64, u64):
+    comptime if T == u8:
+        return (255, 0)
+    elif T == u16:
+        return (65535, 0)
+    elif T == u32:
+        return (4294967295, 0)
+    elif T == u64 or T == u128 or T == size:
+        return (EXACT, 0)
+    elif T == i8:
+        return (127, 128)
+    elif T == i16:
+        return (32767, 32768)
+    elif T == i32:
+        return (2147483647, 2147483648)
+    else:
+        return (EXACT, EXACT)
 
 # The node of `T`, added to `nodes` with those it holds.
 priv manual fn node_of[T](nodes: &mut vector[Node], _slot: &T) -> size:
@@ -46,7 +73,11 @@ priv manual fn node_of[T](nodes: &mut vector[Node], _slot: &T) -> size:
     elif is_float(T):
         return push_node(nodes, NUMBER)
     elif is_int(T):
-        return push_node(nodes, INTEGER)
+        const at: size = push_node(nodes, INTEGER)
+        const (high, low): (u64, u64) = int_limits[T]()
+        nodes[at].high = high
+        nodes[at].low = low
+        return at
     elif T == Optional:
         const one: item(T) = empty[item(T)]()
         const at: size = node_of(nodes, &one)
@@ -125,6 +156,11 @@ comptime COLON: size = 1000003
 manual struct Frame:
     what: u8
     node: size
+    # DIGITS: a whole number's size so far and its sign; a float's whole digits (`count`),
+    # then its exponent and the exponent's sign.
+    value: u64
+    count: u64
+    negative: bool
     # FIXED: which text (an index in the node's texts, or ULL, RUE, ALSE), then `at` the
     # bytes read of it.
     text: size
@@ -146,7 +182,7 @@ manual struct Matcher:
         return len(self.stack) == 1 and self.stack[0].what == DIGITS and number_ends(self.stack[0].at)
 
 priv manual fn frame(what: u8, node: size) -> Frame:
-    return Frame(what=what, node=node, text=0, at=0, alive=0)
+    return Frame(what=what, node=node, text=0, at=0, alive=0, value=0, count=0, negative=False)
 
 # A matcher at the start of the JSON of `s`.
 manual fn matcher(s: &Schema) -> Matcher:
@@ -212,6 +248,41 @@ priv manual fn number_byte(state: size, b: u8, whole: bool) -> Optional[size]:
     if digit:
         return 8
     return None
+
+# The largest power of ten a float stays under: 10^308 < 1.8e308, the largest `f64`.
+comptime MOST_DIGITS: u64 = 308
+
+# Whether the number of `f` still fits once `b` takes it to state `next`, and `f` with it.
+priv manual fn number_fits(node: &Node, f: &mut Frame, next: size, b: u8) -> bool:
+    if node.kind == INTEGER:
+        if next == 1:
+            f.negative = True
+            return node.low > 0
+        const value: u64 = f.value * 10 + u64(b - 48)
+        mut limit: u64 = node.high
+        if f.negative:
+            limit = node.low
+        if value > limit:
+            return False
+        f.value = value
+        return True
+    if next == 3:
+        # A digit of the whole part (not a leading 0).
+        if f.count + 1 > MOST_DIGITS:
+            return False
+        f.count += 1
+    elif next == 7:
+        f.negative = b == 45
+    elif next == 8:
+        const exponent: u64 = f.value * 10 + u64(b - 48)
+        if f.negative:
+            # Small numbers become 0: only the exponent is kept in bounds.
+            f.value = min(&exponent, u64(1000000))
+            return True
+        if f.count + exponent > MOST_DIGITS:
+            return False
+        f.value = exponent
+    return True
 
 priv manual fn is_hex(b: u8) -> bool:
     return (b >= 48 and b <= 57) or (b >= 97 and b <= 102) or (b >= 65 and b <= 70)
@@ -303,6 +374,8 @@ manual fn feed(s: &Schema, m: &mut Matcher, b: u8) -> bool:
             const whole: bool = s.nodes[f.node].kind == INTEGER
             const next: Optional[size] = number_byte(f.at, b, whole)
             if next is not None:
+                if not number_fits(&s.nodes[f.node], &mut m.stack[top], next, b):
+                    return False
                 m.stack[top].at = next
                 m.last = b
                 return True
