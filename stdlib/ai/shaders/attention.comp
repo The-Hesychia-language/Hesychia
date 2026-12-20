@@ -1,29 +1,42 @@
-// Attention of one token, one workgroup to a query head: scores against the `count` cached
-// positions from `first`, softmax, then the weighted sum of the values.
-// push: dim, group, stride, first, count, row
+// Attention of a block of tokens, one workgroup to a query head of a token: scores against the
+// cached positions it sees (its own and those before, within `window` when there is one),
+// softmax, then the weighted sum of the values. The caches hold 16-bit floats, two to a word.
+// push: dim, group, stride, pos (of the first token), window, row, heads, q_stride
 layout(std430, binding = 0) readonly buffer Query { float q[]; };
-layout(std430, binding = 1) readonly buffer Keys { float k[]; };
-layout(std430, binding = 2) readonly buffer Values { float v[]; };
+layout(std430, binding = 1) readonly buffer Keys { uint k[]; };
+layout(std430, binding = 2) readonly buffer Values { uint v[]; };
+
+float key(uint i) { return unpackHalf2x16(k[i >> 1])[i & 1u]; }
+float value(uint i) { return unpackHalf2x16(v[i >> 1])[i & 1u]; }
 layout(std430, binding = 3) buffer Scores { float s[]; };
 layout(std430, binding = 4) buffer Output { float o[]; };
 
 void main() {
     uint dim = p[0];
-    uint h = group_index();
+    uint g = group_index();
+    uint token = g / p[6];
+    uint h = g % p[6];
     uint kv = (h / p[1]) * dim;
-    uint so = h * p[5];
+    uint so = g * p[5];
+    uint qo = token * p[7] + h * dim;
+    uint seen = p[3] + token + 1u;
+    uint first = 0u;
+    if (p[4] > 0u && seen > p[4]) {
+        first = seen - p[4];
+        seen = p[4];
+    }
     float scale = inversesqrt(float(dim));
     float top = -3.0e38;
-    for (uint t = gl_LocalInvocationID.x; t < p[4]; t += 64u) {
-        uint ko = (p[3] + t) * p[2] + kv;
+    for (uint t = gl_LocalInvocationID.x; t < seen; t += 64u) {
+        uint ko = (first + t) * p[2] + kv;
         float dot_qk = 0.0;
-        for (uint i = 0u; i < dim; i++) dot_qk += q[h * dim + i] * k[ko + i];
+        for (uint i = 0u; i < dim; i++) dot_qk += q[qo + i] * key(ko + i);
         s[so + t] = dot_qk * scale;
         top = max(top, dot_qk * scale);
     }
     top = workgroup_max(top);
     float sum = 0.0;
-    for (uint t = gl_LocalInvocationID.x; t < p[4]; t += 64u) {
+    for (uint t = gl_LocalInvocationID.x; t < seen; t += 64u) {
         float e = exp(s[so + t] - top);
         s[so + t] = e;
         sum += e;
@@ -33,7 +46,7 @@ void main() {
     barrier();
     for (uint i = gl_LocalInvocationID.x; i < dim; i += 64u) {
         float acc = 0.0;
-        for (uint t = 0u; t < p[4]; t++) acc += s[so + t] * v[(p[3] + t) * p[2] + kv + i];
-        o[h * dim + i] = acc / sum;
+        for (uint t = 0u; t < seen; t++) acc += s[so + t] * value((first + t) * p[2] + kv + i);
+        o[qo + i] = acc / sum;
     }
 }

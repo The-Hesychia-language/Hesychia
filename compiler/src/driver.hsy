@@ -467,13 +467,15 @@ manual fn run_c_compiler(compiler: &str, platform: &Platform, c_path: &str, outp
     if code != 0:
         raise Failure(message=f"the C compiler `{compiler}` failed on the generated code")
 
-# Debug keeps symbols for debuggers; release optimizes for speed (-O2) and drops unused code. Windows
+# Debug keeps symbols for debuggers; release optimizes for speed (-O2) and drops unused code. Both
+# read `#pragma omp simd`, set on loops whose turns are independent (-fopenmp-simd: no OpenMP
+# library, nothing linked). Windows
 # binaries are linked statically, so they run without MinGW's DLLs, and their main thread gets
 # 8 MiB of stack, as on Linux and macOS (Windows gives 1 MiB).
 manual fn c_flags(platform: &Platform, release: bool) -> vector[str]:
-    mut flags: vector[str] = ["-O0", "-g"]
+    mut flags: vector[str] = ["-O0", "-g", "-fopenmp-simd"]
     if release:
-        flags = ["-O2", "-ffunction-sections", "-fdata-sections"]
+        flags = ["-O2", "-fopenmp-simd", "-ffunction-sections", "-fdata-sections"]
     if platform.os == "windows":
         flags.push("-static")
         flags.push("-Wl,--stack,8388608")

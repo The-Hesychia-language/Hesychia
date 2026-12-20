@@ -11,6 +11,8 @@ from ai.weights import Weights, Tensor, DType
 import ai.tokenizer
 from ai.tokenizer import Tokenizer
 from ai.llm import LlmError
+import ai.matrix
+from ai.matrix import Matrix, Halves
 
 manual struct Config:
     arch: str
@@ -323,6 +325,7 @@ priv manual fn from_folder(folder: &str) -> (Config, Tokenizer) raises LlmError 
     # Whether a start token comes first: tokenizer_config.json says so, else SentencePiece's
     # Llama and Mistral want one.
     mut add_bos: bool = config.arch == "llama" or config.arch == "mistral"
+    mut template: str = ""
     const settings: str = fs.join(folder, "tokenizer_config.json")
     if fs.exists(&settings):
         try:
@@ -333,10 +336,16 @@ priv manual fn from_folder(folder: &str) -> (Config, Tokenizer) raises LlmError 
                     add_bos = b
                 case _:
                     pass
+            match field_of(&s, "chat_template"):
+                case json.Value.Text(text):
+                    template = text
+                case _:
+                    pass
         except json.JsonError as _:
             pass
     const tokens: str = str.from_any_bytes(&check fs.read_bytes(&fs.join(folder, "tokenizer.json")))
-    const t: Tokenizer = check tokenizer.from_json(&tokens, bos, &ends, add_bos)
+    mut t: Tokenizer = check tokenizer.from_json(&tokens, bos, &ends, add_bos)
+    t.chat = tokenizer.chat_format(&t, &template)
     return (config, t)
 
 priv manual fn field_of(value: &json.Value, key: &str) -> json.Value:
@@ -353,7 +362,12 @@ manual fn load(path: &str) -> Model raises LlmError | IoError:
     const w: Weights = check weights.open(path)
     if w.folder == "":
         const c: Config = check config_from_gguf(&w)
-        const t: Tokenizer = check tokenizer.from_weights(&w)
+        mut t: Tokenizer = check tokenizer.from_weights(&w)
+        mut template: str = ""
+        const found: Optional[str] = weights.meta_text(&w, "tokenizer.chat_template")
+        if found is not None:
+            template = found
+        t.chat = tokenizer.chat_format(&t, &template)
         return check assemble(w, c, t)
     const (c, t): (Config, Tokenizer) = check from_folder(&w.folder)
     return check assemble(w, c, t)
@@ -379,37 +393,47 @@ priv manual fn assemble(owned w: Weights, owned c: Config, owned t: Tokenizer) -
 
 # --- running ---------------------------------------------------------------------------
 
+# Tokens read together: their rows go through each weight matrix in one pass.
+comptime BATCH: size = 32
+
 # What a model remembers of the tokens it has read: the keys and values of every layer at
-# every position (the KV cache), and the buffers of one step.
+# every position (the KV cache, a matrix per layer, a row per position), and the working
+# matrices of one block of tokens (a row per token).
 manual struct State:
     pos: size
     context: size
-    keys: vector[f32]
-    values: vector[f32]
-    x: vector[f32]
-    xb: vector[f32]
-    xb2: vector[f32]
-    q: vector[f32]
-    hb: vector[f32]
-    hb2: vector[f32]
-    scores: vector[f32]
+    keys: vector[Halves]
+    values: vector[Halves]
+    # The keys and values of the block, before they go to the cache.
+    k: Matrix
+    v: Matrix
+    x: Matrix
+    xb: Matrix
+    xb2: Matrix
+    q: Matrix
+    hb: Matrix
+    hb2: Matrix
+    scores: Matrix
     logits: vector[f32]
 
-priv manual fn zeros(n: size) -> vector[f32]:
-    mut out: vector[f32] = []
-    for _ in range(n):
-        out.push(0.0)
-    return out
-
 # A state for `context` positions at most; without `cache`, the key-value cache is kept
-# elsewhere (on the graphics card).
+# elsewhere (on the graphics card) and tokens go one at a time.
 manual fn state(m: &Model, context: size, cache: bool = True) -> State:
     const c: Config = m.config.copy()
-    mut kv: size = 0
-    if cache:
-        kv = c.layers * context * c.kv_heads * c.head_dim
+    const kv_dim: size = c.kv_heads * c.head_dim
     const wide: size = max(&c.dim, c.heads * c.head_dim)
-    return State(pos=0, context=context, keys=zeros(kv), values=zeros(kv), x=zeros(c.dim), xb=zeros(wide), xb2=zeros(wide), q=zeros(c.heads * c.head_dim), hb=zeros(c.ffn), hb2=zeros(c.ffn), scores=zeros(c.heads * context), logits=zeros(c.vocab))
+    mut keys: vector[Halves] = []
+    mut values: vector[Halves] = []
+    mut batch: size = 1
+    if cache:
+        batch = BATCH
+        for _ in range(c.layers):
+            keys.push(matrix.halves(context, kv_dim))
+            values.push(matrix.halves(context, kv_dim))
+    mut logits: vector[f32] = []
+    for _ in range(c.vocab):
+        logits.push(0.0)
+    return State(pos=0, context=context, keys=keys, values=values, k=matrix.zeros(batch, kv_dim), v=matrix.zeros(batch, kv_dim), x=matrix.zeros(batch, c.dim), xb=matrix.zeros(batch, wide), xb2=matrix.zeros(batch, wide), q=matrix.zeros(batch, c.heads * c.head_dim), hb=matrix.zeros(batch, c.ffn), hb2=matrix.zeros(batch, c.ffn), scores=matrix.zeros(c.heads, context), logits=logits)
 
 priv manual fn add_bias(x: ptr[f32], bias: &vector[f32]):
     for i in range(len(bias)):
@@ -422,49 +446,68 @@ priv manual fn head_norm(v: ptr[f32], heads: size, dim: size, weight: &vector[f3
     for h in range(heads):
         kernels.rms_norm(v + h * dim, v + h * dim, ptr(&weight[0]), dim, eps)
 
-# Reads `token` at the next position: the keys and values of every layer go to the cache, and
-# `s.logits` holds the scores of the token that follows.
-manual fn forward(m: &Model, s: &mut State, token: u32) raises LlmError:
-    if s.pos >= s.context:
+# Reads `tokens` at the next positions, a block at a time: their keys and values go to the
+# cache, and `s.logits` holds the scores of the token that follows the last one.
+manual fn forward(m: &Model, s: &mut State, tokens: &vector[u32]) raises LlmError:
+    if s.pos + len(tokens) > s.context:
         raise LlmError(reason=f"the context of {s.context} tokens is full")
-    if size(token) >= m.config.vocab:
-        raise LlmError(reason=f"the token {token} is not in the vocabulary of {m.config.vocab}")
-    const kv_dim: size = m.config.kv_heads * m.config.head_dim
-    const x: ptr[f32] = ptr(&mut s.x[0])
-    const xb: ptr[f32] = ptr(&mut s.xb[0])
-    const xb2: ptr[f32] = ptr(&mut s.xb2[0])
-    const q: ptr[f32] = ptr(&mut s.q[0])
-    const hb: ptr[f32] = ptr(&mut s.hb[0])
-    const hb2: ptr[f32] = ptr(&mut s.hb2[0])
-    kernels.unpack_row(&m.embedding, size(token), x)
-    mut first: size = 0
-    mut count: size = s.pos + 1
-    if m.config.window > 0 and count > m.config.window:
-        first = count - m.config.window
-        count = m.config.window
-    for l in range(m.config.layers):
-        const cache: size = l * s.context * kv_dim
-        const keys: ptr[f32] = ptr(&mut s.keys[cache])
-        const values: ptr[f32] = ptr(&mut s.values[cache])
-        const key: ptr[f32] = keys + s.pos * kv_dim
-        const value: ptr[f32] = values + s.pos * kv_dim
-        kernels.rms_norm(xb, x, ptr(&m.layers[l].attn_norm[0]), m.config.dim, m.config.eps)
-        kernels.matmul(&[m.layers[l].q.copy(), m.layers[l].k.copy(), m.layers[l].v.copy()], &[q, key, value], xb)
-        add_bias(q, &m.layers[l].q_bias)
-        add_bias(key, &m.layers[l].k_bias)
-        add_bias(value, &m.layers[l].v_bias)
-        head_norm(q, m.config.heads, m.config.head_dim, &m.layers[l].q_norm, m.config.eps)
-        head_norm(key, m.config.kv_heads, m.config.head_dim, &m.layers[l].k_norm, m.config.eps)
-        kernels.rope(q, m.config.heads, m.config.head_dim, s.pos, &m.config.speeds, m.config.neox)
-        kernels.rope(key, m.config.kv_heads, m.config.head_dim, s.pos, &m.config.speeds, m.config.neox)
-        kernels.attend(xb2, q, keys, values, ptr(&mut s.scores[0]), m.config.heads, m.config.heads // m.config.kv_heads, m.config.head_dim, kv_dim, first, count, s.context)
-        kernels.matmul(&[m.layers[l].o.copy()], &[xb], xb2)
-        kernels.add(x, xb, m.config.dim)
-        kernels.rms_norm(xb, x, ptr(&m.layers[l].ffn_norm[0]), m.config.dim, m.config.eps)
-        kernels.matmul(&[m.layers[l].gate.copy(), m.layers[l].up.copy()], &[hb, hb2], xb)
-        kernels.swiglu(hb, hb2, m.config.ffn)
-        kernels.matmul(&[m.layers[l].down.copy()], &[xb], hb)
-        kernels.add(x, xb, m.config.dim)
-    kernels.rms_norm(x, x, ptr(&m.out_norm[0]), m.config.dim, m.config.eps)
-    kernels.matmul(&[m.output.copy()], &[ptr(&mut s.logits[0])], x)
-    s.pos += 1
+    for token in tokens:
+        if size(token) >= m.config.vocab:
+            raise LlmError(reason=f"the token {token} is not in the vocabulary of {m.config.vocab}")
+    mut i: size = 0
+    while i < len(tokens):
+        const count: size = min(&s.x.rows, len(tokens) - i)
+        block(m, s, tokens, i, count, i + count == len(tokens))
+        i += count
+
+# Tokens `from` to `from + count` of `tokens`, at positions `s.pos` on; the logits of the last
+# one when `logits`.
+priv manual fn block(m: &Model, s: &mut State, tokens: &vector[u32], start: size, count: size, logits: bool):
+    const c: Config = m.config.copy()
+    for k in range(count):
+        kernels.unpack_row(&m.embedding, size(tokens[start + k]), s.x.row(k))
+    for l in range(c.layers):
+        through_layer(&c, &m.layers[l], s, l, count)
+    if logits:
+        kernels.rms_norm(s.xb.row(0), s.x.row(count - 1), ptr(&m.out_norm[0]), c.dim, c.eps)
+        kernels.matmul(&[m.output.copy()], &[ptr(&mut s.logits[0])], &[c.vocab], &s.xb, 1)
+    s.pos += count
+
+# One block of `count` tokens through layer `l`.
+priv manual fn through_layer(c: &Config, layer: &Layer, s: &mut State, l: size, count: size):
+    const kv_dim: size = c.kv_heads * c.head_dim
+    const q_dim: size = c.heads * c.head_dim
+    const wide: size = s.xb.cols
+    for k in range(count):
+        kernels.rms_norm(s.xb.row(k), s.x.row(k), ptr(&layer.attn_norm[0]), c.dim, c.eps)
+    kernels.matmul(&[layer.q.copy(), layer.k.copy(), layer.v.copy()], &[s.q.row(0), s.k.row(0), s.v.row(0)], &[q_dim, kv_dim, kv_dim], &s.xb, count)
+    for k in range(count):
+        const q: ptr[f32] = s.q.row(k)
+        const key: ptr[f32] = s.k.row(k)
+        add_bias(q, &layer.q_bias)
+        add_bias(key, &layer.k_bias)
+        add_bias(s.v.row(k), &layer.v_bias)
+        head_norm(q, c.heads, c.head_dim, &layer.q_norm, c.eps)
+        head_norm(key, c.kv_heads, c.head_dim, &layer.k_norm, c.eps)
+        kernels.rope(q, c.heads, c.head_dim, s.pos + k, &c.speeds, c.neox)
+        kernels.rope(key, c.kv_heads, c.head_dim, s.pos + k, &c.speeds, c.neox)
+        s.keys[l].store(s.pos + k, key)
+        s.values[l].store(s.pos + k, s.v.row(k))
+    for k in range(count):
+        # Token `k` sees the positions up to its own, or its window of them.
+        mut first: size = 0
+        mut seen: size = s.pos + k + 1
+        if c.window > 0 and seen > c.window:
+            first = seen - c.window
+            seen = c.window
+        kernels.attend(s.xb2.row(k), s.q.row(k), s.keys[l].row(0), s.values[l].row(0), s.scores.row(0), c.heads, c.heads // c.kv_heads, c.head_dim, kv_dim, first, seen, s.context)
+    kernels.matmul(&[layer.o.copy()], &[s.xb.row(0)], &[wide], &s.xb2, count)
+    for k in range(count):
+        kernels.add(s.x.row(k), s.xb.row(k), c.dim)
+        kernels.rms_norm(s.xb.row(k), s.x.row(k), ptr(&layer.ffn_norm[0]), c.dim, c.eps)
+    kernels.matmul(&[layer.gate.copy(), layer.up.copy()], &[s.hb.row(0), s.hb2.row(0)], &[c.ffn, c.ffn], &s.xb, count)
+    for k in range(count):
+        kernels.swiglu(s.hb.row(k), s.hb2.row(k), c.ffn)
+    kernels.matmul(&[layer.down.copy()], &[s.xb.row(0)], &[wide], &s.hb, count)
+    for k in range(count):
+        kernels.add(s.x.row(k), s.xb.row(k), c.dim)

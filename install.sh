@@ -1,12 +1,13 @@
 #!/bin/sh
-# Installs Hesychia, or updates it when run again: the compiler `hsy` goes to ~/.hesychia/bin,
+# Installs Hesychia, or reinstalls it when run again: the compiler `hsy` goes to ~/.hesychia/bin,
 # which bash and zsh find on their PATH.
 #
 #   chmod +x install.sh && ./install.sh
 #
-# `hsy` comes ready-built from the latest release when there is one for this system; else it is
-# built from the C in the sources' `bootstrap/`, cloned into ~/.hesychia/src, which needs git
-# and the C compiler programs need anyway.
+# Each run starts from a clean state: ~/.hesychia is deleted first, then `hsy` comes ready-built
+# from the latest release when there is one for this system; else it is built from the C in the
+# sources' `bootstrap/`, cloned into ~/.hesychia/src, which needs git and the C compiler programs
+# need anyway.
 #
 # HESYCHIA_HOME sets another folder than ~/.hesychia, HESYCHIA_REPOSITORY another repository,
 # and HESYCHIA_FROM_SOURCE=1 builds from the sources even when a release has a binary.
@@ -28,6 +29,26 @@ if ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1 && ! comm
         *) fail "a C compiler is needed: install gcc or clang (\`sudo apt install build-essential\` on Debian or Ubuntu), then run this script again" ;;
     esac
 fi
+
+# Deletes the previous installation, so that this one starts from a clean state. Only a folder
+# that holds nothing but what this script puts there is deleted: a HESYCHIA_HOME pointing to
+# another folder (the home folder, a project) is refused rather than wiped.
+clean() {
+    case "$HOME_DIR" in
+        "" | / | "$HOME" | "$HOME/") fail "HESYCHIA_HOME=$HOME_DIR cannot be the installation folder" ;;
+    esac
+    [ -e "$HOME_DIR" ] || return 0
+    [ -d "$HOME_DIR" ] || fail "$HOME_DIR exists and is not a folder: remove it, then run this script again"
+    for entry in "$HOME_DIR"/* "$HOME_DIR"/.[!.]* "$HOME_DIR"/..?*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        case "${entry##*/}" in
+            bin | src) ;;
+            *) fail "$HOME_DIR holds $entry, which is not Hesychia's: remove it, or the folder, then run this script again" ;;
+        esac
+    done
+    say "removing the previous installation in $HOME_DIR"
+    rm -rf "$HOME_DIR"
+}
 
 # The name of the release's binary for this system, or nothing when it has none.
 asset() {
@@ -56,20 +77,11 @@ download() {
     "$1" --version >/dev/null 2>&1
 }
 
-# Builds hsy from the sources into $1, with the C compiler alone: cloned the first time, brought
-# up to date after.
+# Builds hsy from a fresh clone of the sources into $1, with the C compiler alone.
 build() {
     command -v git >/dev/null 2>&1 || fail "git is needed to build hsy: install it, then run this script again"
-    if [ -d "$SOURCES/.git" ]; then
-        say "updating Hesychia in $SOURCES"
-        git -C "$SOURCES" fetch --quiet origin
-        git -C "$SOURCES" reset --quiet --hard origin/HEAD
-    else
-        say "downloading Hesychia into $SOURCES"
-        rm -rf "$SOURCES"
-        mkdir -p "$HOME_DIR"
-        git clone --quiet "$REPOSITORY" "$SOURCES"
-    fi
+    say "downloading Hesychia into $SOURCES"
+    git clone --quiet "$REPOSITORY" "$SOURCES"
     say "building hsy (about a minute)"
     if [ -z "${CC:-}" ]; then
         CC=cc
@@ -79,18 +91,15 @@ build() {
     cp "$SOURCES/bootstrap/hsy" "$1"
 }
 
+clean
 mkdir -p "$BIN"
-fresh="$BIN/hsy.new"
-rm -f "$fresh"
-if [ "${HESYCHIA_FROM_SOURCE:-}" != 1 ] && download "$fresh"; then
+if [ "${HESYCHIA_FROM_SOURCE:-}" != 1 ] && download "$BIN/hsy"; then
     say "downloaded hsy from the latest release"
 else
-    rm -f "$fresh"
-    build "$fresh"
+    rm -f "$BIN/hsy"
+    build "$BIN/hsy"
 fi
-# The new binary replaces the old one.
-chmod +x "$fresh"
-mv -f "$fresh" "$BIN/hsy"
+chmod +x "$BIN/hsy"
 
 # Each shell finds hsy on its PATH, once: the line is added only if it is not there yet.
 line="export PATH=\"$BIN:\$PATH\""

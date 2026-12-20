@@ -1076,8 +1076,19 @@ manual struct Parser:
 
     # --- expressions, by increasing precedence ---
 
+    # `yes if cond else no` binds looser than everything else, and chains to the right:
+    # `a if x else b if y else c` is `a if x else (b if y else c)`.
     method parse_expr(&mut self) -> ExprId raises Diagnostic:
-        return check self.parse_logic(Kw.Or)
+        const span: Span = self.span()
+        const yes: ExprId = check self.parse_logic(Kw.Or)
+        if not self.eat_kw(Kw.If):
+            return yes
+        const cond: ExprId = check self.parse_logic(Kw.Or)
+        if not self.eat_kw(Kw.Else):
+            const here: Tok = self.tokens[self.pos].tok.copy()
+            raise Diagnostic(span=self.span(), message=f"expected `else` after the condition, found {self.describe(&here)}", hint="a conditional expression is written `yes if cond else no`")
+        const no: ExprId = check self.parse_expr()
+        return self.ast.add_expr(ExprKind.Ternary(cond, yes, no), span)
 
     # `or` binds looser than `and`, which binds looser than `not`.
     method parse_logic(&mut self, kw: Kw) -> ExprId raises Diagnostic:
@@ -1384,7 +1395,8 @@ manual struct Parser:
         else:
             var = LOOP_ITEM.copy() + "_".join(&names)
         check self.expect_kw(Kw.In)
-        const iter: ExprId = check self.parse_expr()
+        # Without a conditional expression, whose `if` would take the filter's.
+        const iter: ExprId = check self.parse_logic(Kw.Or)
         mut filter: Optional[ExprId] = None
         if self.eat_kw(Kw.If):
             filter = check self.parse_expr()

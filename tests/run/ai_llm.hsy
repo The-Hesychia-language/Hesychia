@@ -2,6 +2,16 @@ import ai.llm
 import fs
 from io import print, IoError
 
+managed enum Mood:
+    Calm
+    VeryAngry
+
+# The answer the model must write as JSON.
+manual struct Answer:
+    ok: bool
+    mood: Mood
+    maybe: Optional[bool]
+
 # A tiny Llama: a SentencePiece vocabulary, and tensors in F32, F16, BF16, Q8_0, Q4_0, Q5_0,
 # Q5_1 and Q4_K. The tokens and logits expected are those of transformers on the same weights
 # (the processor multiplies the quantized weights by the input turned into 16-bit integers, so
@@ -12,16 +22,34 @@ managed fn main():
     tokens = llm.encode(model, "the cat is")
     print(f"{tokens}")
     state = llm.state(model)
-    next = llm.step(model, state, tokens, temperature=0.0)
+    next = llm.step(model, state, tokens, temperature=0.0, repeat_penalty=1.0)
     logits = llm.logits(state)
     print(f"{logits[0]:.2f} {logits[1]:.2f} {logits[2]:.2f} {logits[3]:.2f}")
     out = vector[u32]()
     for _ in range(8):
         out.push(next)
-        next = llm.step(model, state, [next], temperature=0.0)
+        next = llm.step(model, state, [next], temperature=0.0, repeat_penalty=1.0)
     print(f"{out} {len(state)}")
     print(llm.decode(model, llm.encode(model, "the dog sat on the mat")))
+    # The whole prompt at once gives the logits of its last token, as one token at a time did.
+    whole = llm.state(model)
+    llm.step(model, whole, llm.encode(model, "the cat is"), temperature=0.0)
+    print(f"{llm.logits(whole)[3]:.2f}")
+    # A conversation in Mistral's format, and a stop text.
+    messages = [llm.Message(role=llm.Role.System, text="be brief"), llm.Message(role=llm.Role.User, text="the cat")]
+    print(llm.chat_text(model, messages).quoted())
+    free = llm.generate(model, "the cat is", max_tokens=8, temperature=0.0, repeat_penalty=1.0)
+    cut = llm.generate(model, "the cat is", max_tokens=8, temperature=0.0, repeat_penalty=1.0, stop=["$"])
+    print(f"{free.starts_with(cut) and len(cut) < len(free)}")
     print(f"{llm.is_end(model, 2)} {llm.is_end(model, 3)} {model.context()}")
+    # A state saved and read back goes on as the one it came from.
+    llm.save_state(model, whole, "hsy-ai-state.bin")
+    back = llm.load_state(model, "hsy-ai-state.bin")
+    print(f"{len(back)} {llm.step(model, back, [5], temperature=0.0) == llm.step(model, whole, [5], temperature=0.0)}")
+    fs.remove("hsy-ai-state.bin")
+    # Structured output: the model can only write the JSON of an `Answer`.
+    answer = llm.generate[Answer](model, "the cat is", temperature=0.0)
+    print(f"{answer.ok} {answer.mood == Mood.Calm or answer.mood == Mood.VeryAngry}")
     fs.write_bytes("hsy-ai-cut.gguf", fs.read_bytes("hsy-ai-tiny.gguf")[0:1000])
     for path in ["hsy-ai-cut.gguf", "model.bin", "hsy-ai-none.gguf"]:
         try:
@@ -36,7 +64,12 @@ managed fn main():
 # expect: -0.83 0.17 0.80 0.93
 # expect: [89, 201, 201, 172, 201, 248, 39, 248] 12
 # expect: the dog sat on the mat
+# expect: 0.93
+# expect: "[INST] be brief\n\nthe cat [/INST]"
+# expect: True
 # expect: True False 128
+# expect: 4 True
+# expect: True True
 # expect: the file ends before byte 996 + 8: it is cut or damaged
 # expect: model.bin is a pickle file, which runs code when loaded: use a .safetensors or .gguf version
 # expect: io: No such file or directory

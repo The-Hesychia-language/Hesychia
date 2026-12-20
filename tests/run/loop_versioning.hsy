@@ -2,7 +2,9 @@ from io import print
 
 # Loops whose indexes are checked once, before the loop: `v[base + j]` over the whole range of
 # `j`. When that check passes, the loop runs without its own; when it fails, as where the body
-# itself keeps the index in bounds, the loop runs as written.
+# itself keeps the index in bounds, the loop runs as written. The C compiler may run the turns
+# of `product`'s inner loop side by side; those of `doubling` and `total` depend on the turn
+# before, and keep their order.
 
 manual fn product(a: &vector[f64], b: &vector[f64], n: size) -> vector[f64]:
     mut c: vector[f64] = []
@@ -22,6 +24,16 @@ manual fn guarded(v: &vector[i64], base: size, n: size) -> i64:
             total += v[base + j]
     return total
 
+manual fn doubling(v: &mut vector[i64], n: size):
+    for j in range(n):
+        v[j + 1] = v[j] * 2
+
+manual fn total(v: &vector[i64], n: size) -> i64:
+    mut sum: i64 = 0
+    for j in range(n):
+        sum = sum * 3 + v[j]
+    return sum
+
 manual fn main():
     mut a: vector[f64] = []
     mut b: vector[f64] = []
@@ -32,5 +44,9 @@ manual fn main():
     print(f"{c}")
     const v: vector[i64] = [1, 2, 3, 4, 5]
     print(f"{guarded(&v, 1, 3)} {guarded(&v, 3, 10)} {guarded(&v, 0, 0)}")
+    mut powers: vector[i64] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    doubling(&mut powers, 9)
+    print(f"{powers} {total(&v, 5)}")
 # expect: [12.0, 9.0, 6.0, 66.0, 54.0, 42.0, 120.0, 99.0, 78.0]
 # expect: 9 9 0
+# expect: [1, 2, 4, 8, 16, 32, 64, 128, 256, 512] 179

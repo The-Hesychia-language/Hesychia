@@ -368,6 +368,8 @@ manual enum ExprKind:
     Format(parts: vector[ExprId])
     Formatted(value: ExprId, spec: FormatSpec)
     Lambda(captures: vector[Capture], params: vector[Param], ret: Optional[TypeId], body: ExprId)
+    # `yes if cond else no`.
+    Ternary(cond: ExprId, yes: ExprId, no: ExprId)
     # What the checker rewrites expressions into, for code generation; the parser makes none.
     # A call, once checked: the C function it calls, if it is one.
     CallTo(callee: str, type_args: vector[TypeId], args: vector[ExprId], target: Optional[str])
@@ -407,6 +409,8 @@ manual enum ExprKind:
     CollectionOf(keys: vector[ExprId], values: Optional[vector[ExprId]], built: Optional[(str, StmtId)])
     # A lambda and the C function made for it.
     LambdaOf(captures: vector[Capture], params: vector[Param], ret: Optional[TypeId], body: ExprId, c_name: str)
+    # A conditional expression, and the hidden variable that `if cond: v = yes else: v = no` fills.
+    TernaryOf(cond: ExprId, yes: ExprId, no: ExprId, built: Optional[(str, StmtId)])
 
 # The conversions that are not `T(x)`.
 @derive(Equal)

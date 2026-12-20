@@ -1,0 +1,99 @@
+# ai.matrix: a matrix of floats stored row after row, the working memory of `ai`: a block of
+# tokens (one row each), the key-value cache of a layer (one row per position), the scores of
+# attention (one row per head).
+
+manual struct Matrix:
+    rows: size
+    cols: size
+    priv data: vector[f32]
+
+    # The address of the first number of row `i`; rows of a multiple of 4 numbers start on 16
+    # bytes, as the kernels' SIMD reads like.
+    method row(&self, i: size) -> ptr[f32]:
+        if i >= self.rows:
+            panic(f"ai: row {i} of a matrix of {self.rows} rows")
+        return ptr(&self.data[0]) + i * self.cols
+
+    # Number `j` of row `i`.
+    method at(&self, i: size, j: size) -> f32:
+        if i >= self.rows or j >= self.cols:
+            panic(f"ai: ({i}, {j}) is outside a matrix of {self.rows} by {self.cols}")
+        return self.data[i * self.cols + j]
+
+    # Row `i` as a vector of its own.
+    method copy_row(&self, i: size) -> vector[f32]:
+        const at: ptr[f32] = self.row(i)
+        mut out: vector[f32] = []
+        for j in range(self.cols):
+            out.push(at[j])
+        return out
+
+# A matrix of `rows` by `cols` zeros; one of no rows still has an address to give.
+manual fn zeros(rows: size, cols: size) -> Matrix:
+    mut data: vector[f32] = []
+    for _ in range(max(&(rows * cols), size(1))):
+        data.push(0.0)
+    return Matrix(rows=rows, cols=cols, data=data)
+
+# A matrix of 16-bit floats (IEEE half precision), half the memory of a `Matrix`: the key-value
+# cache, whose numbers need no more precision.
+manual struct Halves:
+    rows: size
+    cols: size
+    priv data: vector[u16]
+
+    method row(&self, i: size) -> ptr[u16]:
+        if i >= self.rows:
+            panic(f"ai: row {i} of a matrix of {self.rows} rows")
+        return ptr(&self.data[0]) + i * self.cols
+
+    # Row `i` set to the `cols` floats at `source`, rounded to the nearest half.
+    method store(&self, i: size, source: ptr[f32]):
+        const at: ptr[u16] = self.row(i)
+        for j in range(self.cols):
+            at[j] = to_half(source[j])
+
+manual fn halves(rows: size, cols: size) -> Halves:
+    mut data: vector[u16] = []
+    for _ in range(max(&(rows * cols), size(1))):
+        data.push(0)
+    return Halves(rows=rows, cols=cols, data=data)
+
+# `x` as a 16-bit float, rounded to the nearest (ties to even); beyond ±65504, the largest.
+manual fn to_half(x: f32) -> u16:
+    const bits: u32 = u32.reinterpret(x)
+    const sign: u32 = (bits >> 16) & 0x8000
+    const exponent: i32 = i32((bits >> 23) & 0xFF) - 127 + 15
+    const mantissa: u32 = bits & 0x7FFFFF
+    if exponent >= 31:
+        if ((bits >> 23) & 0xFF) == 0xFF and mantissa != 0:
+            return u16(sign | 0x7E00)
+        return u16(sign | 0x7BFF)
+    if exponent <= 0:
+        if exponent < -10:
+            return u16(sign)
+        # A subnormal half: the mantissa with its leading one, shifted down and rounded.
+        const full: u32 = mantissa | 0x800000
+        const shift: u32 = u32(14 - exponent)
+        mut half: u32 = full >> shift
+        const rest: u32 = full & ((u32(1) << shift) - 1)
+        const midway: u32 = u32(1) << (shift - 1)
+        if rest > midway or (rest == midway and (half & 1) == 1):
+            half += 1
+        return u16(sign | half)
+    mut half: u32 = (u32(exponent) << 10) | (mantissa >> 13)
+    const rest: u32 = mantissa & 0x1FFF
+    if rest > 0x1000 or (rest == 0x1000 and (half & 1) == 1):
+        half += 1
+    if half >= 0x7C00:
+        half = 0x7BFF
+    return u16(sign | half)
+
+# A 16-bit float as a float: the bits moved up into place, then scaled by 2^112, which makes
+# subnormals and zero right too (a half is never infinite here: `to_half` stops at 65504).
+manual fn from_half(h: u16) -> f32:
+    const bits: u32 = u32(h)
+    const magnitude: f32 = f32.reinterpret((bits & 0x7FFF) << 13) * 5192296858534827628530496329220096.0
+    if bits & 0x8000 != 0:
+        return -magnitude
+    return magnitude

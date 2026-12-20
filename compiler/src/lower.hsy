@@ -253,6 +253,10 @@ manual fn copy_expr(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut 
             kind = ExprKind.Unary(op, copy_expr(ast, types, rw, d, inner))
         case ExprKind.Binary(op, left, right):
             kind = ExprKind.Binary(op, copy_expr(ast, types, rw, d, left), copy_expr(ast, types, rw, d, right))
+        case ExprKind.Ternary(cond, yes, no):
+            kind = ExprKind.Ternary(copy_expr(ast, types, rw, d, cond), copy_expr(ast, types, rw, d, yes), copy_expr(ast, types, rw, d, no))
+        case ExprKind.TernaryOf(cond, yes, no, built):
+            kind = ExprKind.TernaryOf(copy_expr(ast, types, rw, d, cond), copy_expr(ast, types, rw, d, yes), copy_expr(ast, types, rw, d, no), copy_built(ast, types, rw, d, built))
         case ExprKind.Call(callee, type_args, args):
             kind = ExprKind.Call(callee.copy(), copy_types(ast, d, type_args), copy_exprs(ast, types, rw, d, args))
         case ExprKind.Method(receiver, name, type_args, args):

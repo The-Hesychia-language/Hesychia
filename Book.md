@@ -386,6 +386,14 @@ for name, age in ages.items():
     print(f"{name} {age}")
 ```
 
+### Conditional expressions
+Choose between two values in one line; only the chosen one is computed.
+```python
+label = "even" if n % 2 == 0 else "odd"
+size = len(name) if name is not None else 0
+grade = "A" if score >= 90 else "B" if score >= 80 else "C"
+```
+
 ### List comprehensions
 Build a list from another in one line.
 ```python
@@ -1555,6 +1563,36 @@ from io import stdout
 text = llm.stream(model, "Il était une fois", to=stdout, temperature=0.7, seed=42)
 ```
 
+### Conversations
+Ask a chat model, in the format it was trained on.
+```python
+messages = [llm.Message(role=llm.Role.System, text="Réponds en une phrase."), llm.Message(role=llm.Role.User, text="Qu'est-ce qu'un compilateur ?")]
+answer = llm.chat(model, messages)
+messages.push(llm.Message(role=llm.Role.Assistant, text=answer))
+```
+
+### Structured output
+Have the model fill a struct: it writes the JSON of the type, held to it token by token.
+```python
+managed enum Sentiment:
+    Positive
+    Negative
+
+managed struct Review:
+    sentiment: Sentiment
+    score: i64
+    summary: str
+
+review = llm.generate[Review](model, "Avis : « Livré vite, mais l'écran est terne. » En JSON : ", temperature=0.0)
+print(f"{review.sentiment} {review.score}")
+```
+
+### Stop texts and repetition
+End the text at a marker, and make repeated tokens less likely.
+```python
+text = llm.generate(model, prompt, stop=["\n\n"], repeat_penalty=1.2)
+```
+
 ### Devices
 Run on the graphics card through Vulkan, or on the processor.
 ```python
@@ -1574,6 +1612,13 @@ manual fn main():
         tokens.push(next)
         next = check llm.step(&model, &mut state, &[next], temperature=0.0)
     print(llm.decode(&model, &tokens))
+```
+
+### Saved states
+Read a long prompt once, and start from it again later.
+```python
+llm.save_state(model, state, "prompt.state")
+state = llm.load_state(model, "prompt.state")
 ```
 
 ### Logits

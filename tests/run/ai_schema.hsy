@@ -1,0 +1,65 @@
+import ai.schema
+from io import print
+
+managed enum Mood:
+    Happy
+    VeryAngry
+
+manual struct Point:
+    x: i64
+    y: f64
+
+manual struct Item:
+    name: str
+    mood: Mood
+    points: vector[Point]
+    note: Optional[str]
+    seen: dict[str, bool]
+    ok: bool
+
+# Whether `text` goes on the JSON of `Item`, and whether it is whole there.
+manual fn reads(s: &schema.Schema, text: &str) -> str:
+    mut m: schema.Matcher = schema.matcher(s)
+    if not schema.feed_all(s, &mut m, &text.bytes()):
+        return "no"
+    if m.is_done():
+        return "whole"
+    if m.can_end():
+        return "may end"
+    return "on the way"
+
+manual fn main():
+    const s: schema.Schema = schema.schema[Item]()
+    const texts: vector[str] = ["{\"name\": \"a \\\"b\\\" \\u00e9\", \"mood\": \"very-angry\", \"points\": [{\"x\": -3, \"y\": 2.5e-3}, {\"x\":0,\"y\":1}], \"note\": null, \"seen\": {\"k\": true, \"\": false}, \"ok\": false}", "{\"name\": \"a\", \"mood\": \"very", "{\"name\": \"a\", \"mood\": \"sad\"", "{\"name\":  \"a\"", "{\"mood\"", "{\"name\": \"a\", \"mood\": \"happy\", \"points\": [1", "{\"name\": \"a\", \"mood\": \"happy\", \"points\": [{\"x\": 1.5", "{\"name\": \"a\", \"mood\": \"happy\", \"points\": [{\"x\": 01", "{\"name\": \"a\", \"mood\": \"happy\", \"points\": [],", "{\"name\": \"a\", \"mood\": \"happy\", \"points\": [{\"x\": 1, \"y\": 2},]", "{\"name\": \"a\nb\"", "{\"name\": \"a\", \"mood\": \"happy\", \"points\": [], \"note\": \"n\", \"seen\": {}, \"ok\": true}"]
+    for text in &texts:
+        print(reads(&s, text))
+    # A list of numbers: the last one ends with the text.
+    const list: schema.Schema = schema.schema[vector[i32]]()
+    print(f"{reads(&list, "[1, 2, 30]")} {reads(&list, "[1, 2")} {reads(&list, "[1 ,2]")}")
+    # A number alone may end with the text once it reads as one.
+    const number: schema.Schema = schema.schema[f64]()
+    print(f"{reads(&number, "42")} {reads(&number, "-3.5")} {reads(&number, "4.")} {reads(&number, "1e")}")
+    # Numbers stay within their type, and floats under 10^308.
+    const byte: schema.Schema = schema.schema[u8]()
+    const small: schema.Schema = schema.schema[i8]()
+    print(f"{reads(&byte, "255")} {reads(&byte, "256")} {reads(&byte, "-1")} {reads(&small, "-128")} {reads(&small, "-129")} {reads(&small, "128")}")
+    const big: schema.Schema = schema.schema[i64]()
+    print(f"{reads(&big, "9007199254740992")} {reads(&big, "9007199254740993")} {reads(&big, "-9007199254740992")}")
+    print(f"{reads(&number, "1e307")} {reads(&number, "1e308")} {reads(&number, "12e307")} {reads(&number, "0.5e-999999999999")} {reads(&number, "1E+3")}")
+# expect: whole
+# expect: on the way
+# expect: no
+# expect: no
+# expect: no
+# expect: no
+# expect: no
+# expect: no
+# expect: on the way
+# expect: no
+# expect: no
+# expect: whole
+# expect: whole on the way no
+# expect: may end may end on the way on the way
+# expect: may end no no may end no no
+# expect: may end no may end
+# expect: may end no no may end may end

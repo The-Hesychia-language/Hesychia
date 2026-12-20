@@ -26,14 +26,14 @@ Linux x86-64, 2 cores, gcc 13.3, rustc 1.97, Python 3.13, Hesychia `experimental
 
 | Program | C | C++ | Rust | Hesychia | Python |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `fib` | 0.057 | 0.063 | 0.121 | 0.153 | 3.697 |
-| `sieve` | 0.202 | 0.120 | 0.213 | 0.204 | 3.491 |
-| `mandel` | 0.395 | 0.364 | 0.397 | 0.395 | 11.398 |
-| `matmul` | 0.019 | 0.020 | 0.018 | 0.033 | 4.712 |
-| `hashmap` | 0.133 | 0.318 | 0.152 | 0.170 | 0.801 |
-| `sort` | 0.134 | 0.097 | 0.031 | 0.128 | 0.464 |
-| `strings` | 0.162 | 0.110 | 0.100 | 0.171 | 0.339 |
-| **× C** | **1.00** | **0.96** | **0.86** | **1.30** | **16.67** |
+| `fib` | 0.056 | 0.055 | 0.102 | 0.133 | 3.313 |
+| `sieve` | 0.187 | 0.131 | 0.256 | 0.171 | 3.320 |
+| `mandel` | 0.334 | 0.343 | 0.334 | 0.345 | 10.931 |
+| `matmul` | 0.019 | 0.019 | 0.019 | 0.024 | 4.450 |
+| `hashmap` | 0.163 | 0.586 | 0.185 | 0.226 | 0.896 |
+| `sort` | 0.115 | 0.089 | 0.046 | 0.140 | 0.741 |
+| `strings` | 0.139 | 0.095 | 0.086 | 0.152 | 0.294 |
+| **× C** | **1.00** | **1.04** | **0.94** | **1.26** | **17.88** |
 
 A Hesychia release binary weighs about 14 KB, as a C one built for size does; Rust's, built for size and stripped, about 330 KB.
 
@@ -41,5 +41,5 @@ A Hesychia release binary weighs about 14 KB, as a C one built for size does; Ru
 
 - `mandel`, `sieve`, `sort` and `strings` run at C's speed: floating-point loops, indexing, sorting numbers and appending to a `str` compile to code as fast as C's. `sort` merges numbers as values, like C's `qsort` but stable; Rust's sort is faster still on numbers.
 - `fib` checks every `+` and `-` for overflow, in release builds too, which keeps gcc from reshaping the recursion as it does in C. Rust's release builds leave these checks out.
-- `matmul` runs its inner loop without bounds checks: the compiler checks `c[i * n + j]` and `b[k * n + j]` once before the loop, for every `j`, and writes the loop twice, without checks for when that passes and as written for when it fails. The rest of the gap is C's freedom to keep `c.data` in a register, which the generated code does not give gcc.
+- `matmul` runs its inner loop at C's speed: the compiler checks `c[i * n + j]` and `b[k * n + j]` once before the loop, for every `j`, and writes the loop twice, without checks for when that passes and as written for when it fails. The copy without checks carries `#pragma omp simd`, as its turns are independent, and gcc and clang compute four or more items at once. The rest of the gap is filling the matrices.
 - `hashmap` compares the `dict`, written in Hesychia and kept in insertion order (an extra step from slot to entry), with an open-addressing table written by hand in C, `std::unordered_map` and Rust's `HashMap`.
