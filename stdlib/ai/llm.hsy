@@ -178,16 +178,24 @@ manual fn logits(state: &State) -> vector[f32]:
 #
 # `generate[T]` gives a `T` instead: the model writes it as JSON, and at each token only those
 # that keep the text on the way to the JSON of `T` may be drawn (see `ai.schema`), so that it
-# always reads; `stop` is not used there. `LlmError` says when the JSON is not whole after
+# always reads; `stop` is not used there, and `repeat_penalty` is 1.0 unless given, since the
+# marks of JSON repeat. `LlmError` says when the JSON is not whole after
 # `max_tokens`.
-manual fn generate[T = str](model: &Model, prompt: &str, max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: f32 = 1.1, owned stop: Optional[vector[str]] = None, seed: Optional[u64] = None) -> T raises LlmError:
+manual fn generate[T = str](model: &Model, prompt: &str, max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: Optional[f32] = None, owned stop: Optional[vector[str]] = None, seed: Optional[u64] = None) -> T raises LlmError:
     comptime if T == str:
+        mut penalty: f32 = 1.1
+        if repeat_penalty is not None:
+            penalty = repeat_penalty
         try:
-            return check run(model, prompt, Settings(max_tokens=max_tokens, temperature=temperature, top_k=top_k, top_p=top_p, repeat_penalty=repeat_penalty, stop=stop, seed=seed), &stdout, False)
+            return check run(model, prompt, Settings(max_tokens=max_tokens, temperature=temperature, top_k=top_k, top_p=top_p, repeat_penalty=penalty, stop=stop, seed=seed), &stdout, False)
         except IoError as e:
             raise LlmError(reason=e.reason.copy())
     else:
-        return check run_json[T](model, prompt, Settings(max_tokens=max_tokens, temperature=temperature, top_k=top_k, top_p=top_p, repeat_penalty=repeat_penalty, stop=stop, seed=seed))
+        # The marks of JSON come back again and again: by default, nothing is made less likely.
+        mut penalty: f32 = 1.0
+        if repeat_penalty is not None:
+            penalty = repeat_penalty
+        return check run_json[T](model, prompt, Settings(max_tokens=max_tokens, temperature=temperature, top_k=top_k, top_p=top_p, repeat_penalty=penalty, stop=stop, seed=seed))
 
 # As `generate`, writing the text to `to` as it comes, then giving it whole.
 manual fn stream(model: &Model, prompt: &str, to: &File, max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: f32 = 1.1, owned stop: Optional[vector[str]] = None, seed: Optional[u64] = None) -> str raises LlmError | IoError:
@@ -544,7 +552,7 @@ priv manual fn role_name(role: Role) -> str:
 
 # The model's answer to a conversation: `generate` on its `chat_text`; `chat[T]` an answer
 # written as the JSON of a `T`.
-manual fn chat[T = str](model: &Model, messages: &vector[Message], max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: f32 = 1.1, owned stop: Optional[vector[str]] = None, seed: Optional[u64] = None) -> T raises LlmError:
+manual fn chat[T = str](model: &Model, messages: &vector[Message], max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: Optional[f32] = None, owned stop: Optional[vector[str]] = None, seed: Optional[u64] = None) -> T raises LlmError:
     const text: str = check chat_text(model, messages)
     return check generate[T](model, &text, max_tokens, temperature, top_k, top_p, repeat_penalty, stop, seed)
 
