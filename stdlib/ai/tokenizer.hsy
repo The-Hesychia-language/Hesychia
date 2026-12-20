@@ -746,6 +746,18 @@ priv manual fn word_end(split: Split, codes: &vector[u32], i: size) -> size:
 
 # --- decoding --------------------------------------------------------------------------
 
+# Whether each token stands for text: not a control token, nor one read as a whole in the
+# text (`<|im_start|>`), nor an end token.
+manual fn text_tokens(t: &Tokenizer) -> vector[bool]:
+    mut out: vector[bool] = []
+    for i in range(len(t.tokens)):
+        out.push(t.kinds[i] != 3 and not t.is_end(u32(i)))
+    const firsts: vector[u8] = t.specials.keys()
+    for first in &firsts:
+        for id in &t.specials[first]:
+            out[size(id)] = False
+    return out
+
 # The bytes `token` stands for: nothing for a control token.
 manual fn piece(t: &Tokenizer, token: u32) -> vector[u8]:
     mut out: vector[u8] = []

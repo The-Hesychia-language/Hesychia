@@ -2,6 +2,16 @@ import ai.llm
 import fs
 from io import print, IoError
 
+managed enum Mood:
+    Calm
+    VeryAngry
+
+# The answer the model must write as JSON.
+manual struct Answer:
+    ok: bool
+    mood: Mood
+    maybe: Optional[bool]
+
 # A tiny Llama: a SentencePiece vocabulary, and tensors in F32, F16, BF16, Q8_0, Q4_0, Q5_0,
 # Q5_1 and Q4_K. The tokens and logits expected are those of transformers on the same weights
 # (the processor multiplies the quantized weights by the input turned into 16-bit integers, so
@@ -37,6 +47,9 @@ managed fn main():
     back = llm.load_state(model, "hsy-ai-state.bin")
     print(f"{len(back)} {llm.step(model, back, [5], temperature=0.0) == llm.step(model, whole, [5], temperature=0.0)}")
     fs.remove("hsy-ai-state.bin")
+    # Structured output: the model can only write the JSON of an `Answer`.
+    answer = llm.generate[Answer](model, "the cat is", temperature=0.0)
+    print(f"{answer.ok} {answer.mood == Mood.Calm or answer.mood == Mood.VeryAngry}")
     fs.write_bytes("hsy-ai-cut.gguf", fs.read_bytes("hsy-ai-tiny.gguf")[0:1000])
     for path in ["hsy-ai-cut.gguf", "model.bin", "hsy-ai-none.gguf"]:
         try:
@@ -56,6 +69,7 @@ managed fn main():
 # expect: True
 # expect: True False 128
 # expect: 4 True
+# expect: True True
 # expect: the file ends before byte 996 + 8: it is cut or damaged
 # expect: model.bin is a pickle file, which runs code when loaded: use a .safetensors or .gguf version
 # expect: io: No such file or directory

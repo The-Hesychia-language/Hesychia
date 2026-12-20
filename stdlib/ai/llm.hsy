@@ -12,7 +12,8 @@
 # Llama 2 and 3, Mistral, Qwen 2, 2.5 and 3. Pickle files (`.bin`, `.pt`) run code when they are
 # loaded and are refused.
 #
-# `generate` and `stream` give the text that follows a prompt. Underneath, `manual` code can go
+# `generate` and `stream` give the text that follows a prompt; `generate[T]` a `T` the model
+# writes as JSON, held to the JSON of `T` token by token. Underneath, `manual` code can go
 # token by token: `encode` the prompt, `step` the model through it, and `decode` the result.
 
 import random
@@ -21,6 +22,8 @@ import ai.tokenizer
 import ai.kernels
 import ai.gpu
 import ai.weights
+import ai.schema
+import json
 import fs
 from thread import atomic
 from io import File, IoError, print, flush, stdout
@@ -127,22 +130,25 @@ manual fn is_end(model: &Model, token: u32) -> bool:
 # the tokens among the last 64 read less likely (1.0 leaves them as they are), so that small
 # models loop less.
 manual fn step(model: &Model, state: &mut State, tokens: &vector[u32], temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: f32 = 1.1) -> u32 raises LlmError:
+    check read(model, state, tokens)
+    mut logits: vector[f32] = state.inner.logits.copy()
+    if repeat_penalty != 1.0:
+        penalize(&mut logits, &state.recent, repeat_penalty)
+    return sample(&logits, temperature, top_k, top_p)
+
+# Reads `tokens` after what `state` holds.
+priv manual fn read(model: &Model, state: &mut State, tokens: &vector[u32]) raises LlmError:
     if len(tokens) == 0:
         raise LlmError(reason="no token to read")
     const id: u64 = state.id
     if len(model.runner) > 0:
-        for token in tokens:
-            check gpu.forward(&model.runner[0], &model.inner, &mut state.inner, token, id)
+        check gpu.forward(&model.runner[0], &model.inner, &mut state.inner, tokens, id)
     else:
         check transformer.forward(&model.inner, &mut state.inner, tokens)
     for token in tokens:
         state.recent.push(token)
     if len(state.recent) > RECENT:
         state.recent = state.recent[len(state.recent) - RECENT:len(state.recent)]
-    mut logits: vector[f32] = state.inner.logits.copy()
-    if repeat_penalty != 1.0:
-        penalize(&mut logits, &state.recent, repeat_penalty)
-    return sample(&logits, temperature, top_k, top_p)
 
 # How many of the last tokens read `repeat_penalty` looks at.
 comptime RECENT: size = 64
@@ -169,11 +175,19 @@ manual fn logits(state: &State) -> vector[f32]:
 # The text that follows `prompt`, up to `max_tokens` tokens, the model's end token, or the
 # first of the texts of `stop`, which is left out. `seed` makes the draw repeat. See `step` for
 # `temperature`, `top_k`, `top_p` and `repeat_penalty`.
-manual fn generate(model: &Model, prompt: &str, max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: f32 = 1.1, owned stop: Optional[vector[str]] = None, seed: Optional[u64] = None) -> str raises LlmError:
-    try:
-        return check run(model, prompt, Settings(max_tokens=max_tokens, temperature=temperature, top_k=top_k, top_p=top_p, repeat_penalty=repeat_penalty, stop=stop, seed=seed), &stdout, False)
-    except IoError as e:
-        raise LlmError(reason=e.reason.copy())
+#
+# `generate[T]` gives a `T` instead: the model writes it as JSON, and at each token only those
+# that keep the text on the way to the JSON of `T` may be drawn (see `ai.schema`), so that it
+# always reads; `stop` is not used there. `LlmError` says when the JSON is not whole after
+# `max_tokens`.
+manual fn generate[T = str](model: &Model, prompt: &str, max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: f32 = 1.1, owned stop: Optional[vector[str]] = None, seed: Optional[u64] = None) -> T raises LlmError:
+    comptime if T == str:
+        try:
+            return check run(model, prompt, Settings(max_tokens=max_tokens, temperature=temperature, top_k=top_k, top_p=top_p, repeat_penalty=repeat_penalty, stop=stop, seed=seed), &stdout, False)
+        except IoError as e:
+            raise LlmError(reason=e.reason.copy())
+    else:
+        return check run_json[T](model, prompt, Settings(max_tokens=max_tokens, temperature=temperature, top_k=top_k, top_p=top_p, repeat_penalty=repeat_penalty, stop=stop, seed=seed))
 
 # As `generate`, writing the text to `to` as it comes, then giving it whole.
 manual fn stream(model: &Model, prompt: &str, to: &File, max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: f32 = 1.1, owned stop: Optional[vector[str]] = None, seed: Optional[u64] = None) -> str raises LlmError | IoError:
@@ -225,6 +239,77 @@ priv manual fn run(model: &Model, prompt: &str, owned settings: Settings, to: &F
         print(str.from_any_bytes(&out[written:len(out)]), end="", to=to)
         check flush(to)
     return str.from_any_bytes(&out)
+
+# Generates the JSON of `T` after `prompt`, and reads it.
+priv manual fn run_json[T](model: &Model, prompt: &str, owned settings: Settings) -> T raises LlmError:
+    const seed: Optional[u64] = settings.seed
+    if seed is not None:
+        random.seed(seed)
+    const grammar: schema.Schema = schema.schema[T]()
+    const texts: vector[bool] = tokenizer.text_tokens(&model.inner.tokenizer)
+    mut pieces: vector[vector[u8]] = []
+    for i in range(len(texts)):
+        if texts[i]:
+            pieces.push(tokenizer.piece(&model.inner.tokenizer, u32(i)))
+        else:
+            pieces.push(vector[u8]())
+    mut m: schema.Matcher = schema.matcher(&grammar)
+    mut s: State = state(model)
+    mut out: vector[u8] = []
+    check read(model, &mut s, &encode(model, prompt))
+    for _ in range(settings.max_tokens):
+        mut logits: vector[f32] = s.inner.logits.copy()
+        if settings.repeat_penalty != 1.0:
+            penalize(&mut logits, &s.recent, settings.repeat_penalty)
+        const next: u32 = check pick_json(&grammar, &m, &pieces, &logits, &settings)
+        _ = schema.feed_all(&grammar, &mut m, &pieces[size(next)])
+        for b in &pieces[size(next)]:
+            out.push(b)
+        if m.is_done():
+            const text: str = str.from_any_bytes(&out)
+            try:
+                return check json.parse[T](&text)
+            except json.JsonError as e:
+                raise LlmError(reason=f"the model's JSON does not read: {e.reason}")
+        if len(s) >= model.context:
+            break
+        check read(model, &mut s, &[next])
+    raise LlmError(reason=f"the model's JSON is not whole after {len(out)} bytes")
+
+# The next token of a JSON: drawn as `sample` does, among the likeliest tokens whose bytes go
+# on what `m` has read.
+priv manual fn pick_json(grammar: &schema.Schema, m: &schema.Matcher, pieces: &vector[vector[u8]], logits: &vector[f32], settings: &Settings) -> u32 raises LlmError:
+    mut want: size = settings.top_k
+    if settings.temperature <= 0.0 or want == 0 or want > len(logits):
+        want = len(logits)
+    if settings.temperature <= 0.0:
+        want = 1
+    # Each token as its score, in bits that sort as the floats do, then its number.
+    mut ranked: vector[u64] = []
+    for i in range(len(logits)):
+        mut bits: u32 = u32.reinterpret(logits[i])
+        if bits >> 31 == 1:
+            bits = ~bits
+        else:
+            bits = bits | 0x80000000
+        ranked.push((u64(bits) << 32) | u64(i))
+    ranked.sort()
+    ranked.reverse()
+    mut kept: vector[f32] = []
+    for _ in range(len(logits)):
+        kept.push(-1.0e30)
+    mut found: size = 0
+    for key in &ranked:
+        const id: size = size(u32.truncate(key))
+        mut trial: schema.Matcher = m.copy()
+        if schema.feed_all(grammar, &mut trial, &pieces[id]):
+            kept[id] = logits[id]
+            found += 1
+            if found == want:
+                break
+    if found == 0:
+        raise LlmError(reason="no token of the model goes on its JSON")
+    return sample(&kept, settings.temperature, settings.top_k, settings.top_p)
 
 # Where the first stop text found in `out` starts, or None.
 priv manual fn stop_at(out: &vector[u8], stops: &vector[vector[u8]]) -> Optional[size]:
@@ -457,10 +542,11 @@ priv manual fn role_name(role: Role) -> str:
         case Role.Assistant:
             return "assistant"
 
-# The model's answer to a conversation: `generate` on its `chat_text`.
-manual fn chat(model: &Model, messages: &vector[Message], max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: f32 = 1.1, owned stop: Optional[vector[str]] = None, seed: Optional[u64] = None) -> str raises LlmError:
+# The model's answer to a conversation: `generate` on its `chat_text`; `chat[T]` an answer
+# written as the JSON of a `T`.
+manual fn chat[T = str](model: &Model, messages: &vector[Message], max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: f32 = 1.1, owned stop: Optional[vector[str]] = None, seed: Optional[u64] = None) -> T raises LlmError:
     const text: str = check chat_text(model, messages)
-    return check generate(model, &text, max_tokens, temperature, top_k, top_p, repeat_penalty, stop, seed)
+    return check generate[T](model, &text, max_tokens, temperature, top_k, top_p, repeat_penalty, stop, seed)
 
 # --- inside ----------------------------------------------------------------------------
 

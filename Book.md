@@ -1563,6 +1563,22 @@ answer = llm.chat(model, messages)
 messages.push(llm.Message(role=llm.Role.Assistant, text=answer))
 ```
 
+### Structured output
+Have the model fill a struct: it writes the JSON of the type, held to it token by token.
+```python
+managed enum Sentiment:
+    Positive
+    Negative
+
+managed struct Review:
+    sentiment: Sentiment
+    score: i64
+    summary: str
+
+review = llm.generate[Review](model, "Avis : « Livré vite, mais l'écran est terne. » En JSON : ", temperature=0.0)
+print(f"{review.sentiment} {review.score}")
+```
+
 ### Stop texts and repetition
 End the text at a marker, and make repeated tokens less likely.
 ```python

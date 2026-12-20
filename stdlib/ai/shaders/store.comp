@@ -1,6 +1,7 @@
-// A row of floats written into a cache of 16-bit floats, two to a word, one thread to a pair;
-// beyond ±65504 a number takes the largest half.
-// push: pairs, src_off, word_off
+// Rows of floats written into a cache of 16-bit floats, two to a word, one thread to a pair;
+// beyond ±65504 a number takes the largest half. The rows of the source follow each other, as
+// those of the cache do.
+// push: pairs (in all the rows), src_off, word_off
 layout(std430, binding = 0) readonly buffer Source { float x[]; };
 layout(std430, binding = 1) buffer Cache { uint c[]; };
 

@@ -1,7 +1,8 @@
 # ai.gpu: a language model run on the graphics card, through Vulkan compute.
 #
-# The weights are copied to the card once, in the format of their file, and each step records
-# every layer's work in one list of dispatches, run at once; only the logits come back. The
+# The weights are copied to the card once, in the format of their file. Tokens are read a
+# block at a time (up to 32, as on the processor): each block records every layer's work in
+# one list of dispatches, run at once, and only the logits of its last token come back. The
 # shaders are GLSL, in `stdlib/ai/shaders/`, compiled to SPIR-V in `ai.shaders`.
 
 import ai.shaders
@@ -95,8 +96,10 @@ manual struct Layer:
 # belongs to one `State` at a time: the newest one that started from its first token.
 manual struct Runner:
     device: Device
-    # The pipeline of each matrix type (by `DType` order), then the other shaders.
+    # The pipeline of each matrix type (by `DType` order), for one token and for a block, then
+    # the other shaders.
     matvec: vector[size]
+    blocks: vector[size]
     rmsnorm: size
     rope: size
     attention: size
@@ -113,7 +116,7 @@ manual struct Runner:
     xb: size
     xb2: size
     q: size
-    # The keys and values of the token, before they go to the cache.
+    # The keys and values of the block, before they go to the cache.
     k: size
     v: size
     hb: size
@@ -121,6 +124,8 @@ manual struct Runner:
     scores: size
     logits: size
     context: size
+    # The most tokens of a block.
+    batch: size
     owner: atomic[u64]
 
 priv manual fn fail(what: &str) -> LlmError:
@@ -245,17 +250,29 @@ manual fn upload(m: &Model, context: size, any_device: bool) -> Runner raises Ll
     if not any_device and d.is_processor():
         raise LlmError(reason=f"no graphics card: Vulkan runs on the processor ({d.name()})")
     mut matvec: vector[size] = []
+    mut blocks: vector[size] = []
     matvec.push(check pipeline(&d, &shaders.MATVEC_F32, 3))
+    blocks.push(check pipeline(&d, &shaders.MATVEC_F32_BLOCK, 3))
     matvec.push(check pipeline(&d, &shaders.MATVEC_F16, 3))
+    blocks.push(check pipeline(&d, &shaders.MATVEC_F16_BLOCK, 3))
     matvec.push(check pipeline(&d, &shaders.MATVEC_BF16, 3))
+    blocks.push(check pipeline(&d, &shaders.MATVEC_BF16_BLOCK, 3))
     matvec.push(check pipeline(&d, &shaders.MATVEC_Q4_0, 3))
+    blocks.push(check pipeline(&d, &shaders.MATVEC_Q4_0_BLOCK, 3))
     matvec.push(check pipeline(&d, &shaders.MATVEC_Q4_1, 3))
+    blocks.push(check pipeline(&d, &shaders.MATVEC_Q4_1_BLOCK, 3))
     matvec.push(check pipeline(&d, &shaders.MATVEC_Q5_0, 3))
+    blocks.push(check pipeline(&d, &shaders.MATVEC_Q5_0_BLOCK, 3))
     matvec.push(check pipeline(&d, &shaders.MATVEC_Q5_1, 3))
+    blocks.push(check pipeline(&d, &shaders.MATVEC_Q5_1_BLOCK, 3))
     matvec.push(check pipeline(&d, &shaders.MATVEC_Q8_0, 3))
+    blocks.push(check pipeline(&d, &shaders.MATVEC_Q8_0_BLOCK, 3))
     matvec.push(check pipeline(&d, &shaders.MATVEC_Q4_K, 3))
+    blocks.push(check pipeline(&d, &shaders.MATVEC_Q4_K_BLOCK, 3))
     matvec.push(check pipeline(&d, &shaders.MATVEC_Q5_K, 3))
+    blocks.push(check pipeline(&d, &shaders.MATVEC_Q5_K_BLOCK, 3))
     matvec.push(check pipeline(&d, &shaders.MATVEC_Q6_K, 3))
+    blocks.push(check pipeline(&d, &shaders.MATVEC_Q6_K_BLOCK, 3))
     const c: Config = m.config.copy()
     mut layers: vector[Layer] = []
     for l in &m.layers:
@@ -268,18 +285,22 @@ manual fn upload(m: &Model, context: size, any_device: bool) -> Runner raises Ll
         keys.push(check buffer(&d, kv, False))
         values.push(check buffer(&d, kv, False))
     const wide: size = max(&c.dim, c.heads * c.head_dim) * 4
+    # A block takes the scores of each of its tokens against the whole context: fewer tokens
+    # when those would not fit in one buffer.
+    const largest: size = size(gpu_max_buffer(d.handle))
+    const batch: size = max(&size(1), min(&BATCH, largest // (c.heads * context * 4)))
     const out_norm: size = check floats(&d, &m.out_norm)
     const output: Matrix = check matrix(&d, &m.output)
     const speeds: size = check floats(&d, &c.speeds)
-    const x: size = check buffer(&d, c.dim * 4, True)
-    const xb: size = check buffer(&d, wide, False)
-    const xb2: size = check buffer(&d, wide, False)
-    const q: size = check buffer(&d, c.heads * c.head_dim * 4, False)
-    const k: size = check buffer(&d, c.kv_heads * c.head_dim * 4, False)
-    const v: size = check buffer(&d, c.kv_heads * c.head_dim * 4, False)
-    const hb: size = check buffer(&d, c.ffn * 4, False)
-    const hb2: size = check buffer(&d, c.ffn * 4, False)
-    const scores: size = check buffer(&d, c.heads * context * 4, False)
+    const x: size = check buffer(&d, batch * c.dim * 4, True)
+    const xb: size = check buffer(&d, batch * wide, False)
+    const xb2: size = check buffer(&d, batch * wide, False)
+    const q: size = check buffer(&d, batch * c.heads * c.head_dim * 4, False)
+    const k: size = check buffer(&d, batch * c.kv_heads * c.head_dim * 4, False)
+    const v: size = check buffer(&d, batch * c.kv_heads * c.head_dim * 4, False)
+    const hb: size = check buffer(&d, batch * c.ffn * 4, False)
+    const hb2: size = check buffer(&d, batch * c.ffn * 4, False)
+    const scores: size = check buffer(&d, batch * c.heads * context * 4, False)
     const logits: size = check buffer(&d, c.vocab * 4, True)
     const rmsnorm: size = check pipeline(&d, &shaders.RMSNORM, 3)
     const rope: size = check pipeline(&d, &shaders.ROPE, 2)
@@ -287,11 +308,14 @@ manual fn upload(m: &Model, context: size, any_device: bool) -> Runner raises Ll
     const swiglu: size = check pipeline(&d, &shaders.SWIGLU, 2)
     const add: size = check pipeline(&d, &shaders.ADD, 2)
     const store: size = check pipeline(&d, &shaders.STORE, 2)
-    return Runner(device=d, matvec=matvec, rmsnorm=rmsnorm, rope=rope, attention=attention, swiglu=swiglu, add=add, store=store, layers=layers, out_norm=out_norm, output=output, speeds=speeds, keys=keys, values=values, x=x, xb=xb, xb2=xb2, q=q, k=k, v=v, hb=hb, hb2=hb2, scores=scores, logits=logits, context=context, owner=atomic(u64(0)))
+    return Runner(device=d, matvec=matvec, blocks=blocks, rmsnorm=rmsnorm, rope=rope, attention=attention, swiglu=swiglu, add=add, store=store, layers=layers, out_norm=out_norm, output=output, speeds=speeds, keys=keys, values=values, x=x, xb=xb, xb2=xb2, q=q, k=k, v=v, hb=hb, hb2=hb2, scores=scores, logits=logits, context=context, batch=batch, owner=atomic(u64(0)))
 
 # --- one step --------------------------------------------------------------------------
 
 comptime MOST_GROUPS: size = 65535
+
+# The most tokens of a block: as many as the matrix shader takes.
+comptime BATCH: size = 32
 
 priv manual fn dispatch(r: &Runner, pipeline: size, buffers: &vector[size], push: &vector[u32], groups: size) raises LlmError:
     mut words: array[u32, 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
@@ -305,77 +329,94 @@ priv manual fn dispatch(r: &Runner, pipeline: size, buffers: &vector[size], push
     if gpu_dispatch(r.device.handle, pipeline, ptr(&buffers[0]), u32(len(buffers)), ptr(&mut words[0]), u32(x), u32(y)) != 0:
         raise fail("a dispatch")
 
-# `out[out_off + row] = matrix · x[x_off ...]`, part by part.
-priv manual fn matvec(r: &Runner, w: &Matrix, x: size, x_off: size, out: size, out_off: size) raises LlmError:
+# For each of `count` rows of x (`x_stride` numbers apart from `x_off`), the row of out
+# (`out_stride` apart from `out_off`) that is `matrix · x`, part by part.
+priv manual fn matvec(r: &Runner, w: &Matrix, x: size, x_off: size, x_stride: size, out: size, out_off: size, out_stride: size, count: size) raises LlmError:
+    mut pipeline: size = r.matvec[dtype_index(w.dtype)]
+    if count > 1:
+        pipeline = r.blocks[dtype_index(w.dtype)]
     for part in &w.parts:
-        check dispatch(r, r.matvec[dtype_index(w.dtype)], &[part.buffer, x, out], &[u32(part.rows), u32(w.cols), u32(w.row_bytes), u32(x_off), u32(out_off + part.first)], part.rows)
+        check dispatch(r, pipeline, &[part.buffer, x, out], &[u32(part.rows), u32(w.cols), u32(w.row_bytes), u32(x_off), u32(out_off + part.first), u32(count), u32(x_stride), u32(out_stride)], part.rows)
 
-priv manual fn add(r: &Runner, x: size, x_off: size, y: size, n: size) raises LlmError:
-    check dispatch(r, r.add, &[x, y], &[u32(n), u32(x_off), 0], (n + 63) // 64)
+# x[i] += y[i % period] over n numbers.
+priv manual fn add(r: &Runner, x: size, y: size, n: size, period: size) raises LlmError:
+    check dispatch(r, r.add, &[x, y], &[u32(n), 0, 0, u32(period)], (n + 63) // 64)
 
-priv manual fn norm(r: &Runner, x: size, x_off: size, weight: size, out: size, n: size, groups: size, eps: f32) raises LlmError:
-    check dispatch(r, r.rmsnorm, &[x, weight, out], &[u32(n), u32(x_off), u32(x_off), u32.reinterpret(eps)], groups)
+# Normalizes `groups` groups of n numbers, one after the other from `x_off` in x, into out
+# from `out_off`.
+priv manual fn norm(r: &Runner, x: size, x_off: size, weight: size, out: size, out_off: size, n: size, groups: size, eps: f32) raises LlmError:
+    check dispatch(r, r.rmsnorm, &[x, weight, out], &[u32(n), u32(x_off), u32(out_off), u32.reinterpret(eps)], groups)
 
-# Reads `token` at the next position of `s`, as `transformer.forward` does, on the card.
-manual fn forward(r: &Runner, m: &Model, s: &mut State, token: u32, state_id: u64) raises LlmError:
+# Reads `tokens` at the next positions of `s`, as `transformer.forward` does, on the card.
+manual fn forward(r: &Runner, m: &Model, s: &mut State, tokens: &vector[u32], state_id: u64) raises LlmError:
     const c: Config = m.config.copy()
-    if s.pos >= s.context or s.pos >= r.context:
+    if s.pos + len(tokens) > s.context or s.pos + len(tokens) > r.context:
         raise LlmError(reason=f"the context of {s.context} tokens is full")
-    if size(token) >= c.vocab:
-        raise LlmError(reason=f"the token {token} is not in the vocabulary of {c.vocab}")
+    for token in tokens:
+        if size(token) >= c.vocab:
+            raise LlmError(reason=f"the token {token} is not in the vocabulary of {c.vocab}")
     if r.owner.load() != state_id:
         if s.pos != 0:
             raise LlmError(reason="on the graphics card, one State at a time keeps its tokens: a newer State has taken the cache of this one")
         r.owner.store(state_id)
+    mut i: size = 0
+    while i < len(tokens):
+        const count: size = min(&r.batch, len(tokens) - i)
+        check block(r, m, s, tokens, i, count)
+        i += count
+
+# Tokens `start` to `start + count` of `tokens`, at positions `s.pos` on, through every layer;
+# then the logits of the last one.
+priv manual fn block(r: &Runner, m: &Model, s: &mut State, tokens: &vector[u32], start: size, count: size) raises LlmError:
+    const c: Config = m.config.copy()
     const kv_dim: size = c.kv_heads * c.head_dim
     const q_dim: size = c.heads * c.head_dim
-    kernels.unpack_row(&m.embedding, size(token), s.x.row(0))
-    check write(&r.device, r.x, 0, ptr[u8](s.x.row(0)), c.dim * 4)
-    mut first: size = 0
-    mut count: size = s.pos + 1
-    if c.window > 0 and count > c.window:
-        first = count - c.window
-        count = c.window
+    mut rows: vector[f32] = []
+    for _ in range(count * c.dim):
+        rows.push(0.0)
+    for k in range(count):
+        kernels.unpack_row(&m.embedding, size(tokens[start + k]), ptr(&mut rows[k * c.dim]))
+    check write(&r.device, r.x, 0, ptr[u8](ptr(&rows[0])), count * c.dim * 4)
+    mut neox: u32 = 0
+    if c.neox:
+        neox = 1
     gpu_begin(r.device.handle)
     for l in range(c.layers):
         const layer: Layer = r.layers[l].copy()
         const keys: size = r.keys[l]
         const values: size = r.values[l]
         const at: size = s.pos * kv_dim
-        check dispatch(r, r.rmsnorm, &[r.x, layer.attn_norm, r.xb], &[u32(c.dim), 0, 0, u32.reinterpret(c.eps)], 1)
-        check matvec(r, &layer.q, r.xb, 0, r.q, 0)
-        check matvec(r, &layer.k, r.xb, 0, r.k, 0)
-        check matvec(r, &layer.v, r.xb, 0, r.v, 0)
+        check norm(r, r.x, 0, layer.attn_norm, r.xb, 0, c.dim, count, c.eps)
+        check matvec(r, &layer.q, r.xb, 0, c.dim, r.q, 0, q_dim, count)
+        check matvec(r, &layer.k, r.xb, 0, c.dim, r.k, 0, kv_dim, count)
+        check matvec(r, &layer.v, r.xb, 0, c.dim, r.v, 0, kv_dim, count)
         if layer.q_bias != 0:
-            check add(r, r.q, 0, layer.q_bias, q_dim)
-            check add(r, r.k, 0, layer.k_bias, kv_dim)
-            check add(r, r.v, 0, layer.v_bias, kv_dim)
+            check add(r, r.q, layer.q_bias, count * q_dim, q_dim)
+            check add(r, r.k, layer.k_bias, count * kv_dim, kv_dim)
+            check add(r, r.v, layer.v_bias, count * kv_dim, kv_dim)
         if layer.q_norm != 0:
-            check norm(r, r.q, 0, layer.q_norm, r.q, c.head_dim, c.heads, c.eps)
-            check norm(r, r.k, 0, layer.k_norm, r.k, c.head_dim, c.kv_heads, c.eps)
-        mut neox: u32 = 0
-        if c.neox:
-            neox = 1
-        check dispatch(r, r.rope, &[r.q, r.speeds], &[u32(c.heads), u32(c.head_dim), u32(s.pos), neox, 0], (c.heads * c.head_dim // 2 + 63) // 64)
-        check dispatch(r, r.rope, &[r.k, r.speeds], &[u32(c.kv_heads), u32(c.head_dim), u32(s.pos), neox, 0], (c.kv_heads * c.head_dim // 2 + 63) // 64)
-        check dispatch(r, r.store, &[r.k, keys], &[u32(kv_dim // 2), 0, u32(at // 2)], (kv_dim // 2 + 63) // 64)
-        check dispatch(r, r.store, &[r.v, values], &[u32(kv_dim // 2), 0, u32(at // 2)], (kv_dim // 2 + 63) // 64)
-        check dispatch(r, r.attention, &[r.q, keys, values, r.scores, r.xb2], &[u32(c.head_dim), u32(c.heads // c.kv_heads), u32(kv_dim), u32(first), u32(count), u32(r.context)], c.heads)
-        check matvec(r, &layer.o, r.xb2, 0, r.xb, 0)
-        check add(r, r.x, 0, r.xb, c.dim)
-        check dispatch(r, r.rmsnorm, &[r.x, layer.ffn_norm, r.xb], &[u32(c.dim), 0, 0, u32.reinterpret(c.eps)], 1)
-        check matvec(r, &layer.gate, r.xb, 0, r.hb, 0)
-        check matvec(r, &layer.up, r.xb, 0, r.hb2, 0)
-        check dispatch(r, r.swiglu, &[r.hb, r.hb2], &[u32(c.ffn)], (c.ffn + 63) // 64)
-        check matvec(r, &layer.down, r.hb, 0, r.xb, 0)
-        check add(r, r.x, 0, r.xb, c.dim)
-    check dispatch(r, r.rmsnorm, &[r.x, r.out_norm, r.xb], &[u32(c.dim), 0, 0, u32.reinterpret(c.eps)], 1)
-    check matvec(r, &r.output, r.xb, 0, r.logits, 0)
+            check norm(r, r.q, 0, layer.q_norm, r.q, 0, c.head_dim, count * c.heads, c.eps)
+            check norm(r, r.k, 0, layer.k_norm, r.k, 0, c.head_dim, count * c.kv_heads, c.eps)
+        check dispatch(r, r.rope, &[r.q, r.speeds], &[u32(c.heads), u32(c.head_dim), u32(s.pos), neox, 0, u32(count), u32(q_dim)], (count * q_dim // 2 + 63) // 64)
+        check dispatch(r, r.rope, &[r.k, r.speeds], &[u32(c.kv_heads), u32(c.head_dim), u32(s.pos), neox, 0, u32(count), u32(kv_dim)], (count * kv_dim // 2 + 63) // 64)
+        check dispatch(r, r.store, &[r.k, keys], &[u32(count * kv_dim // 2), 0, u32(at // 2)], (count * kv_dim // 2 + 63) // 64)
+        check dispatch(r, r.store, &[r.v, values], &[u32(count * kv_dim // 2), 0, u32(at // 2)], (count * kv_dim // 2 + 63) // 64)
+        check dispatch(r, r.attention, &[r.q, keys, values, r.scores, r.xb2], &[u32(c.head_dim), u32(c.heads // c.kv_heads), u32(kv_dim), u32(s.pos), u32(c.window), u32(r.context), u32(c.heads), u32(q_dim)], count * c.heads)
+        check matvec(r, &layer.o, r.xb2, 0, q_dim, r.xb, 0, c.dim, count)
+        check add(r, r.x, r.xb, count * c.dim, count * c.dim)
+        check norm(r, r.x, 0, layer.ffn_norm, r.xb, 0, c.dim, count, c.eps)
+        check matvec(r, &layer.gate, r.xb, 0, c.dim, r.hb, 0, c.ffn, count)
+        check matvec(r, &layer.up, r.xb, 0, c.dim, r.hb2, 0, c.ffn, count)
+        check dispatch(r, r.swiglu, &[r.hb, r.hb2], &[u32(count * c.ffn)], (count * c.ffn + 63) // 64)
+        check matvec(r, &layer.down, r.hb, 0, c.ffn, r.xb, 0, c.dim, count)
+        check add(r, r.x, r.xb, count * c.dim, count * c.dim)
+    check norm(r, r.x, (count - 1) * c.dim, r.out_norm, r.xb, 0, c.dim, 1, c.eps)
+    check matvec(r, &r.output, r.xb, 0, c.dim, r.logits, 0, c.vocab, 1)
     if gpu_run(r.device.handle) != 0:
-        raise fail("running a step")
+        raise fail("running a block")
     if gpu_read(r.device.handle, r.logits, 0, ptr[u8](ptr(&mut s.logits[0])), u64(c.vocab * 4)) != 0:
         raise fail("reading the logits")
-    s.pos += 1
+    s.pos += count
 
 # The first `bytes` of the key (or value) cache of layer `layer`, copied to or from `at`: to
 # save a state's tokens and read them back. Writing gives the cache to `state_id`.

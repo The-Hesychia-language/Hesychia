@@ -1,0 +1,49 @@
+import ai.schema
+from io import print
+
+managed enum Mood:
+    Happy
+    VeryAngry
+
+manual struct Point:
+    x: i64
+    y: f64
+
+manual struct Item:
+    name: str
+    mood: Mood
+    points: vector[Point]
+    note: Optional[str]
+    seen: dict[str, bool]
+    ok: bool
+
+# Whether `text` goes on the JSON of `Item`, and whether it is whole there.
+manual fn reads(s: &schema.Schema, text: &str) -> str:
+    mut m: schema.Matcher = schema.matcher(s)
+    if not schema.feed_all(s, &mut m, &text.bytes()):
+        return "no"
+    if m.is_done():
+        return "whole"
+    return "on the way"
+
+manual fn main():
+    const s: schema.Schema = schema.schema[Item]()
+    const texts: vector[str] = ["{\"name\": \"a \\\"b\\\" \\u00e9\", \"mood\": \"very-angry\", \"points\": [{\"x\": -3, \"y\": 2.5e-3}, {\"x\":0,\"y\":1}], \"note\": null, \"seen\": {\"k\": true, \"\": false}, \"ok\": false}", "{\"name\": \"a\", \"mood\": \"very", "{\"name\": \"a\", \"mood\": \"sad\"", "{\"name\":  \"a\"", "{\"mood\"", "{\"name\": \"a\", \"mood\": \"happy\", \"points\": [1", "{\"name\": \"a\", \"mood\": \"happy\", \"points\": [{\"x\": 1.5", "{\"name\": \"a\", \"mood\": \"happy\", \"points\": [{\"x\": 01", "{\"name\": \"a\", \"mood\": \"happy\", \"points\": [],", "{\"name\": \"a\", \"mood\": \"happy\", \"points\": [{\"x\": 1, \"y\": 2},]", "{\"name\": \"a\nb\"", "{\"name\": \"a\", \"mood\": \"happy\", \"points\": [], \"note\": \"n\", \"seen\": {}, \"ok\": true}"]
+    for text in &texts:
+        print(reads(&s, text))
+    # A list of numbers: the last one ends with the text.
+    const list: schema.Schema = schema.schema[vector[i32]]()
+    print(f"{reads(&list, "[1, 2, 30]")} {reads(&list, "[1, 2")} {reads(&list, "[1 ,2]")}")
+# expect: whole
+# expect: on the way
+# expect: no
+# expect: no
+# expect: no
+# expect: no
+# expect: no
+# expect: no
+# expect: on the way
+# expect: no
+# expect: no
+# expect: whole
+# expect: whole on the way no

@@ -15,7 +15,7 @@ HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "stdlib", 
 TYPES = ["F32", "F16", "BF16", "Q4_0", "Q4_1", "Q5_0", "Q5_1", "Q8_0", "Q4_K", "Q5_K", "Q6_K"]
 
 
-def compile_shader(name, define=None):
+def compile_shader(name, define=None, block=False):
     common = open(os.path.join(HERE, "common.glsl")).read()
     body = open(os.path.join(HERE, name + ".comp")).read()
     with tempfile.TemporaryDirectory() as tmp:
@@ -25,6 +25,8 @@ def compile_shader(name, define=None):
         command = ["glslangValidator", "-V", "--target-env", "vulkan1.0", "-Os", "-o", out, src]
         if define:
             command.insert(1, "-D" + define)
+        if block:
+            command.insert(1, "-DBLOCK")
         result = subprocess.run(command, capture_output=True, text=True)
         if result.returncode != 0:
             sys.exit(f"{name} {define or ''}: {result.stdout}{result.stderr}")
@@ -42,5 +44,6 @@ print("""# ai.shaders: the compute shaders of `ai.gpu`, as SPIR-V. Written by `t
 """)
 for kind in TYPES:
     print(table(f"MATVEC_{kind}", compile_shader("matvec", kind)))
+    print(table(f"MATVEC_{kind}_BLOCK", compile_shader("matvec", kind, block=True)))
 for name in ["rmsnorm", "rope", "attention", "swiglu", "add", "store"]:
     print(table(name.upper(), compile_shader(name)))

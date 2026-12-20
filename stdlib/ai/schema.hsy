@@ -1,0 +1,402 @@
+# ai.schema: the JSON that `json.parse[T]` reads as a `T`, as a grammar to hold a model to.
+#
+# `schema[T]()` describes the type: a struct is an object with every field, in their order; a
+# `vector` a list; a `dict` from texts an object of any keys; an enum of cases without data
+# one of its names (kebab-case, as `json` writes them); an `Optional` its value or `null`.
+# A `Matcher` then reads text a byte at a time and says whether it can still become such a
+# JSON: generation tries each token's bytes on a copy and keeps the ones that fit. The text
+# is written without line breaks, with at most one space after `:` and `,`.
+
+import json
+
+comptime TEXT: u8 = 0
+comptime INTEGER: u8 = 1
+comptime NUMBER: u8 = 2
+comptime BOOL: u8 = 3
+comptime CHOICE: u8 = 4
+comptime OBJECT: u8 = 5
+comptime LIST: u8 = 6
+comptime MAP: u8 = 7
+
+# One type: its kind, whether `null` stands for it, the texts it is written with (the keys of
+# an object as `"name":`, the names of a choice), and the types it holds (an object's fields,
+# a list's or a map's item).
+manual struct Node:
+    kind: u8
+    nullable: bool
+    texts: vector[vector[u8]]
+    children: vector[size]
+
+manual struct Schema:
+    nodes: vector[Node]
+    # The node of the whole JSON.
+    root: size
+
+priv manual fn push_node(nodes: &mut vector[Node], kind: u8) -> size:
+    nodes.push(Node(kind=kind, nullable=False, texts=[], children=[]))
+    return len(nodes) - 1
+
+# The node of `T`, added to `nodes` with those it holds.
+priv manual fn node_of[T](nodes: &mut vector[Node], _slot: &T) -> size:
+    comptime if T == str:
+        return push_node(nodes, TEXT)
+    elif T == bool:
+        return push_node(nodes, BOOL)
+    elif is_float(T):
+        return push_node(nodes, NUMBER)
+    elif is_int(T):
+        return push_node(nodes, INTEGER)
+    elif T == Optional:
+        const one: item(T) = empty[item(T)]()
+        const at: size = node_of(nodes, &one)
+        nodes[at].nullable = True
+        return at
+    elif T == vector:
+        const one: item(T) = empty[item(T)]()
+        const child: size = node_of(nodes, &one)
+        const at: size = push_node(nodes, LIST)
+        nodes[at].children.push(child)
+        return at
+    elif T == dict:
+        const one: item(T) = empty[item(T)]()
+        const child: size = node_of(nodes, &one)
+        const at: size = push_node(nodes, MAP)
+        nodes[at].children.push(child)
+        return at
+    elif is_enum(T):
+        const at: size = push_node(nodes, CHOICE)
+        comptime for v in variants(T):
+            comptime for _f in fields(v):
+                comptime assert(False, "ai.llm writes an enum whose cases carry no data")
+            nodes[at].texts.push(v.name.kebab_case().bytes())
+        return at
+    elif is_struct(T):
+        const sample: T = empty[T]()
+        mut texts: vector[vector[u8]] = []
+        mut children: vector[size] = []
+        mut first: bool = True
+        comptime for f in fields(T):
+            mut key: str = f"\"{f.name}\":"
+            if not first:
+                key = f",{key}"
+            first = False
+            texts.push(key.bytes())
+            children.push(node_of(nodes, &field(sample, f)))
+        const at: size = push_node(nodes, OBJECT)
+        nodes[at].texts = texts
+        nodes[at].children = children
+        return at
+    else:
+        comptime assert(False, "ai.llm writes texts, numbers, `bool`, structs, enums, `vector`, `dict` and `Optional`")
+
+# The grammar of the JSON of `T`.
+manual fn schema[T]() -> Schema:
+    mut nodes: vector[Node] = []
+    const sample: T = empty[T]()
+    const root: size = node_of(&mut nodes, &sample)
+    return Schema(nodes=nodes, root=root)
+
+# --- reading ---------------------------------------------------------------------------
+
+# What a frame of the matcher waits for.
+comptime VALUE: u8 = 0
+# The bytes of a fixed text: `texts[i]` of the node, or `null`'s, `true`'s, `false`'s end.
+comptime FIXED: u8 = 1
+# The fields of an object, `at` the next one.
+comptime FIELDS: u8 = 2
+# A list or a map: `at` 0 before its first item, 1 after an item.
+comptime ITEMS: u8 = 3
+comptime ENTRIES: u8 = 4
+# Inside a text, `at` the escape state (0 none, 1 after `\`, 2 to 5 the digits of `\u`).
+comptime STRING: u8 = 5
+# A number, `at` its state (see `number_byte`).
+comptime DIGITS: u8 = 6
+# A choice: `at` the bytes read, `alive` the names they start.
+comptime NAME: u8 = 7
+
+# The fixed texts that are no key: `null`, `true` and `false` once their first byte is read.
+comptime ULL: size = 1000000
+comptime RUE: size = 1000001
+comptime ALSE: size = 1000002
+# The `:` after a key of a map.
+comptime COLON: size = 1000003
+
+manual struct Frame:
+    what: u8
+    node: size
+    # FIXED: which text (an index in the node's texts, or ULL, RUE, ALSE), then `at` the
+    # bytes read of it.
+    text: size
+    at: size
+    alive: u64
+
+manual struct Matcher:
+    stack: vector[Frame]
+    # The last byte read outside a text, for the space allowed after `:` and `,`.
+    last: u8
+
+    # Whether the JSON is whole.
+    method is_done(&self) -> bool:
+        if len(self.stack) == 0:
+            return True
+        # A number at the top level ends with the text.
+        return len(self.stack) == 1 and self.stack[0].what == DIGITS and number_ends(self.stack[0].at)
+
+priv manual fn frame(what: u8, node: size) -> Frame:
+    return Frame(what=what, node=node, text=0, at=0, alive=0)
+
+# A matcher at the start of the JSON of `s`.
+manual fn matcher(s: &Schema) -> Matcher:
+    return Matcher(stack=[frame(VALUE, s.root)], last=0)
+
+priv manual fn fixed_text(s: &Schema, f: &Frame) -> vector[u8]:
+    if f.text == ULL:
+        return "ull".bytes()
+    if f.text == RUE:
+        return "rue".bytes()
+    if f.text == ALSE:
+        return "alse".bytes()
+    if f.text == COLON:
+        return ":".bytes()
+    return s.nodes[f.node].texts[f.text].copy()
+
+# Number states: 0 start, 1 after `-`, 2 after a leading 0, 3 in the whole part, 4 after `.`,
+# 5 in the fraction, 6 after `e`, 7 after its sign, 8 in the exponent. Those that end a
+# number: 2, 3, 5, 8.
+priv manual fn number_ends(state: size) -> bool:
+    return state == 2 or state == 3 or state == 5 or state == 8
+
+# The state after `b`, or None when `b` does not go on the number. A whole number has no `.`
+# nor exponent.
+priv manual fn number_byte(state: size, b: u8, whole: bool) -> Optional[size]:
+    const digit: bool = b >= 48 and b <= 57
+    if state == 0:
+        if b == 45:
+            return 1
+        if b == 48:
+            return 2
+        if digit:
+            return 3
+        return None
+    if state == 1:
+        if b == 48:
+            return 2
+        if digit:
+            return 3
+        return None
+    if state == 2 or state == 3:
+        if state == 3 and digit:
+            return 3
+        if whole:
+            return None
+        if b == 46:
+            return 4
+        if b == 101 or b == 69:
+            return 6
+        return None
+    if state == 4 or state == 5:
+        if digit:
+            return 5
+        if state == 5 and (b == 101 or b == 69):
+            return 6
+        return None
+    if state == 6:
+        if b == 43 or b == 45:
+            return 7
+        if digit:
+            return 8
+        return None
+    if digit:
+        return 8
+    return None
+
+priv manual fn is_hex(b: u8) -> bool:
+    return (b >= 48 and b <= 57) or (b >= 97 and b <= 102) or (b >= 65 and b <= 70)
+
+# Reads `b`; False when the text can no longer become the JSON, and `m` is then left as it
+# was part-way: try bytes on a copy.
+manual fn feed(s: &Schema, m: &mut Matcher, b: u8) -> bool:
+    while True:
+        # The fields of an object need no byte to go on: the next key, or the closing brace.
+        while len(m.stack) > 0 and m.stack[len(m.stack) - 1].what == FIELDS:
+            const top: size = len(m.stack) - 1
+            const node: size = m.stack[top].node
+            const next: size = m.stack[top].at
+            if next < len(s.nodes[node].texts):
+                m.stack[top].at = next + 1
+                m.stack.push(frame(VALUE, s.nodes[node].children[next]))
+                mut key: Frame = frame(FIXED, node)
+                key.text = next
+                m.stack.push(key)
+            else:
+                m.stack.pop()
+                if b != 125:
+                    return False
+                m.last = b
+                return True
+        if len(m.stack) == 0:
+            return False
+        const top: size = len(m.stack) - 1
+        const f: Frame = m.stack[top].copy()
+        if f.what != STRING and f.what != NAME and b == 32:
+            if m.last == 58 or m.last == 44:
+                m.last = 32
+                return True
+            return False
+        if f.what == STRING:
+            if f.at == 0:
+                if b == 34:
+                    m.stack.pop()
+                    m.last = b
+                elif b == 92:
+                    m.stack[top].at = 1
+                elif b < 32:
+                    return False
+                return True
+            if f.at == 1:
+                if b == 117:
+                    m.stack[top].at = 2
+                    return True
+                if b == 34 or b == 92 or b == 47 or b == 98 or b == 102 or b == 110 or b == 114 or b == 116:
+                    m.stack[top].at = 0
+                    return True
+                return False
+            if not is_hex(b):
+                return False
+            if f.at == 5:
+                m.stack[top].at = 0
+            else:
+                m.stack[top].at = f.at + 1
+            return True
+        if f.what == NAME:
+            const names: vector[vector[u8]] = s.nodes[f.node].texts.copy()
+            if b == 34:
+                for i in range(len(names)):
+                    if (f.alive >> u64(i)) & 1 == 1 and len(names[i]) == f.at:
+                        m.stack.pop()
+                        m.last = b
+                        return True
+                return False
+            mut alive: u64 = 0
+            for i in range(len(names)):
+                if (f.alive >> u64(i)) & 1 == 1 and len(names[i]) > f.at and names[i][f.at] == b:
+                    alive |= u64(1) << u64(i)
+            if alive == 0:
+                return False
+            m.stack[top].alive = alive
+            m.stack[top].at = f.at + 1
+            return True
+        if f.what == FIXED:
+            const text: vector[u8] = fixed_text(s, &f)
+            if text[f.at] != b:
+                return False
+            if f.at + 1 == len(text):
+                m.stack.pop()
+            else:
+                m.stack[top].at = f.at + 1
+            m.last = b
+            return True
+        if f.what == DIGITS:
+            const whole: bool = s.nodes[f.node].kind == INTEGER
+            const next: Optional[size] = number_byte(f.at, b, whole)
+            if next is not None:
+                m.stack[top].at = next
+                m.last = b
+                return True
+            if not number_ends(f.at):
+                return False
+            # The number has ended: the byte goes to what holds it.
+            m.stack.pop()
+            continue
+        if f.what == ITEMS or f.what == ENTRIES:
+            mut close: u8 = 125
+            if f.what == ITEMS:
+                close = 93
+            # After `,` an item must come; before the first, or after one, the end may.
+            if b == close and f.at != 2:
+                m.stack.pop()
+                m.last = b
+                return True
+            const child: size = s.nodes[f.node].children[0]
+            if f.at == 1:
+                if b != 44:
+                    return False
+                m.stack[top].at = 2
+                m.last = b
+                return True
+            m.stack[top].at = 1
+            if f.what == ITEMS:
+                m.stack.push(frame(VALUE, child))
+                continue
+            # A key of a map: a text, then `:`, then its value.
+            if b != 34:
+                return False
+            m.stack.push(frame(VALUE, child))
+            mut colon: Frame = frame(FIXED, 0)
+            colon.text = COLON
+            m.stack.push(colon)
+            m.stack.push(frame(STRING, 0))
+            m.last = b
+            return True
+        # A value: its first byte says which.
+        const node: Node = s.nodes[f.node].copy()
+        m.stack.pop()
+        if node.nullable and b == 110:
+            mut rest: Frame = frame(FIXED, f.node)
+            rest.text = ULL
+            m.stack.push(rest)
+            m.last = b
+            return True
+        if node.kind == TEXT:
+            if b != 34:
+                return False
+            m.stack.push(frame(STRING, f.node))
+            m.last = b
+            return True
+        if node.kind == INTEGER or node.kind == NUMBER:
+            m.stack.push(frame(DIGITS, f.node))
+            continue
+        if node.kind == BOOL:
+            mut rest: Frame = frame(FIXED, f.node)
+            if b == 116:
+                rest.text = RUE
+            elif b == 102:
+                rest.text = ALSE
+            else:
+                return False
+            m.stack.push(rest)
+            m.last = b
+            return True
+        if node.kind == CHOICE:
+            if b != 34 or len(node.texts) == 0:
+                return False
+            mut name: Frame = frame(NAME, f.node)
+            for i in range(min(&len(node.texts), size(64))):
+                name.alive |= u64(1) << u64(i)
+            m.stack.push(name)
+            m.last = b
+            return True
+        if b != 123 and b != 91:
+            return False
+        if node.kind == OBJECT and b == 123:
+            m.stack.push(frame(FIELDS, f.node))
+        elif node.kind == LIST and b == 91:
+            m.stack.push(frame(ITEMS, f.node))
+        elif node.kind == MAP and b == 123:
+            m.stack.push(frame(ENTRIES, f.node))
+        else:
+            return False
+        m.last = b
+        return True
+    return False
+
+# Whether `bytes` go on the JSON read so far; `m` moves on when they do.
+manual fn feed_all(s: &Schema, m: &mut Matcher, bytes: &vector[u8]) -> bool:
+    if len(bytes) == 0:
+        return False
+    mut trial: Matcher = m.copy()
+    for b in bytes:
+        if not feed(s, &mut trial, b):
+            return False
+    m = trial
+    return True
