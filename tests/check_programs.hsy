@@ -60,7 +60,7 @@ manual fn run(c: &mut Check, tmp: &str, valgrind: bool):
 # The generated C must also pass a strict compile; unused variables are allowed.
 manual fn clean_c(c: &mut Check, c_file: &str):
     const object: str = c_file.byte_slice(0, byte_len(c_file) - 2) + ".o"
-    mut words: vector[str] = ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable", "-c", "-o", object.copy()]
+    mut words: vector[str] = ["cc", "-std=c11", "-fopenmp-simd", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable", "-c", "-o", object.copy()]
     if read(c_file).contains("__asm__ volatile"):
         words.push("-masm=intel")
     words.push(c_file.copy())

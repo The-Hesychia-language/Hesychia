@@ -209,6 +209,8 @@ manual fn emit_for(e: &mut Emitter, var: &str, iter: ExprId, body: &vector[StmtI
                 # pass, and as written, every check in place, when one fails.
                 line(e, &f"if ({span_check(e, &spans, start, &end_name, &t)}) {{")
                 e.indent += 1
+                if independent_turns(e, body, &spans):
+                    line(e, "#pragma omp simd")
                 line(e, &header)
                 const before: size = len(e.unchecked_at)
                 for each in &spans:
@@ -1340,3 +1342,93 @@ manual fn noted_overflow(e: &mut Emitter, id: ExprId, over: &str, c: &str) -> st
             return f"({{ {c} {r}; {over} |= __builtin_{builtin}_overflow({a}, {b}, &{r}); {r}; }})"
         case _:
             return emit_expr(e, id)
+
+# Whether the turns of a versioned loop are independent, so that the C compiler may run them
+# side by side (`#pragma omp simd`): the body writes only items of vectors, each always at the
+# same index, and variables it declares itself; it has no `break` and no loop of its own; and
+# every index in it is checked before the loop. Two vectors of different names are two
+# vectors, as a vector cannot be lent while it is changed.
+manual fn independent_turns(e: &Emitter, body: &vector[StmtId], spans: &vector[Versioned]) -> bool:
+    mut declared: vector[str] = []
+    mut written: vector[str] = []
+    if not turn_writes(e, body, &mut declared, &mut written):
+        return False
+    mut accesses: vector[(str, ExprId, ExprId)] = []
+    indexes_in_stmts(e, body, &mut accesses)
+    for access in &accesses:
+        mut covered: bool = False
+        for span in spans:
+            if span.index.at == access[2].at:
+                covered = True
+        if not covered:
+            return False
+        for other in &accesses:
+            if access[0] == other[0] and in_names(&written, &access[0]) and not same_index(e, access[2], other[2]):
+                return False
+    return True
+
+manual fn in_names(names: &vector[str], name: &str) -> bool:
+    for each in names:
+        if each == name:
+            return True
+    return False
+
+# The names the statements declare and the vectors they write, or False for anything else
+# they write, or a statement that ends or nests a loop.
+manual fn turn_writes(e: &Emitter, body: &vector[StmtId], declared: &mut vector[str], written: &mut vector[str]) -> bool:
+    for stmt in body:
+        match st(e, stmt):
+            case StmtKind.Var(_, names, _, _, _):
+                for name in &names:
+                    declared.push(name.copy())
+            case StmtKind.Assign(target, _, _):
+                match ex(e, target):
+                    case ExprKind.Name(name):
+                        if not in_names(declared, &name):
+                            return False
+                    case ExprKind.Index(base, _):
+                        const name: Optional[str] = vector_name(e, base)
+                        if name is None or ety(e, base).kind != Kind.Vector:
+                            return False
+                        written.push(name)
+                    case _:
+                        return False
+            case StmtKind.If(branches, otherwise):
+                for branch in &branches:
+                    if not turn_writes(e, &branch.body, declared, written):
+                        return False
+                const other: Optional[vector[StmtId]] = otherwise.copy()
+                if other is not None and not turn_writes(e, &other, declared, written):
+                    return False
+            case StmtKind.Block(inner):
+                if not turn_writes(e, &inner, declared, written):
+                    return False
+            case StmtKind.Continue | StmtKind.Pass:
+                pass
+            case _:
+                return False
+    return True
+
+# Whether two indexes are written the same: literals, names, and the same operations on them.
+manual fn same_index(e: &Emitter, a: ExprId, b: ExprId) -> bool:
+    match ex(e, a):
+        case ExprKind.Int(x):
+            match ex(e, b):
+                case ExprKind.Int(y):
+                    return x == y
+                case _:
+                    return False
+        case ExprKind.Name(x):
+            match ex(e, b):
+                case ExprKind.Name(y):
+                    return x == y
+                case _:
+                    return False
+        case ExprKind.Binary(op, left, right):
+            match ex(e, b):
+                case ExprKind.Binary(other_op, other_left, other_right):
+                    return op == other_op and same_index(e, left, other_left) and same_index(e, right, other_right)
+                case _:
+                    return False
+        case _:
+            return False
