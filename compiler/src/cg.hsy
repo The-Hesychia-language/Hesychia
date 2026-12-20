@@ -11,6 +11,7 @@ from cg_helpers import Helpers, no_helpers, render_helpers
 from cg_stmt import emit_body, ends_with_jump
 from cg_expr import emit_expr
 from cg_parts import open_scope, close_scope, own, wrap_return
+from cg_facts import steady_params
 
 manual struct Options:
     # Emits `#line` directives that map C back to the `.hsy` sources.
@@ -74,9 +75,13 @@ manual struct Emitter:
     unchecked: vector[(str, str)]
     # Indexes checked before the loop being written, which needs them no more (loop versioning).
     unchecked_at: vector[ExprId]
+    # Parameters of the function being written that keep their value: `manual`, never declared
+    # again in the body. `facts` holds what conditions have shown about them where they hold.
+    steady: vector[str]
+    facts: vector[Fact]
 
 manual fn generate(owned modules: vector[Lowered], owned table: TypeTable, owned signatures: dict[str, Signature], owned panic_handler: Optional[str], owned options: Options) -> str:
-    mut e: Emitter = Emitter(out="", indent=0, temps=0, helpers=no_helpers(), types=new_registry(table, panic_handler), tracks_where=False, scopes=[], borrowed_match=[], signatures=signatures, fn_ret=simple(Kind.Void), fn_raises=[], fn_level=Level.Manual, tries=[], lambdas="", options=options, modules=modules, m=0, file=0, unchecked=[], unchecked_at=[])
+    mut e: Emitter = Emitter(out="", indent=0, temps=0, helpers=no_helpers(), types=new_registry(table, panic_handler), tracks_where=False, scopes=[], borrowed_match=[], signatures=signatures, fn_ret=simple(Kind.Void), fn_raises=[], fn_level=Level.Manual, tries=[], lambdas="", options=options, modules=modules, m=0, file=0, unchecked=[], unchecked_at=[], steady=[], facts=[])
     return emit_program(&mut e)
 
 # --- reading the checked program ---
@@ -135,6 +140,13 @@ manual fn temp(e: &mut Emitter, purpose: &str) -> str:
 # --- the program ---
 
 # A function with a body, where it lives: its module, its C name and its declaration.
+# What a condition shows about a variable where it holds: its value is at least `low` and at
+# most `high`.
+manual struct Fact:
+    name: str
+    low: Optional[i128]
+    high: Optional[i128]
+
 manual struct Body:
     module: size
     c_name: str
@@ -355,6 +367,9 @@ manual fn emit_fn(e: &mut Emitter, body: &Body):
     e.fn_raises = sig.errors.copy()
     e.fn_level = f.level
     const names: vector[str] = param_names(&f, len(sig.params))
+    const outer_steady: vector[str] = e.steady.take()
+    const outer_facts: vector[Fact] = e.facts.take()
+    e.steady = steady_params(e, &f, &names)
     e.indent += 1
     # A parameter the body does not read is fine in Hesychia; C would warn about it.
     mut unused: str = ""
@@ -378,6 +393,8 @@ manual fn emit_fn(e: &mut Emitter, body: &Body):
         line(e, "__builtin_unreachable();")
     e.indent -= 1
     line(e, "}\n")
+    e.steady = outer_steady
+    e.facts = outer_facts
 
 manual fn fn_header(e: &mut Emitter, c_name: &str, f: &FnDecl) -> str:
     const sig: Signature = e.signatures[c_name].copy()

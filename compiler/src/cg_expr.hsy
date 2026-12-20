@@ -7,6 +7,7 @@ from cg_types import drop_of, c_type, drop_fn, copy_fn, eq_fn, closure, variant_
 from cg_helpers import call, scalar_value, debug_float, ADD, SUB, MUL, DIV, MOD, NEG, POW, SHL, SHL_WRAP, SHR, INT_TO_INT, FLOAT_TO_INT, INT_TO_CHAR, checked_index
 from cg_parts import emit_format, emit_bytes, emit_check, emit_move, emit_builtin, emit_copy, emit_str_binary, read_operand, emit_closure, emit_lambda, emit_vector_literal, emit_vector_index
 from cg_stmt import emit_comprehension, emit_hoisted_logic, emit_ternary
+from cg_facts import sum_fits
 
 # A C string literal holding the UTF-8 bytes of `text`.
 manual fn c_string(text: &str) -> str:
@@ -382,6 +383,10 @@ manual fn emit_binary(e: &mut Emitter, op: BinOp, left: ExprId, right: ExprId) -
             return f"(({int_c_name(&t)})({a} {symbol} {b}))"
         case _:
             return f"({a} {symbol} {b})"
+    # A sum or difference that stays within its type for every value its operands can take
+    # needs no check (see `cg_facts`).
+    if (which == ADD or which == SUB) and sum_fits(e, left, right, &t, which == SUB):
+        return f"(({int_c_name(&t)})({a} {symbol} {b}))"
     return f"{call(&mut e.helpers, which, &t)}({a}, {b})"
 
 # Every lane of a SIMD of integers shifted by the same amount; the bits pushed out fall, as
