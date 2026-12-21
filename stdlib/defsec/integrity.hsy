@@ -1,0 +1,221 @@
+# defsec.integrity: a snapshot of a folder, to find later what was added, removed or changed in
+# it: a model replaced, a binary patched, a file made setuid.
+#
+#     from defsec import integrity
+#
+#     const key: Secret[str] = os.secret("BASELINE_KEY").unwrap()
+#     check integrity.save(&check integrity.snapshot("/srv/models"), "baseline.json", &key)
+#     ...
+#     const before: integrity.Snapshot = check integrity.load("baseline.json", &key)
+#     const changes: integrity.Changes = integrity.compare(&before, &check integrity.snapshot("/srv/models"))
+#     if not changes.clean():
+#         print(f"{changes}")
+#
+# A snapshot holds, for each file, folder and link under the folder: its path, kind, size, the
+# digest of a file's content, the target of a link (links are not followed: one cannot lead the
+# snapshot out of the folder), and who owns it and may use it — on Unix the owner's uid and the
+# mode in octal, setuid bit included; on Windows the owner's SID and the access list in SDDL
+# (where a link's target is not read).
+# A snapshot saved to a file is signed with HMAC: whoever changes the files cannot rewrite the
+# baseline to match without the key.
+
+import fs
+import json
+import crypto
+import binary
+from io import IoError
+from crypto import Algo
+
+@symbol("hsy_access_query")
+priv extern fn access_query(path: ptr[u8]) -> i32
+@symbol("hsy_access_owner")
+priv extern fn access_owner() -> ptr[u8]
+@symbol("hsy_access_permissions")
+priv extern fn access_permissions() -> ptr[u8]
+@symbol("hsy_access_target")
+priv extern fn access_target() -> ptr[u8]
+
+# A snapshot that cannot be loaded: its signature does not match, or it does not read.
+manual struct IntegrityError:
+    path: str
+    reason: str
+
+@derive(Equal, Order)
+manual enum Kind:
+    File
+    Dir
+    Link
+
+# A file, folder or link of a snapshot; `path` from the folder, with `/`. `digest` is the
+# SHA-256 of a file's content in hexadecimal, empty for the rest; `target` where a link points.
+@derive(Equal, Order)
+manual struct Entry:
+    path: str
+    kind: Kind
+    size: u64
+    digest: str
+    target: str
+    owner: str
+    permissions: str
+
+# The entries under `root`, sorted by path.
+manual struct Snapshot:
+    root: str
+    entries: vector[Entry]
+
+# What differs in an entry from one snapshot to the next.
+manual enum Field:
+    Kind
+    Content
+    Target
+    Owner
+    Permissions
+
+manual struct Change:
+    path: str
+    fields: vector[Field]
+
+# The paths added, removed and changed from a snapshot to the next, sorted.
+manual struct Changes(Show):
+    added: vector[str]
+    removed: vector[str]
+    changed: vector[Change]
+
+    # Nothing added, removed nor changed.
+    method clean(&self) -> bool:
+        return len(self.added) == 0 and len(self.removed) == 0 and len(self.changed) == 0
+
+    # One line for each path: `+ new`, `- gone`, `~ changed (content, permissions)`.
+    method show(&self) -> str:
+        mut lines: vector[str] = []
+        for p in &self.added:
+            lines.push(f"+ {p}")
+        for p in &self.removed:
+            lines.push(f"- {p}")
+        for c in &self.changed:
+            mut names: vector[str] = []
+            for f in &c.fields:
+                names.push(field_name(f))
+            lines.push(f"~ {c.path} ({", ".join(&names)})")
+        return "\n".join(&lines)
+
+priv manual fn field_name(f: Field) -> str:
+    match f:
+        case Field.Kind:
+            return "kind"
+        case Field.Content:
+            return "content"
+        case Field.Target:
+            return "target"
+        case Field.Owner:
+            return "owner"
+        case Field.Permissions:
+            return "permissions"
+
+# Every file, folder and link under `root`, at any depth; a folder that cannot be read raises
+# `IoError`, as a snapshot with holes would hide what changed there.
+manual fn snapshot(root: &str) -> Snapshot raises IoError:
+    mut entries: vector[Entry] = []
+    check walk(root, "", &mut entries)
+    entries.sort()
+    return Snapshot(root=root.copy(), entries=entries)
+
+priv manual fn walk(folder: &str, relative: &str, out: &mut vector[Entry]) raises IoError:
+    const names: vector[str] = check fs.list_dir(folder)
+    for full in &names:
+        mut path: str = fs.name(full)
+        if byte_len(relative) > 0:
+            path = f"{relative}/{path}"
+        const info: fs.Stat = check fs.stat(full, follow=False)
+        if access_query(full.to_c()) != 0:
+            raise IoError(path=full.copy(), reason="its owner and permissions cannot be read")
+        const owner: str = str.from_c(access_owner())
+        const permissions: str = str.from_c(access_permissions())
+        match info.kind:
+            case fs.Kind.Link:
+                out.push(Entry(path=path, kind=Kind.Link, size=0, digest="", target=str.from_c(access_target()), owner=owner, permissions=permissions))
+            case fs.Kind.Dir:
+                out.push(Entry(path=path.copy(), kind=Kind.Dir, size=0, digest="", target="", owner=owner, permissions=permissions))
+                check walk(full, &path, out)
+            case _:
+                const digest: vector[u8] = check crypto.hash_file(full, Algo.Sha256)
+                out.push(Entry(path=path, kind=Kind.File, size=info.size, digest=binary.to_hex(&digest), target="", owner=owner, permissions=permissions))
+
+# The changes from `before` to `after`.
+manual fn compare(before: &Snapshot, after: &Snapshot) -> Changes:
+    mut old: dict[str, size] = dict[str, size]()
+    for i in range(len(before.entries)):
+        old[before.entries[i].path.copy()] = i
+    mut new: dict[str, size] = dict[str, size]()
+    for i in range(len(after.entries)):
+        new[after.entries[i].path.copy()] = i
+    mut changes: Changes = Changes(added=[], removed=[], changed=[])
+    for e in &after.entries:
+        const at: Optional[size] = old.get(&e.path)
+        if at is None:
+            changes.added.push(e.path.copy())
+        else:
+            const fields: vector[Field] = differences(&before.entries[at], e)
+            if len(fields) > 0:
+                changes.changed.push(Change(path=e.path.copy(), fields=fields))
+    for e in &before.entries:
+        if e.path not in new:
+            changes.removed.push(e.path.copy())
+    return changes
+
+priv manual fn differences(a: &Entry, b: &Entry) -> vector[Field]:
+    mut out: vector[Field] = []
+    if a.kind != b.kind:
+        out.push(Field.Kind)
+    if a.digest != b.digest or a.size != b.size:
+        out.push(Field.Content)
+    if a.target != b.target:
+        out.push(Field.Target)
+    if a.owner != b.owner:
+        out.push(Field.Owner)
+    if a.permissions != b.permissions:
+        out.push(Field.Permissions)
+    return out
+
+comptime SIGNED: str = "hmac-sha256:"
+
+# The key's bytes, wiped when released.
+priv manual fn key_bytes[T](key: &Secret[T]) -> Secret[vector[u8]]:
+    comptime if T == str:
+        return Secret(key.revealed.bytes())
+    else:
+        return Secret(key.revealed.copy())
+
+# Writes `snap` to `path` as JSON, signed with HMAC-SHA-256 under `key` on its first line.
+manual fn save[T](snap: &Snapshot, path: &str, key: &Secret[T]) raises IoError:
+    const text: str = json.to_text(snap, indent=2)
+    const bytes: Secret[vector[u8]] = key_bytes(key)
+    const tag: vector[u8] = crypto.hmac(&bytes.revealed, &text.bytes(), Algo.Sha256)
+    const signed: str = SIGNED + binary.to_hex(&tag) + "\n" + text
+    check fs.write_bytes(path, &signed.bytes())
+
+# The snapshot saved at `path`; raises `IntegrityError` when its signature does not match
+# under `key` (the file was changed, or the key is another), or it does not read.
+manual fn load[T](path: &str, key: &Secret[T]) -> Snapshot raises IoError | IntegrityError:
+    const data: vector[u8] = check fs.read_bytes(path)
+    const text: str = str.from_any_bytes(&data)
+    const line_end: Optional[size] = text.find("\n")
+    if line_end is None or not text.starts_with(&SIGNED):
+        raise IntegrityError(path=path.copy(), reason="not a signed snapshot")
+    const mark: str = SIGNED.copy()
+    const start: size = byte_len(mark)
+    const written: str = text.byte_slice(start, line_end)
+    const body: str = text.byte_slice(line_end + 1, byte_len(text))
+    const bytes: Secret[vector[u8]] = key_bytes(key)
+    const tag: vector[u8] = crypto.hmac(&bytes.revealed, &body.bytes(), Algo.Sha256)
+    mut expected: vector[u8] = []
+    try:
+        expected = check binary.from_hex(&written)
+    except binary.BinaryError as _:
+        raise IntegrityError(path=path.copy(), reason="its signature does not read")
+    if not crypto.equal(&tag, &expected):
+        raise IntegrityError(path=path.copy(), reason="its signature does not match: the file was changed, or the key is another")
+    try:
+        return check json.parse[Snapshot](&body)
+    except json.JsonError as e:
+        raise IntegrityError(path=path.copy(), reason=f"it does not read: {e.reason}")
