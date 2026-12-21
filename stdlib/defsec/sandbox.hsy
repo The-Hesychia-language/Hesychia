@@ -1,0 +1,61 @@
+# defsec.sandbox: a program taking away its own rights, for good, once it has what it needs: a
+# flaw found in it later reaches only what is left.
+#
+#     from defsec import sandbox
+#
+#     const model: ai.llm.Model = check ai.llm.load("/srv/models/a.gguf")   # opened before
+#     check sandbox.restrict(read=["/srv/models"], write=["/tmp/out"])
+#     # from here: no other file, no network, no program started
+#
+# On Linux (5.13 or later) through Landlock for files and seccomp for the rest; on macOS through
+# its sandbox. Files already open stay usable: the rules apply to what is opened next, and to
+# the programs it starts, which inherit them. Everything not given is refused: `read=["/"]`
+# keeps reading everything. `net=False` refuses Internet sockets (TCP and UDP, IPv4 and IPv6),
+# `run=False` refuses starting programs. A Windows program cannot restrict its own files or
+# network once running: there, only `run=False` applies, with `best_effort=True`.
+
+# A restriction that could not be applied: nothing was, unless `best_effort`.
+manual struct SandboxError:
+    reason: str
+
+# What `best_effort` could not apply.
+manual enum Missing:
+    Files
+    Network
+    Programs
+
+@symbol("hsy_sandbox_apply")
+priv extern fn apply(read: ptr[u8], write: ptr[u8], net: i32, run: i32, best_effort: i32) -> i32
+@symbol("hsy_sandbox_reason")
+priv extern fn reason() -> ptr[u8]
+
+priv manual fn joined(paths: &vector[str]) -> str raises SandboxError:
+    for p in paths:
+        if p.contains("\n") or byte_len(p) == 0:
+            raise SandboxError(reason=f"not a path: {p.quoted()}")
+    return "\n".join(paths)
+
+priv manual fn flag(yes: bool) -> i32:
+    if yes:
+        return 1
+    return 0
+
+# Keeps reading under `read`, reading and writing under `write` (files and folders, at any
+# depth), the network with `net`, starting programs with `run` (from the paths it may read);
+# the rest is refused from now on, and cannot be given back. A restriction this system cannot
+# apply raises `SandboxError` before any is; with `best_effort`, the others are applied and
+# those are given back.
+manual fn restrict(read: &vector[str] = [], write: &vector[str] = [], net: bool = False, run: bool = False, best_effort: bool = False) -> vector[Missing] raises SandboxError:
+    const r: str = check joined(read)
+    const w: str = check joined(write)
+    const result: i32 = apply(r.to_c(), w.to_c(), flag(net), flag(run), flag(best_effort))
+    if result < 0:
+        raise SandboxError(reason=str.from_c(reason()))
+    mut missing: vector[Missing] = []
+    if result & 1 != 0:
+        missing.push(Missing.Files)
+    if result & 2 != 0:
+        missing.push(Missing.Network)
+    if result & 4 != 0:
+        missing.push(Missing.Programs)
+    return missing

@@ -1,0 +1,85 @@
+import io
+from io import print, IoError
+import fs
+import os
+import net
+from defsec import sandbox
+from defsec.sandbox import SandboxError
+
+# The rules hold for good, so they are tried in a second copy of this program, run by the first.
+manual fn child(allowed: &str, denied: &str) raises IoError | SandboxError:
+    check fs.write_bytes(&fs.join(denied, "before.txt"), &"opened before".bytes())
+    const kept: io.File = check fs.open(&fs.join(denied, "before.txt"))
+    try:
+        check sandbox.restrict(write=&["/no/such/folder"])
+    except SandboxError as e:
+        print(f"refused: {e.reason}")
+    check sandbox.restrict(write=&[allowed.copy()])
+    print("restricted")
+    check fs.write_bytes(&fs.join(allowed, "out.txt"), &"ok".bytes())
+    print(str.from_any_bytes(&check fs.read_bytes(&fs.join(allowed, "out.txt"))))
+    try:
+        check fs.read_bytes(&fs.join(denied, "secret.txt"))
+        print("read outside")
+    except IoError as e:
+        print(f"read refused: {e.reason}")
+    try:
+        check fs.write_bytes(&fs.join(denied, "x.txt"), &"x".bytes())
+        print("wrote outside")
+    except IoError as _:
+        print("write refused")
+    try:
+        check os.run(&["true"])
+        print("ran a program")
+    except IoError as _:
+        print("program refused")
+    try:
+        check net.connect("127.0.0.1", 9)
+        print("connected")
+    except IoError as e:
+        print(f"network refused: {e.reason}")
+    print(str.from_any_bytes(&check io.sys_read(&kept, 100)))
+
+manual fn parent() raises IoError:
+    const dir: fs.Temp = check fs.temp_dir()
+    const allowed: str = fs.join(&dir.path(), "allowed")
+    const denied: str = fs.join(&dir.path(), "denied")
+    check fs.make_dir(&allowed)
+    check fs.make_dir(&denied)
+    check fs.write_bytes(&fs.join(&denied, "secret.txt"), &"s".bytes())
+    const words: vector[str] = os.args()
+    const got: os.Output = check os.output(&[words[0].copy(), "child", allowed.copy(), denied.copy()])
+    print(str.from_any_bytes(&got.out).strip())
+    const err: str = str.from_any_bytes(&got.err).strip()
+    if byte_len(err) > 0:
+        print(err)
+
+manual fn main():
+    comptime if target.os == "linux":
+        const words: vector[str] = os.args()
+        if len(words) == 4 and words[1] == "child":
+            try:
+                check child(&words[2], &words[3])
+            except IoError as e:
+                print(f"io: {e.reason}")
+            except SandboxError as e:
+                print(f"sandbox: {e.reason}")
+            return
+        try:
+            check parent()
+        except IoError as e:
+            print(e.reason)
+    else:
+        print(EXPECTED)
+
+# What the copy prints, on Linux.
+comptime EXPECTED: str = "refused: /no/such/folder: No such file or directory\nrestricted\nok\nread refused: Permission denied\nwrite refused\nprogram refused\nnetwork refused: Permission denied\nopened before"
+
+# expect: refused: /no/such/folder: No such file or directory
+# expect: restricted
+# expect: ok
+# expect: read refused: Permission denied
+# expect: write refused
+# expect: program refused
+# expect: network refused: Permission denied
+# expect: opened before

@@ -324,6 +324,8 @@ manual fn emit_declarations(e: &mut Emitter, bodies: &vector[Body], used: &set[s
                             e.types.uses_crypto = True
                         if x.symbol.starts_with("hsy_access_"):
                             e.types.uses_access = True
+                        if x.symbol.starts_with("hsy_sandbox_"):
+                            e.types.uses_sandbox = True
                         out += extern_declaration(e, &x)
                 case _:
                     pass
