@@ -1,0 +1,77 @@
+import ai.llm
+import fs
+from io import print
+
+manual struct Days:
+    # The first day.
+    start: i64
+    end: Optional[i64]
+
+managed enum Unit:
+    Celsius
+    Fahrenheit
+
+manual enum Tool:
+    # The weather now in a city.
+    Weather(city: str, unit: Unit)
+    # The notes closest to `query`.
+    Search(query: str, count: i64, days: Optional[Days])
+
+managed fn show(reply: llm.Reply[Tool]) -> str:
+    match reply:
+        case llm.Reply.Text(t):
+            return f"text {t.quoted()}"
+        case llm.Reply.Call(Tool.Weather(city, unit)):
+            return f"weather {city.quoted()} {unit == Unit.Celsius}"
+        case llm.Reply.Call(Tool.Search(query, count, days)):
+            return f"search {query.quoted()} {count} {days is not None}"
+
+manual fn in_words() -> llm.Reply[Tool]:
+    return llm.Reply.Text("it rains")
+
+# Tiny Qwen 3 models whose output prefers a few tokens whatever they read: the token that starts
+# a call first, then `"`, `}`, `{`, `,` and `1`, so that they call a tool at once and fill in
+# its arguments the shortest way. One reads ChatML (Hermes), the other Llama 3.1's format.
+managed fn main():
+    for name in ["chat", "llama3"]:
+        path = f"hsy-ai-{name}.gguf"
+        if name == "chat":
+            fs.write_bytes(path, embed_bytes("lib/tiny_chat.gguf"))
+        else:
+            fs.write_bytes(path, embed_bytes("lib/tiny_llama3.gguf"))
+        model = llm.load(path, device=llm.Device.Cpu)
+        messages = [llm.Message(role=llm.Role.System, text="be brief"), llm.Message(role=llm.Role.User, text="the cat")]
+        print(llm.chat_tools_text[Tool](model, messages).quoted())
+        reply = llm.chat_tools[Tool](model, messages, temperature=0.0)
+        print(show(reply))
+        messages.push(llm.called(reply))
+        messages.push(llm.Message(role=llm.Role.Tool, text="12 °C"))
+        messages.push(llm.Message(role=llm.Role.Tool, text="sunny"))
+        print(llm.chat_text(model, messages).quoted())
+        fs.remove(path)
+    # A call written back, and an answer in words.
+    made = llm.Reply.Call(Tool.Search("a \"b\"", 3, Days(start=1, end=None)))
+    print(llm.called(made).text)
+    said = llm.called(in_words())
+    print(f"{said.role == llm.Role.Assistant} {said.text}")
+    # Mistral's format: calls and results with their names; tools only where it has
+    # `[TOOL_CALLS]`, which this tiny Llama has not.
+    fs.write_bytes("hsy-ai-tiny.gguf", embed_bytes("lib/tiny.gguf"))
+    tiny = llm.load("hsy-ai-tiny.gguf", device=llm.Device.Cpu)
+    history = [llm.Message(role=llm.Role.User, text="the cat"), llm.called(made), llm.Message(role=llm.Role.Tool, text="none")]
+    print(llm.chat_text(tiny, history).quoted())
+    try:
+        _text = llm.chat_tools_text[Tool](tiny, history)
+    except llm.LlmError as e:
+        print(e.reason)
+    fs.remove("hsy-ai-tiny.gguf")
+# expect: "<|im_start|>system\nbe brief\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \"The weather now in a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}}, \"required\": [\"city\", \"unit\"]}}}\n{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"The notes closest to `query`.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"count\": {\"type\": \"integer\"}, \"days\": {\"type\": \"object\", \"properties\": {\"start\": {\"type\": \"integer\", \"description\": \"The first day.\"}, \"end\": {\"type\": \"integer\"}}, \"required\": [\"start\"]}}, \"required\": [\"query\", \"count\"]}}}\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n<|im_start|>user\nthe cat<|im_end|>\n<|im_start|>assistant\n"
+# expect: search "" 1 True
+# expect: "<|im_start|>system\nbe brief<|im_end|>\n<|im_start|>user\nthe cat<|im_end|>\n<|im_start|>assistant\n<tool_call>\n{\"name\": \"search\", \"arguments\": {\"query\": \"\", \"count\": 1, \"days\": {\"start\":1,\"end\":1}}}\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\n12 °C\n</tool_response>\n<tool_response>\nsunny\n</tool_response><|im_end|>\n<|im_start|>assistant\n"
+# expect: "<|start_header_id|>system<|end_header_id|>\n\nbe brief<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nGiven the following functions, please respond with a JSON for a function call with its proper arguments that best answers the given prompt.\n\nRespond in the format {\"name\": function name, \"parameters\": dictionary of argument name and its value}. Do not use variables.\n\n{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \"The weather now in a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}}, \"required\": [\"city\", \"unit\"]}}}\n\n{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"The notes closest to `query`.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"count\": {\"type\": \"integer\"}, \"days\": {\"type\": \"object\", \"properties\": {\"start\": {\"type\": \"integer\", \"description\": \"The first day.\"}, \"end\": {\"type\": \"integer\"}}, \"required\": [\"start\"]}}, \"required\": [\"query\", \"count\"]}}}\n\nthe cat<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"
+# expect: search "" 1 True
+# expect: "<|start_header_id|>system<|end_header_id|>\n\nbe brief<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nthe cat<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n{\"name\": \"search\", \"parameters\": {\"query\": \"\", \"count\": 1, \"days\": {\"start\":1,\"end\":1}}}<|eot_id|><|start_header_id|>ipython<|end_header_id|>\n\n12 °C<|eot_id|><|start_header_id|>ipython<|end_header_id|>\n\nsunny<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"
+# expect: {"name": "search", "arguments": {"query": "a \"b\"", "count": 3, "days": {"start":1,"end":null}}}
+# expect: True it rains
+# expect: "[INST] the cat [/INST][TOOL_CALLS] [{\"name\": \"search\", \"arguments\": {\"query\": \"a \\\"b\\\"\", \"count\": 3, \"days\": {\"start\":1,\"end\":null}}, \"id\": \"000000001\"}]</s>[TOOL_RESULTS] {\"content\": \"none\", \"call_id\": \"000000001\"}[/TOOL_RESULTS]"
+# expect: the model's format knows no tools (Llama 3.1, Qwen's ChatML and Mistral's [TOOL_CALLS] do)

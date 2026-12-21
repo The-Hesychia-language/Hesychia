@@ -53,6 +53,16 @@ manual fn is_place(e: &Emitter, id: ExprId) -> bool:
 # when it owns memory) and the temporary is released.
 manual fn emit_field(e: &mut Emitter, id: ExprId, base: ExprId, name: &str) -> str:
     const base_code: str = emit_expr(e, base)
+    # `is.Case`, which `is_case(x, v)` makes: whether the enum is that case.
+    if name.starts_with("is."):
+        const base_ty: Type = ety(e, base)
+        const wanted: str = name.byte_slice(3, byte_len(name))
+        mut index: size = 0
+        for v in &e.types.table.enums[base_ty.id].variants:
+            if v.name == wanted:
+                break
+            index += 1
+        return f"({base_code}.tag == {index})"
     mut drop: Optional[str] = None
     if not is_place(e, base):
         drop = drop_fn(&mut e.types, &ety(e, base))

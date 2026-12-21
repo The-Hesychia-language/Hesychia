@@ -327,8 +327,11 @@ priv manual fn safetensors_dtype(text: &str, name: &str) -> DType raises LlmErro
     raise LlmError(reason=f"the tensor `{name}` is of type {text}, which is not supported (F32, F16 and BF16 are)")
 
 # A Hugging Face tensor name in GGUF's words: `model.layers.3.mlp.up_proj.weight` is
-# `blk.3.ffn_up.weight`. Names it does not know are kept as they are.
+# `blk.3.ffn_up.weight`. Names it does not know are kept as they are. A model without its
+# head (an embedding model) names them without `model.`.
 manual fn gguf_name(name: &str) -> str:
+    if name.starts_with("layers.") or name == "embed_tokens.weight" or name == "norm.weight":
+        return gguf_name(&f"model.{name}")
     if name == "model.embed_tokens.weight":
         return "token_embd.weight"
     if name == "model.norm.weight":

@@ -1,0 +1,38 @@
+import ai.embed
+import fs
+from io import print
+
+# A tiny Qwen 3 of embeddings, its weights in F32, pooled on its last token. The numbers expected
+# are those of a NumPy reference of the same model (the cache keeps 16-bit floats, so they agree
+# to about 1e-4).
+managed fn main():
+    fs.write_bytes("hsy-ai-embed.gguf", embed_bytes("lib/tiny_embed.gguf"))
+    model = embed.load("hsy-ai-embed.gguf")
+    v = embed.vector(model, "the cat is")
+    print(f"{len(v)} {model.dim()} {v[0]:.3f} {v[1]:.3f} {v[31]:.3f}")
+    q = embed.vector(model, "the dog", kind=embed.Kind.Query, task="find")
+    print(f"{q[0]:.3f} {q[1]:.3f} {embed.similarity(v, q):.3f} {embed.similarity(v, v):.3f}")
+    notes = ["the cat is", "the dog sat on the mat", "a cat"]
+    index = embed.index(model, notes)
+    for hit in embed.search(model, &index, "the cat", count=2):
+        print(f"{notes[hit.position]}: {hit.score:.3f}")
+    embed.add(model, index, "the mat")
+    embed.save(&index, "hsy-ai-embed.idx")
+    back = embed.load_index(model, "hsy-ai-embed.idx")
+    print(f"{len(back)} {embed.search(model, &back, "the cat")[0].position}")
+    fs.remove("hsy-ai-embed.idx")
+    # A model that does not say how it pools its tokens is refused.
+    fs.write_bytes("hsy-ai-tiny.gguf", embed_bytes("lib/tiny.gguf"))
+    try:
+        _model = embed.load("hsy-ai-tiny.gguf")
+    except ai.llm.LlmError as e:
+        print(e.reason)
+    fs.remove("hsy-ai-tiny.gguf")
+    fs.remove("hsy-ai-embed.gguf")
+
+# expect: 32 32 -0.079 -0.216 -0.310
+# expect: -0.140 0.210 0.094 1.000
+# expect: the dog sat on the mat: 0.262
+# expect: a cat: 0.157
+# expect: 4 1
+# expect: the model is not one of embeddings that keeps its last token: the file has no `llama.pooling_type`

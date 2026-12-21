@@ -1650,3 +1650,49 @@ The scores of every token after the last one read.
 scores = llm.logits(state)
 ```
 
+
+### Tools
+Let the model call your functions: the cases of an enum are the tools, their fields the arguments, the comment above each case its description.
+```python
+manual enum Tool:
+    # The weather now in a city.
+    Weather(city: str)
+    # The notes closest to `query`.
+    Search(query: str, count: i64)
+
+messages = [llm.Message(role=llm.Role.User, text="Il fait quel temps à Lyon ?")]
+reply = llm.chat_tools[Tool](model, messages)
+match reply:
+    case llm.Reply.Text(t):
+        print(t)
+    case llm.Reply.Call(Tool.Weather(city)):
+        messages.push(llm.called(reply))
+        messages.push(llm.Message(role=llm.Role.Tool, text=weather(city)))
+        print(llm.chat(model, messages))
+    case llm.Reply.Call(Tool.Search(query, count)):
+        messages.push(llm.called(reply))
+        messages.push(llm.Message(role=llm.Role.Tool, text=search(query, count)))
+        print(llm.chat(model, messages))
+```
+
+### `ai.embed`
+Turn texts into vectors and find the ones closest to a question, with a model of embeddings (Qwen3-Embedding).
+```python
+import ai.embed
+
+model = embed.load("models/qwen3-embedding-0.6b.Q8_0.gguf")
+notes = ["Le chat dort au soleil", "Rust gère la mémoire", "Le félin se repose"]
+index = embed.index(model, notes)
+for hit in embed.search(model, index, "un animal qui dort", count=2):
+    print(f"{hit.score:.3f}  {notes[hit.position]}")
+embed.save(index, "notes.idx")
+index = embed.load_index(model, "notes.idx")
+```
+
+### Vectors
+One text as a vector, and how close two of them are.
+```python
+a = embed.vector(model, "Le chat dort")
+q = embed.vector(model, "un animal qui dort", kind=embed.Kind.Query)
+print(f"{embed.similarity(a, q):.3f}")
+```

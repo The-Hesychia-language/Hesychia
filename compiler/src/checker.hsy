@@ -2666,6 +2666,8 @@ manual fn check_field(tables: &mut Tables, c: &mut Checker, id: ExprId, owned ex
     const ty: Type = deref_heap(tables, c, base, check check_expr(tables, c, base, None))
     # `as.Case.field`, which `field(x, f)` makes in a `comptime for` over the cases of an enum:
     # a field of the case that `x` is.
+    if ty.kind == Kind.Enum and name.starts_with("is."):
+        return simple(Kind.Bool)
     if ty.kind == Kind.Enum and name.starts_with("as."):
         const parts: vector[str] = name.split(".")
         if len(parts) >= 3:
@@ -4545,13 +4547,54 @@ manual fn check_exhaustive(tables: &Tables, c: &mut Checker, cases: &vector[Case
     mut subject: Type = ty.copy()
     if subject.kind == Kind.Optional:
         subject = ty.args[0].copy()
+    mut unguarded: vector[Pattern] = []
     for case_ in cases:
         if case_.guard is None:
             collect_covered(tables, c, &case_.pattern, &subject, &mut covered)
+            unguarded.push(case_.pattern.copy())
+    add_nested(tables, c, &unguarded, &subject, &mut covered)
     const missing: vector[str] = missing_cases(tables, ty, &covered)
     if len(missing) > 0:
         const listed: str = ", ".join(&missing)
         raise error(c.file, span, f"this `match` does not cover {listed}", "add the missing cases, or `case _:`")
+
+# A variant of one field that no case takes whole, as `Reply.Call(Tool.Weather(city))`, is
+# covered when the patterns of its field, together, match every value of that field.
+manual fn add_nested(tables: &Tables, c: &Checker, patterns: &vector[Pattern], subject: &Type, out: &mut Covered):
+    if subject.kind != Kind.Enum:
+        return
+    const variants: size = len(tables.types.enums[subject.id].variants)
+    for i in range(variants):
+        if i in out.variants or len(tables.types.enums[subject.id].variants[i].fields) != 1:
+            continue
+        const name: str = tables.types.enums[subject.id].variants[i].name.copy()
+        mut inner: vector[Pattern] = []
+        for p in patterns:
+            match p:
+                case Pattern.Variant(path, fields, _):
+                    const given: Optional[vector[Pattern]] = fields.copy()
+                    if given is not None and len(given) == 1 and path[len(path) - 1] == name:
+                        inner.push(given[0].copy())
+                case _:
+                    pass
+        if len(inner) > 0 and covers_all(tables, c, &inner, &tables.types.enums[subject.id].variants[i].fields[0].ty):
+            out.variants.push(i)
+
+# Whether `patterns`, together, match every value of `ty`.
+manual fn covers_all(tables: &Tables, c: &Checker, patterns: &vector[Pattern], ty: &Type) -> bool:
+    mut covered: Covered = Covered(variants=[], bools=[], none=False)
+    mut subject: Type = ty.copy()
+    if subject.kind == Kind.Optional:
+        subject = ty.args[0].copy()
+    for p in patterns:
+        match p:
+            case Pattern.Wildcard(_) | Pattern.Bind(_, _):
+                return True
+            case _:
+                collect_covered(tables, c, p, &subject, &mut covered)
+    add_nested(tables, c, patterns, &subject, &mut covered)
+    const missing: vector[str] = missing_cases(tables, ty, &covered)
+    return len(missing) == 0
 
 manual fn collect_covered(tables: &Tables, c: &Checker, pattern: &Pattern, subject: &Type, out: &mut Covered):
     if subject.kind == Kind.Errors:
@@ -7663,6 +7706,9 @@ manual fn use_part(tables: &mut Tables, c: &mut Checker, id: ExprId, var: &str, 
                 set_expr(tables, c, id.at, ExprKind.Call(callee.copy(), type_args.copy(), [type_name, case_name]))
             elif callee == "empty" and len(args) == 1 and is_var(tables, c, args[0], var) and part.of is not None:
                 tables.asts[c.file].exprs[args[0].at].kind = ExprKind.Str(part.name.copy())
+            elif callee == "is_case" and len(args) == 2 and is_var(tables, c, args[1], var) and part.of is not None:
+                # `is_case(x, v)`: whether `x` is the case `v` of its enum.
+                set_expr(tables, c, id.at, ExprKind.Field(args[0], f"is.{part.name}"))
         case _:
             pass
     return None

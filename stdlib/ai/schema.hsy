@@ -20,6 +20,9 @@ comptime CHOICE: u8 = 4
 comptime OBJECT: u8 = 5
 comptime LIST: u8 = 6
 comptime MAP: u8 = 7
+# A call of one of several tools: `{"name": "<name>", "<arguments>": {...}}`. Its texts are the
+# names, then `"name":"`, `,"<arguments>":` and `}`; its children the objects of arguments.
+comptime CASES: u8 = 8
 
 # One type: its kind, whether `null` stands for it, the texts it is written with (the keys of
 # an object as `"name":`, the names of a choice), and the types it holds (an object's fields,
@@ -121,6 +124,49 @@ priv manual fn node_of[T](nodes: &mut vector[Node], _slot: &T) -> size:
     else:
         comptime assert(False, "ai.llm writes texts, numbers, `bool`, structs, enums, `vector`, `dict` and `Optional`")
 
+# The name of a tool for the case `name` of an enum: `GetWeather` is `get_weather`.
+manual fn tool_name(name: &str) -> str:
+    return name.kebab_case().replace("-", "_")
+
+# The grammar of a call of one of the tools of `T`, an enum whose cases are the tools and their
+# fields the arguments: `{"name": "get_weather", "<key>": {"city": "Lyon"}}`, `key` naming the
+# arguments; inside a list of calls when `list` (`[{...}, {...}]`, as Mistral writes them).
+manual fn tools[T](key: &str, list: bool = False) -> Schema:
+    comptime if not is_enum(T):
+        comptime assert(False, "the tools are the cases of an enum")
+    mut nodes: vector[Node] = []
+    mut names: vector[vector[u8]] = []
+    mut children: vector[size] = []
+    comptime for v in variants(T):
+        names.push(tool_name(&v.name).bytes())
+        const sample: T = empty[T](v)
+        mut texts: vector[vector[u8]] = []
+        mut fields_of: vector[size] = []
+        mut first: bool = True
+        comptime for f in fields(v):
+            mut name: str = f"\"{f.name}\":"
+            if not first:
+                name = f",{name}"
+            first = False
+            texts.push(name.bytes())
+            fields_of.push(node_of(&mut nodes, &field(sample, f)))
+        const args: size = push_node(&mut nodes, OBJECT)
+        nodes[args].texts = texts
+        nodes[args].children = fields_of
+        children.push(args)
+    const at: size = push_node(&mut nodes, CASES)
+    if len(names) > 64:
+        panic("a call chooses among 64 tools at most")
+    for extra in ["\"name\":\"", f",\"{key}\":", "}"]:
+        names.push(extra.bytes())
+    nodes[at].texts = names
+    nodes[at].children = children
+    if not list:
+        return Schema(nodes=nodes, root=at)
+    const root: size = push_node(&mut nodes, LIST)
+    nodes[root].children.push(at)
+    return Schema(nodes=nodes, root=root)
+
 # The grammar of the JSON of `T`.
 manual fn schema[T]() -> Schema:
     mut nodes: vector[Node] = []
@@ -145,6 +191,8 @@ comptime STRING: u8 = 5
 comptime DIGITS: u8 = 6
 # A choice: `at` the bytes read, `alive` the names they start.
 comptime NAME: u8 = 7
+# The name of a tool, as NAME; once it is whole, its arguments.
+comptime CASE: u8 = 8
 
 # The fixed texts that are no key: `null`, `true` and `false` once their first byte is read.
 comptime ULL: size = 1000000
@@ -312,7 +360,7 @@ manual fn feed(s: &Schema, m: &mut Matcher, b: u8) -> bool:
             return False
         const top: size = len(m.stack) - 1
         const f: Frame = m.stack[top].copy()
-        if f.what != STRING and f.what != NAME and b == 32:
+        if f.what != STRING and f.what != NAME and f.what != CASE and b == 32:
             if m.last == 58 or m.last == 44:
                 m.last = 32
                 return True
@@ -342,12 +390,18 @@ manual fn feed(s: &Schema, m: &mut Matcher, b: u8) -> bool:
             else:
                 m.stack[top].at = f.at + 1
             return True
-        if f.what == NAME:
+        if f.what == NAME or f.what == CASE:
             const names: vector[vector[u8]] = s.nodes[f.node].texts.copy()
             if b == 34:
                 for i in range(len(names)):
                     if (f.alive >> u64(i)) & 1 == 1 and len(names[i]) == f.at:
                         m.stack.pop()
+                        if f.what == CASE:
+                            # The arguments of tool `i`, after `,"<arguments>":`.
+                            m.stack.push(frame(VALUE, s.nodes[f.node].children[i]))
+                            mut key: Frame = frame(FIXED, f.node)
+                            key.text = len(s.nodes[f.node].children) + 1
+                            m.stack.push(key)
                         m.last = b
                         return True
                 return False
@@ -450,6 +504,23 @@ manual fn feed(s: &Schema, m: &mut Matcher, b: u8) -> bool:
             for i in range(min(&len(node.texts), size(64))):
                 name.alive |= u64(1) << u64(i)
             m.stack.push(name)
+            m.last = b
+            return True
+        if node.kind == CASES:
+            if b != 123:
+                return False
+            # `"name":"`, the name, then its arguments and `}`.
+            const count: size = len(node.children)
+            mut close: Frame = frame(FIXED, f.node)
+            close.text = count + 2
+            m.stack.push(close)
+            mut name: Frame = frame(CASE, f.node)
+            for i in range(count):
+                name.alive |= u64(1) << u64(i)
+            m.stack.push(name)
+            mut start: Frame = frame(FIXED, f.node)
+            start.text = count
+            m.stack.push(start)
             m.last = b
             return True
         if b != 123 and b != 91:

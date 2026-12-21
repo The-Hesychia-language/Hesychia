@@ -1,0 +1,265 @@
+# ai.embed: texts as vectors of numbers, close when the texts mean close things, to find the
+# texts nearest a question (semantic search, the retrieval step of RAG).
+#
+#     import ai.embed
+#     from io import print
+#
+#     managed fn main():
+#         model = embed.load("models/qwen3-embedding-0.6b.Q8_0.gguf")
+#         notes = ["Le chat dort au soleil", "Rust gère la mémoire", "Le félin se repose"]
+#         index = embed.index(model, notes)
+#         for hit in embed.search(model, &index, "un animal qui dort", count=2):
+#             print(f"{hit.score:.3f}  {notes[hit.position]}")
+#         embed.save(&index, "notes.idx")
+#
+# The model must be one trained for this, which reads a text and keeps the state of its last
+# token: Qwen3-Embedding, or another of the Llama family pooled the same way (gte-Qwen2,
+# e5-mistral). A GGUF says so in `<arch>.pooling_type`, a Hugging Face folder in
+# `1_Pooling/config.json`; any other model is refused. Embeddings run on the processor.
+
+import fs
+import json
+import math
+import ai.transformer
+import ai.tokenizer
+import ai.weights
+from io import IoError
+from ai.llm import LlmError
+
+# What a text is to the model.
+manual enum Kind:
+    # A text to be found: read as it is.
+    Document
+    # A question: written after its task, as the model was trained to read questions.
+    Query
+
+# A model of embeddings, loaded from its file.
+manual struct Model:
+    priv inner: transformer.Model
+    priv context: size
+
+    # How many numbers a vector of this model holds.
+    method dim(&self) -> size:
+        return self.inner.config.dim
+
+    # The most tokens a text may have.
+    method context(&self) -> size:
+        return self.context
+
+# The model at `path`: a `.gguf` file, or a folder holding a Hugging Face model. `context` limits
+# the tokens of a text; it is cut to what the model was trained for.
+manual fn load(path: &str, context: size = 8192) -> Model raises LlmError | IoError:
+    const inner: transformer.Model = check transformer.load(path)
+    check last_token_pooling(&inner)
+    mut limit: size = context
+    if inner.config.context > 0 and inner.config.context < limit:
+        limit = inner.config.context
+    if limit == 0:
+        raise LlmError(reason="a context of 0 tokens")
+    if len(inner.tokenizer.ends) == 0:
+        raise LlmError(reason="the model names no end token, which it reads after each text")
+    return Model(inner=inner, context=limit)
+
+# Refuses a model that does not say it keeps the state of its last token.
+priv manual fn last_token_pooling(m: &transformer.Model) raises LlmError | IoError:
+    const refused: str = "the model is not one of embeddings that keeps its last token"
+    if m.weights.folder == "":
+        const pooling: Optional[i64] = weights.meta_int(&m.weights, &f"{m.config.arch}.pooling_type")
+        if pooling is None:
+            raise LlmError(reason=f"{refused}: the file has no `{m.config.arch}.pooling_type`")
+        if pooling != 3:
+            raise LlmError(reason=f"{refused}: its pooling is of type {pooling}, where 3 (last) is supported")
+        return
+    const settings: str = fs.join(&m.weights.folder, "1_Pooling/config.json")
+    if not fs.exists(&settings):
+        raise LlmError(reason=f"{refused}: the folder has no 1_Pooling/config.json")
+    mut value: json.Value = json.Value.Null
+    try:
+        const raw: vector[u8] = check fs.read_bytes(&settings)
+        value = check json.parse(&str.from_any_bytes(&raw))
+    except json.JsonError as e:
+        raise LlmError(reason=f"1_Pooling/config.json: {e.reason}")
+    match &value:
+        case json.Value.Object(fields):
+            if "pooling_mode_lasttoken" in fields:
+                match &fields["pooling_mode_lasttoken"]:
+                    case json.Value.Bool(b):
+                        if b:
+                            return
+                    case _:
+                        pass
+        case _:
+            pass
+    raise LlmError(reason=f"{refused}: 1_Pooling/config.json does not set `pooling_mode_lasttoken`")
+
+# The vector of `text`, of length 1. A `Kind.Query` is written after `task`, the way the model
+# was trained to read questions (`Instruct: <task>\nQuery:<text>`), so that it lands near the
+# documents that answer it.
+manual fn vector(model: &Model, text: &str, kind: Kind = Kind.Document, task: &str = "Given a web search query, retrieve relevant passages that answer the query") -> vector[f32] raises LlmError:
+    mut written: str = text.copy()
+    if kind == Kind.Query:
+        written = f"Instruct: {task}\nQuery:{text}"
+    mut tokens: vector[u32] = tokenizer.encode(&model.inner.tokenizer, &written)
+    # The model reads the end token last: its state is the vector.
+    const end: u32 = model.inner.tokenizer.ends[0]
+    if len(tokens) == 0 or tokens[len(tokens) - 1] != end:
+        tokens.push(end)
+    if len(tokens) > model.context:
+        raise LlmError(reason=f"the text has {len(tokens)} tokens, more than the context of {model.context}")
+    mut s: transformer.State = transformer.state(&model.inner, len(tokens), cache=True, head=False)
+    check transformer.forward(&model.inner, &mut s, &tokens)
+    return unit(s.hidden.copy())
+
+# `v` divided by its length.
+priv manual fn unit(owned v: vector[f32]) -> vector[f32]:
+    mut out: vector[f32] = v
+    mut sum: f64 = 0.0
+    for x in &out:
+        sum += f64(x) * f64(x)
+    if sum == 0.0:
+        return out
+    const length: f32 = f32(math.sqrt(sum))
+    for i in range(len(out)):
+        out[i] = out[i] / length
+    return out
+
+# How close two vectors point, from -1 to 1: the cosine of their angle. Vectors of different
+# lengths stop the program.
+manual fn similarity(a: &vector[f32], b: &vector[f32]) -> f32:
+    if len(a) != len(b):
+        panic(f"similarity of vectors of {len(a)} and {len(b)} numbers")
+    mut dot: f64 = 0.0
+    mut aa: f64 = 0.0
+    mut bb: f64 = 0.0
+    for i in range(len(a)):
+        dot += f64(a[i]) * f64(b[i])
+        aa += f64(a[i]) * f64(a[i])
+        bb += f64(b[i]) * f64(b[i])
+    if aa == 0.0 or bb == 0.0:
+        return 0.0
+    return f32(dot / math.sqrt(aa * bb))
+
+# --- index -----------------------------------------------------------------------------
+
+# The vectors of texts, in the order they were added, for `search`. It holds no text: a hit
+# gives the position of its text in the list it was made from.
+manual struct Index(Len):
+    priv dim: size
+    priv model: u64
+    priv vectors: vector[f32]
+
+    # How many texts it holds.
+    method len(&self) -> size:
+        if self.dim == 0:
+            return 0
+        return len(self.vectors) // self.dim
+
+# A text `search` found: its position in the index, and how close it is to the question.
+manual struct Hit:
+    position: size
+    score: f32
+
+# The index of `texts`, in their order.
+manual fn index(model: &Model, texts: &vector[str]) -> Index raises LlmError:
+    mut out: Index = Index(dim=model.dim(), model=fingerprint(&model.inner), vectors=[])
+    for text in texts:
+        check add(model, &mut out, text)
+    return out
+
+# Adds `text` after the texts of `index`.
+manual fn add(model: &Model, index: &mut Index, text: &str) raises LlmError:
+    check same_model(model, index)
+    for x in check vector(model, text):
+        index.vectors.push(x)
+
+priv manual fn same_model(model: &Model, index: &Index) raises LlmError:
+    if index.model != fingerprint(&model.inner) or index.dim != model.dim():
+        raise LlmError(reason="the index was made with another model")
+
+# The `count` texts of `index` closest to `query`, the closest first. `query` is read as a
+# `Kind.Query` of `task`.
+manual fn search(model: &Model, index: &Index, query: &str, count: size = 5, task: &str = "Given a web search query, retrieve relevant passages that answer the query") -> vector[Hit] raises LlmError:
+    check same_model(model, index)
+    const q: vector[f32] = check vector(model, query, Kind.Query, task)
+    const dim: size = index.dim
+    # Each text as its score, in bits that sort as the floats do, then its position.
+    mut ranked: vector[u64] = []
+    for p in range(len(index)):
+        mut dot: f32 = 0.0
+        for i in range(dim):
+            dot += q[i] * index.vectors[p * dim + i]
+        mut bits: u32 = u32.reinterpret(dot)
+        if bits >> 31 == 1:
+            bits = ~bits
+        else:
+            bits = bits | 0x80000000
+        ranked.push((u64(bits) << 32) | u64(u32.truncate(~u64(p))))
+    ranked.sort()
+    ranked.reverse()
+    mut hits: vector[Hit] = []
+    for key in &ranked:
+        if len(hits) == count:
+            break
+        const p: size = size(~u32.truncate(key))
+        mut bits: u32 = u32.truncate(key >> 32)
+        if bits >> 31 == 1:
+            bits = bits & 0x7FFFFFFF
+        else:
+            bits = ~bits
+        hits.push(Hit(position=p, score=f32.reinterpret(bits)))
+    return hits
+
+# A number that tells models apart: their sizes, and the first bytes of their embeddings.
+priv manual fn fingerprint(m: &transformer.Model) -> u64:
+    mut h: u64 = 14695981039346656037
+    const n: size = min(&size(m.embedding.bytes), size(4096))
+    for i in range(n):
+        h = (h ^ u64(m.embedding.data[i])).wrapping_mul(1099511628211)
+    return h ^ u64(m.config.dim)
+
+# --- saving an index -------------------------------------------------------------------
+
+comptime INDEX_VERSION: u64 = 1
+
+# Writes `index` to `path`, for `load_index`.
+manual fn save(index: &Index, path: &str) raises IoError:
+    mut out: vector[u8] = "HSYINDEX".bytes()
+    push_word(&mut out, INDEX_VERSION)
+    push_word(&mut out, index.model)
+    push_word(&mut out, u64(index.dim))
+    push_word(&mut out, u64(len(index.vectors)))
+    for x in &index.vectors:
+        const bits: u32 = u32.reinterpret(x)
+        for k in range(4):
+            out.push(u8.truncate(bits >> u32(8 * k)))
+    check fs.write_bytes(path, &out)
+
+# The index `save` wrote to `path`, made with `model`.
+manual fn load_index(model: &Model, path: &str) -> Index raises LlmError | IoError:
+    const data: vector[u8] = check fs.read_bytes(path)
+    if len(data) < 40 or str.from_any_bytes(&data[0:8]) != "HSYINDEX":
+        raise LlmError(reason=f"{path} is not a saved index")
+    if word_at(&data, 8) != INDEX_VERSION:
+        raise LlmError(reason=f"{path}: an index of another version")
+    const index_model: u64 = word_at(&data, 16)
+    const dim: u64 = word_at(&data, 24)
+    const count: u64 = word_at(&data, 32)
+    if index_model != fingerprint(&model.inner) or dim != u64(model.dim()):
+        raise LlmError(reason=f"{path} was made with another model")
+    if count % dim != 0 or count > u64(len(data) - 40) // 4 or u64(len(data)) != 40 + count * 4:
+        raise LlmError(reason=f"{path} is damaged")
+    mut vectors: vector[f32] = []
+    for i in range(size(count)):
+        const at: size = 40 + i * 4
+        vectors.push(f32.reinterpret(u32(data[at]) | (u32(data[at + 1]) << 8) | (u32(data[at + 2]) << 16) | (u32(data[at + 3]) << 24)))
+    return Index(dim=size(dim), model=index_model, vectors=vectors)
+
+priv manual fn push_word(out: &mut vector[u8], value: u64):
+    for k in range(8):
+        out.push(u8.truncate(value >> u64(8 * k)))
+
+priv manual fn word_at(data: &vector[u8], at: size) -> u64:
+    mut value: u64 = 0
+    for k in range(8):
+        value = value | (u64(data[at + size(k)]) << u64(8 * k))
+    return value
