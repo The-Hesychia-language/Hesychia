@@ -16,6 +16,23 @@ managed fn main():
         os.run(["hsy-no-such-program"])
     except IoError as e:
         print(f"{e.path}: {e.reason}")
+    comptime if target.os == "windows":
+        o = os.output(["cmd", "/c", "echo out& echo err 1>&2& exit 4"])
+        here = os.output(["cmd", "/c", "cd"], cwd="C:\\")
+        print(f"{str.from_any_bytes(here.out).strip() == "C:\\"}")
+        print(f"{o.code} {str.from_any_bytes(o.out).strip()} {str.from_any_bytes(o.err).strip()}")
+    else:
+        o = os.output(["sh", "-c", "echo out; echo err >&2; exit 4"])
+        here = os.output(["sh", "-c", "pwd"], cwd="/")
+        print(f"{str.from_any_bytes(here.out).strip() == "/"}")
+        print(f"{o.code} {str.from_any_bytes(o.out).strip()} {str.from_any_bytes(o.err).strip()}")
+    try:
+        os.run(["hsy-no-such-program"], cwd="hsy-no-such-folder")
+    except IoError as e:
+        print(f"{e.path}: {e.reason}")
 # expect: 16
 # expect: 3
-# expect: hsy-no-such-program: the program could not start
+# expect: hsy-no-such-program: no such program
+# expect: True
+# expect: 4 out err
+# expect: hsy-no-such-folder: no such folder

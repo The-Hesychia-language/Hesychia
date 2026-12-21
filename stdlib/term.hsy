@@ -1,0 +1,26 @@
+# term: the terminal, for programs that answer each key as it is pressed.
+
+from io import print, stdout, flush, IoError
+from time import Unit
+
+@symbol("hsy_term_key")
+priv extern fn c_key(timeout: f64) -> i32
+@symbol("hsy_term_prepare")
+priv extern fn c_prepare()
+
+# The next key pressed, as soon as it is pressed: no Enter is needed, and the key is not shown.
+# Enter gives "\n", and Ctrl-C gives `char(3)` rather than ending the program. `timeout` waits
+# that long at most, in seconds unless `unit=` is another `time.Unit`, then gives `None`; 0,
+# the default, waits without limit. When the input is not a terminal (a pipe, a file), its
+# next character is read; `None` once it has ended.
+manual fn key(timeout: f64 = 0.0, unit: Unit = Unit.S) -> Optional[char]:
+    const got: i32 = c_key(timeout * f64(unit.nanoseconds()) / 1000000000.0)
+    if got < 0:
+        return None
+    return char(u32(got))
+
+# Clears the screen, and puts what is printed next at its top left.
+manual fn clear() raises IoError:
+    c_prepare()
+    print("\x1b[2J\x1b[H", end="")
+    check flush(&stdout)

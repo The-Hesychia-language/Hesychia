@@ -1,0 +1,23 @@
+from io import print, IoError
+
+# A condition that can fail is taken out before the `return`: it runs once.
+managed fn positive(n: i64) -> bool:
+    print("tested")
+    if n < 0:
+        raise IoError(path="", reason="negative")
+    return n > 0
+
+managed fn sign(n: i64) -> i32:
+    return 1 if positive(n) else 0
+
+managed fn main():
+    print(f"{sign(2)} {sign(0)}")
+    try:
+        print(f"{sign(-1)}")
+    except IoError as e:
+        print(e.reason)
+# expect: tested
+# expect: tested
+# expect: 1 0
+# expect: tested
+# expect: negative

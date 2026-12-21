@@ -14,7 +14,7 @@ from driver import Input, BuildOptions, file_input, project_input, binaries, run
 
 comptime VERSION: str = "0.2.0"
 
-comptime USAGE: str = "usage:\n  hsy new <name>\n  hsy add <git-url> [--tag <tag> | --branch <branch> | --rev <commit>] [--name <name>]\n  hsy remove <name>\n  hsy update [<name>]\n  hsy list\n  hsy build [<file.hsy>] [--bin <name>] [--release] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]\n  hsy run [<file.hsy>] [--bin <name>] [--release] [--warn-copies]\n  hsy test [<file.hsy>] [<part of a test name>]\n  hsy lsp\n  hsy --version\n\n  Without a file, hsy builds the project whose hesychia.toml is in this folder or above,\n  for each target of its [settings] targets (the host by default), and each of its\n  [[bin]] binaries (src/main.hsy without any).\n\n  `hsy add`, `remove` and `update` change the project's dependencies, in hesychia.toml\n  and hesychia.lock; `hsy list` shows them. `hsy run` gives the program the variables of\n  the project's .env.\n\n  --bin          build or run only this [[bin]] of the project\n\n  `hsy lsp` is the language server editors start: errors as you type, hover, go to\n  definition and completion.\n\n  --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu\n  --warn-copies  show each copy that `managed` code inserts"
+comptime USAGE: str = "usage:\n  hsy new <name>\n  hsy add <git-url> [--tag <tag> | --branch <branch> | --rev <commit>] [--name <name>]\n  hsy remove <name>\n  hsy update [<name>]\n  hsy list\n  hsy build [<file.hsy>] [--bin <name>] [--release] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]\n  hsy run [<file.hsy>] [--bin <name>] [--release] [--warn-copies] [-- <words for the program>...]\n  hsy test [<file.hsy>] [<part of a test name>]\n  hsy lsp\n  hsy --version\n\n  Without a file, hsy builds the project whose hesychia.toml is in this folder or above,\n  for each target of its [settings] targets (the host by default), and each of its\n  [[bin]] binaries (src/main.hsy without any).\n\n  `hsy add`, `remove` and `update` change the project's dependencies, in hesychia.toml\n  and hesychia.lock; `hsy list` shows them. `hsy run` gives the program the variables of\n  the project's .env.\n\n  --bin          build or run only this [[bin]] of the project\n\n  `hsy lsp` is the language server editors start: errors as you type, hover, go to\n  definition and completion.\n\n  --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu\n  --warn-copies  show each copy that `managed` code inserts"
 
 @symbol("_setmode")
 priv extern fn c_setmode(fd: i32, mode: i32) -> i32
@@ -70,6 +70,8 @@ manual fn run(args: &vector[str]) -> i32 raises Failure:
     const parsed: Parsed = check parse_options(&rest)
     mut input: Input = check input_for(&parsed.source)
     if command == "build":
+        if len(parsed.words) > 0:
+            raise Failure(message="`--` gives words to the program `hsy run` starts")
         const bins: vector[(str, str)] = check binaries(&input, &parsed.bin)
         if len(bins) > 1 and parsed.options.output is not None:
             raise Failure(message="`-o` names one binary, but the project has several: use `--bin`")
@@ -87,7 +89,7 @@ manual fn run(args: &vector[str]) -> i32 raises Failure:
         select(&mut input, &chosen)
         const folder: str = check env_folder(&parsed.source)
         check dotenv.load(&folder)
-        return check build_and_run(&input, &parsed.options, &chosen[0])
+        return check build_and_run(&input, &parsed.options, &chosen[0], &parsed.words)
     raise Failure(message=USAGE.copy())
 
 # The lone file given, or the project around the current folder.
@@ -127,14 +129,20 @@ manual struct Parsed:
     target: Optional[Platform]
     bin: Optional[str]
     options: BuildOptions
+    # The words after `--`, for the program `hsy run` starts.
+    words: vector[str]
 
 manual fn parse_options(args: &vector[str]) -> Parsed raises Failure:
-    mut parsed: Parsed = Parsed(source=None, target=None, bin=None, options=BuildOptions(release=False, output=None, emit_c=False, warn_copies=False, test=None, quiet=False))
+    mut parsed: Parsed = Parsed(source=None, target=None, bin=None, options=BuildOptions(release=False, output=None, emit_c=False, warn_copies=False, test=None, quiet=False), words=[])
     mut i: size = 0
     while i < len(args):
         const arg: str = args[i].copy()
         i += 1
-        if arg == "--release":
+        if arg == "--":
+            while i < len(args):
+                parsed.words.push(args[i].copy())
+                i += 1
+        elif arg == "--release":
             parsed.options.release = True
         elif arg == "--emit-c":
             parsed.options.emit_c = True
@@ -288,7 +296,7 @@ manual fn env_folder(source: &Optional[str]) -> str raises Failure:
         raise Failure(message=e.reason.copy())
 
 # Builds into a temporary binary, runs it, and gives its exit code.
-manual fn build_and_run(input: &Input, options: &BuildOptions, name: &str) -> i32 raises Failure:
+manual fn build_and_run(input: &Input, options: &BuildOptions, name: &str, words: &vector[str]) -> i32 raises Failure:
     const binary: str = temp_path("hsy-run")
     mut own: BuildOptions = options.copy()
     own.output = binary.copy()
@@ -299,7 +307,10 @@ manual fn build_and_run(input: &Input, options: &BuildOptions, name: &str) -> i3
     status("Running", &f"`{name}`")
     mut code: i32 = 1
     try:
-        code = check os.run(&[binary.copy()])
+        mut command: vector[str] = [binary.copy()]
+        for word in words:
+            command.push(word.copy())
+        code = check os.run(&command)
     except IoError as e:
         try:
             check fs.remove(&binary)

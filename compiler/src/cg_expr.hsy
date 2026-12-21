@@ -175,11 +175,11 @@ manual fn emit_expr(e: &mut Emitter, id: ExprId) -> str:
             if kept is None:
                 panic("built by the checker")
             return emit_comprehension(e, &kept[0], kept[1], &ty)
-        case ExprKind.TernaryOf(_, _, _, built):
+        case ExprKind.TernaryOf(cond, _, _, built):
             const kept: Optional[(str, StmtId)] = built.copy()
             if kept is None:
                 panic("built by the checker")
-            return emit_ternary(e, &kept[0], kept[1], &ty)
+            return emit_ternary(e, &kept[0], kept[1], cond, &ty)
         case ExprKind.Tuple(items) | ExprKind.Construct(items):
             return emit_aggregate(e, &ty, &items, False)
         case ExprKind.List(items):
