@@ -1,0 +1,144 @@
+# crypto: hashes, keyed hashes (HMAC) and comparison in constant time, through OpenSSL's
+# libcrypto, a library tried by many eyes: written again by hand, these lose to its checks
+# against timing and other side channels.
+#
+#     import crypto
+#     import binary
+#     from crypto import Algo
+#
+#     const digest: vector[u8] = crypto.hash(&data, Algo.Sha256)
+#     print(binary.to_hex(&digest))                                  # as `sha256sum` writes it
+#     const model: vector[u8] = check crypto.hash_file("model.gguf", Algo.Sha256)
+#     const tag: vector[u8] = crypto.hmac(&key.revealed, &body, Algo.Sha256)
+#     if not crypto.equal(&tag, &received):
+#         ...                                                        # refused
+#
+# Building a program that imports `crypto` links libcrypto: OpenSSL's development files are
+# needed, as for TLS in `net`.
+
+from io import IoError
+import io
+import fs
+
+# A hash function. `Sha256` is the common choice, and what checksums are most often published
+# with; `Blake2b` (BLAKE2b-512) is faster on large files.
+manual enum Algo:
+    Sha256
+    Sha384
+    Sha512
+    Blake2b
+
+@symbol("hsy_crypto_hash_new")
+priv extern fn digest_new(algo: i32) -> Optional[ptr[u8]]
+@symbol("hsy_crypto_hash_update")
+priv extern fn digest_update(state: ptr[u8], data: ptr[u8], count: size) -> i32
+@symbol("hsy_crypto_hash_finish")
+priv extern fn digest_finish(state: ptr[u8], out: ptr[u8]) -> size
+@symbol("hsy_crypto_hash_free")
+priv extern fn digest_free(state: ptr[u8])
+@symbol("hsy_crypto_hmac")
+priv extern fn c_hmac(algo: i32, key: ptr[u8], key_count: size, data: ptr[u8], count: size, out: ptr[u8]) -> size
+@symbol("hsy_same_bytes")
+priv extern fn same_bytes(a: ptr[u8], b: ptr[u8], count: size) -> bool
+
+# The longest digest, SHA-512's and BLAKE2b's: 64 bytes.
+comptime DIGEST_MAX: size = 64
+
+priv manual fn code(algo: Algo) -> i32:
+    match algo:
+        case Algo.Sha256:
+            return 0
+        case Algo.Sha384:
+            return 1
+        case Algo.Sha512:
+            return 2
+        case Algo.Blake2b:
+            return 3
+
+# A hash being fed, released when it goes away.
+priv manual struct State(Drop):
+    handle: Optional[ptr[u8]]
+
+    method feed(&mut self, data: &vector[u8]):
+        const handle: Optional[ptr[u8]] = self.handle
+        if handle is None or len(data) == 0:
+            return
+        if digest_update(handle, ptr(&data[0]), len(data)) == 0:
+            panic("crypto: OpenSSL refused the data")
+
+    method finish(&mut self) -> vector[u8]:
+        const handle: Optional[ptr[u8]] = self.handle
+        if handle is None:
+            panic("crypto: OpenSSL has no such hash")
+        self.handle = None
+        mut out: vector[u8] = zeros(DIGEST_MAX)
+        const n: size = digest_finish(handle, ptr(&out[0]))
+        if n == 0:
+            panic("crypto: OpenSSL could not finish the hash")
+        while len(out) > n:
+            out.pop()
+        return out
+
+    method drop(&mut self):
+        const handle: Optional[ptr[u8]] = self.handle
+        if handle is not None:
+            digest_free(handle)
+
+priv manual fn start(algo: Algo) -> State:
+    const state: State = State(handle=digest_new(code(algo)))
+    if state.handle is None:
+        panic("crypto: OpenSSL has no such hash")
+    return state
+
+priv manual fn zeros(count: size) -> vector[u8]:
+    mut out: vector[u8] = []
+    for _ in range(count):
+        out.push(0)
+    return out
+
+# The digest of `data`: 32 bytes for `Sha256`, 48 for `Sha384`, 64 for `Sha512` and `Blake2b`.
+# `binary.to_hex` writes it as checksums are published.
+manual fn hash(data: &vector[u8], algo: Algo) -> vector[u8]:
+    mut state: State = start(algo)
+    state.feed(data)
+    return state.finish()
+
+# The digest of the file at `path`, read a mebibyte at a time: a model or a dataset of several
+# gigabytes is hashed without being held in memory.
+manual fn hash_file(path: &str, algo: Algo) -> vector[u8] raises IoError:
+    const f: io.File = check fs.open(path)
+    mut state: State = start(algo)
+    mut chunk: vector[u8] = check io.sys_read(&f, 1048576)
+    while len(chunk) > 0:
+        state.feed(&chunk)
+        chunk = check io.sys_read(&f, 1048576)
+    return state.finish()
+
+# The HMAC of `data` under `key`: a tag that only those who hold the key can make, to sign and
+# check messages, webhooks or API calls. Compare tags with `equal`, never with `==`.
+manual fn hmac(key: &vector[u8], data: &vector[u8], algo: Algo) -> vector[u8]:
+    # C is given a valid address even for no bytes.
+    const none: vector[u8] = [0]
+    mut key_at: ptr[u8] = ptr(&none[0])
+    if len(key) > 0:
+        key_at = ptr(&key[0])
+    mut data_at: ptr[u8] = ptr(&none[0])
+    if len(data) > 0:
+        data_at = ptr(&data[0])
+    mut out: vector[u8] = zeros(DIGEST_MAX)
+    const n: size = c_hmac(code(algo), key_at, len(key), data_at, len(data), ptr(&out[0]))
+    if n == 0:
+        panic("crypto: OpenSSL could not compute the HMAC")
+    while len(out) > n:
+        out.pop()
+    return out
+
+# Whether `a` and `b` hold the same bytes, in a time that does not depend on where they differ:
+# `==` stops at the first difference, which lets an attacker guess a tag byte after byte from
+# the time an answer takes. Their lengths are not secret, and are compared first.
+manual fn equal(a: &vector[u8], b: &vector[u8]) -> bool:
+    if len(a) != len(b):
+        return False
+    if len(a) == 0:
+        return True
+    return same_bytes(ptr(&a[0]), ptr(&b[0]), len(a))

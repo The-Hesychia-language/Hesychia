@@ -382,7 +382,7 @@ manual struct CJob:
 manual fn prepare(input: &Input, options: &BuildOptions, platform: &Platform, only: bool) -> CJob raises Failure:
     const compiler: str = check c_compiler(platform, only)
     const c_code: str = check compile_to_c(input, options, platform)
-    const flags: CFlags = CFlags(release=options.release, intel_asm=has_line(&c_code, "__asm__ volatile"), threads=has_line(&c_code, "#include <pthread.h>"), net=has_line(&c_code, "#include <winsock2.h>"), tls=has_line(&c_code, "#include <openssl/ssl.h>"), libraries=has_line(&c_code, "#include <dlfcn.h>"), links=input.project.links.copy())
+    const flags: CFlags = CFlags(release=options.release, intel_asm=has_line(&c_code, "__asm__ volatile"), threads=has_line(&c_code, "#include <pthread.h>"), net=has_line(&c_code, "#include <winsock2.h>"), tls=has_line(&c_code, "#include <openssl/ssl.h>"), crypto=has_line(&c_code, "#include <openssl/evp.h>"), libraries=has_line(&c_code, "#include <dlfcn.h>"), links=input.project.links.copy())
     return CJob(compiler=compiler, code=c_code, flags=flags)
 
 manual fn build(input: &Input, options: &BuildOptions, platform: &Platform, only: bool) -> str raises Failure:
@@ -449,6 +449,9 @@ manual struct CFlags:
     # TLS connections are made: OpenSSL is linked, and on Windows the system's certificate and
     # random-number libraries it uses.
     tls: bool
+    # `crypto` is used: OpenSSL's libcrypto is linked, and on Windows the system's libraries it
+    # uses.
+    crypto: bool
     # Libraries are opened while the program runs (`ai.gpu` opens Vulkan): `dlopen` is in
     # `libdl` on older Linux systems.
     libraries: bool
@@ -479,10 +482,12 @@ manual fn c_command(compiler: &str, platform: &Platform, c_path: &str, output: &
         command.push(f"-l{name}")
     if flags.tls:
         command.push("-lssl")
+    if flags.tls or flags.crypto:
         command.push("-lcrypto")
         if platform.os == "windows":
             command.push("-lcrypt32")
             command.push("-lbcrypt")
+            command.push("-lws2_32")
     if flags.net and platform.os == "windows":
         command.push("-lws2_32")
     if flags.libraries and platform.os != "windows":

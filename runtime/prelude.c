@@ -323,6 +323,24 @@ int hsy_system_bytes(uint8_t* out, size_t n) {
 }
 #endif
 
+/* Overwrites `n` bytes with zeros in a way the C compiler keeps, though nothing reads them
+   afterwards: for `Secret` when it is released. */
+void hsy_wipe(uint8_t* p, size_t n);
+void hsy_wipe(uint8_t* p, size_t n) {
+    volatile uint8_t* v = p;
+    for (size_t i = 0; i < n; i++) v[i] = 0;
+    __asm__ __volatile__("" : : "r"(p) : "memory");
+}
+
+/* Whether `n` bytes are the same, in a time that depends on `n` alone and not on where they
+   differ: for `crypto.equal` and `Secret`'s `==`. */
+bool hsy_same_bytes(const uint8_t* a, const uint8_t* b, size_t n);
+bool hsy_same_bytes(const uint8_t* a, const uint8_t* b, size_t n) {
+    volatile uint8_t diff = 0;
+    for (size_t i = 0; i < n; i++) diff |= a[i] ^ b[i];
+    return diff == 0;
+}
+
 /* splitmix64: spreads the bits of a value, for `hash()`; the prelude's `str.hash` calls it too. */
 uint64_t hsy_hash64(uint64_t x) {
     x += 0x9e3779b97f4a7c15u;

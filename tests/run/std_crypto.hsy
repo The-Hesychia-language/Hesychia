@@ -1,0 +1,88 @@
+import crypto
+import binary
+import fs
+from io import print, IoError
+from binary import BinaryError
+from crypto import Algo
+
+manual fn hex_hash(text: &str, algo: Algo) -> str:
+    return binary.to_hex(&crypto.hash(&text.bytes(), algo))
+
+manual fn run() raises IoError | BinaryError:
+    # FIPS 180 and RFC 7693 vectors.
+    print(hex_hash("abc", Algo.Sha256))
+    print(hex_hash("", Algo.Sha256))
+    print(hex_hash("abc", Algo.Sha384))
+    print(hex_hash("abc", Algo.Sha512))
+    print(hex_hash("abc", Algo.Blake2b))
+    # RFC 4231, test case 2.
+    const key: vector[u8] = "Jefe".bytes()
+    const message: vector[u8] = "what do ya want for nothing?".bytes()
+    const tag: vector[u8] = crypto.hmac(&key, &message, Algo.Sha256)
+    print(binary.to_hex(&tag))
+    const no_key: vector[u8] = crypto.hmac(&[], &[], Algo.Sha512)
+    print(f"{len(no_key)}")
+    # A file read in parts gives the digest of its whole content.
+    const temp: fs.Temp = check fs.temp_file()
+    const path: str = temp.path()
+    check fs.write_bytes(&path, &message)
+    const whole: vector[u8] = check crypto.hash_file(&path, Algo.Sha256)
+    print(f"{crypto.equal(&whole, &crypto.hash(&message, Algo.Sha256))}")
+    try:
+        check crypto.hash_file("/no/such/file", Algo.Sha256)
+    except IoError as _:
+        print("missing file refused")
+    # Comparison in constant time.
+    const expected: vector[u8] = check binary.from_hex("5BDCC146BF60754E6A042426089575C75A003F089D2739839DEC58B964EC3843")
+    print(f"{crypto.equal(&tag, &expected)} {crypto.equal(&tag, &key)} {crypto.equal(&[], &[])}")
+    mut changed: vector[u8] = expected.copy()
+    changed[31] ^= 1
+    print(f"{crypto.equal(&tag, &changed)}")
+    # Hexadecimal.
+    print(f"{check binary.from_hex("00ff10")}")
+    try:
+        check binary.from_hex("abc")
+    except BinaryError as e:
+        print(e.reason)
+    try:
+        check binary.from_hex("zz")
+    except BinaryError as e:
+        print(e.reason)
+
+manual fn main():
+    try:
+        check run()
+    except IoError as e:
+        print(e.reason)
+    except BinaryError as e:
+        print(e.reason)
+    # Secrets: hidden when shown, compared in constant time, wiped when released.
+    const token: Secret[str] = Secret("hunter2".copy())
+    const same: Secret[str] = Secret("hunter2".copy())
+    const other: Secret[str] = Secret("hunter3".copy())
+    const literal: Secret[str] = Secret("written in the program")
+    print(f"{token} [{token}] {token.revealed} {literal}")
+    print(f"{token == same} {token == other} {token != other}")
+    const key: Secret[vector[u8]] = Secret("Jefe".bytes())
+    const empty: Secret[vector[u8]] = Secret([])
+    print(f"{key} {key == Secret("Jefe".bytes())} {empty == Secret([])}")
+    print(binary.to_hex(&crypto.hmac(&key.revealed, &"what do ya want for nothing?".bytes(), Algo.Sha256)))
+
+# expect: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+# expect: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+# expect: cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7
+# expect: ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f
+# expect: ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923
+# expect: 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843
+# expect: 64
+# expect: True
+# expect: missing file refused
+# expect: True False True
+# expect: False
+# expect: [0, 255, 16]
+# expect: 3 hexadecimal digits: an even count is needed
+# expect: not a hexadecimal digit at 0
+# expect: *** [***] hunter2 ***
+# expect: True False True
+# expect: *** True True
+# expect: 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843

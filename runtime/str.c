@@ -201,3 +201,16 @@ HSY_UNUSED static void hsy_print(const hsy_str* s, const hsy_str* end, void* str
     fwrite(end->data ? end->data : "", 1, end->len, (FILE*)stream);
 }
 
+
+/* `Secret[str]`: the text's own buffer overwritten with zeros, then released; a literal (no
+   buffer of its own) has nothing to overwrite. */
+void hsy_str_wipe(hsy_str* s);
+void hsy_str_wipe(hsy_str* s) {
+    if (s->cap) hsy_wipe((uint8_t*)s->data, s->cap);
+}
+
+/* `Secret[str]`'s `==`: lengths first, then the bytes in constant time. */
+bool hsy_str_same(const hsy_str* a, const hsy_str* b);
+bool hsy_str_same(const hsy_str* a, const hsy_str* b) {
+    return a->len == b->len && (a->len == 0 || hsy_same_bytes((const uint8_t*)a->data, (const uint8_t*)b->data, a->len));
+}

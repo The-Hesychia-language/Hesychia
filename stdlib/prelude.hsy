@@ -1115,3 +1115,52 @@ manual struct set[T: Hash + Equal](Contains, Len, Show):
             if item in other:
                 out.add(item)
         return out
+
+# --- secrets ----
+
+@symbol("hsy_wipe")
+priv extern fn wipe(at: ptr[u8], count: size)
+@symbol("hsy_same_bytes")
+priv extern fn same_bytes(a: ptr[u8], b: ptr[u8], count: size) -> bool
+@symbol("hsy_str_wipe")
+priv extern fn str_wipe(text: ptr[str])
+@symbol("hsy_str_same")
+priv extern fn str_same(a: ptr[str], b: ptr[str]) -> bool
+
+# A value to keep out of sight: a key, a token, a password. `print` and f-strings show `***`, so
+# it never lands in a log by mistake; `==` compares in constant time; its bytes are overwritten
+# with zeros when it is released. `s.revealed` reads it, a word to look for in a review.
+#
+#     const token: Secret[str] = Secret(os.env("API_TOKEN"))
+#     print(f"{token}")                                  # ***
+#     headers["Authorization"] = f"Bearer {token.revealed}"
+#
+# Holds a `str` or a `vector[u8]`. Only the bytes it holds when released are overwritten: a copy
+# made with `.copy()` or by a text that grew is the program's to handle.
+manual struct Secret[T](Drop, Show, Equal):
+    revealed: T
+
+    method show(&self) -> str:
+        return "***"
+
+    method equal(&self, other: &Secret[T]) -> bool:
+        comptime if T == str:
+            return str_same(ptr(&self.revealed), ptr(&other.revealed))
+        elif T == vector[u8]:
+            if len(self.revealed) != len(other.revealed):
+                return False
+            if len(self.revealed) == 0:
+                return True
+            return same_bytes(ptr(&self.revealed[0]), ptr(&other.revealed[0]), len(self.revealed))
+        else:
+            comptime assert(False, "a `Secret` holds a `str` or a `vector[u8]`")
+            return False
+
+    method drop(&mut self):
+        comptime if T == str:
+            str_wipe(ptr(&mut self.revealed))
+        elif T == vector[u8]:
+            if len(self.revealed) > 0:
+                wipe(ptr(&mut self.revealed[0]), len(self.revealed))
+        else:
+            comptime assert(False, "a `Secret` holds a `str` or a `vector[u8]`")

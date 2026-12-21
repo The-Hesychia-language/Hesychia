@@ -320,6 +320,8 @@ manual fn emit_declarations(e: &mut Emitter, bodies: &vector[Body], used: &set[s
                             e.types.uses_alloc = True
                         if x.symbol.starts_with("hsy_tls_"):
                             e.types.uses_tls = True
+                        if x.symbol.starts_with("hsy_crypto_"):
+                            e.types.uses_crypto = True
                         out += extern_declaration(e, &x)
                 case _:
                     pass
