@@ -1,6 +1,8 @@
 # fs: files and folders, named by their path.
 
 from io import File, IoError, from_handle
+import os
+import random
 
 @symbol("fopen")
 priv extern fn c_fopen(path: ptr[u8], mode: ptr[u8]) -> Optional[ptr[u8]]
@@ -236,6 +238,96 @@ priv manual fn create_dir(path: &str, _mode: u32) -> i32:
     else:
         return c_mkdir(path.to_c(), _mode)
 
+# The paths that match `pattern`, sorted: `fs.find("data/*.csv")`. In a name, `*` stands for
+# any text and `?` for one character; a part `**` stands for any number of folders, none
+# included, so "logs/**/*.txt" finds the `.txt` files of `logs` and of all its folders. As in a
+# shell, `*` and `?` do not match a name that starts with `.` unless the pattern's name does,
+# and `**` neither enters hidden folders nor follows links. A folder that cannot be read is
+# passed over; a pattern without `*` nor `?` gives its path if it exists.
+manual fn find(pattern: &str) -> vector[str]:
+    const root: size = root_len(pattern)
+    mut found: vector[str] = [pattern.byte_slice(0, root)]
+    mut start: size = root
+    for i in range(root, byte_len(pattern) + 1):
+        if i < byte_len(pattern) and not is_separator(pattern.byte(i)):
+            continue
+        const part: str = pattern.byte_slice(start, i)
+        start = i + 1
+        if part == "" or part == ".":
+            continue
+        found = find_step(&found, &part)
+    mut out: vector[str] = []
+    mut seen: set[str] = set[str]()
+    for path in &found:
+        if byte_len(path) > 0 and path not in seen and exists(path):
+            seen.add(path.copy())
+            out.push(path.copy())
+    out.sort()
+    return out
+
+# The paths below each of `paths` that the name `part` of a pattern matches.
+priv manual fn find_step(paths: &vector[str], part: &str) -> vector[str]:
+    mut next: vector[str] = []
+    for path in paths:
+        if part == "**":
+            next.push(path.copy())
+            add_folders(path, &mut next)
+        elif part.contains("*") or part.contains("?"):
+            for inner in listed(path):
+                const n: str = name(&inner)
+                if (part.starts_with(".") or not n.starts_with(".")) and matches(part, &n):
+                    next.push(join(path, &n))
+        else:
+            next.push(join(path, part))
+    return next
+
+# What `path` holds, "" being the current folder; nothing when it cannot be read.
+priv manual fn listed(path: &str) -> vector[str]:
+    mut folder: str = f"{path}"
+    if byte_len(folder) == 0:
+        folder = "."
+    try:
+        return check list_dir(&folder)
+    except IoError as _:
+        return []
+
+# Adds the folders below `path`, at any depth, hidden ones and links left out.
+priv manual fn add_folders(path: &str, out: &mut vector[str]):
+    for inner in listed(path):
+        const n: str = name(&inner)
+        const full: str = join(path, &n)
+        if not n.starts_with(".") and kind(&full, Kind.Dir):
+            out.push(full.copy())
+            add_folders(&full, out)
+
+# Whether `text` matches `pattern`, where `*` is any text and `?` one character.
+priv manual fn matches(pattern: &str, text: &str) -> bool:
+    mut p: size = 0
+    mut t: size = 0
+    # Where the last `*` was, and where in `text` it was tried to end, to go back to.
+    mut star: Optional[size] = None
+    mut star_t: size = 0
+    while t < byte_len(text):
+        if p < byte_len(pattern) and pattern.byte(p) == 42:
+            p += 1
+            star = p
+            star_t = t
+        elif p < byte_len(pattern) and pattern.byte(p) == 63:
+            p += 1
+            t += char_len(text.byte(t))
+        elif p < byte_len(pattern) and pattern.byte(p) == text.byte(t):
+            p += 1
+            t += 1
+        elif star is not None:
+            star_t += char_len(text.byte(star_t))
+            t = star_t
+            p = star
+        else:
+            return False
+    while p < byte_len(pattern) and pattern.byte(p) == 42:
+        p += 1
+    return p == byte_len(pattern)
+
 # Creates the folder `path`. With `parents=True`, as `mkdir -p`: the folders missing along
 # the path are created too, and a folder already there is not an error. `mode` gives the
 # permissions of the folder itself (0o700: its owner alone), less those the process's umask
@@ -279,6 +371,51 @@ manual fn remove(path: &str, recursive: bool = False) raises IoError:
             raise failure(path)
     elif c_remove(path.to_c()) != 0:
         raise failure(path)
+
+# Copies the file `source` to `dest`, its permissions with it. A file already at `dest` raises
+# `IoError` and is kept, unless `overwrite=True`; either way `dest` is written in one step, never
+# seen half copied. A folder needs `recursive=True`, and is copied with all it holds (merged into
+# a folder already at `dest` when `overwrite=True`). Links are followed: a file is copied as the
+# file it points to; a link to a folder raises.
+manual fn copy(source: &str, dest: &str, recursive: bool = False, overwrite: bool = False) raises IoError:
+    if kind(source, Kind.Dir):
+        if not recursive:
+            raise IoError(path=f"{source}", reason="a folder: copy it with `recursive=True`")
+        check copy_dir(source, dest, overwrite)
+        return
+    if kind(source, Kind.Link) and is_folder(source):
+        raise IoError(path=f"{source}", reason="a link to a folder is not copied")
+    const bytes: vector[u8] = check read_bytes(source)
+    const temporary: str = check write_temporary(dest, dest, &bytes)
+    copy_mode(temporary.to_c(), source.to_c())
+    if overwrite:
+        if replace(temporary.to_c(), dest.to_c()) != 0:
+            const reason: IoError = failure(dest)
+            remove_quietly(&temporary)
+            raise reason
+        return
+    if not check place_new(&temporary, dest, dest):
+        remove_quietly(&temporary)
+        raise IoError(path=f"{dest}", reason="already exists")
+
+# Whether `path` opens as a folder, a link to one included.
+priv manual fn is_folder(path: &str) -> bool:
+    const folder: Optional[ptr[u8]] = c_opendir(path.to_c())
+    if folder is None:
+        return False
+    c_closedir(folder)
+    return True
+
+priv manual fn copy_dir(source: &str, dest: &str, overwrite: bool) raises IoError:
+    # Listed before `dest` is made: a copy into a folder of the source does not copy itself.
+    const inner: vector[str] = check list_dir(source)
+    if kind(dest, Kind.Dir):
+        if not overwrite:
+            raise IoError(path=f"{dest}", reason="already exists")
+    else:
+        check make_dir(dest)
+    for path in &inner:
+        check copy(path, &join(dest, &name(path)), True, overwrite)
 
 # --- bytes and information ------------------------------------------------------
 
@@ -493,6 +630,67 @@ priv manual fn place_new(temporary: &str, candidate: &str, path: &str) -> bool r
         remove_quietly(temporary)
         raise reason
     return False
+
+# A file or a folder made for the time of a task, removed with all it holds at the end of its
+# scope, even when an error ends the program's work there:
+#
+#     scratch = fs.temp_dir()
+#     check os.run(["tar", "xf", "data.tar", "-C", scratch.path()])
+#
+# It is made in the system's temporary folder (`TMPDIR`, `TMP` or `TEMP`, else `/tmp`), under a
+# random name, readable by its owner only.
+manual struct Temp(Drop):
+    priv at: str
+
+    # Where it is.
+    method path(&self) -> str:
+        return self.at.copy()
+
+    method drop(&mut self):
+        try:
+            check remove(&self.at, recursive=True)
+        except IoError as _:
+            pass
+
+# A new empty file, removed at the end of the scope; see `Temp`.
+manual fn temp_file() -> Temp raises IoError:
+    mut attempt: i64 = 0
+    while True:
+        const path: str = check temp_name()
+        const handle: Optional[ptr[u8]] = create_new(path.to_c(), 1)
+        if handle is not None:
+            c_fclose(handle)
+            return Temp(at=path)
+        if attempt >= 99 or error_is_taken() == 0:
+            raise failure(&path)
+        attempt += 1
+
+# A new empty folder, removed with all it holds at the end of the scope; see `Temp`.
+manual fn temp_dir() -> Temp raises IoError:
+    mut attempt: i64 = 0
+    while True:
+        const path: str = check temp_name()
+        if create_dir(&path, 0o700) == 0:
+            return Temp(at=path)
+        if attempt >= 99 or exists(&path) == False:
+            raise failure(&path)
+        attempt += 1
+
+# A random path in the system's temporary folder.
+priv manual fn temp_name() -> str raises IoError:
+    mut folder: str = "/tmp"
+    comptime if target.os == "windows":
+        folder = "C:\\Windows\\Temp"
+    for variable in ["TMPDIR", "TMP", "TEMP"]:
+        const found: Optional[str] = os.env(&variable)
+        if found is not None and byte_len(found) > 0:
+            folder = found
+            break
+    const bytes: vector[u8] = check random.sys_bytes(8)
+    mut text: str = "hsy-"
+    for b in &bytes:
+        text += f"{b:02x}"
+    return join(&folder, &text)
 
 # What the file system knows of a file. Dates are in seconds since 1970, as
 # `time.timestamp()` gives them, so `time.date(info.modified)` writes one.
