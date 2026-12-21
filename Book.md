@@ -488,6 +488,7 @@ managed struct Options:
 
 o = Options(path="a")
 ```
+`[]` and `{}` are defaults too, for an empty `vector`, `dict` or `set`, and so for a parameter: `managed fn get(url: str, headers: dict[str, str] = {})`. A new empty one is made each time the value is left out.
 
 ### Methods
 Functions attached to a type, receiving `self`.

@@ -1523,6 +1523,10 @@ manual fn value_text(value: &Value) -> str:
             return shown(ty)
         case Value.NoneValue:
             return "None"
+        case Value.Empty(braces):
+            if braces:
+                return "{}"
+            return "[]"
 
 # `array[T, 4]`, `array[T, N]` with `N` a compile-time parameter, or with a `comptime` constant.
 manual fn array_type(tables: &Tables, module: size, file: size, owned item: Type, size_expr: &TExpr, extra: &vector[(str, Type)], span: Span) -> Type raises Located:

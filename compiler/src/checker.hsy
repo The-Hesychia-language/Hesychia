@@ -1840,6 +1840,11 @@ manual fn literal(value: &Value) -> ExprKind:
             return ExprKind.Variant(index, [])
         case Value.NoneValue:
             return ExprKind.NoneValue
+        case Value.Empty(braces):
+            if braces:
+                const values: vector[ExprId] = []
+                return ExprKind.Collection([], values)
+            return ExprKind.List([])
         case Value.TypeValue(_):
             panic("a type never becomes a runtime value")
 
@@ -3434,6 +3439,8 @@ manual fn default_arg(tables: &mut Tables, c: &mut Checker, p: &ParamSig, span: 
                     known = g.ty.copy()
         case Value.Variant(ty, _):
             known = ty.copy()
+        case Value.Empty(_):
+            return check empty_arg(tables, c, &value, &p.ty, span)
         case _:
             pass
     const inner: ExprId = tables.asts[c.file].add_expr(literal(&value), span)
@@ -3447,6 +3454,24 @@ manual fn default_arg(tables: &mut Tables, c: &mut Checker, p: &ParamSig, span: 
     set_type(c, inner, &ty)
     if p.ty.kind == Kind.Ref:
         set_type(c, arg, &typed(Kind.Ref, [ty.copy()], "", 0, 0, False))
+    return arg
+
+# `[]` or `{}` left to a parameter: a new empty collection of its type, borrowed for a `&`.
+manual fn empty_arg(tables: &mut Tables, c: &mut Checker, value: &Value, ty: &Type, span: Span) -> ExprId raises Located | Unsupported:
+    mut held: Type = ty.copy()
+    if ty.kind == Kind.Ref:
+        held = ty.args[0].copy()
+    mut kind: ExprKind = literal(value)
+    # `{}` reads as a `dict`; a `set` is the same braces without values.
+    if held.kind == Kind.Struct and held.name.starts_with("set["):
+        kind = ExprKind.Collection([], None)
+    const inner: ExprId = tables.asts[c.file].add_expr(kind, span)
+    if ty.kind != Kind.Ref:
+        check check_value(tables, c, inner, ty)
+        return inner
+    check check_value(tables, c, inner, &ty.args[0])
+    const arg: ExprId = tables.asts[c.file].add_expr(ExprKind.AddrOf(ty.flag, inner), span)
+    set_type(c, arg, ty)
     return arg
 
 manual fn check_variadic_arg(tables: &mut Tables, c: &mut Checker, arg: ExprId) raises Located | Unsupported:
@@ -3686,20 +3711,25 @@ manual fn check_construct(tables: &mut Tables, c: &mut Checker, call: ExprId, id
     const name: str = tables.types.structs[id].name.copy()
     note_ref(tables, span, &name, ref_item(tables.types.structs[id].module, None, &name))
     const ty: Type = typed(Kind.Struct, [], &name, id)
-    mut all_private: bool = True
     mut any_private: bool = False
     for f in &fields:
-        all_private = all_private and f.private
         any_private = any_private or f.private
-    # `S()` on a struct whose fields are all private: each field starts empty.
-    if len(args) == 0 and len(fields) > 0 and all_private:
+    # `S()` on a struct with private fields, its public ones having defaults: each private field
+    # starts empty, each public one with its default.
+    if len(args) == 0 and len(fields) > 0 and any_private:
         mut empty: bool = True
         for f in &fields:
-            empty = empty and has_empty_value(tables, &f.ty)
+            if f.private:
+                empty = empty and has_empty_value(tables, &f.ty)
+            else:
+                empty = empty and f.default is not None
         if empty:
             mut values: vector[ExprId] = []
             for f in &fields:
-                values.push(empty_value(tables, c, &f.ty, span))
+                if f.private:
+                    values.push(empty_value(tables, c, &f.ty, span))
+                else:
+                    values.push(field_start(tables, c, f, span))
             rewrite(c, call, ExprKind.Construct(values))
             return ty
     if tables.types.structs[id].module != c.module and any_private:
@@ -6190,6 +6220,11 @@ manual fn field_start(tables: &mut Tables, c: &mut Checker, field: &FieldDef, sp
     const default: Optional[Value] = field.default.copy()
     if default is None:
         return starting_value(tables, c, &field.ty, span)
+    match &default:
+        case Value.Empty(_):
+            return starting_value(tables, c, &field.ty, span)
+        case _:
+            pass
     const value: ExprId = new_node(tables, c, literal(&default), span, &field.ty)
     if field.ty.kind != Kind.Optional:
         return value
