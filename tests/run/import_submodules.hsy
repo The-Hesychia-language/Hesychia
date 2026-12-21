@@ -1,0 +1,18 @@
+# `from a import b` takes the module `a.b` when `a` has no item `b`, or when there is no module
+# `a` at all, as Python does.
+from io import print
+from defsec import signature, checksec
+from offsec import cyclic as cy
+from offsec.cyclic import CyclicError
+
+manual fn main():
+    const p: signature.Pattern = signature.text("ab")
+    print(p.source)
+    try:
+        const pat: vector[u8] = check cy.pattern(8)
+        print(f"{len(pat)}")
+    except CyclicError as e:
+        print(e.reason)
+
+# expect: "ab"
+# expect: 8

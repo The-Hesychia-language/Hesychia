@@ -453,10 +453,14 @@ manual fn build_namespace(tables: &Tables, module: size, imports: &vector[Import
         else:
             for pair in &names:
                 mut symbol: Symbol = Symbol.Module(0)
+                # An item of the module first, else its submodule of that name, as in Python.
+                const sub: Optional[size] = indices.get(&(".".join(&each.module) + "." + pair[0]))
                 try:
                     symbol = check tables.export(origin, &pair[0], each.span)
                 except Diagnostic as e:
-                    raise located(module, e)
+                    if sub is None:
+                        raise located(module, e)
+                    symbol = Symbol.Module(sub)
                 mut name: str = pair[0].copy()
                 const alias: Optional[str] = pair[1].copy()
                 if alias is not None:
