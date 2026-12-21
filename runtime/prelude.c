@@ -287,6 +287,15 @@ int hsy_set_env(const char* name, const char* value) { return _putenv_s(name, va
 int hsy_set_env(const char* name, const char* value) { return setenv(name, value, 1); }
 #endif
 
+/* Removes an environment variable from this program and the programs it starts, for
+   `os.secret`; 0 when it succeeds. */
+int hsy_unset_env(const char* name);
+#ifdef _WIN32
+int hsy_unset_env(const char* name) { return _putenv_s(name, "") == 0 ? 0 : -1; }
+#else
+int hsy_unset_env(const char* name) { return unsetenv(name); }
+#endif
+
 /* The state of `random`, one per thread: four words of xoshiro256**, then whether they are set. */
 uint64_t* hsy_random_state(void);
 uint64_t* hsy_random_state(void) {

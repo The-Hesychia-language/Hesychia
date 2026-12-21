@@ -287,6 +287,15 @@ int hsy_set_env(const char* name, const char* value) { return _putenv_s(name, va
 int hsy_set_env(const char* name, const char* value) { return setenv(name, value, 1); }
 #endif
 
+/* Removes an environment variable from this program and the programs it starts, for
+   `os.secret`; 0 when it succeeds. */
+int hsy_unset_env(const char* name);
+#ifdef _WIN32
+int hsy_unset_env(const char* name) { return _putenv_s(name, "") == 0 ? 0 : -1; }
+#else
+int hsy_unset_env(const char* name) { return unsetenv(name); }
+#endif
+
 /* The state of `random`, one per thread: four words of xoshiro256**, then whether they are set. */
 uint64_t* hsy_random_state(void);
 uint64_t* hsy_random_state(void) {
@@ -516,10 +525,10 @@ typedef struct hsy_m35_Signature hsy_m35_Signature;
 typedef struct hsy_m1_dict__178 hsy_m1_dict__178;
 typedef struct hsy_optional_146 hsy_optional_146;
 typedef struct hsy_tuple_147 hsy_tuple_147;
-typedef struct hsy_m1_dict__184 hsy_m1_dict__184;
+typedef struct hsy_m1_dict__186 hsy_m1_dict__186;
 typedef struct hsy_optional_149 hsy_optional_149;
 typedef struct hsy_tuple_150 hsy_tuple_150;
-typedef struct hsy_m1_dict__183 hsy_m1_dict__183;
+typedef struct hsy_m1_dict__185 hsy_m1_dict__185;
 typedef struct hsy_vector_152 hsy_vector_152;
 typedef struct hsy_vector_153 hsy_vector_153;
 typedef struct hsy_m1_dict__177 hsy_m1_dict__177;
@@ -608,7 +617,7 @@ typedef struct hsy_optional_236 hsy_optional_236;
 typedef struct hsy_optional_237 hsy_optional_237;
 typedef struct hsy_tuple_238 hsy_tuple_238;
 typedef struct hsy_m1_dict__149 hsy_m1_dict__149;
-typedef struct hsy_m1_set__182 hsy_m1_set__182;
+typedef struct hsy_m1_set__183 hsy_m1_set__183;
 typedef struct hsy_vector_241 hsy_vector_241;
 typedef struct hsy_m3_Doc hsy_m3_Doc;
 typedef struct hsy_vector_243 hsy_vector_243;
@@ -4152,7 +4161,7 @@ struct hsy_m1_dict__168 {
     hsy_vector_29 slots;
 };
 
-struct hsy_m1_set__182 {
+struct hsy_m1_set__183 {
     hsy_m1_dict__168 table;
 };
 
@@ -5691,14 +5700,14 @@ struct hsy_optional_727 {
     hsy_m35_Body value;
 };
 
-struct hsy_m1_dict__183 {
+struct hsy_m1_dict__185 {
     hsy_vector_0 names;
     hsy_vector_153 entries;
     hsy_vector_28 hashes;
     hsy_vector_29 slots;
 };
 
-struct hsy_m1_dict__184 {
+struct hsy_m1_dict__186 {
     hsy_vector_0 names;
     hsy_vector_152 entries;
     hsy_vector_28 hashes;
@@ -6798,6 +6807,8 @@ static inline size_t hsy_index(uint64_t i, size_t len) {
 double hsy_extern_atof(uint8_t* text) __asm__(HSY_SYMBOL("atof"));
 uint64_t hsy_extern_hash_finish(uint64_t x) __asm__(HSY_SYMBOL("hsy_hash64"));
 uint8_t* hsy_extern_c_format_float(double x, int32_t precision, bool exponent) __asm__(HSY_SYMBOL("hsy_format_float"));
+void hsy_extern_str_wipe(hsy_str* text) __asm__(HSY_SYMBOL("hsy_str_wipe"));
+bool hsy_extern_str_same(hsy_str* a, hsy_str* b) __asm__(HSY_SYMBOL("hsy_str_same"));
 size_t hsy_extern_c_fwrite(uint8_t* data, size_t item, size_t count, uint8_t* stream) __asm__(HSY_SYMBOL("fwrite"));
 size_t hsy_extern_c_fread(uint8_t* data, size_t item, size_t count, uint8_t* stream) __asm__(HSY_SYMBOL("fread"));
 int32_t hsy_extern_c_fflush(uint8_t* stream) __asm__(HSY_SYMBOL("fflush"));
@@ -6922,17 +6933,17 @@ HSY_UNUSED static hsy_optional_33 hsy_m1_dict__180_entry_of(hsy_m1_dict__180* se
 HSY_UNUSED static hsy_optional_143 hsy_m1_dict__178_get(hsy_m1_dict__178* self, hsy_str* key);
 HSY_UNUSED static hsy_optional_33 hsy_m1_dict__178_entry_of(hsy_m1_dict__178* self, hsy_str* key);
 HSY_UNUSED static size_t hsy_m1_dict__178_slot_of(hsy_m1_dict__178* self, hsy_str* key, uint64_t hash);
-HSY_UNUSED static hsy_optional_146 hsy_m1_dict__184_get(hsy_m1_dict__184* self, hsy_str* key);
-HSY_UNUSED static hsy_optional_33 hsy_m1_dict__184_entry_of(hsy_m1_dict__184* self, hsy_str* key);
-HSY_UNUSED static size_t hsy_m1_dict__184_slot_of(hsy_m1_dict__184* self, hsy_str* key, uint64_t hash);
-HSY_UNUSED static hsy_optional_149 hsy_m1_dict__183_get(hsy_m1_dict__183* self, hsy_str* key);
-HSY_UNUSED static hsy_optional_33 hsy_m1_dict__183_entry_of(hsy_m1_dict__183* self, hsy_str* key);
-HSY_UNUSED static size_t hsy_m1_dict__183_slot_of(hsy_m1_dict__183* self, hsy_str* key, uint64_t hash);
-HSY_UNUSED static void hsy_m1_dict__184_set_index(hsy_m1_dict__184* self, hsy_str key, hsy_tuple_147 value);
+HSY_UNUSED static hsy_optional_146 hsy_m1_dict__186_get(hsy_m1_dict__186* self, hsy_str* key);
+HSY_UNUSED static hsy_optional_33 hsy_m1_dict__186_entry_of(hsy_m1_dict__186* self, hsy_str* key);
+HSY_UNUSED static size_t hsy_m1_dict__186_slot_of(hsy_m1_dict__186* self, hsy_str* key, uint64_t hash);
+HSY_UNUSED static hsy_optional_149 hsy_m1_dict__185_get(hsy_m1_dict__185* self, hsy_str* key);
+HSY_UNUSED static hsy_optional_33 hsy_m1_dict__185_entry_of(hsy_m1_dict__185* self, hsy_str* key);
+HSY_UNUSED static size_t hsy_m1_dict__185_slot_of(hsy_m1_dict__185* self, hsy_str* key, uint64_t hash);
+HSY_UNUSED static void hsy_m1_dict__186_set_index(hsy_m1_dict__186* self, hsy_str key, hsy_tuple_147 value);
 HSY_UNUSED static size_t hsy_m1_max__38(size_t* a, hsy_optional_33 b);
-HSY_UNUSED static void hsy_m1_dict__184_rebuild(hsy_m1_dict__184* self, size_t count);
-HSY_UNUSED static void hsy_m1_dict__183_set_index(hsy_m1_dict__183* self, hsy_str key, hsy_tuple_150 value);
-HSY_UNUSED static void hsy_m1_dict__183_rebuild(hsy_m1_dict__183* self, size_t count);
+HSY_UNUSED static void hsy_m1_dict__186_rebuild(hsy_m1_dict__186* self, size_t count);
+HSY_UNUSED static void hsy_m1_dict__185_set_index(hsy_m1_dict__185* self, hsy_str key, hsy_tuple_150 value);
+HSY_UNUSED static void hsy_m1_dict__185_rebuild(hsy_m1_dict__185* self, size_t count);
 HSY_UNUSED static hsy_vector_0 hsy_m1_dict__177_keys(hsy_m1_dict__177* self);
 HSY_UNUSED static hsy_optional_155 hsy_m1_dict__174_get(hsy_m1_dict__174* self, size_t* key);
 HSY_UNUSED static hsy_optional_33 hsy_m1_dict__174_entry_of(hsy_m1_dict__174* self, size_t* key);
@@ -7027,7 +7038,7 @@ HSY_UNUSED static hsy_vector_0 hsy_m1_dict__161_keys(hsy_m1_dict__161* self);
 HSY_UNUSED static hsy_optional_223 hsy_m1_dict__161_get(hsy_m1_dict__161* self, hsy_str* key);
 HSY_UNUSED static hsy_optional_33 hsy_m1_dict__161_entry_of(hsy_m1_dict__161* self, hsy_str* key);
 HSY_UNUSED static size_t hsy_m1_dict__161_slot_of(hsy_m1_dict__161* self, hsy_str* key, uint64_t hash);
-HSY_UNUSED static void hsy_m1_set__182_add(hsy_m1_set__182* self, hsy_str item);
+HSY_UNUSED static void hsy_m1_set__183_add(hsy_m1_set__183* self, hsy_str item);
 HSY_UNUSED static hsy_vector_241 hsy_m1_dict__147_values(hsy_m1_dict__147* self);
 HSY_UNUSED static hsy_optional_254 hsy_m1_dict__147_remove(hsy_m1_dict__147* self, hsy_str* key);
 HSY_UNUSED static void hsy_m1_dict__147_rebuild(hsy_m1_dict__147* self, size_t count);
@@ -7040,7 +7051,7 @@ HSY_UNUSED static size_t hsy_m1_dict__150_slot_of(hsy_m1_dict__150* self, hsy_st
 HSY_UNUSED static hsy_optional_1 hsy_m1_dict__177_get(hsy_m1_dict__177* self, hsy_str* key);
 HSY_UNUSED static hsy_optional_33 hsy_m1_dict__177_entry_of(hsy_m1_dict__177* self, hsy_str* key);
 HSY_UNUSED static size_t hsy_m1_dict__177_slot_of(hsy_m1_dict__177* self, hsy_str* key, uint64_t hash);
-HSY_UNUSED static bool hsy_m1_set__182_contains(hsy_m1_set__182* self, hsy_str* item);
+HSY_UNUSED static bool hsy_m1_set__183_contains(hsy_m1_set__183* self, hsy_str* item);
 HSY_UNUSED static void hsy_m1_dict__180_set_index(hsy_m1_dict__180* self, size_t key, hsy_m25_StmtKind value);
 HSY_UNUSED static void hsy_m1_dict__179_set_index(hsy_m1_dict__179* self, size_t key, hsy_m25_ExprKind value);
 HSY_UNUSED static void hsy_m1_dict__178_set_index(hsy_m1_dict__178* self, hsy_str key, hsy_m35_Signature value);
@@ -8180,9 +8191,9 @@ HSY_UNUSED static hsy_str hsy_m35_temp(hsy_m35_Emitter* e, hsy_str* purpose);
 HSY_UNUSED static hsy_str hsy_m35_emit_program(hsy_m35_Emitter* e);
 HSY_UNUSED static bool hsy_m35_implicit(hsy_str* operator);
 HSY_UNUSED static hsy_str hsy_m35_owner_of(size_t module, hsy_str* name, size_t id);
-HSY_UNUSED static hsy_vector_725 hsy_m35_functions(hsy_m35_Emitter* e, hsy_m1_set__182* used);
-HSY_UNUSED static hsy_str hsy_m35_emit_globals(hsy_m35_Emitter* e, hsy_m1_set__182* used);
-HSY_UNUSED static hsy_str hsy_m35_emit_declarations(hsy_m35_Emitter* e, hsy_vector_725* bodies, hsy_m1_set__182* used);
+HSY_UNUSED static hsy_vector_725 hsy_m35_functions(hsy_m35_Emitter* e, hsy_m1_set__183* used);
+HSY_UNUSED static hsy_str hsy_m35_emit_globals(hsy_m35_Emitter* e, hsy_m1_set__183* used);
+HSY_UNUSED static hsy_str hsy_m35_emit_declarations(hsy_m35_Emitter* e, hsy_vector_725* bodies, hsy_m1_set__183* used);
 HSY_UNUSED static hsy_vector_0 hsy_m35_param_names(hsy_m25_FnDecl* f, size_t count);
 HSY_UNUSED static size_t hsy_m35_source_file(hsy_m35_Emitter* e, hsy_m35_Body* body);
 HSY_UNUSED static void hsy_m35_emit_fn(hsy_m35_Emitter* e, hsy_m35_Body* body);
@@ -8191,8 +8202,8 @@ HSY_UNUSED static hsy_str hsy_m35_extern_declaration(hsy_m35_Emitter* e, hsy_m25
 HSY_UNUSED static hsy_str hsy_m35_c_params(hsy_m35_Emitter* e, hsy_vector_80* types, hsy_vector_0* names, bool variadic);
 HSY_UNUSED static hsy_str hsy_m35_panic_definition(hsy_m35_Emitter* e);
 HSY_UNUSED static hsy_str hsy_m35_c_main(hsy_m35_Emitter* e);
-HSY_UNUSED static hsy_m1_set__182 hsy_m35_reachable(hsy_m35_Emitter* e, hsy_vector_0* roots);
-HSY_UNUSED static hsy_m1_set__182 hsy_m35_reachable_from(hsy_m35_Emitter* e, hsy_vector_0 roots);
+HSY_UNUSED static hsy_m1_set__183 hsy_m35_reachable(hsy_m35_Emitter* e, hsy_vector_0* roots);
+HSY_UNUSED static hsy_m1_set__183 hsy_m35_reachable_from(hsy_m35_Emitter* e, hsy_vector_0 roots);
 HSY_UNUSED static void hsy_m35_calls_in_stmts(hsy_m25_Ast* ast, hsy_vector_92* stmts, hsy_vector_0* out);
 HSY_UNUSED static void hsy_m35_calls_in(hsy_m25_Ast* ast, hsy_m25_ExprId id, hsy_vector_0* out);
 HSY_UNUSED static bool hsy_m36_Scanner_at_end(hsy_m36_Scanner* self);
@@ -8520,9 +8531,9 @@ HSY_UNUSED static hsy_str hsy_m48_runtime_process(void);
 HSY_UNUSED static hsy_str hsy_m48_runtime_term(void);
 HSY_UNUSED static hsy_str hsy_m48_runtime_case(void);
 HSY_UNUSED static hsy_str hsy_m48_vector_functions_text(hsy_str* v, hsy_str* item, hsy_optional_1* drop_item, hsy_str* optional, hsy_str* some, hsy_str* none);
-HSY_UNUSED static hsy_str hsy_m1_dict__184_show(hsy_m1_dict__184* self);
-HSY_UNUSED static hsy_str hsy_m1_dict__183_show(hsy_m1_dict__183* self);
-HSY_UNUSED static hsy_str hsy_m1_set__182_show(hsy_m1_set__182* self);
+HSY_UNUSED static hsy_str hsy_m1_dict__186_show(hsy_m1_dict__186* self);
+HSY_UNUSED static hsy_str hsy_m1_dict__185_show(hsy_m1_dict__185* self);
+HSY_UNUSED static hsy_str hsy_m1_set__183_show(hsy_m1_set__183* self);
 HSY_UNUSED static hsy_str hsy_m1_dict__180_show(hsy_m1_dict__180* self);
 HSY_UNUSED static hsy_str hsy_m1_dict__179_show(hsy_m1_dict__179* self);
 HSY_UNUSED static hsy_str hsy_m1_dict__178_show(hsy_m1_dict__178* self);
@@ -9042,7 +9053,7 @@ static void hsy_drop_414(hsy_optional_257* v);
 static void hsy_drop_415(hsy_optional_500* v);
 static void hsy_drop_416(hsy_tuple_501* v);
 static hsy_m20_Item hsy_copy_417(hsy_m20_Item const* v);
-static void hsy_drop_418(hsy_m1_set__182* v);
+static void hsy_drop_418(hsy_m1_set__183* v);
 static void hsy_drop_419(hsy_m1_dict__168* v);
 static void hsy_drop_420(hsy_vector_502* v);
 static void hsy_drop_421(hsy_optional_76* v);
@@ -9235,9 +9246,9 @@ static hsy_m35_Body hsy_copy_607(hsy_m35_Body const* v);
 static void hsy_drop_608(hsy_vector_725* v);
 static hsy_vector_459 hsy_copy_609(hsy_vector_459 const* v);
 static hsy_m40_LoweredItem hsy_copy_610(hsy_m40_LoweredItem const* v);
-static void hsy_drop_611(hsy_m1_dict__184* v);
+static void hsy_drop_611(hsy_m1_dict__186* v);
 static void hsy_drop_612(hsy_vector_152* v);
-static void hsy_drop_613(hsy_m1_dict__183* v);
+static void hsy_drop_613(hsy_m1_dict__185* v);
 static void hsy_show_614(hsy_str* out, hsy_m34_Kind* v);
 static void hsy_drop_615(hsy_optional_162* v);
 static void hsy_drop_616(hsy_tuple_732* v);
@@ -17112,7 +17123,7 @@ static void hsy_drop_419(hsy_m1_dict__168* v) {
     hsy_drop_8(&v->slots);
 }
 
-static void hsy_drop_418(hsy_m1_set__182* v) {
+static void hsy_drop_418(hsy_m1_set__183* v) {
     hsy_drop_419(&v->table);
 }
 
@@ -19877,14 +19888,14 @@ static void hsy_drop_612(hsy_vector_152* v) {
     free(v->data);
 }
 
-static void hsy_drop_611(hsy_m1_dict__184* v) {
+static void hsy_drop_611(hsy_m1_dict__186* v) {
     hsy_drop_1(&v->names);
     hsy_drop_612(&v->entries);
     hsy_drop_7(&v->hashes);
     hsy_drop_8(&v->slots);
 }
 
-static void hsy_drop_613(hsy_m1_dict__183* v) {
+static void hsy_drop_613(hsy_m1_dict__185* v) {
     hsy_drop_1(&v->names);
     hsy_drop_515(&v->entries);
     hsy_drop_7(&v->hashes);
@@ -24887,28 +24898,28 @@ HSY_UNUSED static size_t hsy_m1_dict__178_slot_of(hsy_m1_dict__178* self, hsy_st
     return at;
 }
 
-HSY_UNUSED static hsy_optional_146 hsy_m1_dict__184_get(hsy_m1_dict__184* self, hsy_str* key) {
+HSY_UNUSED static hsy_optional_146 hsy_m1_dict__186_get(hsy_m1_dict__186* self, hsy_str* key) {
     (void)self; (void)key;
-    hsy_optional_33 entry = hsy_m1_dict__184_entry_of((&(*self)), key);
+    hsy_optional_33 entry = hsy_m1_dict__186_entry_of((&(*self)), key);
     if ((!entry.has)) {
         return ((hsy_optional_146){.has = false});
     }
     return ((hsy_optional_146){.has = true, .value = (*self).entries.data[hsy_index((uint64_t)(entry.value), (*self).entries.len)]});
 }
 
-HSY_UNUSED static hsy_optional_33 hsy_m1_dict__184_entry_of(hsy_m1_dict__184* self, hsy_str* key) {
+HSY_UNUSED static hsy_optional_33 hsy_m1_dict__186_entry_of(hsy_m1_dict__186* self, hsy_str* key) {
     (void)self; (void)key;
     if (((&(*self).slots)->len) == ((size_t)0LL)) {
         return ((hsy_optional_33){.has = false});
     }
-    size_t at = hsy_m1_dict__184_slot_of((&(*self)), key, hsy_m1_str__hash((&(*key))));
+    size_t at = hsy_m1_dict__186_slot_of((&(*self)), key, hsy_m1_str__hash((&(*key))));
     if ((*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)].entry == ((size_t)0LL)) {
         return ((hsy_optional_33){.has = false});
     }
     return ((hsy_optional_33){.has = true, .value = hsy_sub_size((*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)].entry, ((size_t)1LL))});
 }
 
-HSY_UNUSED static size_t hsy_m1_dict__184_slot_of(hsy_m1_dict__184* self, hsy_str* key, uint64_t hash) {
+HSY_UNUSED static size_t hsy_m1_dict__186_slot_of(hsy_m1_dict__186* self, hsy_str* key, uint64_t hash) {
     (void)self; (void)key; (void)hash;
     size_t mask = hsy_sub_size(((&(*self).slots)->len), ((size_t)1LL));
     size_t at = ((size_t)(((size_t)hash) & mask));
@@ -24921,28 +24932,28 @@ HSY_UNUSED static size_t hsy_m1_dict__184_slot_of(hsy_m1_dict__184* self, hsy_st
     return at;
 }
 
-HSY_UNUSED static hsy_optional_149 hsy_m1_dict__183_get(hsy_m1_dict__183* self, hsy_str* key) {
+HSY_UNUSED static hsy_optional_149 hsy_m1_dict__185_get(hsy_m1_dict__185* self, hsy_str* key) {
     (void)self; (void)key;
-    hsy_optional_33 entry = hsy_m1_dict__183_entry_of((&(*self)), key);
+    hsy_optional_33 entry = hsy_m1_dict__185_entry_of((&(*self)), key);
     if ((!entry.has)) {
         return ((hsy_optional_149){.has = false});
     }
     return ((hsy_optional_149){.has = true, .value = ({ hsy_tuple_150 hsy_v651_source = (*self).entries.data[hsy_index((uint64_t)(entry.value), (*self).entries.len)]; hsy_copy_78(&hsy_v651_source); })});
 }
 
-HSY_UNUSED static hsy_optional_33 hsy_m1_dict__183_entry_of(hsy_m1_dict__183* self, hsy_str* key) {
+HSY_UNUSED static hsy_optional_33 hsy_m1_dict__185_entry_of(hsy_m1_dict__185* self, hsy_str* key) {
     (void)self; (void)key;
     if (((&(*self).slots)->len) == ((size_t)0LL)) {
         return ((hsy_optional_33){.has = false});
     }
-    size_t at = hsy_m1_dict__183_slot_of((&(*self)), key, hsy_m1_str__hash((&(*key))));
+    size_t at = hsy_m1_dict__185_slot_of((&(*self)), key, hsy_m1_str__hash((&(*key))));
     if ((*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)].entry == ((size_t)0LL)) {
         return ((hsy_optional_33){.has = false});
     }
     return ((hsy_optional_33){.has = true, .value = hsy_sub_size((*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)].entry, ((size_t)1LL))});
 }
 
-HSY_UNUSED static size_t hsy_m1_dict__183_slot_of(hsy_m1_dict__183* self, hsy_str* key, uint64_t hash) {
+HSY_UNUSED static size_t hsy_m1_dict__185_slot_of(hsy_m1_dict__185* self, hsy_str* key, uint64_t hash) {
     (void)self; (void)key; (void)hash;
     size_t mask = hsy_sub_size(((&(*self).slots)->len), ((size_t)1LL));
     size_t at = ((size_t)(((size_t)hash) & mask));
@@ -24955,13 +24966,13 @@ HSY_UNUSED static size_t hsy_m1_dict__183_slot_of(hsy_m1_dict__183* self, hsy_st
     return at;
 }
 
-HSY_UNUSED static void hsy_m1_dict__184_set_index(hsy_m1_dict__184* self, hsy_str key, hsy_tuple_147 value) {
+HSY_UNUSED static void hsy_m1_dict__186_set_index(hsy_m1_dict__186* self, hsy_str key, hsy_tuple_147 value) {
     (void)self; (void)key; (void)value;
     HSY_UNUSED hsy_str* hsy_v653_owned = &key;
     uint64_t hash = hsy_m1_str__hash((&key));
     size_t at = ((size_t)0LL);
     if (((&(*self).slots)->len) > ((size_t)0LL)) {
-        at = hsy_m1_dict__184_slot_of((&(*self)), (&key), hash);
+        at = hsy_m1_dict__186_slot_of((&(*self)), (&key), hash);
         size_t entry = (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)].entry;
         if (entry != ((size_t)0LL)) {
             (*self).entries.data[hsy_index((uint64_t)(hsy_sub_size(entry, ((size_t)1LL))), (*self).entries.len)] = value;
@@ -24970,8 +24981,8 @@ HSY_UNUSED static void hsy_m1_dict__184_set_index(hsy_m1_dict__184* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        hsy_m1_dict__184_rebuild((&(*self)), hsy_m1_max__38((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_33){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})));
-        at = hsy_m1_dict__184_slot_of((&(*self)), (&key), hash);
+        hsy_m1_dict__186_rebuild((&(*self)), hsy_m1_max__38((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_33){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})));
+        at = hsy_m1_dict__186_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
     hsy_vector_0_push((&(*self).names), ({ hsy_str hsy_v654_moved = key; memset(&key, 0, sizeof key); hsy_v654_moved; }));
@@ -24985,7 +24996,7 @@ HSY_UNUSED static size_t hsy_m1_max__38(size_t* a, hsy_optional_33 b) {
     return hsy_m1_pick__35(a, b, false);
 }
 
-HSY_UNUSED static void hsy_m1_dict__184_rebuild(hsy_m1_dict__184* self, size_t count) {
+HSY_UNUSED static void hsy_m1_dict__186_rebuild(hsy_m1_dict__186* self, size_t count) {
     (void)self; (void)count;
     hsy_vector_29_clear((&(*self).slots));
     {
@@ -24997,20 +25008,20 @@ HSY_UNUSED static void hsy_m1_dict__184_rebuild(hsy_m1_dict__184* self, size_t c
     {
         const size_t hsy_v657_end = ((&(*self).names)->len);
         for (size_t entry = ((size_t)0LL); entry < hsy_v657_end; entry = entry + 1) {
-            size_t at = hsy_m1_dict__184_slot_of((&(*self)), (&(*self).names.data[hsy_index((uint64_t)(entry), (*self).names.len)]), (*self).hashes.data[hsy_index((uint64_t)(entry), (*self).hashes.len)]);
+            size_t at = hsy_m1_dict__186_slot_of((&(*self)), (&(*self).names.data[hsy_index((uint64_t)(entry), (*self).names.len)]), (*self).hashes.data[hsy_index((uint64_t)(entry), (*self).hashes.len)]);
             (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(entry, ((size_t)1LL)), (*self).hashes.data[hsy_index((uint64_t)(entry), (*self).hashes.len)]});
         }
     }
 }
 
-HSY_UNUSED static void hsy_m1_dict__183_set_index(hsy_m1_dict__183* self, hsy_str key, hsy_tuple_150 value) {
+HSY_UNUSED static void hsy_m1_dict__185_set_index(hsy_m1_dict__185* self, hsy_str key, hsy_tuple_150 value) {
     (void)self; (void)key; (void)value;
     HSY_UNUSED hsy_str* hsy_v659_owned = &key;
     HSY_UNUSED hsy_tuple_150* hsy_v660_owned = &value;
     uint64_t hash = hsy_m1_str__hash((&key));
     size_t at = ((size_t)0LL);
     if (((&(*self).slots)->len) > ((size_t)0LL)) {
-        at = hsy_m1_dict__183_slot_of((&(*self)), (&key), hash);
+        at = hsy_m1_dict__185_slot_of((&(*self)), (&key), hash);
         size_t entry = (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)].entry;
         if (entry != ((size_t)0LL)) {
             { hsy_tuple_150 hsy_new = ({ hsy_tuple_150 hsy_v661_moved = value; memset(&value, 0, sizeof value); hsy_v661_moved; }); hsy_drop_94(&(*self).entries.data[hsy_index((uint64_t)(hsy_sub_size(entry, ((size_t)1LL))), (*self).entries.len)]); (*self).entries.data[hsy_index((uint64_t)(hsy_sub_size(entry, ((size_t)1LL))), (*self).entries.len)] = hsy_new; }
@@ -25019,8 +25030,8 @@ HSY_UNUSED static void hsy_m1_dict__183_set_index(hsy_m1_dict__183* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        hsy_m1_dict__183_rebuild((&(*self)), hsy_m1_max__38((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_33){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})));
-        at = hsy_m1_dict__183_slot_of((&(*self)), (&key), hash);
+        hsy_m1_dict__185_rebuild((&(*self)), hsy_m1_max__38((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_33){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})));
+        at = hsy_m1_dict__185_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
     hsy_vector_0_push((&(*self).names), ({ hsy_str hsy_v662_moved = key; memset(&key, 0, sizeof key); hsy_v662_moved; }));
@@ -25029,7 +25040,7 @@ HSY_UNUSED static void hsy_m1_dict__183_set_index(hsy_m1_dict__183* self, hsy_st
     hsy_drop_94(&(*hsy_v660_owned)); hsy_str_drop(&(*hsy_v659_owned));
 }
 
-HSY_UNUSED static void hsy_m1_dict__183_rebuild(hsy_m1_dict__183* self, size_t count) {
+HSY_UNUSED static void hsy_m1_dict__185_rebuild(hsy_m1_dict__185* self, size_t count) {
     (void)self; (void)count;
     hsy_vector_29_clear((&(*self).slots));
     {
@@ -25041,7 +25052,7 @@ HSY_UNUSED static void hsy_m1_dict__183_rebuild(hsy_m1_dict__183* self, size_t c
     {
         const size_t hsy_v666_end = ((&(*self).names)->len);
         for (size_t entry = ((size_t)0LL); entry < hsy_v666_end; entry = entry + 1) {
-            size_t at = hsy_m1_dict__183_slot_of((&(*self)), (&(*self).names.data[hsy_index((uint64_t)(entry), (*self).names.len)]), (*self).hashes.data[hsy_index((uint64_t)(entry), (*self).hashes.len)]);
+            size_t at = hsy_m1_dict__185_slot_of((&(*self)), (&(*self).names.data[hsy_index((uint64_t)(entry), (*self).names.len)]), (*self).hashes.data[hsy_index((uint64_t)(entry), (*self).hashes.len)]);
             (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(entry, ((size_t)1LL)), (*self).hashes.data[hsy_index((uint64_t)(entry), (*self).hashes.len)]});
         }
     }
@@ -26137,7 +26148,7 @@ HSY_UNUSED static size_t hsy_m1_dict__161_slot_of(hsy_m1_dict__161* self, hsy_st
     return at;
 }
 
-HSY_UNUSED static void hsy_m1_set__182_add(hsy_m1_set__182* self, hsy_str item) {
+HSY_UNUSED static void hsy_m1_set__183_add(hsy_m1_set__183* self, hsy_str item) {
     (void)self; (void)item;
     HSY_UNUSED hsy_str* hsy_v739_owned = &item;
     hsy_m1_dict__168_set_index((&(*self).table), ({ hsy_str hsy_v740_moved = item; memset(&item, 0, sizeof item); hsy_v740_moved; }), true);
@@ -26281,7 +26292,7 @@ HSY_UNUSED static size_t hsy_m1_dict__177_slot_of(hsy_m1_dict__177* self, hsy_st
     return at;
 }
 
-HSY_UNUSED static bool hsy_m1_set__182_contains(hsy_m1_set__182* self, hsy_str* item) {
+HSY_UNUSED static bool hsy_m1_set__183_contains(hsy_m1_set__183* self, hsy_str* item) {
     (void)self; (void)item;
     return hsy_m1_dict__168_contains((&(*self).table), (&(*item)));
 }
@@ -37289,16 +37300,16 @@ HSY_UNUSED static hsy_vector_291 hsy_m20_complete(hsy_m17_Analysis* a, hsy_str* 
     } else {
         { hsy_vector_291 hsy_new = hsy_m20_names(a, line); hsy_drop_211(&items); items = hsy_new; }
     }
-    hsy_m1_set__182 seen = ((hsy_m1_set__182){((hsy_m1_dict__168){((hsy_vector_0){0}), ((hsy_vector_170){0}), ((hsy_vector_28){0}), ((hsy_vector_29){0})})});
-    HSY_UNUSED hsy_m1_set__182* hsy_v4400_owned = &seen;
+    hsy_m1_set__183 seen = ((hsy_m1_set__183){((hsy_m1_dict__168){((hsy_vector_0){0}), ((hsy_vector_170){0}), ((hsy_vector_28){0}), ((hsy_vector_29){0})})});
+    HSY_UNUSED hsy_m1_set__183* hsy_v4400_owned = &seen;
     hsy_vector_291 kept = ({ hsy_vector_291 hsy_v4401_vector = {0}; hsy_v4401_vector; });
     HSY_UNUSED hsy_vector_291* hsy_v4402_owned = &kept;
     {
         hsy_vector_291* hsy_v4403_items = (&items);
         for (size_t hsy_v4404_i = 0; hsy_v4404_i < hsy_v4403_items->len; hsy_v4404_i++) {
             hsy_m20_Item* each = &hsy_v4403_items->data[hsy_v4404_i];
-            if (!hsy_m1_set__182_contains((&seen), (&(*each).label))) {
-                hsy_m1_set__182_add((&seen), ({ hsy_str hsy_v4405_source = (*each).label; hsy_str_copy(&hsy_v4405_source); }));
+            if (!hsy_m1_set__183_contains((&seen), (&(*each).label))) {
+                hsy_m1_set__183_add((&seen), ({ hsy_str hsy_v4405_source = (*each).label; hsy_str_copy(&hsy_v4405_source); }));
                 hsy_vector_291_push((&kept), ({ hsy_m20_Item hsy_v4406_source = (*each); hsy_copy_417(&hsy_v4406_source); }));
             }
         }
@@ -43805,10 +43816,10 @@ HSY_UNUSED static hsy_vector_0 hsy_m29_embedded_paths(hsy_m25_ParsedFile* file) 
 HSY_UNUSED static hsy_result_575 hsy_m29_graph(hsy_m10_Project* project, hsy_str* main_path, hsy_str text, hsy_optional_1* test, hsy_optional_387* open) {
     (void)project; (void)main_path; (void)text; (void)test; (void)open;
     HSY_UNUSED hsy_str* hsy_v6937_owned = &text;
-    hsy_m1_set__182 seen = ((hsy_m1_set__182){((hsy_m1_dict__168){((hsy_vector_0){0}), ((hsy_vector_170){0}), ((hsy_vector_28){0}), ((hsy_vector_29){0})})});
-    HSY_UNUSED hsy_m1_set__182* hsy_v6938_owned = &seen;
-    hsy_m1_set__182_add((&seen), ((hsy_str){(char*)"main", 4, 0}));
-    hsy_m1_set__182_add((&seen), ({ hsy_str hsy_v6939_source = hsy_g30_PRELUDE; hsy_str_copy(&hsy_v6939_source); }));
+    hsy_m1_set__183 seen = ((hsy_m1_set__183){((hsy_m1_dict__168){((hsy_vector_0){0}), ((hsy_vector_170){0}), ((hsy_vector_28){0}), ((hsy_vector_29){0})})});
+    HSY_UNUSED hsy_m1_set__183* hsy_v6938_owned = &seen;
+    hsy_m1_set__183_add((&seen), ((hsy_str){(char*)"main", 4, 0}));
+    hsy_m1_set__183_add((&seen), ({ hsy_str hsy_v6939_source = hsy_g30_PRELUDE; hsy_str_copy(&hsy_v6939_source); }));
     hsy_optional_1 prelude = hsy_m30_stdlib_source((&hsy_g30_PRELUDE));
     HSY_UNUSED hsy_optional_1* hsy_v6940_owned = &prelude;
     if ((!prelude.has)) {
@@ -43838,8 +43849,8 @@ HSY_UNUSED static hsy_result_575 hsy_m29_graph(hsy_m10_Project* project, hsy_str
                 { hsy_vector_0 hsy_new = ({ hsy_vector_0 hsy_v6962_source = found.name; hsy_copy_95(&hsy_v6962_source); }); hsy_drop_1(&(*each).module); (*each).module = hsy_new; }
                 hsy_str full = ({ hsy_str hsy_v6963_lent = ((hsy_str){(char*)".", 1, 0}); __typeof__(hsy_m1_str__join(&hsy_v6963_lent, (&found.name))) hsy_v6964_result = hsy_m1_str__join(&hsy_v6963_lent, (&found.name)); hsy_str_drop(&hsy_v6963_lent); hsy_v6964_result; });
                 HSY_UNUSED hsy_str* hsy_v6965_owned = &full;
-                if (!hsy_m1_set__182_contains((&seen), (&full))) {
-                    hsy_m1_set__182_add((&seen), ({ hsy_str hsy_v6966_source = full; hsy_str_copy(&hsy_v6966_source); }));
+                if (!hsy_m1_set__183_contains((&seen), (&full))) {
+                    hsy_m1_set__183_add((&seen), ({ hsy_str hsy_v6966_source = full; hsy_str_copy(&hsy_v6966_source); }));
                     hsy_m29_Pending next_module = ({ hsy_result_585 hsy_v6968_call = hsy_m29_read((&found), ({ hsy_str hsy_v6967_moved = full; memset(&full, 0, sizeof full); hsy_v6967_moved; }), (*each).span, (&pending.shown), open); if (hsy_v6968_call.err) { { hsy_result_575 hsy_out = {0}; switch (hsy_v6968_call.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_v6968_call.as.e0; break; default: break; } hsy_str_drop(&(*hsy_v6965_owned)); hsy_drop_454(&(*hsy_v6961_owned)); hsy_drop_267(&(*hsy_v6957_owned)); hsy_drop_451(&(*hsy_v6955_owned)); hsy_drop_276(&(*hsy_v6953_owned)); hsy_drop_6(&(*hsy_v6951_owned)); hsy_drop_1(&(*hsy_v6949_owned)); hsy_drop_453(&(*hsy_v6946_owned)); hsy_drop_4(&(*hsy_v6940_owned)); hsy_drop_418(&(*hsy_v6938_owned)); hsy_str_drop(&(*hsy_v6937_owned)); return hsy_out; } } hsy_v6968_call.value; });
                     HSY_UNUSED hsy_m29_Pending* hsy_v6969_owned = &next_module;
                     next_module.source = ((&sources)->len);
@@ -44271,7 +44282,7 @@ HSY_UNUSED static hsy_optional_1 hsy_m30_stdlib_source(hsy_str* name) {
         return ((hsy_optional_1){.has = true, .value = ((hsy_str){(char*)"# time: measuring durations, waiting, and the date. Durations are in seconds unless `unit=`\n# says otherwise: `time.elapsed(start, unit=time.Unit.Ms)`.\n\n# A unit of time, for `unit=`.\nmanual enum Unit:\n    H\n    M\n    S\n    Ms\n    Us\n    Ns\n\n    # The length of the unit in nanoseconds.\n    method nanoseconds(&self) -> i64:\n        match self:\n            case Unit.H:\n                return 3600000000000\n            case Unit.M:\n                return 60000000000\n            case Unit.S:\n                return 1000000000\n            case Unit.Ms:\n                return 1000000\n            case Unit.Us:\n                return 1000\n            case Unit.Ns:\n                return 1\n\npriv manual struct Timespec:\n    seconds: i64\n    nanoseconds: i64\n\n@symbol(\"clock_gettime\")\npriv extern fn c_clock_gettime(clock: i32, out: ptr[Timespec]) -> i32\n@symbol(\"nanosleep\")\npriv extern fn c_nanosleep(wanted: ptr[Timespec], left: Optional[ptr[Timespec]]) -> i32\n@symbol(\"QueryPerformanceCounter\")\npriv extern fn win_counter(out: ptr[i64]) -> i32\n@symbol(\"QueryPerformanceFrequency\")\npriv extern fn win_frequency(out: ptr[i64]) -> i32\n@symbol(\"GetSystemTimeAsFileTime\")\npriv extern fn win_file_time(out: ptr[i64])\n@symbol(\"Sleep\")\npriv extern fn win_sleep(ms: u32)\n\n# Nanoseconds on a clock that only moves forward.\npriv manual fn steady_now() -> i64:\n    comptime if target.os == \"windows\":\n        mut ticks: i64 = 0\n        mut frequency: i64 = 1\n        win_counter(ptr(&ticks))\n        win_frequency(ptr(&frequency))\n        return i64(f64(ticks) * (1000000000.0 / f64(frequency)))\n    else:\n        mut now: Timespec = Timespec(seconds=0, nanoseconds=0)\n        comptime if target.os == \"macos\":\n            c_clock_gettime(6, ptr(&now))\n        else:\n            c_clock_gettime(1, ptr(&now))\n        return now.seconds * 1000000000 + now.nanoseconds\n\n# A moment, from `now()`, to measure the time since.\nmanual struct Instant:\n    priv nanoseconds: i64\n\nmanual fn now() -> Instant:\n    return Instant(nanoseconds=steady_now())\n\n# The time since `start`.\nmanual fn elapsed(start: &Instant, unit: Unit = Unit.S) -> f64:\n    return f64(steady_now() - start.nanoseconds) / f64(unit.nanoseconds())\n\n# The time since 1 January 1970, UTC.\nmanual fn timestamp(unit: Unit = Unit.S) -> f64:\n    comptime if target.os == \"windows\":\n        # Hundreds of nanoseconds since 1601.\n        mut since_1601: i64 = 0\n        win_file_time(ptr(&since_1601))\n        return f64(since_1601 - 116444736000000000) * 100.0 / f64(unit.nanoseconds())\n    else:\n        mut now: Timespec = Timespec(seconds=0, nanoseconds=0)\n        c_clock_gettime(0, ptr(&now))\n        return (f64(now.seconds) * 1000000000.0 + f64(now.nanoseconds)) / f64(unit.nanoseconds())\n\n# Waits `duration`.\nmanual fn sleep(duration: f64, unit: Unit = Unit.S):\n    if duration <= 0.0:\n        return\n    const total: i64 = i64(duration * f64(unit.nanoseconds()))\n    comptime if target.os == \"windows\":\n        win_sleep(u32(total // 1000000))\n    else:\n        mut wanted: Timespec = Timespec(seconds=total // 1000000000, nanoseconds=total % 1000000000)\n        c_nanosleep(ptr(&wanted), None)\n\n# A day and a time, in UTC; written `2026/11/16 00:06:00`.\nmanual struct Date(Show):\n    year: i64\n    month: i64\n    day: i64\n    hour: i64\n    minute: i64\n    second: i64\n\n    method show(&self) -> str:\n        return f\"{self.year}/{two(self.month)}/{two(self.day)} {two(self.hour)}:{two(self.minute)}:{two(self.second)}\"\n\npriv manual fn two(n: i64) -> str:\n    if n < 10:\n        return f\"0{n}\"\n    return f\"{n}\"\n\n# The date of a timestamp in seconds, by default now.\nmanual fn date(t: f64 = -1.0) -> Date:\n    mut seconds: i64 = i64(t)\n    if t < 0.0:\n        seconds = i64(timestamp())\n    mut days: i64 = seconds // 86400\n    const rest: i64 = seconds % 86400\n    # Days to a civil date, after Howard Hinnant's algorithm.\n    days += 719468\n    const era: i64 = days // 146097\n    const day_of_era: i64 = days - era * 146097\n    const year_of_era: i64 = (day_of_era - day_of_era // 1460 + day_of_era // 36524 - day_of_era // 146096) // 365\n    const day_of_year: i64 = day_of_era - (365 * year_of_era + year_of_era // 4 - year_of_era // 100)\n    const month_index: i64 = (5 * day_of_year + 2) // 153\n    const day: i64 = day_of_year - (153 * month_index + 2) // 5 + 1\n    mut month: i64 = month_index + 3\n    if month > 12:\n        month -= 12\n    mut year: i64 = year_of_era + era * 400\n    if month <= 2:\n        year += 1\n    return Date(year=year, month=month, day=day, hour=rest // 3600, minute=rest % 3600 // 60, second=rest % 60)\n", 4592, 0})});
     }
     if (({ bool hsy_v7163_result = hsy_str_eq((&(*name)), (&((hsy_str){(char*)"os", 2, 0}))); hsy_v7163_result; })) {
-        return ((hsy_optional_1){.has = true, .value = ((hsy_str){(char*)"# os: the program's arguments, its environment, other programs, and leaving.\n\nfrom io import IoError\n\n@symbol(\"hsy_arg_count\")\npriv extern fn arg_count() -> size\n@symbol(\"hsy_arg\")\npriv extern fn arg(i: size) -> ptr[u8]\n@symbol(\"getenv\")\npriv extern fn c_getenv(name: ptr[u8]) -> Optional[ptr[u8]]\n@symbol(\"getcwd\")\npriv extern fn c_getcwd(buffer: ptr[u8], length: size) -> Optional[ptr[u8]]\n@symbol(\"hsy_set_env\")\npriv extern fn c_set_env(name: ptr[u8], value: ptr[u8]) -> i32\n@symbol(\"hsy_process_run\")\npriv extern fn c_process_run(argv: ptr[Optional[ptr[u8]]], cwd: Optional[ptr[u8]], capture: i32, input: ptr[u8], input_length: size, has_input: i32) -> ptr[u8]\n@symbol(\"hsy_process_code\")\npriv extern fn c_process_code(process: ptr[u8]) -> i32\n@symbol(\"hsy_process_failure\")\npriv extern fn c_process_failure(process: ptr[u8]) -> i32\n@symbol(\"hsy_process_reason\")\npriv extern fn c_process_reason(process: ptr[u8]) -> ptr[u8]\n@symbol(\"hsy_process_data\")\npriv extern fn c_process_data(process: ptr[u8], which: i32) -> ptr[u8]\n@symbol(\"hsy_process_length\")\npriv extern fn c_process_length(process: ptr[u8], which: i32) -> size\n@symbol(\"hsy_process_close\")\npriv extern fn c_process_close(process: ptr[u8])\n@symbol(\"hsy_error_text\")\npriv extern fn error_text() -> ptr[u8]\n@symbol(\"access\")\npriv extern fn c_access(path: ptr[u8], mode: i32) -> i32\n@symbol(\"hsy_is_file\")\npriv extern fn is_file(path: ptr[u8]) -> i32\n@symbol(\"exit\")\npriv extern fn c_exit(code: i32)\n\n# The words the program was started with, its own path first.\nmanual fn args() -> vector[str]:\n    mut words: vector[str] = []\n    for i in range(arg_count()):\n        words.push(str.from_c(arg(i)))\n    return words\n\n# The value of an environment variable.\nmanual fn env(name: &str) -> Optional[str]:\n    const value: Optional[ptr[u8]] = c_getenv(name.to_c())\n    if value is None:\n        return None\n    return str.from_c(value)\n\n# Sets an environment variable, for this program and the programs it runs from then on.\nmanual fn set_env(name: &str, value: &str) raises IoError:\n    if byte_len(name) == 0 or name.contains(\"=\"):\n        raise IoError(path=name.copy(), reason=\"an environment variable's name is not empty and has no `=`\")\n    if c_set_env(name.to_c(), value.to_c()) != 0:\n        raise IoError(path=name.copy(), reason=str.from_c(error_text()))\n\n# The folder the program works in.\nmanual fn cwd() -> str raises IoError:\n    mut buffer: vector[u8] = []\n    for _ in range(4096):\n        buffer.push(0)\n    const path: Optional[ptr[u8]] = c_getcwd(ptr(&buffer[0]), 4096)\n    if path is None:\n        raise IoError(path=\".\", reason=str.from_c(error_text()))\n    return str.from_c(path)\n\n# What a program run by `output` wrote, and how it ended.\nmanual struct Output:\n    # The exit code: 0 for success.\n    code: i32\n    # The bytes it wrote to its output, and to its errors; `str.from_any_bytes` reads a text.\n    out: vector[u8]\n    err: vector[u8]\n\n# Runs a program, its name first, `os.run([\"git\", \"status\"])`, and gives its exit code. Its\n# output goes where this program's goes. `cwd=` names the folder it runs in, this program's\n# by default. `input=` is the text the program reads as its input, `os.run([\"sort\"],\n# input=\"b\\na\\n\")`; without it, the program reads this program's input.\nmanual fn run(command: &vector[str], cwd: &str = \"\", input: &str = \"\") -> i32 raises IoError:\n    const process: ptr[u8] = check start(command, cwd, False, input)\n    const code: i32 = c_process_code(process)\n    c_process_close(process)\n    return code\n\n# Runs a program as `run` does, `input=` included, and gives what it wrote, its output and its\n# errors apart: `os.output([\"hsy\", \"--version\"]).out`. It waits until the program has ended.\nmanual fn output(command: &vector[str], cwd: &str = \"\", input: &str = \"\") -> Output raises IoError:\n    const process: ptr[u8] = check start(command, cwd, True, input)\n    const result: Output = Output(code=c_process_code(process), out=bytes_of(process, 1), err=bytes_of(process, 2))\n    c_process_close(process)\n    return result\n\n# The program of `command`, run to its end; `IoError` if the folder or the program is missing.\npriv manual fn start(command: &vector[str], cwd: &str, capture: bool, input: &str) -> ptr[u8] raises IoError:\n    if len(command) == 0:\n        raise IoError(path=\"\", reason=\"a program to run needs its name\")\n    mut argv: vector[Optional[ptr[u8]]] = []\n    for i in range(len(command)):\n        argv.push(command[i].to_c())\n    argv.push(None)\n    mut folder: Optional[ptr[u8]] = None\n    if byte_len(cwd) > 0:\n        folder = cwd.to_c()\n    mut flag: i32 = 0\n    if capture:\n        flag = 1\n    mut has_input: i32 = 0\n    if byte_len(input) > 0:\n        has_input = 1\n    const process: ptr[u8] = c_process_run(ptr(&argv[0]), folder, flag, input.to_c(), byte_len(input), has_input)\n    const failure: i32 = c_process_failure(process)\n    if failure == 0:\n        return process\n    const reason: str = str.from_c(c_process_reason(process))\n    c_process_close(process)\n    if failure == 1:\n        raise IoError(path=cwd.copy(), reason=reason)\n    raise IoError(path=command[0].copy(), reason=reason)\n\npriv manual fn bytes_of(process: ptr[u8], which: i32) -> vector[u8]:\n    const data: ptr[u8] = c_process_data(process, which)\n    mut bytes: vector[u8] = []\n    for i in range(c_process_length(process, which)):\n        bytes.push(data[i])\n    return bytes\n\n# The path of the program `name` that `run` would start, found as the system finds it: in each\n# folder of `PATH`, and on Windows with each extension of `PATHEXT` (`.exe`, `.bat`...). `None`\n# when it is nowhere; a `name` with a `/` (or `\\` on Windows) is given back if it exists.\nmanual fn which(name: &str) -> Optional[str]:\n    comptime if target.os == \"windows\":\n        if name.contains(\"/\") or name.contains(\"\\\\\"):\n            return found_file(name)\n        mut extensions: vector[str] = [\"\"]\n        const listed: Optional[str] = env(\"PATHEXT\")\n        if listed is not None:\n            for ext in listed.split(\";\"):\n                if byte_len(ext) > 0:\n                    extensions.push(ext.lower())\n        else:\n            extensions = [\"\", \".exe\", \".bat\", \".cmd\"]\n        for folder in path_folders(\";\"):\n            for ext in &extensions:\n                const candidate: Optional[str] = found_file(&(folder + \"\\\\\" + name + ext))\n                if candidate is not None:\n                    return candidate\n        return None\n    else:\n        if name.contains(\"/\"):\n            return runnable(name)\n        for folder in path_folders(\":\"):\n            const candidate: Optional[str] = runnable(&(folder + \"/\" + name))\n            if candidate is not None:\n                return candidate\n        return None\n\n# The folders of `PATH`, an empty one being the current folder.\npriv manual fn path_folders(separator: &str) -> vector[str]:\n    mut folders: vector[str] = []\n    const listed: Optional[str] = env(\"PATH\")\n    if listed is None:\n        return folders\n    for folder in listed.split(separator):\n        if byte_len(folder) == 0:\n            folders.push(\".\")\n        else:\n            folders.push(folder.copy())\n    return folders\n\n# `path` when it is a file this program may run.\npriv manual fn runnable(path: &str) -> Optional[str]:\n    if c_access(path.to_c(), 1) == 0 and is_file(path.to_c()) == 1:\n        return path.copy()\n    return None\n\npriv manual fn found_file(path: &str) -> Optional[str]:\n    if is_file(path.to_c()) == 1:\n        return path.copy()\n    return None\n\n# Ends the program now, with `code` (0 for success). Values still alive are not released.\nmanual fn exit(code: i32):\n    c_exit(code)\n", 7651, 0})});
+        return ((hsy_optional_1){.has = true, .value = ((hsy_str){(char*)"# os: the program's arguments, its environment, other programs, and leaving.\n\nfrom io import IoError\n\n@symbol(\"hsy_arg_count\")\npriv extern fn arg_count() -> size\n@symbol(\"hsy_arg\")\npriv extern fn arg(i: size) -> ptr[u8]\n@symbol(\"getenv\")\npriv extern fn c_getenv(name: ptr[u8]) -> Optional[ptr[u8]]\n@symbol(\"getcwd\")\npriv extern fn c_getcwd(buffer: ptr[u8], length: size) -> Optional[ptr[u8]]\n@symbol(\"hsy_set_env\")\npriv extern fn c_set_env(name: ptr[u8], value: ptr[u8]) -> i32\n@symbol(\"hsy_unset_env\")\npriv extern fn c_unset_env(name: ptr[u8]) -> i32\n@symbol(\"hsy_wipe\")\npriv extern fn wipe(at: ptr[u8], count: size)\n@symbol(\"hsy_process_run\")\npriv extern fn c_process_run(argv: ptr[Optional[ptr[u8]]], cwd: Optional[ptr[u8]], capture: i32, input: ptr[u8], input_length: size, has_input: i32) -> ptr[u8]\n@symbol(\"hsy_process_code\")\npriv extern fn c_process_code(process: ptr[u8]) -> i32\n@symbol(\"hsy_process_failure\")\npriv extern fn c_process_failure(process: ptr[u8]) -> i32\n@symbol(\"hsy_process_reason\")\npriv extern fn c_process_reason(process: ptr[u8]) -> ptr[u8]\n@symbol(\"hsy_process_data\")\npriv extern fn c_process_data(process: ptr[u8], which: i32) -> ptr[u8]\n@symbol(\"hsy_process_length\")\npriv extern fn c_process_length(process: ptr[u8], which: i32) -> size\n@symbol(\"hsy_process_close\")\npriv extern fn c_process_close(process: ptr[u8])\n@symbol(\"hsy_error_text\")\npriv extern fn error_text() -> ptr[u8]\n@symbol(\"access\")\npriv extern fn c_access(path: ptr[u8], mode: i32) -> i32\n@symbol(\"hsy_is_file\")\npriv extern fn is_file(path: ptr[u8]) -> i32\n@symbol(\"exit\")\npriv extern fn c_exit(code: i32)\n\n# The words the program was started with, its own path first.\nmanual fn args() -> vector[str]:\n    mut words: vector[str] = []\n    for i in range(arg_count()):\n        words.push(str.from_c(arg(i)))\n    return words\n\n# The value of an environment variable.\nmanual fn env(name: &str) -> Optional[str]:\n    const value: Optional[ptr[u8]] = c_getenv(name.to_c())\n    if value is None:\n        return None\n    return str.from_c(value)\n\n# An environment variable holding a key, a token or a password, as a `Secret`: shown `***`,\n# wiped when released. By default it is then taken out of the environment: its text there is\n# overwritten with zeros (on Linux, `/proc/<pid>/environ` no longer shows it) and the variable\n# removed, so the programs started with `run` and `output` do not inherit it, and a second\n# `secret(name)` gives `None`. `keep=True` leaves it where it was.\nmanual fn secret(name: &str, keep: bool = False) -> Optional[Secret[str]]:\n    const value: Optional[ptr[u8]] = c_getenv(name.to_c())\n    if value is None:\n        return None\n    const text: str = str.from_c(value)\n    if not keep:\n        wipe(value, byte_len(text))\n        _ = c_unset_env(name.to_c())\n    return Secret(text)\n\n# Sets an environment variable, for this program and the programs it runs from then on.\nmanual fn set_env(name: &str, value: &str) raises IoError:\n    if byte_len(name) == 0 or name.contains(\"=\"):\n        raise IoError(path=name.copy(), reason=\"an environment variable's name is not empty and has no `=`\")\n    if c_set_env(name.to_c(), value.to_c()) != 0:\n        raise IoError(path=name.copy(), reason=str.from_c(error_text()))\n\n# The folder the program works in.\nmanual fn cwd() -> str raises IoError:\n    mut buffer: vector[u8] = []\n    for _ in range(4096):\n        buffer.push(0)\n    const path: Optional[ptr[u8]] = c_getcwd(ptr(&buffer[0]), 4096)\n    if path is None:\n        raise IoError(path=\".\", reason=str.from_c(error_text()))\n    return str.from_c(path)\n\n# What a program run by `output` wrote, and how it ended.\nmanual struct Output:\n    # The exit code: 0 for success.\n    code: i32\n    # The bytes it wrote to its output, and to its errors; `str.from_any_bytes` reads a text.\n    out: vector[u8]\n    err: vector[u8]\n\n# Runs a program, its name first, `os.run([\"git\", \"status\"])`, and gives its exit code. Its\n# output goes where this program's goes. `cwd=` names the folder it runs in, this program's\n# by default. `input=` is the text the program reads as its input, `os.run([\"sort\"],\n# input=\"b\\na\\n\")`; without it, the program reads this program's input.\nmanual fn run(command: &vector[str], cwd: &str = \"\", input: &str = \"\") -> i32 raises IoError:\n    const process: ptr[u8] = check start(command, cwd, False, input)\n    const code: i32 = c_process_code(process)\n    c_process_close(process)\n    return code\n\n# Runs a program as `run` does, `input=` included, and gives what it wrote, its output and its\n# errors apart: `os.output([\"hsy\", \"--version\"]).out`. It waits until the program has ended.\nmanual fn output(command: &vector[str], cwd: &str = \"\", input: &str = \"\") -> Output raises IoError:\n    const process: ptr[u8] = check start(command, cwd, True, input)\n    const result: Output = Output(code=c_process_code(process), out=bytes_of(process, 1), err=bytes_of(process, 2))\n    c_process_close(process)\n    return result\n\n# The program of `command`, run to its end; `IoError` if the folder or the program is missing.\npriv manual fn start(command: &vector[str], cwd: &str, capture: bool, input: &str) -> ptr[u8] raises IoError:\n    if len(command) == 0:\n        raise IoError(path=\"\", reason=\"a program to run needs its name\")\n    mut argv: vector[Optional[ptr[u8]]] = []\n    for i in range(len(command)):\n        argv.push(command[i].to_c())\n    argv.push(None)\n    mut folder: Optional[ptr[u8]] = None\n    if byte_len(cwd) > 0:\n        folder = cwd.to_c()\n    mut flag: i32 = 0\n    if capture:\n        flag = 1\n    mut has_input: i32 = 0\n    if byte_len(input) > 0:\n        has_input = 1\n    const process: ptr[u8] = c_process_run(ptr(&argv[0]), folder, flag, input.to_c(), byte_len(input), has_input)\n    const failure: i32 = c_process_failure(process)\n    if failure == 0:\n        return process\n    const reason: str = str.from_c(c_process_reason(process))\n    c_process_close(process)\n    if failure == 1:\n        raise IoError(path=cwd.copy(), reason=reason)\n    raise IoError(path=command[0].copy(), reason=reason)\n\npriv manual fn bytes_of(process: ptr[u8], which: i32) -> vector[u8]:\n    const data: ptr[u8] = c_process_data(process, which)\n    mut bytes: vector[u8] = []\n    for i in range(c_process_length(process, which)):\n        bytes.push(data[i])\n    return bytes\n\n# The path of the program `name` that `run` would start, found as the system finds it: in each\n# folder of `PATH`, and on Windows with each extension of `PATHEXT` (`.exe`, `.bat`...). `None`\n# when it is nowhere; a `name` with a `/` (or `\\` on Windows) is given back if it exists.\nmanual fn which(name: &str) -> Optional[str]:\n    comptime if target.os == \"windows\":\n        if name.contains(\"/\") or name.contains(\"\\\\\"):\n            return found_file(name)\n        mut extensions: vector[str] = [\"\"]\n        const listed: Optional[str] = env(\"PATHEXT\")\n        if listed is not None:\n            for ext in listed.split(\";\"):\n                if byte_len(ext) > 0:\n                    extensions.push(ext.lower())\n        else:\n            extensions = [\"\", \".exe\", \".bat\", \".cmd\"]\n        for folder in path_folders(\";\"):\n            for ext in &extensions:\n                const candidate: Optional[str] = found_file(&(folder + \"\\\\\" + name + ext))\n                if candidate is not None:\n                    return candidate\n        return None\n    else:\n        if name.contains(\"/\"):\n            return runnable(name)\n        for folder in path_folders(\":\"):\n            const candidate: Optional[str] = runnable(&(folder + \"/\" + name))\n            if candidate is not None:\n                return candidate\n        return None\n\n# The folders of `PATH`, an empty one being the current folder.\npriv manual fn path_folders(separator: &str) -> vector[str]:\n    mut folders: vector[str] = []\n    const listed: Optional[str] = env(\"PATH\")\n    if listed is None:\n        return folders\n    for folder in listed.split(separator):\n        if byte_len(folder) == 0:\n            folders.push(\".\")\n        else:\n            folders.push(folder.copy())\n    return folders\n\n# `path` when it is a file this program may run.\npriv manual fn runnable(path: &str) -> Optional[str]:\n    if c_access(path.to_c(), 1) == 0 and is_file(path.to_c()) == 1:\n        return path.copy()\n    return None\n\npriv manual fn found_file(path: &str) -> Optional[str]:\n    if is_file(path.to_c()) == 1:\n        return path.copy()\n    return None\n\n# Ends the program now, with `code` (0 for success). Values still alive are not released.\nmanual fn exit(code: i32):\n    c_exit(code)\n", 8560, 0})});
     }
     if (({ bool hsy_v7164_result = hsy_str_eq((&(*name)), (&((hsy_str){(char*)"mem", 3, 0}))); hsy_v7164_result; })) {
         return ((hsy_optional_1){.has = true, .value = ((hsy_str){(char*)"# mem: memory taken from the system in pages, for `manual` code.\n#\n#     import mem\n#\n#     mut a: mem.Arena = mem.arena()                    # pages of 64 KiB, taken as needed\n#     const n: mem.Ref[Node] = a.put(Node(1, \"one\"))     # the value moved in\n#     a[n].value = 2                                    # read and written through the arena\n#     const buf: mem.Ref[u8] = a.bytes(4096)             # 4096 bytes\n#     a[buf, 10] = 255\n#     a.reset()                                         # all of it released at once\n#\n# An arena hands out memory by moving a cursor through its current page, and takes a new\n# page from the system (`mmap`, `VirtualAlloc`) when that one is full; a request larger than a\n# page gets a page of its own. `reset()` releases what the values put in it own (a `str`, a\n# `vector`...), newest first, then gives every page but the first back to the system; the\n# arena going out of scope does the same, and gives back the last page.\n#\n# A `Ref` is checked at each use: `a[r]` stops the program when `r` comes from another arena,\n# or from before the last `reset`, and `a[r, i]` also when `i` is past its items.\n\n@symbol(\"hsy_arena_new\")\npriv extern fn arena_new(page: size) -> ptr[u8]\n@symbol(\"hsy_arena_bytes\")\npriv extern fn arena_bytes(arena: ptr[u8], count: size, align: size) -> ptr[u8]\n@symbol(\"hsy_arena_reset\")\npriv extern fn arena_reset(arena: ptr[u8])\n@symbol(\"hsy_arena_free\")\npriv extern fn arena_free(arena: ptr[u8])\n@symbol(\"hsy_arena_used\")\npriv extern fn arena_used(arena: ptr[u8]) -> size\n@symbol(\"hsy_arena_reserved\")\npriv extern fn arena_reserved(arena: ptr[u8]) -> size\n@symbol(\"hsy_arena_generation\")\npriv extern fn arena_generation(arena: ptr[u8]) -> u64\n\n# A place in an arena: `count` items of type `T`, valid until the arena's next `reset`.\n# `a[r]` is the first item, `a[r, i]` item `i`. `r.copy()` gives a second `Ref` to the same\n# place.\nmanual struct Ref[T]:\n    priv generation: u64\n    priv at: ptr[T]\n    priv count: size\n\n    # The number of items.\n    method len(&self) -> size:\n        return self.count\n\n# Memory handed out from pages, released all at once. `a.put(value)` moves a value in and\n# gives a `Ref[T]` to it; the compiler writes it, as it knows the value's size and how to\n# release it.\nmanual struct Arena(Drop):\n    priv handle: ptr[u8]\n\n    # `count` bytes, uninitialized, at an address that is a multiple of `align` (a power of\n    # two): room for a buffer. `ptr(&mut a[r])` gives their address, for C.\n    method bytes(&mut self, count: size, align: size = 16) -> Ref[u8]:\n        const at: ptr[u8] = arena_bytes(self.handle, count, align)\n        return Ref[u8](generation=arena_generation(self.handle), at=at, count=count)\n\n    # Releases what the values put in the arena own, and frees all its memory at once; the\n    # first page is kept for what comes next. Every `Ref` made until now stops working.\n    method reset(&mut self):\n        arena_reset(self.handle)\n\n    # The bytes handed out since the last `reset`, alignment gaps included.\n    method used(&self) -> size:\n        return arena_used(self.handle)\n\n    # The bytes taken from the system, page headers included.\n    method reserved(&self) -> size:\n        return arena_reserved(self.handle)\n\n    method drop(&mut self):\n        arena_free(self.handle)\n\n# A new arena whose pages hold `page` bytes, rounded up to whole system pages; the first page\n# is taken now.\nmanual fn arena(page: size = 65536) -> Arena:\n    return Arena(handle=arena_new(page))\n", 3503, 0})});
@@ -64073,15 +64084,15 @@ HSY_UNUSED static hsy_str hsy_m35_emit_program(hsy_m35_Emitter* e) {
     if ((handler.has)) {
         hsy_vector_0_push((&roots), ({ hsy_str hsy_v14475_source = handler.value; hsy_str_copy(&hsy_v14475_source); }));
     }
-    hsy_m1_set__182 used = hsy_m35_reachable(e, (&roots));
-    HSY_UNUSED hsy_m1_set__182* hsy_v14476_owned = &used;
+    hsy_m1_set__183 used = hsy_m35_reachable(e, (&roots));
+    HSY_UNUSED hsy_m1_set__183* hsy_v14476_owned = &used;
     hsy_vector_0 from_roots = ({ hsy_vector_0 hsy_v14477_vector = {0}; hsy_v14477_vector; });
     HSY_UNUSED hsy_vector_0* hsy_v14478_owned = &from_roots;
     if ((handler.has)) {
         hsy_vector_0_push((&from_roots), ({ hsy_str hsy_v14479_source = handler.value; hsy_str_copy(&hsy_v14479_source); }));
     }
-    hsy_m1_set__182 from_main = hsy_m35_reachable(e, (&from_roots));
-    HSY_UNUSED hsy_m1_set__182* hsy_v14480_owned = &from_main;
+    hsy_m1_set__183 from_main = hsy_m35_reachable(e, (&from_roots));
+    HSY_UNUSED hsy_m1_set__183* hsy_v14480_owned = &from_main;
     hsy_vector_725 deferred = ({ hsy_vector_725 hsy_v14481_vector = {0}; hsy_v14481_vector; });
     HSY_UNUSED hsy_vector_725* hsy_v14482_owned = &deferred;
     hsy_vector_725 bodies = ({ hsy_vector_725 hsy_v14483_vector = {0}; hsy_v14483_vector; });
@@ -64094,7 +64105,7 @@ HSY_UNUSED static hsy_str hsy_m35_emit_program(hsy_m35_Emitter* e) {
             hsy_m35_Body* body = &hsy_v14486_items->data[hsy_v14487_i];
             if (hsy_m1_dict__177_contains((&waiting), (&(*body).c_name))) {
                 hsy_vector_725_push((&deferred), ({ hsy_m35_Body hsy_v14488_source = (*body); hsy_copy_607(&hsy_v14488_source); }));
-            } else if (hsy_m1_set__182_contains((&from_main), (&(*body).c_name))) {
+            } else if (hsy_m1_set__183_contains((&from_main), (&(*body).c_name))) {
                 hsy_vector_725_push((&bodies), ({ hsy_m35_Body hsy_v14489_source = (*body); hsy_copy_607(&hsy_v14489_source); }));
             }
         }
@@ -64110,13 +64121,13 @@ HSY_UNUSED static hsy_str hsy_m35_emit_program(hsy_m35_Emitter* e) {
     HSY_UNUSED hsy_str* hsy_v14492_owned = &globals;
     hsy_str entry = hsy_m35_c_main(e);
     HSY_UNUSED hsy_str* hsy_v14493_owned = &entry;
-    hsy_m1_set__182 written = ((hsy_m1_set__182){((hsy_m1_dict__168){((hsy_vector_0){0}), ((hsy_vector_170){0}), ((hsy_vector_28){0}), ((hsy_vector_29){0})})});
-    HSY_UNUSED hsy_m1_set__182* hsy_v14494_owned = &written;
+    hsy_m1_set__183 written = ((hsy_m1_set__183){((hsy_m1_dict__168){((hsy_vector_0){0}), ((hsy_vector_170){0}), ((hsy_vector_28){0}), ((hsy_vector_29){0})})});
+    HSY_UNUSED hsy_m1_set__183* hsy_v14494_owned = &written;
     {
         hsy_vector_725* hsy_v14495_items = (&bodies);
         for (size_t hsy_v14496_i = 0; hsy_v14496_i < hsy_v14495_items->len; hsy_v14496_i++) {
             hsy_m35_Body* body = &hsy_v14495_items->data[hsy_v14496_i];
-            hsy_m1_set__182_add((&written), ({ hsy_str hsy_v14497_source = (*body).c_name; hsy_str_copy(&hsy_v14497_source); }));
+            hsy_m1_set__183_add((&written), ({ hsy_str hsy_v14497_source = (*body).c_name; hsy_str_copy(&hsy_v14497_source); }));
         }
     }
     while (true) {
@@ -64145,7 +64156,7 @@ HSY_UNUSED static hsy_str hsy_m35_emit_program(hsy_m35_Emitter* e) {
             for (size_t hsy_v14508_i = 0; hsy_v14508_i < hsy_v14507_items->len; hsy_v14508_i++) {
                 hsy_m35_Body* body = &hsy_v14507_items->data[hsy_v14508_i];
                 hsy_m35_emit_fn(e, body);
-                hsy_m1_set__182_add((&written), ({ hsy_str hsy_v14509_source = (*body).c_name; hsy_str_copy(&hsy_v14509_source); }));
+                hsy_m1_set__183_add((&written), ({ hsy_str hsy_v14509_source = (*body).c_name; hsy_str_copy(&hsy_v14509_source); }));
             }
         }
         hsy_vector_0 names = ({ hsy_vector_0 hsy_v14510_vector = {0}; hsy_v14510_vector; });
@@ -64157,8 +64168,8 @@ HSY_UNUSED static hsy_str hsy_m35_emit_program(hsy_m35_Emitter* e) {
                 hsy_vector_0_push((&names), ({ hsy_str hsy_v14514_source = (*body).c_name; hsy_str_copy(&hsy_v14514_source); }));
             }
         }
-        hsy_m1_set__182 callees = hsy_m35_reachable_from(e, ({ hsy_vector_0 hsy_v14515_moved = names; memset(&names, 0, sizeof names); hsy_v14515_moved; }));
-        HSY_UNUSED hsy_m1_set__182* hsy_v14516_owned = &callees;
+        hsy_m1_set__183 callees = hsy_m35_reachable_from(e, ({ hsy_vector_0 hsy_v14515_moved = names; memset(&names, 0, sizeof names); hsy_v14515_moved; }));
+        HSY_UNUSED hsy_m1_set__183* hsy_v14516_owned = &callees;
         hsy_vector_725 more = ({ hsy_vector_725 hsy_v14517_vector = {0}; hsy_v14517_vector; });
         HSY_UNUSED hsy_vector_725* hsy_v14518_owned = &more;
         hsy_vector_725 listed2 = hsy_m35_functions(e, (&callees));
@@ -64167,7 +64178,7 @@ HSY_UNUSED static hsy_str hsy_m35_emit_program(hsy_m35_Emitter* e) {
             hsy_vector_725* hsy_v14520_items = (&listed2);
             for (size_t hsy_v14521_i = 0; hsy_v14521_i < hsy_v14520_items->len; hsy_v14521_i++) {
                 hsy_m35_Body* body = &hsy_v14520_items->data[hsy_v14521_i];
-                if ((!hsy_m1_set__182_contains((&written), (&(*body).c_name))) && (!hsy_m1_dict__177_contains((&waiting), (&(*body).c_name)))) {
+                if ((!hsy_m1_set__183_contains((&written), (&(*body).c_name))) && (!hsy_m1_dict__177_contains((&waiting), (&(*body).c_name)))) {
                     hsy_vector_725_push((&more), ({ hsy_m35_Body hsy_v14522_source = (*body); hsy_copy_607(&hsy_v14522_source); }));
                 }
             }
@@ -64177,7 +64188,7 @@ HSY_UNUSED static hsy_str hsy_m35_emit_program(hsy_m35_Emitter* e) {
             for (size_t hsy_v14524_i = 0; hsy_v14524_i < hsy_v14523_items->len; hsy_v14524_i++) {
                 hsy_m35_Body* body = &hsy_v14523_items->data[hsy_v14524_i];
                 hsy_m35_emit_fn(e, body);
-                hsy_m1_set__182_add((&written), ({ hsy_str hsy_v14525_source = (*body).c_name; hsy_str_copy(&hsy_v14525_source); }));
+                hsy_m1_set__183_add((&written), ({ hsy_str hsy_v14525_source = (*body).c_name; hsy_str_copy(&hsy_v14525_source); }));
             }
         }
         {
@@ -64200,7 +64211,7 @@ HSY_UNUSED static hsy_str hsy_m35_emit_program(hsy_m35_Emitter* e) {
     HSY_UNUSED hsy_str* hsy_v14532_owned = &declarations;
     hsy_str panic_code = hsy_m35_panic_definition(e);
     HSY_UNUSED hsy_str* hsy_v14533_owned = &panic_code;
-    { hsy_str hsy_result = ({ hsy_str hsy_v14554_operand = ({ hsy_str hsy_v14552_operand = ({ hsy_str hsy_v14550_operand = ({ hsy_str hsy_v14548_operand = ({ hsy_str hsy_v14545_operand = ({ hsy_str hsy_v14543_operand = ({ hsy_str hsy_v14541_operand = ({ hsy_str hsy_v14539_operand = ({ hsy_str hsy_v14536_operand = ({ hsy_str hsy_v14534_operand = hsy_m42_render((&(*e).types)); hsy_str hsy_v14535_result = hsy_str_concat((&((hsy_str){(char*)"/* Generated by hsy. Do not edit. */\n/* The system's functions beyond standard C: `lstat`, `posix_spawnp`, `getrandom`... */\n#if !defined(_WIN32) && !defined(_DEFAULT_SOURCE)\n#define _DEFAULT_SOURCE\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <errno.h>\n\n#define HSY_STR2(x) #x\n#define HSY_STR(x) HSY_STR2(x)\n#define HSY_SYMBOL(name) HSY_STR(__USER_LABEL_PREFIX__) name\n\n#define HSY_UNUSED __attribute__((unused))\n\n__attribute__((noreturn)) HSY_UNUSED static void hsy_panic(void);\n__attribute__((noreturn)) HSY_UNUSED static void hsy_panic_says(const char* text);\n\n/* Where the program is, in a debug build or under `hsy test`: the file and line of the\n   statement of the program's own code that runs, which a panic or an uncaught error names. */\nHSY_UNUSED static int hsy_where_line;\nHSY_UNUSED static const char* hsy_where_file = \"\";\nHSY_UNUSED static void hsy_where(void) {\n    if (hsy_where_line) fprintf(stderr, \"at %s:%d\\n\", hsy_where_file, hsy_where_line);\n}\n\n/* The program's arguments, for `os.args()`. */\nstatic int hsy_argc;\nstatic char** hsy_argv;\nsize_t hsy_arg_count(void);\nuint8_t* hsy_arg(size_t i);\nsize_t hsy_arg_count(void) { return (size_t)hsy_argc; }\nuint8_t* hsy_arg(size_t i) { return (uint8_t*)hsy_argv[i]; }\n\n/* The standard streams and the last C error, which C reaches through macros. */\nuint8_t* hsy_stream(int which);\nconst uint8_t* hsy_error_text(void);\nuint8_t* hsy_stream(int which) { return (uint8_t*)(which == 0 ? stdin : which == 1 ? stdout : stderr); }\nconst uint8_t* hsy_error_text(void) { return (const uint8_t*)strerror(errno); }\n\n/* A float written with `precision` digits, for the formats of f-strings; read at once. */\nconst uint8_t* hsy_format_float(double x, int32_t precision, bool exponent);\nconst uint8_t* hsy_format_float(double x, int32_t precision, bool exponent) {\n    static __thread char text[512];\n    if (exponent) snprintf(text, sizeof text, \"%.*e\", (int)precision, x);\n    else snprintf(text, sizeof text, \"%.*f\", (int)precision, x);\n    return (const uint8_t*)text;\n}\n\n/* What a path is, for `fs.kind`: 1 a file, 2 a folder, 3 a link, 0 nothing; links are not followed. */\nint hsy_path_kind(const char* path);\n/* Whether `path` is a file, links followed: 1 when it is, for `os.which`. */\nint hsy_is_file(const char* path);\n#ifdef _WIN32\n#include <sys/stat.h>\nint hsy_path_kind(const char* path) {\n    struct _stat64 st;\n    if (_stat64(path, &st) != 0) return 0;\n    return (st.st_mode & _S_IFDIR) ? 2 : 1;\n}\nint hsy_is_file(const char* path) {\n    struct _stat64 st;\n    return _stat64(path, &st) == 0 && (st.st_mode & _S_IFREG) ? 1 : 0;\n}\n#else\n#include <sys/stat.h>\nint hsy_path_kind(const char* path) {\n    struct stat st;\n    if (lstat(path, &st) != 0) return 0;\n    return S_ISLNK(st.st_mode) ? 3 : S_ISDIR(st.st_mode) ? 2 : 1;\n}\nint hsy_is_file(const char* path) {\n    struct stat st;\n    return stat(path, &st) == 0 && S_ISREG(st.st_mode) ? 1 : 0;\n}\n#endif\n\n/* The names a folder holds, for `fs.list_dir`, through <dirent.h>: the header picks the\n   system's own symbols and layout (`readdir$INODE64` on Intel macOS). NULL after the last. */\n#include <dirent.h>\nvoid* hsy_dir_open(const char* path);\nconst char* hsy_dir_next(void* folder);\nint hsy_dir_close(void* folder);\nvoid* hsy_dir_open(const char* path) { return opendir(path); }\nconst char* hsy_dir_next(void* folder) {\n    struct dirent* entry = readdir((DIR*)folder);\n    return entry ? entry->d_name : NULL;\n}\nint hsy_dir_close(void* folder) { return closedir((DIR*)folder); }\n\n/* What the file system knows of a file, for `fs.stat`, in `out`: its size, its kind (1 a\n   file, 2 a folder, 3 a link), then the seconds and nanoseconds of its modification, its\n   access, its last change of information and its creation, and whether these last two are\n   known. Links are followed unless `follow` is 0. 0 when it worked, -1 with `errno` set. */\nint hsy_stat(const char* path, int follow, int64_t* out);\n#if defined(_WIN32)\nint hsy_stat(const char* path, int follow, int64_t* out) {\n    (void)follow;\n    struct _stat64 st;\n    if (_stat64(path, &st) != 0) return -1;\n    out[0] = (int64_t)st.st_size;\n    out[1] = (st.st_mode & _S_IFDIR) ? 2 : 1;\n    out[2] = (int64_t)st.st_mtime; out[3] = 0;\n    out[4] = (int64_t)st.st_atime; out[5] = 0;\n    /* Windows has no change time; its st_ctime is the creation. */\n    out[6] = 0; out[7] = 0;\n    out[8] = (int64_t)st.st_ctime; out[9] = 0;\n    out[10] = 0; out[11] = 1;\n    return 0;\n}\n#else\n#include <fcntl.h>\n#include <unistd.h>\n#if defined(__linux__)\n#include <sys/syscall.h>\n#endif\nstatic void hsy_stat_common(const struct stat* st, int64_t* out) {\n    out[0] = (int64_t)st->st_size;\n    out[1] = S_ISLNK(st->st_mode) ? 3 : S_ISDIR(st->st_mode) ? 2 : 1;\n#if defined(__APPLE__)\n    out[2] = st->st_mtimespec.tv_sec; out[3] = st->st_mtimespec.tv_nsec;\n    out[4] = st->st_atimespec.tv_sec; out[5] = st->st_atimespec.tv_nsec;\n    out[6] = st->st_ctimespec.tv_sec; out[7] = st->st_ctimespec.tv_nsec;\n    out[8] = st->st_birthtimespec.tv_sec; out[9] = st->st_birthtimespec.tv_nsec;\n    out[10] = 1; out[11] = 1;\n#else\n    out[2] = st->st_mtim.tv_sec; out[3] = st->st_mtim.tv_nsec;\n    out[4] = st->st_atim.tv_sec; out[5] = st->st_atim.tv_nsec;\n    out[6] = st->st_ctim.tv_sec; out[7] = st->st_ctim.tv_nsec;\n    out[8] = 0; out[9] = 0;\n    out[10] = 1; out[11] = 0;\n#endif\n}\n#if defined(__linux__)\n/* Linux's statx, which also gives the creation where the file system records it. Its\n   layout is fixed by the kernel. Called through syscall(): the C library may not have it. */\nstruct hsy_statx_time { int64_t tv_sec; uint32_t tv_nsec; int32_t reserved; };\nstruct hsy_statx {\n    uint32_t mask, blksize; uint64_t attributes; uint32_t nlink, uid, gid; uint16_t mode, pad;\n    uint64_t ino, size, blocks, attributes_mask;\n    struct hsy_statx_time atime, btime, ctime, mtime;\n    uint32_t rdev_major, rdev_minor, dev_major, dev_minor; uint64_t spare[14];\n};\n#endif\nint hsy_stat(const char* path, int follow, int64_t* out) {\n#if defined(__linux__) && defined(SYS_statx)\n    struct hsy_statx sx;\n    /* STATX_BASIC_STATS | STATX_BTIME. */\n    if (syscall(SYS_statx, AT_FDCWD, path, follow ? 0 : AT_SYMLINK_NOFOLLOW, 0xfffu, &sx) == 0) {\n        out[0] = (int64_t)sx.size;\n        out[1] = S_ISLNK(sx.mode) ? 3 : S_ISDIR(sx.mode) ? 2 : 1;\n        out[2] = sx.mtime.tv_sec; out[3] = sx.mtime.tv_nsec;\n        out[4] = sx.atime.tv_sec; out[5] = sx.atime.tv_nsec;\n        out[6] = sx.ctime.tv_sec; out[7] = sx.ctime.tv_nsec;\n        out[8] = sx.btime.tv_sec; out[9] = sx.btime.tv_nsec;\n        out[10] = 1; out[11] = (sx.mask & 0x800u) ? 1 : 0;\n        return 0;\n    }\n    /* An older kernel, or a sandbox that refuses statx: plain stat. */\n    if (errno != ENOSYS && errno != EPERM) return -1;\n#endif\n    struct stat st;\n    if ((follow ? stat(path, &st) : lstat(path, &st)) != 0) return -1;\n    hsy_stat_common(&st, out);\n    return 0;\n}\n#endif\n\n/* A file created for writing only if nothing is at `path` yet, not even a link: for\n   `fs.Mode.Create`, and the temporary files of `fs.write_bytes`, which are `private` (readable\n   by their owner alone) until given their final permissions. NULL with `errno` set. */\nFILE* hsy_create_new(const char* path, int private_file);\n/* Whether the last error was a name already taken (EEXIST), read before anything else can\n   change `errno`: a second look at the path could find it gone by then. */\nint hsy_error_is_taken(void);\nint hsy_error_is_taken(void) { return errno == EEXIST; }\n/* Moves `from` to `to` only if nothing is at `to`, at once: 0 when moved, 1 when `to` is\n   taken, 2 when the system or the file system cannot do it, -1 with `errno` set. */\nint hsy_move_new(const char* from, const char* to);\n/* Writes a file's buffers to the disk itself; 0 when it worked. */\nint hsy_sync(FILE* f);\n/* Gives `path` the permissions of `like`, or the default ones of a new file when `like`\n   does not exist. */\nint hsy_copy_mode(const char* path, const char* like);\n/* Moves `from` over `to`, replacing it at once; 0 when it worked. */\nint hsy_replace(const char* from, const char* to);\n/* For `fs.rename`: as `hsy_replace`, and on Windows to another drive too, by a copy. */\nint hsy_rename(const char* from, const char* to);\n/* The absolute path of an existing file, links resolved, to free; NULL when it does not exist. */\nuint8_t* hsy_real_path(const char* path);\n#if defined(_WIN32)\n#include <io.h>\n#include <fcntl.h>\n__declspec(dllimport) int __stdcall MoveFileExA(const char* from, const char* to, unsigned long flags);\n__declspec(dllimport) unsigned long __stdcall GetLastError(void);\n/* Moves with MoveFileExA, its error turned into `errno` for `hsy_error_text`. */\nstatic int hsy_move_file(const char* from, const char* to, unsigned long flags) {\n    if (MoveFileExA(from, to, flags)) return 0;\n    switch (GetLastError()) {\n        case 2: case 3: errno = ENOENT; break;      /* file or folder not found */\n        case 17: errno = EXDEV; break;              /* not the same drive */\n        case 80: case 183: errno = EEXIST; break;   /* already exists */\n        case 32: case 33: errno = EBUSY; break;     /* in use by another program */\n        default: errno = EACCES; break;\n    }\n    return -1;\n}\nFILE* hsy_create_new(const char* path, int private_file) {\n    (void)private_file;\n    int fd = _open(path, _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);\n    if (fd < 0) return NULL;\n    FILE* f = _fdopen(fd, \"wb\");\n    if (!f) _close(fd);\n    return f;\n}\nint hsy_sync(FILE* f) { return fflush(f) == 0 && _commit(_fileno(f)) == 0 ? 0 : -1; }\nint hsy_copy_mode(const char* path, const char* like) { (void)path; (void)like; return 0; }\n/* MOVEFILE_REPLACE_EXISTING, MOVEFILE_COPY_ALLOWED, MOVEFILE_WRITE_THROUGH: Windows' C\n   `rename` refuses a `to` that exists, where Unix's replaces it. */\nint hsy_replace(const char* from, const char* to) { return hsy_move_file(from, to, 0x1 | 0x8); }\nint hsy_rename(const char* from, const char* to) { return hsy_move_file(from, to, 0x1 | 0x2); }\nint hsy_move_new(const char* from, const char* to) {\n    /* MOVEFILE_WRITE_THROUGH alone: without MOVEFILE_REPLACE_EXISTING, a `to` that exists\n       is refused, at once, on NTFS. */\n    if (hsy_move_file(from, to, 0x8) == 0) return 0;\n    return errno == EEXIST ? 1 : -1;\n}\nuint8_t* hsy_real_path(const char* path) {\n    if (_access(path, 0) != 0) return NULL;\n    return (uint8_t*)_fullpath(NULL, path, 0);\n}\n#else\n#include <unistd.h>\nFILE* hsy_create_new(const char* path, int private_file) {\n    /* O_EXCL: a link already at `path` is refused, never followed. */\n    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY, private_file ? 0600 : 0666);\n    if (fd < 0) return NULL;\n    FILE* f = fdopen(fd, \"wb\");\n    if (!f) close(fd);\n    return f;\n}\nint hsy_sync(FILE* f) { return fflush(f) == 0 && fsync(fileno(f)) == 0 ? 0 : -1; }\nint hsy_copy_mode(const char* path, const char* like) {\n    struct stat st;\n    if (stat(like, &st) == 0) return chmod(path, st.st_mode & 07777);\n    mode_t mask = umask(0);\n    umask(mask);\n    return chmod(path, 0666 & ~mask);\n}\nint hsy_replace(const char* from, const char* to) { return rename(from, to); }\nint hsy_rename(const char* from, const char* to) { return rename(from, to); }\n#if defined(__APPLE__)\nint renamex_np(const char* from, const char* to, unsigned int flags);\n#endif\nint hsy_move_new(const char* from, const char* to) {\n#if defined(__linux__) && defined(SYS_renameat2)\n    /* RENAME_NOREPLACE; through syscall(), as glibc has renameat2 only since 2.28. */\n    if (syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, 1u) == 0) return 0;\n    if (errno == EEXIST) return 1;\n    /* An older kernel, or a file system without it. */\n    if (errno == ENOSYS || errno == EINVAL || errno == EPERM) return 2;\n    return -1;\n#elif defined(__APPLE__)\n    /* RENAME_EXCL, since macOS 10.12. */\n    if (renamex_np(from, to, 0x4u) == 0) return 0;\n    if (errno == EEXIST) return 1;\n    if (errno == ENOTSUP || errno == EINVAL || errno == ENOSYS) return 2;\n    return -1;\n#else\n    (void)from; (void)to;\n    return 2;\n#endif\n}\nuint8_t* hsy_real_path(const char* path) { return (uint8_t*)realpath(path, NULL); }\n#endif\n\n/* Sets an environment variable for this program and the programs it starts, for `os.set_env`;\n   0 when it succeeds. */\nint hsy_set_env(const char* name, const char* value);\n#ifdef _WIN32\nint hsy_set_env(const char* name, const char* value) { return _putenv_s(name, value) == 0 ? 0 : -1; }\n#else\nint hsy_set_env(const char* name, const char* value) { return setenv(name, value, 1); }\n#endif\n\n/* The state of `random`, one per thread: four words of xoshiro256**, then whether they are set. */\nuint64_t* hsy_random_state(void);\nuint64_t* hsy_random_state(void) {\n    static _Thread_local uint64_t state[5];\n    return state;\n}\n\n/* `n` unpredictable bytes from the system, for `random.sys_bytes`; 0 when it fails. */\nint hsy_system_bytes(uint8_t* out, size_t n);\n#if defined(_WIN32)\nunsigned char __stdcall SystemFunction036(void* buffer, unsigned long length);\nint hsy_system_bytes(uint8_t* out, size_t n) {\n    return n == 0 || SystemFunction036(out, (unsigned long)n);\n}\n#elif defined(__APPLE__)\n#include <stdlib.h>\nint hsy_system_bytes(uint8_t* out, size_t n) {\n    arc4random_buf(out, n);\n    return 1;\n}\n#else\n#include <sys/random.h>\nint hsy_system_bytes(uint8_t* out, size_t n) {\n    size_t done = 0;\n    while (done < n) {\n        ssize_t got = getrandom(out + done, n - done, 0);\n        if (got < 0) {\n            if (errno == EINTR) continue;\n            return 0;\n        }\n        done += (size_t)got;\n    }\n    return 1;\n}\n#endif\n\n/* Overwrites `n` bytes with zeros in a way the C compiler keeps, though nothing reads them\n   afterwards: for `Secret` when it is released. */\nvoid hsy_wipe(uint8_t* p, size_t n);\nvoid hsy_wipe(uint8_t* p, size_t n) {\n    volatile uint8_t* v = p;\n    for (size_t i = 0; i < n; i++) v[i] = 0;\n    __asm__ __volatile__(\"\" : : \"r\"(p) : \"memory\");\n}\n\n/* Whether `n` bytes are the same, in a time that depends on `n` alone and not on where they\n   differ: for `crypto.equal` and `Secret`'s `==`. */\nbool hsy_same_bytes(const uint8_t* a, const uint8_t* b, size_t n);\nbool hsy_same_bytes(const uint8_t* a, const uint8_t* b, size_t n) {\n    volatile uint8_t diff = 0;\n    for (size_t i = 0; i < n; i++) diff |= a[i] ^ b[i];\n    return diff == 0;\n}\n\n/* splitmix64: spreads the bits of a value, for `hash()`; the prelude's `str.hash` calls it too. */\nuint64_t hsy_hash64(uint64_t x) {\n    x += 0x9e3779b97f4a7c15u;\n    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9u;\n    x = (x ^ (x >> 27)) * 0x94d049bb133111ebu;\n    return x ^ (x >> 31);\n}\n\n/* `a * b` for 128-bit integers, true when it does not fit, as `__builtin_mul_overflow` says it:\n   on `__int128`, clang before version 18 calls `__muloti4` from its own runtime library, which\n   GCC's does not have. */\nHSY_UNUSED static inline bool hsy_mul_overflow_u128(unsigned __int128 a, unsigned __int128 b, unsigned __int128* r) {\n    if (a != 0 && b > ~(unsigned __int128)0 / a) return true;\n    *r = a * b;\n    return false;\n}\nHSY_UNUSED static inline bool hsy_mul_overflow_i128(__int128 a, __int128 b, __int128* r) {\n    unsigned __int128 ua = a < 0 ? 0 - (unsigned __int128)a : (unsigned __int128)a;\n    unsigned __int128 ub = b < 0 ? 0 - (unsigned __int128)b : (unsigned __int128)b;\n    bool negative = (a < 0) != (b < 0);\n    unsigned __int128 limit = ((unsigned __int128)1 << 127) - (negative ? 0 : 1);\n    if (ua != 0 && ub > limit / ua) return true;\n    unsigned __int128 p = ua * ub;\n    *r = negative ? (__int128)(0 - p) : (__int128)p;\n    return false;\n}\n", 15719, 0})), (&hsy_v14534_operand)); hsy_str_drop(&hsy_v14534_operand); hsy_v14535_result; }); hsy_str hsy_v14537_operand = hsy_m43_render_helpers((&(*e).helpers)); hsy_str hsy_v14538_result = hsy_str_concat((&hsy_v14536_operand), (&hsy_v14537_operand)); hsy_str_drop(&hsy_v14536_operand); hsy_str_drop(&hsy_v14537_operand); hsy_v14538_result; }); hsy_str hsy_v14540_result = hsy_str_concat((&hsy_v14539_operand), (&declarations)); hsy_str_drop(&hsy_v14539_operand); hsy_v14540_result; }); hsy_str hsy_v14542_result = hsy_str_concat((&hsy_v14541_operand), (&globals)); hsy_str_drop(&hsy_v14541_operand); hsy_v14542_result; }); hsy_str hsy_v14544_result = hsy_str_concat((&hsy_v14543_operand), (&((hsy_str){(char*)"\n", 1, 0}))); hsy_str_drop(&hsy_v14543_operand); hsy_v14544_result; }); hsy_str hsy_v14546_operand = hsy_m42_render_functions((&(*e).types)); hsy_str hsy_v14547_result = hsy_str_concat((&hsy_v14545_operand), (&hsy_v14546_operand)); hsy_str_drop(&hsy_v14545_operand); hsy_str_drop(&hsy_v14546_operand); hsy_v14547_result; }); hsy_str hsy_v14549_result = hsy_str_concat((&hsy_v14548_operand), (&(*e).lambdas)); hsy_str_drop(&hsy_v14548_operand); hsy_v14549_result; }); hsy_str hsy_v14551_result = hsy_str_concat((&hsy_v14550_operand), (&(*e).out)); hsy_str_drop(&hsy_v14550_operand); hsy_v14551_result; }); hsy_str hsy_v14553_result = hsy_str_concat((&hsy_v14552_operand), (&entry)); hsy_str_drop(&hsy_v14552_operand); hsy_v14553_result; }); hsy_str hsy_v14555_result = hsy_str_concat((&hsy_v14554_operand), (&panic_code)); hsy_str_drop(&hsy_v14554_operand); hsy_v14555_result; });
+    { hsy_str hsy_result = ({ hsy_str hsy_v14554_operand = ({ hsy_str hsy_v14552_operand = ({ hsy_str hsy_v14550_operand = ({ hsy_str hsy_v14548_operand = ({ hsy_str hsy_v14545_operand = ({ hsy_str hsy_v14543_operand = ({ hsy_str hsy_v14541_operand = ({ hsy_str hsy_v14539_operand = ({ hsy_str hsy_v14536_operand = ({ hsy_str hsy_v14534_operand = hsy_m42_render((&(*e).types)); hsy_str hsy_v14535_result = hsy_str_concat((&((hsy_str){(char*)"/* Generated by hsy. Do not edit. */\n/* The system's functions beyond standard C: `lstat`, `posix_spawnp`, `getrandom`... */\n#if !defined(_WIN32) && !defined(_DEFAULT_SOURCE)\n#define _DEFAULT_SOURCE\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <errno.h>\n\n#define HSY_STR2(x) #x\n#define HSY_STR(x) HSY_STR2(x)\n#define HSY_SYMBOL(name) HSY_STR(__USER_LABEL_PREFIX__) name\n\n#define HSY_UNUSED __attribute__((unused))\n\n__attribute__((noreturn)) HSY_UNUSED static void hsy_panic(void);\n__attribute__((noreturn)) HSY_UNUSED static void hsy_panic_says(const char* text);\n\n/* Where the program is, in a debug build or under `hsy test`: the file and line of the\n   statement of the program's own code that runs, which a panic or an uncaught error names. */\nHSY_UNUSED static int hsy_where_line;\nHSY_UNUSED static const char* hsy_where_file = \"\";\nHSY_UNUSED static void hsy_where(void) {\n    if (hsy_where_line) fprintf(stderr, \"at %s:%d\\n\", hsy_where_file, hsy_where_line);\n}\n\n/* The program's arguments, for `os.args()`. */\nstatic int hsy_argc;\nstatic char** hsy_argv;\nsize_t hsy_arg_count(void);\nuint8_t* hsy_arg(size_t i);\nsize_t hsy_arg_count(void) { return (size_t)hsy_argc; }\nuint8_t* hsy_arg(size_t i) { return (uint8_t*)hsy_argv[i]; }\n\n/* The standard streams and the last C error, which C reaches through macros. */\nuint8_t* hsy_stream(int which);\nconst uint8_t* hsy_error_text(void);\nuint8_t* hsy_stream(int which) { return (uint8_t*)(which == 0 ? stdin : which == 1 ? stdout : stderr); }\nconst uint8_t* hsy_error_text(void) { return (const uint8_t*)strerror(errno); }\n\n/* A float written with `precision` digits, for the formats of f-strings; read at once. */\nconst uint8_t* hsy_format_float(double x, int32_t precision, bool exponent);\nconst uint8_t* hsy_format_float(double x, int32_t precision, bool exponent) {\n    static __thread char text[512];\n    if (exponent) snprintf(text, sizeof text, \"%.*e\", (int)precision, x);\n    else snprintf(text, sizeof text, \"%.*f\", (int)precision, x);\n    return (const uint8_t*)text;\n}\n\n/* What a path is, for `fs.kind`: 1 a file, 2 a folder, 3 a link, 0 nothing; links are not followed. */\nint hsy_path_kind(const char* path);\n/* Whether `path` is a file, links followed: 1 when it is, for `os.which`. */\nint hsy_is_file(const char* path);\n#ifdef _WIN32\n#include <sys/stat.h>\nint hsy_path_kind(const char* path) {\n    struct _stat64 st;\n    if (_stat64(path, &st) != 0) return 0;\n    return (st.st_mode & _S_IFDIR) ? 2 : 1;\n}\nint hsy_is_file(const char* path) {\n    struct _stat64 st;\n    return _stat64(path, &st) == 0 && (st.st_mode & _S_IFREG) ? 1 : 0;\n}\n#else\n#include <sys/stat.h>\nint hsy_path_kind(const char* path) {\n    struct stat st;\n    if (lstat(path, &st) != 0) return 0;\n    return S_ISLNK(st.st_mode) ? 3 : S_ISDIR(st.st_mode) ? 2 : 1;\n}\nint hsy_is_file(const char* path) {\n    struct stat st;\n    return stat(path, &st) == 0 && S_ISREG(st.st_mode) ? 1 : 0;\n}\n#endif\n\n/* The names a folder holds, for `fs.list_dir`, through <dirent.h>: the header picks the\n   system's own symbols and layout (`readdir$INODE64` on Intel macOS). NULL after the last. */\n#include <dirent.h>\nvoid* hsy_dir_open(const char* path);\nconst char* hsy_dir_next(void* folder);\nint hsy_dir_close(void* folder);\nvoid* hsy_dir_open(const char* path) { return opendir(path); }\nconst char* hsy_dir_next(void* folder) {\n    struct dirent* entry = readdir((DIR*)folder);\n    return entry ? entry->d_name : NULL;\n}\nint hsy_dir_close(void* folder) { return closedir((DIR*)folder); }\n\n/* What the file system knows of a file, for `fs.stat`, in `out`: its size, its kind (1 a\n   file, 2 a folder, 3 a link), then the seconds and nanoseconds of its modification, its\n   access, its last change of information and its creation, and whether these last two are\n   known. Links are followed unless `follow` is 0. 0 when it worked, -1 with `errno` set. */\nint hsy_stat(const char* path, int follow, int64_t* out);\n#if defined(_WIN32)\nint hsy_stat(const char* path, int follow, int64_t* out) {\n    (void)follow;\n    struct _stat64 st;\n    if (_stat64(path, &st) != 0) return -1;\n    out[0] = (int64_t)st.st_size;\n    out[1] = (st.st_mode & _S_IFDIR) ? 2 : 1;\n    out[2] = (int64_t)st.st_mtime; out[3] = 0;\n    out[4] = (int64_t)st.st_atime; out[5] = 0;\n    /* Windows has no change time; its st_ctime is the creation. */\n    out[6] = 0; out[7] = 0;\n    out[8] = (int64_t)st.st_ctime; out[9] = 0;\n    out[10] = 0; out[11] = 1;\n    return 0;\n}\n#else\n#include <fcntl.h>\n#include <unistd.h>\n#if defined(__linux__)\n#include <sys/syscall.h>\n#endif\nstatic void hsy_stat_common(const struct stat* st, int64_t* out) {\n    out[0] = (int64_t)st->st_size;\n    out[1] = S_ISLNK(st->st_mode) ? 3 : S_ISDIR(st->st_mode) ? 2 : 1;\n#if defined(__APPLE__)\n    out[2] = st->st_mtimespec.tv_sec; out[3] = st->st_mtimespec.tv_nsec;\n    out[4] = st->st_atimespec.tv_sec; out[5] = st->st_atimespec.tv_nsec;\n    out[6] = st->st_ctimespec.tv_sec; out[7] = st->st_ctimespec.tv_nsec;\n    out[8] = st->st_birthtimespec.tv_sec; out[9] = st->st_birthtimespec.tv_nsec;\n    out[10] = 1; out[11] = 1;\n#else\n    out[2] = st->st_mtim.tv_sec; out[3] = st->st_mtim.tv_nsec;\n    out[4] = st->st_atim.tv_sec; out[5] = st->st_atim.tv_nsec;\n    out[6] = st->st_ctim.tv_sec; out[7] = st->st_ctim.tv_nsec;\n    out[8] = 0; out[9] = 0;\n    out[10] = 1; out[11] = 0;\n#endif\n}\n#if defined(__linux__)\n/* Linux's statx, which also gives the creation where the file system records it. Its\n   layout is fixed by the kernel. Called through syscall(): the C library may not have it. */\nstruct hsy_statx_time { int64_t tv_sec; uint32_t tv_nsec; int32_t reserved; };\nstruct hsy_statx {\n    uint32_t mask, blksize; uint64_t attributes; uint32_t nlink, uid, gid; uint16_t mode, pad;\n    uint64_t ino, size, blocks, attributes_mask;\n    struct hsy_statx_time atime, btime, ctime, mtime;\n    uint32_t rdev_major, rdev_minor, dev_major, dev_minor; uint64_t spare[14];\n};\n#endif\nint hsy_stat(const char* path, int follow, int64_t* out) {\n#if defined(__linux__) && defined(SYS_statx)\n    struct hsy_statx sx;\n    /* STATX_BASIC_STATS | STATX_BTIME. */\n    if (syscall(SYS_statx, AT_FDCWD, path, follow ? 0 : AT_SYMLINK_NOFOLLOW, 0xfffu, &sx) == 0) {\n        out[0] = (int64_t)sx.size;\n        out[1] = S_ISLNK(sx.mode) ? 3 : S_ISDIR(sx.mode) ? 2 : 1;\n        out[2] = sx.mtime.tv_sec; out[3] = sx.mtime.tv_nsec;\n        out[4] = sx.atime.tv_sec; out[5] = sx.atime.tv_nsec;\n        out[6] = sx.ctime.tv_sec; out[7] = sx.ctime.tv_nsec;\n        out[8] = sx.btime.tv_sec; out[9] = sx.btime.tv_nsec;\n        out[10] = 1; out[11] = (sx.mask & 0x800u) ? 1 : 0;\n        return 0;\n    }\n    /* An older kernel, or a sandbox that refuses statx: plain stat. */\n    if (errno != ENOSYS && errno != EPERM) return -1;\n#endif\n    struct stat st;\n    if ((follow ? stat(path, &st) : lstat(path, &st)) != 0) return -1;\n    hsy_stat_common(&st, out);\n    return 0;\n}\n#endif\n\n/* A file created for writing only if nothing is at `path` yet, not even a link: for\n   `fs.Mode.Create`, and the temporary files of `fs.write_bytes`, which are `private` (readable\n   by their owner alone) until given their final permissions. NULL with `errno` set. */\nFILE* hsy_create_new(const char* path, int private_file);\n/* Whether the last error was a name already taken (EEXIST), read before anything else can\n   change `errno`: a second look at the path could find it gone by then. */\nint hsy_error_is_taken(void);\nint hsy_error_is_taken(void) { return errno == EEXIST; }\n/* Moves `from` to `to` only if nothing is at `to`, at once: 0 when moved, 1 when `to` is\n   taken, 2 when the system or the file system cannot do it, -1 with `errno` set. */\nint hsy_move_new(const char* from, const char* to);\n/* Writes a file's buffers to the disk itself; 0 when it worked. */\nint hsy_sync(FILE* f);\n/* Gives `path` the permissions of `like`, or the default ones of a new file when `like`\n   does not exist. */\nint hsy_copy_mode(const char* path, const char* like);\n/* Moves `from` over `to`, replacing it at once; 0 when it worked. */\nint hsy_replace(const char* from, const char* to);\n/* For `fs.rename`: as `hsy_replace`, and on Windows to another drive too, by a copy. */\nint hsy_rename(const char* from, const char* to);\n/* The absolute path of an existing file, links resolved, to free; NULL when it does not exist. */\nuint8_t* hsy_real_path(const char* path);\n#if defined(_WIN32)\n#include <io.h>\n#include <fcntl.h>\n__declspec(dllimport) int __stdcall MoveFileExA(const char* from, const char* to, unsigned long flags);\n__declspec(dllimport) unsigned long __stdcall GetLastError(void);\n/* Moves with MoveFileExA, its error turned into `errno` for `hsy_error_text`. */\nstatic int hsy_move_file(const char* from, const char* to, unsigned long flags) {\n    if (MoveFileExA(from, to, flags)) return 0;\n    switch (GetLastError()) {\n        case 2: case 3: errno = ENOENT; break;      /* file or folder not found */\n        case 17: errno = EXDEV; break;              /* not the same drive */\n        case 80: case 183: errno = EEXIST; break;   /* already exists */\n        case 32: case 33: errno = EBUSY; break;     /* in use by another program */\n        default: errno = EACCES; break;\n    }\n    return -1;\n}\nFILE* hsy_create_new(const char* path, int private_file) {\n    (void)private_file;\n    int fd = _open(path, _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);\n    if (fd < 0) return NULL;\n    FILE* f = _fdopen(fd, \"wb\");\n    if (!f) _close(fd);\n    return f;\n}\nint hsy_sync(FILE* f) { return fflush(f) == 0 && _commit(_fileno(f)) == 0 ? 0 : -1; }\nint hsy_copy_mode(const char* path, const char* like) { (void)path; (void)like; return 0; }\n/* MOVEFILE_REPLACE_EXISTING, MOVEFILE_COPY_ALLOWED, MOVEFILE_WRITE_THROUGH: Windows' C\n   `rename` refuses a `to` that exists, where Unix's replaces it. */\nint hsy_replace(const char* from, const char* to) { return hsy_move_file(from, to, 0x1 | 0x8); }\nint hsy_rename(const char* from, const char* to) { return hsy_move_file(from, to, 0x1 | 0x2); }\nint hsy_move_new(const char* from, const char* to) {\n    /* MOVEFILE_WRITE_THROUGH alone: without MOVEFILE_REPLACE_EXISTING, a `to` that exists\n       is refused, at once, on NTFS. */\n    if (hsy_move_file(from, to, 0x8) == 0) return 0;\n    return errno == EEXIST ? 1 : -1;\n}\nuint8_t* hsy_real_path(const char* path) {\n    if (_access(path, 0) != 0) return NULL;\n    return (uint8_t*)_fullpath(NULL, path, 0);\n}\n#else\n#include <unistd.h>\nFILE* hsy_create_new(const char* path, int private_file) {\n    /* O_EXCL: a link already at `path` is refused, never followed. */\n    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY, private_file ? 0600 : 0666);\n    if (fd < 0) return NULL;\n    FILE* f = fdopen(fd, \"wb\");\n    if (!f) close(fd);\n    return f;\n}\nint hsy_sync(FILE* f) { return fflush(f) == 0 && fsync(fileno(f)) == 0 ? 0 : -1; }\nint hsy_copy_mode(const char* path, const char* like) {\n    struct stat st;\n    if (stat(like, &st) == 0) return chmod(path, st.st_mode & 07777);\n    mode_t mask = umask(0);\n    umask(mask);\n    return chmod(path, 0666 & ~mask);\n}\nint hsy_replace(const char* from, const char* to) { return rename(from, to); }\nint hsy_rename(const char* from, const char* to) { return rename(from, to); }\n#if defined(__APPLE__)\nint renamex_np(const char* from, const char* to, unsigned int flags);\n#endif\nint hsy_move_new(const char* from, const char* to) {\n#if defined(__linux__) && defined(SYS_renameat2)\n    /* RENAME_NOREPLACE; through syscall(), as glibc has renameat2 only since 2.28. */\n    if (syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, 1u) == 0) return 0;\n    if (errno == EEXIST) return 1;\n    /* An older kernel, or a file system without it. */\n    if (errno == ENOSYS || errno == EINVAL || errno == EPERM) return 2;\n    return -1;\n#elif defined(__APPLE__)\n    /* RENAME_EXCL, since macOS 10.12. */\n    if (renamex_np(from, to, 0x4u) == 0) return 0;\n    if (errno == EEXIST) return 1;\n    if (errno == ENOTSUP || errno == EINVAL || errno == ENOSYS) return 2;\n    return -1;\n#else\n    (void)from; (void)to;\n    return 2;\n#endif\n}\nuint8_t* hsy_real_path(const char* path) { return (uint8_t*)realpath(path, NULL); }\n#endif\n\n/* Sets an environment variable for this program and the programs it starts, for `os.set_env`;\n   0 when it succeeds. */\nint hsy_set_env(const char* name, const char* value);\n#ifdef _WIN32\nint hsy_set_env(const char* name, const char* value) { return _putenv_s(name, value) == 0 ? 0 : -1; }\n#else\nint hsy_set_env(const char* name, const char* value) { return setenv(name, value, 1); }\n#endif\n\n/* Removes an environment variable from this program and the programs it starts, for\n   `os.secret`; 0 when it succeeds. */\nint hsy_unset_env(const char* name);\n#ifdef _WIN32\nint hsy_unset_env(const char* name) { return _putenv_s(name, \"\") == 0 ? 0 : -1; }\n#else\nint hsy_unset_env(const char* name) { return unsetenv(name); }\n#endif\n\n/* The state of `random`, one per thread: four words of xoshiro256**, then whether they are set. */\nuint64_t* hsy_random_state(void);\nuint64_t* hsy_random_state(void) {\n    static _Thread_local uint64_t state[5];\n    return state;\n}\n\n/* `n` unpredictable bytes from the system, for `random.sys_bytes`; 0 when it fails. */\nint hsy_system_bytes(uint8_t* out, size_t n);\n#if defined(_WIN32)\nunsigned char __stdcall SystemFunction036(void* buffer, unsigned long length);\nint hsy_system_bytes(uint8_t* out, size_t n) {\n    return n == 0 || SystemFunction036(out, (unsigned long)n);\n}\n#elif defined(__APPLE__)\n#include <stdlib.h>\nint hsy_system_bytes(uint8_t* out, size_t n) {\n    arc4random_buf(out, n);\n    return 1;\n}\n#else\n#include <sys/random.h>\nint hsy_system_bytes(uint8_t* out, size_t n) {\n    size_t done = 0;\n    while (done < n) {\n        ssize_t got = getrandom(out + done, n - done, 0);\n        if (got < 0) {\n            if (errno == EINTR) continue;\n            return 0;\n        }\n        done += (size_t)got;\n    }\n    return 1;\n}\n#endif\n\n/* Overwrites `n` bytes with zeros in a way the C compiler keeps, though nothing reads them\n   afterwards: for `Secret` when it is released. */\nvoid hsy_wipe(uint8_t* p, size_t n);\nvoid hsy_wipe(uint8_t* p, size_t n) {\n    volatile uint8_t* v = p;\n    for (size_t i = 0; i < n; i++) v[i] = 0;\n    __asm__ __volatile__(\"\" : : \"r\"(p) : \"memory\");\n}\n\n/* Whether `n` bytes are the same, in a time that depends on `n` alone and not on where they\n   differ: for `crypto.equal` and `Secret`'s `==`. */\nbool hsy_same_bytes(const uint8_t* a, const uint8_t* b, size_t n);\nbool hsy_same_bytes(const uint8_t* a, const uint8_t* b, size_t n) {\n    volatile uint8_t diff = 0;\n    for (size_t i = 0; i < n; i++) diff |= a[i] ^ b[i];\n    return diff == 0;\n}\n\n/* splitmix64: spreads the bits of a value, for `hash()`; the prelude's `str.hash` calls it too. */\nuint64_t hsy_hash64(uint64_t x) {\n    x += 0x9e3779b97f4a7c15u;\n    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9u;\n    x = (x ^ (x >> 27)) * 0x94d049bb133111ebu;\n    return x ^ (x >> 31);\n}\n\n/* `a * b` for 128-bit integers, true when it does not fit, as `__builtin_mul_overflow` says it:\n   on `__int128`, clang before version 18 calls `__muloti4` from its own runtime library, which\n   GCC's does not have. */\nHSY_UNUSED static inline bool hsy_mul_overflow_u128(unsigned __int128 a, unsigned __int128 b, unsigned __int128* r) {\n    if (a != 0 && b > ~(unsigned __int128)0 / a) return true;\n    *r = a * b;\n    return false;\n}\nHSY_UNUSED static inline bool hsy_mul_overflow_i128(__int128 a, __int128 b, __int128* r) {\n    unsigned __int128 ua = a < 0 ? 0 - (unsigned __int128)a : (unsigned __int128)a;\n    unsigned __int128 ub = b < 0 ? 0 - (unsigned __int128)b : (unsigned __int128)b;\n    bool negative = (a < 0) != (b < 0);\n    unsigned __int128 limit = ((unsigned __int128)1 << 127) - (negative ? 0 : 1);\n    if (ua != 0 && ub > limit / ua) return true;\n    unsigned __int128 p = ua * ub;\n    *r = negative ? (__int128)(0 - p) : (__int128)p;\n    return false;\n}\n", 16053, 0})), (&hsy_v14534_operand)); hsy_str_drop(&hsy_v14534_operand); hsy_v14535_result; }); hsy_str hsy_v14537_operand = hsy_m43_render_helpers((&(*e).helpers)); hsy_str hsy_v14538_result = hsy_str_concat((&hsy_v14536_operand), (&hsy_v14537_operand)); hsy_str_drop(&hsy_v14536_operand); hsy_str_drop(&hsy_v14537_operand); hsy_v14538_result; }); hsy_str hsy_v14540_result = hsy_str_concat((&hsy_v14539_operand), (&declarations)); hsy_str_drop(&hsy_v14539_operand); hsy_v14540_result; }); hsy_str hsy_v14542_result = hsy_str_concat((&hsy_v14541_operand), (&globals)); hsy_str_drop(&hsy_v14541_operand); hsy_v14542_result; }); hsy_str hsy_v14544_result = hsy_str_concat((&hsy_v14543_operand), (&((hsy_str){(char*)"\n", 1, 0}))); hsy_str_drop(&hsy_v14543_operand); hsy_v14544_result; }); hsy_str hsy_v14546_operand = hsy_m42_render_functions((&(*e).types)); hsy_str hsy_v14547_result = hsy_str_concat((&hsy_v14545_operand), (&hsy_v14546_operand)); hsy_str_drop(&hsy_v14545_operand); hsy_str_drop(&hsy_v14546_operand); hsy_v14547_result; }); hsy_str hsy_v14549_result = hsy_str_concat((&hsy_v14548_operand), (&(*e).lambdas)); hsy_str_drop(&hsy_v14548_operand); hsy_v14549_result; }); hsy_str hsy_v14551_result = hsy_str_concat((&hsy_v14550_operand), (&(*e).out)); hsy_str_drop(&hsy_v14550_operand); hsy_v14551_result; }); hsy_str hsy_v14553_result = hsy_str_concat((&hsy_v14552_operand), (&entry)); hsy_str_drop(&hsy_v14552_operand); hsy_v14553_result; }); hsy_str hsy_v14555_result = hsy_str_concat((&hsy_v14554_operand), (&panic_code)); hsy_str_drop(&hsy_v14554_operand); hsy_v14555_result; });
     hsy_str_drop(&(*hsy_v14533_owned)); hsy_str_drop(&(*hsy_v14532_owned)); hsy_drop_418(&(*hsy_v14494_owned)); hsy_str_drop(&(*hsy_v14493_owned)); hsy_str_drop(&(*hsy_v14492_owned)); hsy_drop_608(&(*hsy_v14485_owned)); hsy_drop_608(&(*hsy_v14484_owned)); hsy_drop_608(&(*hsy_v14482_owned)); hsy_drop_418(&(*hsy_v14480_owned)); hsy_drop_1(&(*hsy_v14478_owned)); hsy_drop_418(&(*hsy_v14476_owned)); hsy_drop_4(&(*hsy_v14474_owned)); hsy_drop_1(&(*hsy_v14466_owned)); hsy_drop_320(&(*hsy_v14440_owned)); hsy_drop_203(&(*hsy_v14438_owned));
     return hsy_result; }
 }
@@ -64240,7 +64251,7 @@ HSY_UNUSED static hsy_str hsy_m35_owner_of(size_t module, hsy_str* name, size_t 
     return hsy_result; }
 }
 
-HSY_UNUSED static hsy_vector_725 hsy_m35_functions(hsy_m35_Emitter* e, hsy_m1_set__182* used) {
+HSY_UNUSED static hsy_vector_725 hsy_m35_functions(hsy_m35_Emitter* e, hsy_m1_set__183* used) {
     (void)e; (void)used;
     hsy_vector_725 out = ({ hsy_vector_725 hsy_v14570_vector = {0}; hsy_v14570_vector; });
     HSY_UNUSED hsy_vector_725* hsy_v14571_owned = &out;
@@ -64257,7 +64268,7 @@ HSY_UNUSED static hsy_vector_725 hsy_m35_functions(hsy_m35_Emitter* e, hsy_m1_se
                             hsy_m25_FnDecl* f = &(*hsy_v14576_match).as.Fn.decl;
                             hsy_str c_name = hsy_m35_fn_c_name(index, (&(*f).name));
                             HSY_UNUSED hsy_str* hsy_v14577_owned = &c_name;
-                            if (hsy_m1_set__182_contains((&(*used)), (&c_name))) {
+                            if (hsy_m1_set__183_contains((&(*used)), (&c_name))) {
                                 hsy_vector_725_push((&out), ((hsy_m35_Body){index, ({ hsy_str hsy_v14578_moved = c_name; memset(&c_name, 0, sizeof c_name); hsy_v14578_moved; }), ({ hsy_m25_FnDecl hsy_v14579_source = (*f); hsy_copy_79(&hsy_v14579_source); })}));
                             }
                             hsy_str_drop(&(*hsy_v14577_owned));
@@ -64270,7 +64281,7 @@ HSY_UNUSED static hsy_vector_725 hsy_m35_functions(hsy_m35_Emitter* e, hsy_m1_se
                                     hsy_m25_FnDecl* m = &hsy_v14580_items->data[hsy_v14581_i];
                                     hsy_str c_name = hsy_m35_method_c_name(index, (&(*owner)), (&(*m).name));
                                     HSY_UNUSED hsy_str* hsy_v14582_owned = &c_name;
-                                    if (hsy_m1_set__182_contains((&(*used)), (&c_name))) {
+                                    if (hsy_m1_set__183_contains((&(*used)), (&c_name))) {
                                         hsy_vector_725_push((&out), ((hsy_m35_Body){index, ({ hsy_str hsy_v14583_moved = c_name; memset(&c_name, 0, sizeof c_name); hsy_v14583_moved; }), ({ hsy_m25_FnDecl hsy_v14584_source = (*m); hsy_copy_79(&hsy_v14584_source); })}));
                                     }
                                     hsy_str_drop(&(*hsy_v14582_owned));
@@ -64288,7 +64299,7 @@ HSY_UNUSED static hsy_vector_725 hsy_m35_functions(hsy_m35_Emitter* e, hsy_m1_se
     return hsy_result; }
 }
 
-HSY_UNUSED static hsy_str hsy_m35_emit_globals(hsy_m35_Emitter* e, hsy_m1_set__182* used) {
+HSY_UNUSED static hsy_str hsy_m35_emit_globals(hsy_m35_Emitter* e, hsy_m1_set__183* used) {
     (void)e; (void)used;
     hsy_str statics = ((hsy_str){(char*)"", 0, 0});
     HSY_UNUSED hsy_str* hsy_v14586_owned = &statics;
@@ -64307,7 +64318,7 @@ HSY_UNUSED static hsy_str hsy_m35_emit_globals(hsy_m35_Emitter* e, hsy_m1_set__1
                     hsy_m40_LoweredItem* hsy_v14592_match = &(*item);
                     if ((*hsy_v14592_match).tag == 2) {
                         hsy_m25_GlobalDecl* g = &(*hsy_v14592_match).as.Global.decl;
-                        if (({ hsy_str hsy_v14593_lent = hsy_m35_global_c_name(index, (&(*g).name)); __typeof__(hsy_m1_set__182_contains((&(*used)), &hsy_v14593_lent)) hsy_v14594_result = hsy_m1_set__182_contains((&(*used)), &hsy_v14593_lent); hsy_str_drop(&hsy_v14593_lent); hsy_v14594_result; })) {
+                        if (({ hsy_str hsy_v14593_lent = hsy_m35_global_c_name(index, (&(*g).name)); __typeof__(hsy_m1_set__183_contains((&(*used)), &hsy_v14593_lent)) hsy_v14594_result = hsy_m1_set__183_contains((&(*used)), &hsy_v14593_lent); hsy_str_drop(&hsy_v14593_lent); hsy_v14594_result; })) {
                             hsy_str c_name = ({ hsy_str hsy_v14595_lent = hsy_m42_c_ident((&(*g).name)); __typeof__(hsy_m35_global_c_name(index, &hsy_v14595_lent)) hsy_v14596_result = hsy_m35_global_c_name(index, &hsy_v14595_lent); hsy_str_drop(&hsy_v14595_lent); hsy_v14596_result; });
                             HSY_UNUSED hsy_str* hsy_v14597_owned = &c_name;
                             (*e).m = index;
@@ -64331,12 +64342,12 @@ HSY_UNUSED static hsy_str hsy_m35_emit_globals(hsy_m35_Emitter* e, hsy_m1_set__1
     return hsy_result; }
 }
 
-HSY_UNUSED static hsy_str hsy_m35_emit_declarations(hsy_m35_Emitter* e, hsy_vector_725* bodies, hsy_m1_set__182* used) {
+HSY_UNUSED static hsy_str hsy_m35_emit_declarations(hsy_m35_Emitter* e, hsy_vector_725* bodies, hsy_m1_set__183* used) {
     (void)e; (void)bodies; (void)used;
     hsy_str out = ((hsy_str){(char*)"", 0, 0});
     HSY_UNUSED hsy_str* hsy_v14608_owned = &out;
-    hsy_m1_set__182 externs = ((hsy_m1_set__182){((hsy_m1_dict__168){((hsy_vector_0){0}), ((hsy_vector_170){0}), ((hsy_vector_28){0}), ((hsy_vector_29){0})})});
-    HSY_UNUSED hsy_m1_set__182* hsy_v14609_owned = &externs;
+    hsy_m1_set__183 externs = ((hsy_m1_set__183){((hsy_m1_dict__168){((hsy_vector_0){0}), ((hsy_vector_170){0}), ((hsy_vector_28){0}), ((hsy_vector_29){0})})});
+    HSY_UNUSED hsy_m1_set__183* hsy_v14609_owned = &externs;
     {
         const size_t hsy_v14610_end = ((&(*e).modules)->len);
         for (size_t index = ((size_t)0LL); index < hsy_v14610_end; index = index + 1) {
@@ -64350,8 +64361,8 @@ HSY_UNUSED static hsy_str hsy_m35_emit_declarations(hsy_m35_Emitter* e, hsy_vect
                         hsy_m40_LoweredItem* hsy_v14616_match = &(*item);
                         if ((*hsy_v14616_match).tag == 3) {
                             hsy_m25_ExternFn* x = &(*hsy_v14616_match).as.Extern.decl;
-                            if (({ hsy_str hsy_v14617_lent = ({ hsy_str hsy_v14618_format = {0}; hsy_str_append(&hsy_v14618_format, "hsy_extern_", 11); hsy_str_push_str(&hsy_v14618_format, (&(*x).name)); hsy_v14618_format; }); __typeof__(hsy_m1_set__182_contains((&(*used)), &hsy_v14617_lent)) hsy_v14619_result = hsy_m1_set__182_contains((&(*used)), &hsy_v14617_lent); hsy_str_drop(&hsy_v14617_lent); hsy_v14619_result; }) && (!hsy_m1_set__182_contains((&externs), (&(*x).name)))) {
-                                hsy_m1_set__182_add((&externs), ({ hsy_str hsy_v14620_source = (*x).name; hsy_str_copy(&hsy_v14620_source); }));
+                            if (({ hsy_str hsy_v14617_lent = ({ hsy_str hsy_v14618_format = {0}; hsy_str_append(&hsy_v14618_format, "hsy_extern_", 11); hsy_str_push_str(&hsy_v14618_format, (&(*x).name)); hsy_v14618_format; }); __typeof__(hsy_m1_set__183_contains((&(*used)), &hsy_v14617_lent)) hsy_v14619_result = hsy_m1_set__183_contains((&(*used)), &hsy_v14617_lent); hsy_str_drop(&hsy_v14617_lent); hsy_v14619_result; }) && (!hsy_m1_set__183_contains((&externs), (&(*x).name)))) {
+                                hsy_m1_set__183_add((&externs), ({ hsy_str hsy_v14620_source = (*x).name; hsy_str_copy(&hsy_v14620_source); }));
                                 if (({ hsy_str hsy_v14621_lent = ((hsy_str){(char*)"hsy_case_", 9, 0}); __typeof__(hsy_m1_str__starts_with((&(*x).symbol), &hsy_v14621_lent)) hsy_v14622_result = hsy_m1_str__starts_with((&(*x).symbol), &hsy_v14621_lent); hsy_str_drop(&hsy_v14621_lent); hsy_v14622_result; })) {
                                     (*e).types.uses_case = true;
                                 }
@@ -64665,23 +64676,23 @@ HSY_UNUSED static hsy_str hsy_m35_c_main(hsy_m35_Emitter* e) {
     return hsy_result; }
 }
 
-HSY_UNUSED static hsy_m1_set__182 hsy_m35_reachable(hsy_m35_Emitter* e, hsy_vector_0* roots) {
+HSY_UNUSED static hsy_m1_set__183 hsy_m35_reachable(hsy_m35_Emitter* e, hsy_vector_0* roots) {
     (void)e; (void)roots;
     hsy_vector_0 all = ({ hsy_vector_0 hsy_v14758_source = (*roots); hsy_copy_95(&hsy_v14758_source); });
     HSY_UNUSED hsy_vector_0* hsy_v14759_owned = &all;
     hsy_vector_0_push((&all), ({ hsy_str hsy_v14760_lent = ((hsy_str){(char*)"main", 4, 0}); __typeof__(hsy_m35_fn_c_name(((size_t)0LL), &hsy_v14760_lent)) hsy_v14761_result = hsy_m35_fn_c_name(((size_t)0LL), &hsy_v14760_lent); hsy_str_drop(&hsy_v14760_lent); hsy_v14761_result; }));
-    { hsy_m1_set__182 hsy_result = hsy_m35_reachable_from(e, ({ hsy_vector_0 hsy_v14762_moved = all; memset(&all, 0, sizeof all); hsy_v14762_moved; }));
+    { hsy_m1_set__183 hsy_result = hsy_m35_reachable_from(e, ({ hsy_vector_0 hsy_v14762_moved = all; memset(&all, 0, sizeof all); hsy_v14762_moved; }));
     hsy_drop_1(&(*hsy_v14759_owned));
     return hsy_result; }
 }
 
-HSY_UNUSED static hsy_m1_set__182 hsy_m35_reachable_from(hsy_m35_Emitter* e, hsy_vector_0 roots) {
+HSY_UNUSED static hsy_m1_set__183 hsy_m35_reachable_from(hsy_m35_Emitter* e, hsy_vector_0 roots) {
     (void)e; (void)roots;
     HSY_UNUSED hsy_vector_0* hsy_v14763_owned = &roots;
-    hsy_m1_dict__183 bodies = ((hsy_m1_dict__183){((hsy_vector_0){0}), ((hsy_vector_153){0}), ((hsy_vector_28){0}), ((hsy_vector_29){0})});
-    HSY_UNUSED hsy_m1_dict__183* hsy_v14764_owned = &bodies;
-    hsy_m1_dict__184 globals = ((hsy_m1_dict__184){((hsy_vector_0){0}), ((hsy_vector_152){0}), ((hsy_vector_28){0}), ((hsy_vector_29){0})});
-    HSY_UNUSED hsy_m1_dict__184* hsy_v14765_owned = &globals;
+    hsy_m1_dict__185 bodies = ((hsy_m1_dict__185){((hsy_vector_0){0}), ((hsy_vector_153){0}), ((hsy_vector_28){0}), ((hsy_vector_29){0})});
+    HSY_UNUSED hsy_m1_dict__185* hsy_v14764_owned = &bodies;
+    hsy_m1_dict__186 globals = ((hsy_m1_dict__186){((hsy_vector_0){0}), ((hsy_vector_152){0}), ((hsy_vector_28){0}), ((hsy_vector_29){0})});
+    HSY_UNUSED hsy_m1_dict__186* hsy_v14765_owned = &globals;
     {
         const size_t hsy_v14766_end = ((&(*e).modules)->len);
         for (size_t index = ((size_t)0LL); index < hsy_v14766_end; index = index + 1) {
@@ -64693,7 +64704,7 @@ HSY_UNUSED static hsy_m1_set__182 hsy_m35_reachable_from(hsy_m35_Emitter* e, hsy
                         hsy_m40_LoweredItem* hsy_v14770_match = &(*item);
                         if ((*hsy_v14770_match).tag == 0) {
                             hsy_m25_FnDecl* f = &(*hsy_v14770_match).as.Fn.decl;
-                            hsy_m1_dict__183_set_index((&bodies), hsy_m35_fn_c_name(index, (&(*f).name)), ((hsy_tuple_150){index, ({ hsy_m25_FnDecl hsy_v14771_source = (*f); hsy_copy_79(&hsy_v14771_source); })}));
+                            hsy_m1_dict__185_set_index((&bodies), hsy_m35_fn_c_name(index, (&(*f).name)), ((hsy_tuple_150){index, ({ hsy_m25_FnDecl hsy_v14771_source = (*f); hsy_copy_79(&hsy_v14771_source); })}));
                         } else if ((*hsy_v14770_match).tag == 1) {
                             hsy_str* owner = &(*hsy_v14770_match).as.Methods.owner;
                             hsy_vector_351* decls = &(*hsy_v14770_match).as.Methods.decls;
@@ -64701,12 +64712,12 @@ HSY_UNUSED static hsy_m1_set__182 hsy_m35_reachable_from(hsy_m35_Emitter* e, hsy
                                 hsy_vector_351* hsy_v14772_items = decls;
                                 for (size_t hsy_v14773_i = 0; hsy_v14773_i < hsy_v14772_items->len; hsy_v14773_i++) {
                                     hsy_m25_FnDecl* m = &hsy_v14772_items->data[hsy_v14773_i];
-                                    hsy_m1_dict__183_set_index((&bodies), hsy_m35_method_c_name(index, (&(*owner)), (&(*m).name)), ((hsy_tuple_150){index, ({ hsy_m25_FnDecl hsy_v14774_source = (*m); hsy_copy_79(&hsy_v14774_source); })}));
+                                    hsy_m1_dict__185_set_index((&bodies), hsy_m35_method_c_name(index, (&(*owner)), (&(*m).name)), ((hsy_tuple_150){index, ({ hsy_m25_FnDecl hsy_v14774_source = (*m); hsy_copy_79(&hsy_v14774_source); })}));
                                 }
                             }
                         } else if ((*hsy_v14770_match).tag == 2) {
                             hsy_m25_GlobalDecl* g = &(*hsy_v14770_match).as.Global.decl;
-                            hsy_m1_dict__184_set_index((&globals), hsy_m35_global_c_name(index, (&(*g).name)), ((hsy_tuple_147){index, (*g).value}));
+                            hsy_m1_dict__186_set_index((&globals), hsy_m35_global_c_name(index, (&(*g).name)), ((hsy_tuple_147){index, (*g).value}));
                         } else {
                         }
                     }
@@ -64714,8 +64725,8 @@ HSY_UNUSED static hsy_m1_set__182 hsy_m35_reachable_from(hsy_m35_Emitter* e, hsy
             }
         }
     }
-    hsy_m1_set__182 seen = ((hsy_m1_set__182){((hsy_m1_dict__168){((hsy_vector_0){0}), ((hsy_vector_170){0}), ((hsy_vector_28){0}), ((hsy_vector_29){0})})});
-    HSY_UNUSED hsy_m1_set__182* hsy_v14775_owned = &seen;
+    hsy_m1_set__183 seen = ((hsy_m1_set__183){((hsy_m1_dict__168){((hsy_vector_0){0}), ((hsy_vector_170){0}), ((hsy_vector_28){0}), ((hsy_vector_29){0})})});
+    HSY_UNUSED hsy_m1_set__183* hsy_v14775_owned = &seen;
     hsy_vector_0 pending = ({ hsy_vector_0 hsy_v14776_moved = roots; memset(&roots, 0, sizeof roots); hsy_v14776_moved; });
     HSY_UNUSED hsy_vector_0* hsy_v14777_owned = &pending;
     while (((&pending)->len) > ((size_t)0LL)) {
@@ -64725,23 +64736,23 @@ HSY_UNUSED static hsy_m1_set__182 hsy_m35_reachable_from(hsy_m35_Emitter* e, hsy
             hsy_drop_4(&(*hsy_v14778_owned));
             break;
         }
-        if (hsy_m1_set__182_contains((&seen), (&name.value))) {
+        if (hsy_m1_set__183_contains((&seen), (&name.value))) {
             hsy_drop_4(&(*hsy_v14778_owned));
             continue;
         }
-        hsy_m1_set__182_add((&seen), ({ hsy_str hsy_v14779_source = name.value; hsy_str_copy(&hsy_v14779_source); }));
-        hsy_optional_149 body = hsy_m1_dict__183_get((&bodies), (&name.value));
+        hsy_m1_set__183_add((&seen), ({ hsy_str hsy_v14779_source = name.value; hsy_str_copy(&hsy_v14779_source); }));
+        hsy_optional_149 body = hsy_m1_dict__185_get((&bodies), (&name.value));
         HSY_UNUSED hsy_optional_149* hsy_v14780_owned = &body;
         if ((body.has)) {
             hsy_m35_calls_in_stmts((&(*e).modules.data[hsy_index((uint64_t)(body.value.f0), (*e).modules.len)].ast), (&body.value.f1.body), (&pending));
         }
-        hsy_optional_146 value = hsy_m1_dict__184_get((&globals), (&name.value));
+        hsy_optional_146 value = hsy_m1_dict__186_get((&globals), (&name.value));
         if ((value.has)) {
             hsy_m35_calls_in((&(*e).modules.data[hsy_index((uint64_t)(value.value.f0), (*e).modules.len)].ast), value.value.f1, (&pending));
         }
         hsy_drop_580(&(*hsy_v14780_owned)); hsy_drop_4(&(*hsy_v14778_owned));
     }
-    { hsy_m1_set__182 hsy_result = ({ hsy_m1_set__182 hsy_v14781_moved = seen; memset(&seen, 0, sizeof seen); hsy_v14781_moved; });
+    { hsy_m1_set__183 hsy_result = ({ hsy_m1_set__183 hsy_v14781_moved = seen; memset(&seen, 0, sizeof seen); hsy_v14781_moved; });
     hsy_drop_1(&(*hsy_v14777_owned)); hsy_drop_418(&(*hsy_v14775_owned)); hsy_drop_611(&(*hsy_v14765_owned)); hsy_drop_613(&(*hsy_v14764_owned)); hsy_drop_1(&(*hsy_v14763_owned));
     return hsy_result; }
 }
@@ -76297,7 +76308,7 @@ static void hsy_init_globals(void) {
     hsy_g0_VERSION = ((hsy_str){(char*)"0.2.0", 5, 0});
     hsy_g0_USAGE = ((hsy_str){(char*)"usage:\n  hsy new <name>\n  hsy add <git-url> [--tag <tag> | --branch <branch> | --rev <commit>] [--name <name>]\n  hsy remove <name>\n  hsy update [<name>]\n  hsy list\n  hsy build [<file.hsy>] [--bin <name>] [--release] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]\n  hsy run [<file.hsy>] [--bin <name>] [--release] [--warn-copies] [-- <words for the program>...]\n  hsy test [<file.hsy>] [<part of a test name>]\n  hsy cache clean [<days>]\n  hsy lsp\n  hsy --version\n\n  Without a file, hsy builds the project whose hesychia.toml is in this folder or above,\n  for each target of its [settings] targets (the host by default), and each of its\n  [[bin]] binaries (src/main.hsy without any).\n\n  `hsy add`, `remove` and `update` change the project's dependencies, in hesychia.toml\n  and hesychia.lock; `hsy list` shows them. `hsy run` gives the program the variables of\n  the project's .env.\n\n  `hsy run` keeps the programs it builds in a cache, and runs them again while their code\n  is unchanged; `hsy cache clean` removes those unused for <days> days (30 by default, 0\n  for all), which also happens on its own after 30 days.\n\n  --bin          build or run only this [[bin]] of the project\n\n  `hsy lsp` is the language server editors start: errors as you type, hover, go to\n  definition and completion.\n\n  --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu\n  --warn-copies  show each copy that `managed` code inserts", 1461, 0});
 }
-HSY_UNUSED static hsy_str hsy_m1_dict__184_show(hsy_m1_dict__184* self) {
+HSY_UNUSED static hsy_str hsy_m1_dict__186_show(hsy_m1_dict__186* self) {
     (void)self;
     hsy_str out = ((hsy_str){(char*)"{", 1, 0});
     HSY_UNUSED hsy_str* hsy_v19022_owned = &out;
@@ -76318,7 +76329,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__184_show(hsy_m1_dict__184* self) {
     return hsy_result; }
 }
 
-HSY_UNUSED static hsy_str hsy_m1_dict__183_show(hsy_m1_dict__183* self) {
+HSY_UNUSED static hsy_str hsy_m1_dict__185_show(hsy_m1_dict__185* self) {
     (void)self;
     hsy_str out = ((hsy_str){(char*)"{", 1, 0});
     HSY_UNUSED hsy_str* hsy_v19028_owned = &out;
@@ -76339,7 +76350,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__183_show(hsy_m1_dict__183* self) {
     return hsy_result; }
 }
 
-HSY_UNUSED static hsy_str hsy_m1_set__182_show(hsy_m1_set__182* self) {
+HSY_UNUSED static hsy_str hsy_m1_set__183_show(hsy_m1_set__183* self) {
     (void)self;
     hsy_vector_0 items = hsy_m1_dict__168_keys((&(*self).table));
     HSY_UNUSED hsy_vector_0* hsy_v19034_owned = &items;

@@ -12,6 +12,10 @@ priv extern fn c_getenv(name: ptr[u8]) -> Optional[ptr[u8]]
 priv extern fn c_getcwd(buffer: ptr[u8], length: size) -> Optional[ptr[u8]]
 @symbol("hsy_set_env")
 priv extern fn c_set_env(name: ptr[u8], value: ptr[u8]) -> i32
+@symbol("hsy_unset_env")
+priv extern fn c_unset_env(name: ptr[u8]) -> i32
+@symbol("hsy_wipe")
+priv extern fn wipe(at: ptr[u8], count: size)
 @symbol("hsy_process_run")
 priv extern fn c_process_run(argv: ptr[Optional[ptr[u8]]], cwd: Optional[ptr[u8]], capture: i32, input: ptr[u8], input_length: size, has_input: i32) -> ptr[u8]
 @symbol("hsy_process_code")
@@ -48,6 +52,21 @@ manual fn env(name: &str) -> Optional[str]:
     if value is None:
         return None
     return str.from_c(value)
+
+# An environment variable holding a key, a token or a password, as a `Secret`: shown `***`,
+# wiped when released. By default it is then taken out of the environment: its text there is
+# overwritten with zeros (on Linux, `/proc/<pid>/environ` no longer shows it) and the variable
+# removed, so the programs started with `run` and `output` do not inherit it, and a second
+# `secret(name)` gives `None`. `keep=True` leaves it where it was.
+manual fn secret(name: &str, keep: bool = False) -> Optional[Secret[str]]:
+    const value: Optional[ptr[u8]] = c_getenv(name.to_c())
+    if value is None:
+        return None
+    const text: str = str.from_c(value)
+    if not keep:
+        wipe(value, byte_len(text))
+        _ = c_unset_env(name.to_c())
+    return Secret(text)
 
 # Sets an environment variable, for this program and the programs it runs from then on.
 manual fn set_env(name: &str, value: &str) raises IoError:
