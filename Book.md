@@ -1651,6 +1651,16 @@ scores = llm.logits(state)
 ```
 
 
+### A distant model
+The same functions on a model served elsewhere: OpenAI, Mistral, or Ollama on another machine.
+```python
+import os
+
+model = llm.connect("https://api.openai.com/v1", "gpt-4o-mini", key=os.secret("OPENAI_API_KEY"))
+answer = llm.chat(model, messages)
+review = llm.chat[Review](model, messages)
+```
+
 ### Tools
 Let the model call your functions: the cases of an enum are the tools, their fields the arguments, the comment above each case its description.
 ```python
@@ -1687,6 +1697,15 @@ for hit in embed.search(model, index, "un animal qui dort", count=2):
     print(f"{hit.score:.3f}  {notes[hit.position]}")
 embed.save(index, "notes.idx")
 index = embed.load_index(model, "notes.idx")
+```
+
+### Long documents
+Cut a document into parts that fit the model, overlapping a little, then index them.
+```python
+text = str.from_any_bytes(fs.read_bytes("notes.md"))
+parts = embed.chunks(model, text, size=512, overlap=64)
+index = embed.index(model, parts)
+print(f"{len(parts)} parts, {embed.count_tokens(model, parts[0])} tokens in the first")
 ```
 
 ### Vectors

@@ -123,6 +123,52 @@ priv manual fn unit(owned v: vector[f32]) -> vector[f32]:
         out[i] = out[i] / length
     return out
 
+# How many tokens the model reads `text` as (without the end token `vector` adds).
+manual fn count_tokens(model: &Model, text: &str) -> size:
+    const tokens: vector[u32] = tokenizer.encode(&model.inner.tokenizer, text)
+    return len(tokens)
+
+# `text` cut into parts of `size` tokens at most, each starting `overlap` tokens before the end
+# of the one before it, so that what a cut separates is still read together once: the parts
+# of a document too long for `vector`, to give to `index`. A part ends before a word, never
+# inside one, unless a word is longer than `size`. `size` is cut to what `vector` reads, the
+# context less the end token; an `overlap` that is not below `size` stops the program.
+manual fn chunks(model: &Model, text: &str, size: size = 512, overlap: size = 64) -> vector[str]:
+    const most: size = min(&size, model.context - 1)
+    if most == 0 or overlap >= most:
+        panic(f"chunks of {most} tokens that overlap by {overlap}")
+    const tokens: vector[u32] = tokenizer.encode(&model.inner.tokenizer, text, start=False)
+    # Where each token starts a word: its text begins with a space or a line break.
+    mut word: vector[bool] = []
+    for token in &tokens:
+        const bytes: vector[u8] = tokenizer.piece(&model.inner.tokenizer, token)
+        word.push(len(bytes) > 0 and (bytes[0] == 32 or bytes[0] == 10 or bytes[0] == 9 or bytes[0] == 13))
+    mut out: vector[str] = []
+    mut start: size = 0
+    while start < len(tokens):
+        mut end: size = min(&(start + most), len(tokens))
+        if end < len(tokens):
+            mut cut: size = end
+            while cut > start + 1 and not word[cut]:
+                cut -= 1
+            if word[cut]:
+                end = cut
+        const part: str = tokenizer.decode(&model.inner.tokenizer, &tokens[start:end]).strip()
+        if part != "":
+            out.push(part)
+        if end == len(tokens):
+            break
+        # The next part starts `overlap` tokens back, at the start of a word.
+        mut next: size = start + 1
+        if end - start > overlap:
+            next = end - overlap
+        while next < end and not word[next]:
+            next += 1
+        if next <= start:
+            next = end
+        start = next
+    return out
+
 # How close two vectors point, from -1 to 1: the cosine of their angle. Vectors of different
 # lengths stop the program.
 manual fn similarity(a: &vector[f32], b: &vector[f32]) -> f32:

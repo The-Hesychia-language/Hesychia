@@ -1,0 +1,102 @@
+import ai.llm
+import io
+import net
+from io import print, File, IoError
+from net import Listener
+from thread import spawn
+
+managed enum Mood:
+    Calm
+    Angry
+
+manual struct Answer:
+    ok: bool
+    mood: Mood
+
+manual enum Tool:
+    # The weather now in a city.
+    Weather(city: str)
+
+# What the test server answers to a request of `body` on `target`.
+manual fn answer_for(target: &str, body: &str) -> str:
+    mut json: str = "{\"choices\": [{\"message\": {\"role\": \"assistant\", \"content\": \"Bonjour\"}}]}"
+    mut status: str = "200 OK"
+    if target == "/v1/completions":
+        json = "{\"choices\": [{\"text\": \" la suite\"}]}"
+    elif body.contains("\"broken\""):
+        status = "401 Unauthorized"
+        json = "{\"error\": {\"message\": \"bad key\"}}"
+    elif body.contains("\"tools\""):
+        json = "{\"choices\": [{\"message\": {\"role\": \"assistant\", \"content\": null, \"tool_calls\": [{\"id\": \"x\", \"type\": \"function\", \"function\": {\"name\": \"weather\", \"arguments\": \"{\\\"city\\\": \\\"Lyon\\\"}\"}}]}}]}"
+    elif body.contains("response_format"):
+        json = "{\"choices\": [{\"message\": {\"role\": \"assistant\", \"content\": \"{\\\"ok\\\": true, \\\"mood\\\": \\\"angry\\\"}\"}}]}"
+    return f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {byte_len(json)}\r\n\r\n{json}"
+
+# Serves `count` requests: prints the target, the key and the body, then answers.
+manual fn serve(owned listener: Listener, count: i64):
+    try:
+        for _ in range(count):
+            const conn: File = check net.accept(&listener)
+            mut target: str = ""
+            mut key: str = ""
+            mut length: size = 0
+            mut done: bool = False
+            while not done:
+                const line: Optional[str] = check io.read(&conn)
+                if line is None or byte_len(line) == 0:
+                    done = True
+                elif target == "":
+                    const words: vector[str] = line.split(" ")
+                    target = words[1].copy()
+                elif line.lower().starts_with("content-length:"):
+                    const digits: str = line[15:len(line)].strip()
+                    length = size(check i64(digits))
+                elif line.lower().starts_with("authorization:"):
+                    key = line[14:len(line)].strip()
+            const body: str = str.from_any_bytes(&check io.sys_read(&conn, length))
+            print(f"{target} [{key}] {body}")
+            const answer: vector[u8] = answer_for(&target, &body).bytes()
+            check io.sys_write(&conn, &answer)
+    except IoError as e:
+        print(f"server: {e.reason}")
+    except ParseError as _e:
+        print("server: bad length")
+
+managed fn main():
+    listener = net.listen("127.0.0.1", 47290, timeout=10.0)
+    t = spawn(serve, listener, 6)
+    model = llm.connect("http://127.0.0.1:47290/v1/", "tiny", key=Secret("k1"))
+    print(f"{model.device() == llm.Device.Remote} {model.device_name()}")
+    messages = [llm.Message(role=llm.Role.System, text="be brief"), llm.Message(role=llm.Role.User, text="Salut")]
+    print(llm.chat(model, messages, max_tokens=16, temperature=0.0, seed=7))
+    answer = llm.chat[Answer](model, messages, max_tokens=16)
+    print(f"{answer.ok} {answer.mood == Mood.Angry}")
+    reply = llm.chat_tools[Tool](model, messages)
+    match reply:
+        case llm.Reply.Text(text):
+            print(f"text {text}")
+        case llm.Reply.Call(Tool.Weather(city)):
+            print(f"weather {city}")
+            messages.push(llm.called(reply))
+            messages.push(llm.Message(role=llm.Role.Tool, text="12 °C"))
+    print(llm.chat(model, messages, stop=["\n"]))
+    print(llm.generate(model, "Il était une fois", max_tokens=4))
+    try:
+        broken = llm.connect("http://127.0.0.1:47290/v1", "broken")
+        llm.chat(broken, messages)
+    except llm.LlmError as e:
+        print(e.reason)
+    t.join()
+# expect: True http://127.0.0.1:47290/v1
+# expect: /v1/chat/completions [Bearer k1] {"model": "tiny", "messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "Salut"}], "max_tokens": 16, "temperature": 0.0, "top_p": 0.95, "seed": 7}
+# expect: Bonjour
+# expect: /v1/chat/completions [Bearer k1] {"model": "tiny", "messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "Salut"}], "max_tokens": 16, "temperature": 0.8, "top_p": 0.95, "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "schema": {"type": "object", "properties": {"ok": {"type": "boolean"}, "mood": {"type": "string", "enum": ["calm", "angry"]}}, "required": ["ok", "mood"]}}}}
+# expect: True True
+# expect: /v1/chat/completions [Bearer k1] {"model": "tiny", "messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "Salut"}], "max_tokens": 256, "temperature": 0.8, "top_p": 0.95, "tools": [{"type": "function", "function": {"name": "weather", "description": "The weather now in a city.", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]}
+# expect: weather Lyon
+# expect: /v1/chat/completions [Bearer k1] {"model": "tiny", "messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "Salut"}, {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "weather", "arguments": "{\"city\":\"Lyon\"}"}}]}, {"role": "tool", "tool_call_id": "call_1", "content": "12 °C"}], "max_tokens": 256, "temperature": 0.8, "top_p": 0.95, "stop": ["\n"]}
+# expect: Bonjour
+# expect: /v1/completions [Bearer k1] {"model": "tiny", "prompt": "Il était une fois", "max_tokens": 4, "temperature": 0.8, "top_p": 0.95}
+# expect:  la suite
+# expect: /v1/chat/completions [] {"model": "broken", "messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "Salut"}, {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "weather", "arguments": "{\"city\":\"Lyon\"}"}}]}, {"role": "tool", "tool_call_id": "call_1", "content": "12 °C"}], "max_tokens": 256, "temperature": 0.8, "top_p": 0.95}
+# expect: http://127.0.0.1:47290/v1/chat/completions answered 401: bad key

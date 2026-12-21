@@ -20,7 +20,7 @@ managed fn main():
     fs.write_bytes("hsy-ai-tiny.gguf", embed_bytes("lib/tiny.gguf"))
     model = llm.load("hsy-ai-tiny.gguf", device=llm.Device.Cpu)
     tokens = llm.encode(model, "the cat is")
-    print(f"{tokens}")
+    print(f"{tokens} {llm.count_tokens(model, "the cat is")}")
     state = llm.state(model)
     next = llm.step(model, state, tokens, temperature=0.0, repeat_penalty=1.0)
     logits = llm.logits(state)
@@ -60,7 +60,7 @@ managed fn main():
             print(f"io: {e.reason}")
     fs.remove("hsy-ai-tiny.gguf")
     fs.remove("hsy-ai-cut.gguf")
-# expect: [1, 272, 277, 287]
+# expect: [1, 272, 277, 287] 4
 # expect: -0.83 0.17 0.80 0.93
 # expect: [89, 201, 201, 172, 201, 248, 39, 248] 12
 # expect: the dog sat on the mat

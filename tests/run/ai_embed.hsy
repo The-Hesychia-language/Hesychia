@@ -21,6 +21,11 @@ managed fn main():
     back = embed.load_index(model, "hsy-ai-embed.idx")
     print(f"{len(back)} {embed.search(model, &back, "the cat")[0].position}")
     fs.remove("hsy-ai-embed.idx")
+    # A document cut into parts that fit, each starting at a word, overlapping the one before.
+    text = "the cat is happy. the dog sat on the mat, the cat is on the dog"
+    print(f"{embed.count_tokens(model, text)}")
+    for part in embed.chunks(model, text, size=6, overlap=2):
+        print(part.quoted())
     # A model that does not say how it pools its tokens is refused.
     fs.write_bytes("hsy-ai-tiny.gguf", embed_bytes("lib/tiny.gguf"))
     try:
@@ -35,4 +40,10 @@ managed fn main():
 # expect: the dog sat on the mat: 0.262
 # expect: a cat: 0.157
 # expect: 4 1
+# expect: 21
+# expect: "the cat is"
+# expect: "cat is happy."
+# expect: "the dog sat on the"
+# expect: "on the mat, the cat"
+# expect: "the cat is on the dog"
 # expect: the model is not one of embeddings that keeps its last token: the file has no `llama.pooling_type`
