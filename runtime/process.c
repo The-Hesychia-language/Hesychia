@@ -62,15 +62,31 @@ static DWORD WINAPI hsy_process_read_thread(LPVOID given) {
     return 0;
 }
 
-uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture);
-uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture) {
+/* Writes `input` to the program, then closes its input; a program that stops reading ends it. */
+typedef struct { HANDLE to; const uint8_t* data; size_t length; } hsy_process_writer;
+
+static DWORD WINAPI hsy_process_write_thread(LPVOID given) {
+    hsy_process_writer* w = (hsy_process_writer*)given;
+    size_t done = 0;
+    DWORD put;
+    while (done < w->length) {
+        DWORD part = w->length - done > 65536 ? 65536 : (DWORD)(w->length - done);
+        if (!WriteFile(w->to, w->data + done, part, &put, NULL)) break;
+        done += put;
+    }
+    CloseHandle(w->to);
+    return 0;
+}
+
+uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const uint8_t* input, size_t input_length, int32_t has_input);
+uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const uint8_t* input, size_t input_length, int32_t has_input) {
     hsy_process* p = (hsy_process*)calloc(1, sizeof(hsy_process));
     if (!p) hsy_panic();
     hsy_process_buffer line = {0};
     for (char** a = argv; *a; a++) hsy_process_quote(&line, *a);
     hsy_process_push(&line, (const uint8_t*)"", 1);
     SECURITY_ATTRIBUTES inherit = { sizeof(SECURITY_ATTRIBUTES), NULL, TRUE };
-    HANDLE out_read = NULL, out_write = NULL, err_read = NULL, err_write = NULL;
+    HANDLE out_read = NULL, out_write = NULL, err_read = NULL, err_write = NULL, in_read = NULL, in_write = NULL;
     STARTUPINFOA start;
     memset(&start, 0, sizeof start);
     start.cb = sizeof start;
@@ -85,13 +101,20 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture) {
         start.hStdOutput = out_write;
         start.hStdError = err_write;
     }
+    if (has_input) {
+        if (!CreatePipe(&in_read, &in_write, &inherit, 0)) hsy_panic();
+        SetHandleInformation(in_write, HANDLE_FLAG_INHERIT, 0);
+        start.hStdInput = in_read;
+    }
     PROCESS_INFORMATION info;
     BOOL started = CreateProcessA(NULL, (char*)line.data, NULL, NULL, TRUE, 0, NULL, cwd, &start, &info);
     DWORD error = GetLastError();
     free(line.data);
     if (capture) { CloseHandle(out_write); CloseHandle(err_write); }
+    if (has_input) CloseHandle(in_read);
     if (!started) {
         if (capture) { CloseHandle(out_read); CloseHandle(err_read); }
+        if (has_input) CloseHandle(in_write);
         /* ERROR_DIRECTORY: the folder; a missing path is the folder's when one is given and
            does not exist. */
         DWORD folder = cwd ? GetFileAttributesA(cwd) : 0;
@@ -101,6 +124,12 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture) {
         return (uint8_t*)p;
     }
     CloseHandle(info.hThread);
+    hsy_process_writer writer = { in_write, input, input_length };
+    HANDLE writing = NULL;
+    if (has_input) {
+        writing = CreateThread(NULL, 0, hsy_process_write_thread, &writer, 0, NULL);
+        if (!writing) hsy_panic();
+    }
     if (capture) {
         hsy_process_reader errors = { err_read, &p->err };
         HANDLE thread = CreateThread(NULL, 0, hsy_process_read_thread, &errors, 0, NULL);
@@ -110,6 +139,10 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture) {
         CloseHandle(thread);
         CloseHandle(out_read);
         CloseHandle(err_read);
+    }
+    if (writing) {
+        WaitForSingleObject(writing, INFINITE);
+        CloseHandle(writing);
     }
     WaitForSingleObject(info.hProcess, INFINITE);
     DWORD code = 1;
@@ -132,16 +165,29 @@ static int hsy_process_pipe(int ends[2]) {
     return 0;
 }
 
-/* Reads both pipes as the program writes them, so that neither fills while the other waits. */
-static void hsy_process_drain(int out, int err, hsy_process* p) {
-    struct pollfd ends[2] = { { out, POLLIN, 0 }, { err, POLLIN, 0 } };
+/* Writes `input` to the program's input `in` and reads its output and errors as it writes them,
+   so that no pipe fills while another waits; any of the three may be -1. The input is closed
+   once written, or when the program stops reading it. */
+static void hsy_process_drain(int in, const uint8_t* input, size_t length, int out, int err, hsy_process* p) {
+    struct pollfd ends[3] = { { out, POLLIN, 0 }, { err, POLLIN, 0 }, { in, POLLOUT, 0 } };
     hsy_process_buffer* into[2] = { &p->out, &p->err };
-    int open = 2;
+    int open = (out >= 0) + (err >= 0) + (in >= 0);
+    size_t done = 0;
+    if (in >= 0 && length == 0) { close(in); ends[2].fd = -1; open--; }
     uint8_t chunk[65536];
     while (open > 0) {
-        if (poll(ends, 2, -1) < 0) {
+        if (poll(ends, 3, -1) < 0) {
             if (errno == EINTR) continue;
             hsy_panic();
+        }
+        if (ends[2].fd >= 0 && ends[2].revents) {
+            ssize_t put = write(ends[2].fd, input + done, length - done > 65536 ? 65536 : length - done);
+            if (put > 0) done += (size_t)put;
+            if (done == length || (put < 0 && errno != EINTR && errno != EAGAIN)) {
+                close(ends[2].fd);
+                ends[2].fd = -1;
+                open--;
+            }
         }
         for (int i = 0; i < 2; i++) {
             if (ends[i].fd < 0 || !ends[i].revents) continue;
@@ -157,13 +203,14 @@ static void hsy_process_drain(int out, int err, hsy_process* p) {
     }
 }
 
-uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture);
-uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture) {
+uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const uint8_t* input, size_t input_length, int32_t has_input);
+uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const uint8_t* input, size_t input_length, int32_t has_input) {
     hsy_process* p = (hsy_process*)calloc(1, sizeof(hsy_process));
     if (!p) hsy_panic();
-    int report[2], out[2] = { -1, -1 }, err[2] = { -1, -1 };
+    int report[2], out[2] = { -1, -1 }, err[2] = { -1, -1 }, in[2] = { -1, -1 };
     if (hsy_process_pipe(report) != 0) hsy_panic();
     if (capture && (hsy_process_pipe(out) != 0 || hsy_process_pipe(err) != 0)) hsy_panic();
+    if (has_input && hsy_process_pipe(in) != 0) hsy_panic();
     fflush(NULL);
     pid_t pid = fork();
     if (pid < 0) hsy_panic();
@@ -171,7 +218,7 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture) {
         /* The child: on a failure it writes which step failed and `errno` to `report`, which
            closes by itself once the program starts. */
         int failed[2] = { 1, 0 };
-        if (capture && (dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0)) { failed[0] = 2; failed[1] = errno; }
+        if ((capture && (dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0)) || (has_input && dup2(in[0], 0) < 0)) { failed[0] = 2; failed[1] = errno; }
         else if (cwd && chdir(cwd) != 0) failed[1] = errno;
         else { execvp(argv[0], argv); failed[0] = 2; failed[1] = errno; }
         ssize_t written = write(report[1], failed, sizeof failed);
@@ -180,19 +227,32 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture) {
     }
     close(report[1]);
     if (capture) { close(out[1]); close(err[1]); }
+    if (has_input) {
+        close(in[0]);
+        fcntl(in[1], F_SETFL, fcntl(in[1], F_GETFL) | O_NONBLOCK);
+    }
     int failed[2];
     ssize_t got;
     do got = read(report[0], failed, sizeof failed); while (got < 0 && errno == EINTR);
     close(report[0]);
     if (got == (ssize_t)sizeof failed) {
         if (capture) { close(out[0]); close(err[0]); }
+        if (has_input) close(in[1]);
         while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
         p->failure = failed[0];
         p->reason = failed[0] == 1 && failed[1] == ENOENT ? "no such folder"
             : failed[0] == 2 && failed[1] == ENOENT ? "no such program" : strerror(failed[1]);
         return (uint8_t*)p;
     }
-    if (capture) hsy_process_drain(out[0], err[0], p);
+    if (capture || has_input) {
+        /* A program that ends without reading all its input must not end this one. */
+        struct sigaction ignore, before;
+        memset(&ignore, 0, sizeof ignore);
+        ignore.sa_handler = SIG_IGN;
+        sigaction(SIGPIPE, &ignore, &before);
+        hsy_process_drain(in[1], input, input_length, out[0], err[0], p);
+        sigaction(SIGPIPE, &before, NULL);
+    }
     int status = 0;
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) hsy_panic();

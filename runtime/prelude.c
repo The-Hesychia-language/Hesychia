@@ -53,6 +53,8 @@ const uint8_t* hsy_format_float(double x, int32_t precision, bool exponent) {
 
 /* What a path is, for `fs.kind`: 1 a file, 2 a folder, 3 a link, 0 nothing; links are not followed. */
 int hsy_path_kind(const char* path);
+/* Whether `path` is a file, links followed: 1 when it is, for `os.which`. */
+int hsy_is_file(const char* path);
 #ifdef _WIN32
 #include <sys/stat.h>
 int hsy_path_kind(const char* path) {
@@ -60,12 +62,20 @@ int hsy_path_kind(const char* path) {
     if (_stat64(path, &st) != 0) return 0;
     return (st.st_mode & _S_IFDIR) ? 2 : 1;
 }
+int hsy_is_file(const char* path) {
+    struct _stat64 st;
+    return _stat64(path, &st) == 0 && (st.st_mode & _S_IFREG) ? 1 : 0;
+}
 #else
 #include <sys/stat.h>
 int hsy_path_kind(const char* path) {
     struct stat st;
     if (lstat(path, &st) != 0) return 0;
     return S_ISLNK(st.st_mode) ? 3 : S_ISDIR(st.st_mode) ? 2 : 1;
+}
+int hsy_is_file(const char* path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode) ? 1 : 0;
 }
 #endif
 
