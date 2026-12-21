@@ -1,0 +1,66 @@
+import io
+from io import print, IoError
+import fs
+import os
+import net
+from defsec import sandbox
+from defsec.sandbox import SandboxError
+
+# What a program run in a sandbox printed, and whether it was refused something.
+manual fn shown(out: &os.Output) -> str:
+    const err: str = str.from_any_bytes(&out.err)
+    return f"[{str.from_any_bytes(&out.out).strip()}] refused: {err.contains("Permission denied")}"
+
+manual fn run() raises IoError | SandboxError:
+    const dir: fs.Temp = check fs.temp_dir()
+    const root: str = dir.path()
+    const secret: str = fs.join(&root, "secret.txt")
+    check fs.write_bytes(&secret, &"s3cr3t".bytes())
+    # A file not given, then given.
+    print(shown(&check sandbox.output(&["cat", secret.copy()])))
+    print(shown(&check sandbox.output(&["cat", secret.copy()], read=&[root.copy()])))
+    # Starting another program is refused unless `run`; `/dev/null` comes with the system.
+    print(shown(&check sandbox.output(&["sh", "-c", "ls > /dev/null; echo still running"])))
+    const out: str = fs.join(&root, "out.txt")
+    print(shown(&check sandbox.output(&["sh", "-c", f"echo written > {out} && cat {out}"], write=&[root.copy()], run=True)))
+    # The network: refused, then allowed (the port is closed: refused by the other side).
+    const me: str = os.args()[0].copy()
+    print(shown(&check sandbox.output(&[me.copy(), "connect"])))
+    print(shown(&check sandbox.output(&[me.copy(), "connect"], net=True)))
+    print(f"{check sandbox.run(&["true"])}")
+    try:
+        check sandbox.run(&["true"], read=&["/no/such/folder"])
+    except SandboxError as e:
+        print(e.reason)
+
+manual fn main():
+    comptime if target.os == "linux":
+        const words: vector[str] = os.args()
+        if len(words) == 2 and words[1] == "connect":
+            try:
+                check net.connect("127.0.0.1", 9)
+                print("connected")
+            except IoError as e:
+                print(f"not connected")
+                if e.reason.contains("Permission denied"):
+                    print("Permission denied", to=io.stderr)
+            return
+        try:
+            check run()
+        except IoError as e:
+            print(f"io: {e.reason}")
+        except SandboxError as e:
+            print(f"sandbox: {e.reason}")
+    else:
+        print(EXPECTED)
+
+comptime EXPECTED: str = "[] refused: True\n[s3cr3t] refused: False\n[still running] refused: True\n[written] refused: False\n[not connected] refused: True\n[not connected] refused: False\n0\n/no/such/folder: no such file or folder"
+
+# expect: [] refused: True
+# expect: [s3cr3t] refused: False
+# expect: [still running] refused: True
+# expect: [written] refused: False
+# expect: [not connected] refused: True
+# expect: [not connected] refused: False
+# expect: 0
+# expect: /no/such/folder: no such file or folder

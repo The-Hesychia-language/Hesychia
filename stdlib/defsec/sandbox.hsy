@@ -14,6 +14,12 @@
 # `run=False` refuses starting programs. A Windows program cannot restrict its own files or
 # network once running: there, only `run=False` applies, with `best_effort=True`.
 
+import os
+import fs
+import elf
+from io import IoError
+from os import Output
+
 # A restriction that could not be applied: nothing was, unless `best_effort`.
 manual struct SandboxError:
     reason: str
@@ -26,6 +32,8 @@ manual enum Missing:
 
 @symbol("hsy_sandbox_apply")
 priv extern fn apply(read: ptr[u8], write: ptr[u8], net: i32, run: i32, best_effort: i32) -> i32
+@symbol("hsy_sandbox_spawn")
+priv extern fn spawn(read: ptr[u8], write: ptr[u8], exec: ptr[u8], net: i32, run: i32, system: i32) -> i32
 @symbol("hsy_sandbox_reason")
 priv extern fn reason() -> ptr[u8]
 
@@ -59,3 +67,86 @@ manual fn restrict(read: &vector[str] = [], write: &vector[str] = [], net: bool 
     if result & 4 != 0:
         missing.push(Missing.Programs)
     return missing
+
+# --- programs started in a sandbox ----
+
+# The program `name` names: a path, or a name found on the PATH.
+priv manual fn program(name: &str) -> str raises IoError:
+    if name.contains("/") or name.contains("\\"):
+        return name.copy()
+    const found: Optional[str] = os.which(name)
+    if found is None:
+        raise IoError(path=name.copy(), reason="no such program")
+    return found
+
+# `path`, and what starting it starts too: on Linux the dynamic loader an ELF file names and the
+# interpreter of a script (`#!`), its own loader included, and the program after `env`.
+priv manual fn started_by(path: &str, out: &mut vector[str], depth: size) raises IoError:
+    if out.contains(path) or depth > 4:
+        return
+    out.push(path.copy())
+    comptime if target.os == "linux":
+        const data: vector[u8] = check fs.read_bytes(path)
+        if len(data) > 2 and data[0] == 35 and data[1] == 33:
+            const line: str = str.from_any_bytes(&data[2:min(&len(data), 256)]).split("\n")[0].strip()
+            const words: vector[str] = line.split(" ")
+            mut parts: vector[str] = []
+            for w in &words:
+                if byte_len(w) > 0:
+                    parts.push(w.copy())
+            if len(parts) > 0:
+                check started_by(&parts[0], out, depth + 1)
+                if parts[0].ends_with("/env") and len(parts) > 1:
+                    const named: str = check program(&parts[1])
+                    check started_by(&named, out, depth + 1)
+            return
+        try:
+            const file: elf.Elf = check elf.parse(&data)
+            for s in &file.segments:
+                if s.kind == elf.SegmentKind.Interp:
+                    const end: size = size(s.offset + s.filesz)
+                    if end <= len(data) and s.filesz > 1:
+                        const loader: str = str.from_any_bytes(&data[size(s.offset):end - 1])
+                        check started_by(&loader, out, depth + 1)
+        except elf.ElfError as _:
+            pass
+
+priv manual fn must_exist(paths: &vector[str]) raises SandboxError:
+    for p in paths:
+        if not fs.exists(p):
+            raise SandboxError(reason=f"{p}: no such file or folder")
+
+# Sets the rules for the next program this thread starts; the command with its program's path.
+priv manual fn prepare(command: &vector[str], read: &vector[str], write: &vector[str], net: bool, run: bool, system: bool) -> vector[str] raises IoError | SandboxError:
+    if len(command) == 0:
+        raise IoError(path="", reason="a program to run needs its name")
+    check must_exist(read)
+    check must_exist(write)
+    const path: str = check program(&command[0])
+    mut exec: vector[str] = []
+    check started_by(&path, &mut exec, 0)
+    const r: str = check joined(read)
+    const w: str = check joined(write)
+    const e: str = check joined(&exec)
+    if spawn(r.to_c(), w.to_c(), e.to_c(), flag(net), flag(run), flag(system)) != 0:
+        raise SandboxError(reason=str.from_c(reason()))
+    mut out: vector[str] = command.copy()
+    out[0] = path
+    return out
+
+# Runs `command` as `os.run` does, in a sandbox made before it starts, and gives its exit code:
+# it reads under `read`, reads and writes under `write`, uses the network with `net` and starts
+# other programs with `run`, nothing else; with `system`, it reads the system's libraries, which
+# a dynamically linked program needs to start (`system=False` for a static one). Its program,
+# and on Linux its loader and a script's interpreter, are found and allowed by themselves.
+# On Linux through Landlock and seccomp, on macOS through its sandbox, on Windows in an
+# AppContainer of its own: there, each path given gets an entry for it in its access list,
+# taken out once the program has ended.
+manual fn run(command: &vector[str], read: &vector[str] = [], write: &vector[str] = [], net: bool = False, run: bool = False, system: bool = True, cwd: &str = "", input: &str = "") -> i32 raises IoError | SandboxError:
+    const prepared: vector[str] = check prepare(command, read, write, net, run, system)
+    return check os.run(&prepared, cwd=cwd, input=input)
+
+# `run`, the program's output and errors taken, as `os.output` does.
+manual fn output(command: &vector[str], read: &vector[str] = [], write: &vector[str] = [], net: bool = False, run: bool = False, system: bool = True, cwd: &str = "", input: &str = "") -> Output raises IoError | SandboxError:
+    const prepared: vector[str] = check prepare(command, read, write, net, run, system)
+    return check os.output(&prepared, cwd=cwd, input=input)

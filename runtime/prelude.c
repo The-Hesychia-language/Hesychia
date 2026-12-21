@@ -28,6 +28,19 @@ HSY_UNUSED static void hsy_where(void) {
     if (hsy_where_line) fprintf(stderr, "at %s:%d\n", hsy_where_file, hsy_where_line);
 }
 
+/* Set by `defsec.sandbox` for the next program this thread starts, and taken by `os.run` and
+   `os.output`: `child` runs in the new process before the program does (Unix; an `errno`, or 0),
+   `attributes` gives the attributes of its creation and `started` takes it, suspended, before it
+   runs (Windows; 0 when it goes on), `finished` runs once it has ended. */
+typedef struct hsy_spawn_hook {
+    int (*child)(void* arg);
+    void* (*attributes)(void* arg);
+    int (*started)(void* arg, void* process);
+    void (*finished)(void* arg);
+    void* arg;
+} hsy_spawn_hook;
+HSY_UNUSED static _Thread_local hsy_spawn_hook* hsy_next_spawn;
+
 /* The program's arguments, for `os.args()`. */
 static int hsy_argc;
 static char** hsy_argv;

@@ -106,9 +106,32 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
         SetHandleInformation(in_write, HANDLE_FLAG_INHERIT, 0);
         start.hStdInput = in_read;
     }
+    hsy_spawn_hook* hook = hsy_next_spawn;
+    hsy_next_spawn = NULL;
+    STARTUPINFOEXA extended;
+    memset(&extended, 0, sizeof extended);
+    extended.StartupInfo = start;
+    extended.StartupInfo.cb = sizeof extended;
+    DWORD creation = 0;
+    if (hook) {
+        extended.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)hook->attributes(hook->arg);
+        creation = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED;
+    }
     PROCESS_INFORMATION info;
-    BOOL started = CreateProcessA(NULL, (char*)line.data, NULL, NULL, TRUE, 0, NULL, cwd, &start, &info);
+    BOOL started = CreateProcessA(NULL, (char*)line.data, NULL, NULL, TRUE, creation, NULL, cwd, hook ? &extended.StartupInfo : &start, &info);
     DWORD error = GetLastError();
+    if (started && hook) {
+        if (hook->started(hook->arg, info.hProcess) != 0) {
+            TerminateProcess(info.hProcess, 1);
+            WaitForSingleObject(info.hProcess, INFINITE);
+            CloseHandle(info.hProcess);
+            CloseHandle(info.hThread);
+            started = FALSE;
+            error = 0;
+        } else {
+            ResumeThread(info.hThread);
+        }
+    }
     free(line.data);
     if (capture) { CloseHandle(out_write); CloseHandle(err_write); }
     if (has_input) CloseHandle(in_read);
@@ -120,7 +143,8 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
         DWORD folder = cwd ? GetFileAttributesA(cwd) : 0;
         int folder_fault = cwd && (error == 267 || folder == INVALID_FILE_ATTRIBUTES || !(folder & FILE_ATTRIBUTE_DIRECTORY));
         p->failure = folder_fault ? 1 : 2;
-        p->reason = folder_fault ? "no such folder" : (error == 2 || error == 3) ? "no such program" : error == 5 ? "permission denied" : "it could not be started";
+        p->reason = folder_fault ? "no such folder" : (error == 2 || error == 3) ? "no such program" : error == 5 ? "permission denied" : error == 0 ? "the sandbox could not be applied" : "it could not be started";
+        if (hook) hook->finished(hook->arg);
         return (uint8_t*)p;
     }
     CloseHandle(info.hThread);
@@ -148,6 +172,7 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
     DWORD code = 1;
     GetExitCodeProcess(info.hProcess, &code);
     CloseHandle(info.hProcess);
+    if (hook) hook->finished(hook->arg);
     p->code = (int32_t)code;
     return (uint8_t*)p;
 }
@@ -211,6 +236,8 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
     if (hsy_process_pipe(report) != 0) hsy_panic();
     if (capture && (hsy_process_pipe(out) != 0 || hsy_process_pipe(err) != 0)) hsy_panic();
     if (has_input && hsy_process_pipe(in) != 0) hsy_panic();
+    hsy_spawn_hook* hook = hsy_next_spawn;
+    hsy_next_spawn = NULL;
     fflush(NULL);
     pid_t pid = fork();
     if (pid < 0) hsy_panic();
@@ -220,6 +247,7 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
         int failed[2] = { 1, 0 };
         if ((capture && (dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0)) || (has_input && dup2(in[0], 0) < 0)) { failed[0] = 2; failed[1] = errno; }
         else if (cwd && chdir(cwd) != 0) failed[1] = errno;
+        else if (hook && (failed[1] = hook->child(hook->arg)) != 0) failed[0] = 3;
         else { execvp(argv[0], argv); failed[0] = 2; failed[1] = errno; }
         ssize_t written = write(report[1], failed, sizeof failed);
         (void)written;
@@ -239,9 +267,11 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
         if (capture) { close(out[0]); close(err[0]); }
         if (has_input) close(in[1]);
         while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
-        p->failure = failed[0];
+        if (hook) hook->finished(hook->arg);
+        p->failure = failed[0] == 3 ? 2 : failed[0];
         p->reason = failed[0] == 1 && failed[1] == ENOENT ? "no such folder"
-            : failed[0] == 2 && failed[1] == ENOENT ? "no such program" : strerror(failed[1]);
+            : failed[0] == 2 && failed[1] == ENOENT ? "no such program"
+            : failed[0] == 3 ? "the sandbox could not be applied" : strerror(failed[1]);
         return (uint8_t*)p;
     }
     if (capture || has_input) {
@@ -258,6 +288,7 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
         if (errno != EINTR) hsy_panic();
     }
     p->code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    if (hook) hook->finished(hook->arg);
     return (uint8_t*)p;
 }
 #endif

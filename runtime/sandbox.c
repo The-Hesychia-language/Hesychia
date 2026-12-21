@@ -51,7 +51,7 @@ static uint64_t hsy_sandbox_file_only(uint64_t rights) {
 }
 
 /* Gives `rights` under each path of `paths` in the ruleset `fd`; -1 with a reason. */
-static int hsy_sandbox_allow(int fd, const char* paths, uint64_t rights) {
+static int hsy_sandbox_allow(int fd, const char* paths, uint64_t rights, int optional) {
     const char* p = paths;
     while (*p) {
         const char* end = strchr(p, '\n');
@@ -64,6 +64,11 @@ static int hsy_sandbox_allow(int fd, const char* paths, uint64_t rights) {
         memcpy(path, p, n);
         path[n] = 0;
         int target = open(path, O_PATH | O_CLOEXEC);
+        if (target < 0 && optional && errno == ENOENT) {
+            p += n;
+            if (*p == '\n') p++;
+            continue;
+        }
         if (target < 0) {
             snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "%.400s: %.80s", path, strerror(errno));
             return -1;
@@ -84,7 +89,11 @@ static int hsy_sandbox_allow(int fd, const char* paths, uint64_t rights) {
     return 0;
 }
 
-static int hsy_sandbox_files(const char* read, const char* write, int run, long abi) {
+/* The folders a dynamically linked program reads to start; with `run`, the programs it may start
+   from them. `/dev/null` and the random devices come with them. */
+static const char hsy_sandbox_system[] = "/usr\n/lib\n/lib64\n/lib32\n/etc/ld.so.cache\n/etc/ld.so.conf\n/etc/ld.so.conf.d";
+
+static int hsy_sandbox_files(const char* read, const char* write, const char* exec, int system, int run, long abi) {
     uint64_t all = hsy_sandbox_fs_rights(abi);
     struct landlock_ruleset_attr attr = { .handled_access_fs = all };
     int fd = (int)syscall(SYS_landlock_create_ruleset, &attr, sizeof attr, 0);
@@ -95,7 +104,12 @@ static int hsy_sandbox_files(const char* read, const char* write, int run, long 
     uint64_t reading = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
     if (run) reading |= LANDLOCK_ACCESS_FS_EXECUTE;
     uint64_t writing = run ? all : all & ~(uint64_t)LANDLOCK_ACCESS_FS_EXECUTE;
-    int failed = hsy_sandbox_allow(fd, read, reading) != 0 || hsy_sandbox_allow(fd, write, writing) != 0;
+    uint64_t starting = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_EXECUTE;
+    int failed = hsy_sandbox_allow(fd, read, reading, 0) != 0 || hsy_sandbox_allow(fd, write, writing, 0) != 0 ||
+        hsy_sandbox_allow(fd, exec, starting, 0) != 0 ||
+        (system && (hsy_sandbox_allow(fd, hsy_sandbox_system, reading, 1) != 0 ||
+            hsy_sandbox_allow(fd, "/dev/zero\n/dev/urandom\n/dev/random", LANDLOCK_ACCESS_FS_READ_FILE, 1) != 0 ||
+            hsy_sandbox_allow(fd, "/dev/null", LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE, 1) != 0));
     if (!failed && syscall(SYS_landlock_restrict_self, fd, 0) != 0) {
         snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "Landlock: %s", strerror(errno));
         failed = 1;
@@ -168,13 +182,67 @@ int32_t hsy_sandbox_apply(const char* read, const char* write, int32_t net, int3
         snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "no_new_privs: %s", strerror(errno));
         return -1;
     }
-    if (!(missing & 1) && hsy_sandbox_files(read, write, run, abi) != 0) return -1;
+    if (!(missing & 1) && hsy_sandbox_files(read, write, "", 0, run, abi) != 0) return -1;
     if (!(missing & 6) && (!net || !run) && hsy_sandbox_calls(net, run) != 0) return -1;
     return missing;
 }
 
+/* `sandbox.run`: the rules for the next program this thread starts, kept until it has ended. */
+typedef struct { char* read; char* write; char* exec; int net; int run; int system; long abi; } hsy_sandbox_spawn_rules;
+static _Thread_local hsy_sandbox_spawn_rules hsy_sandbox_next;
+static _Thread_local hsy_spawn_hook hsy_sandbox_hook;
+
+static char* hsy_sandbox_copy(const char* text) {
+    size_t n = strlen(text) + 1;
+    char* out = malloc(n);
+    if (!out) hsy_panic();
+    memcpy(out, text, n);
+    return out;
+}
+
+/* In the child, before the program: no new privileges, Landlock, then seccomp for the network
+   (starting programs is held back by Landlock, which lets only `exec` run). */
+static int hsy_sandbox_child(void* arg) {
+    hsy_sandbox_spawn_rules* r = arg;
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return errno ? errno : EPERM;
+    if (hsy_sandbox_files(r->read, r->write, r->exec, r->system, r->run, r->abi) != 0) return errno ? errno : EPERM;
+    if (!r->net && hsy_sandbox_calls(0, 1) != 0) return errno ? errno : EPERM;
+    return 0;
+}
+
+static void* hsy_sandbox_no_attributes(void* arg) { (void)arg; return NULL; }
+static int hsy_sandbox_no_start(void* arg, void* process) { (void)arg; (void)process; return 0; }
+
+static void hsy_sandbox_finished(void* arg) {
+    hsy_sandbox_spawn_rules* r = arg;
+    free(r->read);
+    free(r->write);
+    free(r->exec);
+    memset(r, 0, sizeof *r);
+}
+
+int32_t hsy_sandbox_spawn(const char* read, const char* write, const char* exec, int32_t net, int32_t run, int32_t system);
+int32_t hsy_sandbox_spawn(const char* read, const char* write, const char* exec, int32_t net, int32_t run, int32_t system) {
+    long abi = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
+    if (abi < 1) {
+        snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "this kernel has no Landlock (Linux 5.13 or later, enabled)");
+        return -1;
+    }
+#ifndef HSY_SANDBOX_ARCH
+    if (!net) {
+        snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "seccomp filters are not supported on this processor");
+        return -1;
+    }
+#endif
+    hsy_sandbox_finished(&hsy_sandbox_next);
+    hsy_sandbox_next = (hsy_sandbox_spawn_rules){ hsy_sandbox_copy(read), hsy_sandbox_copy(write), hsy_sandbox_copy(exec), net, run, system, abi };
+    hsy_sandbox_hook = (hsy_spawn_hook){ hsy_sandbox_child, hsy_sandbox_no_attributes, hsy_sandbox_no_start, hsy_sandbox_finished, &hsy_sandbox_next };
+    hsy_next_spawn = &hsy_sandbox_hook;
+    return 0;
+}
+
 #elif defined(__APPLE__)
-/* The sandbox of macOS, through a profile written for this call. `sandbox_init` is deprecated,
+/* The sandbox of macOS, through a profile written for the call. `sandbox_init` is deprecated,
    but browsers still use it. */
 int sandbox_init(const char* profile, uint64_t flags, char** errorbuf);
 void sandbox_free_error(char* errorbuf);
@@ -192,11 +260,13 @@ static void hsy_sandbox_append(char** out, size_t* len, size_t* cap, const char*
     *len += n;
 }
 
-/* `(subpath "a") (subpath "b")`, quotes and backslashes escaped. */
-static void hsy_sandbox_subpaths(char** out, size_t* len, size_t* cap, const char* paths) {
+/* `(kind "a") (kind "b")` for each path, quotes and backslashes escaped. */
+static void hsy_sandbox_paths(char** out, size_t* len, size_t* cap, const char* kind, const char* paths) {
     const char* p = paths;
     while (*p) {
-        hsy_sandbox_append(out, len, cap, " (subpath \"");
+        hsy_sandbox_append(out, len, cap, " (");
+        hsy_sandbox_append(out, len, cap, kind);
+        hsy_sandbox_append(out, len, cap, " \"");
         while (*p && *p != '\n') {
             char c[3] = { 0 };
             if (*p == '"' || *p == '\\') { c[0] = '\\'; c[1] = *p; } else c[0] = *p;
@@ -208,32 +278,79 @@ static void hsy_sandbox_subpaths(char** out, size_t* len, size_t* cap, const cha
     }
 }
 
-int32_t hsy_sandbox_apply(const char* read, const char* write, int32_t net, int32_t run, int32_t best_effort);
-int32_t hsy_sandbox_apply(const char* read, const char* write, int32_t net, int32_t run, int32_t best_effort) {
-    (void)best_effort;
+/* The profile: everything allowed, then the reading and writing of what is not given refused,
+   the network and starting programs too unless allowed; the last rule that matches wins. */
+static char* hsy_sandbox_profile(const char* read, const char* write, const char* exec, int net, int run, int system) {
     char* profile = NULL;
     size_t len = 0, cap = 0;
     hsy_sandbox_append(&profile, &len, &cap, "(version 1)\n(allow default)\n(deny file-read-data (require-not (require-any (literal \"/\")");
-    hsy_sandbox_subpaths(&profile, &len, &cap, read);
-    hsy_sandbox_subpaths(&profile, &len, &cap, write);
-    hsy_sandbox_append(&profile, &len, &cap, " (subpath \"/usr/lib\") (subpath \"/System\"))))\n(deny file-write* (require-not (require-any (literal \"/dev/null\")");
-    hsy_sandbox_subpaths(&profile, &len, &cap, write);
+    hsy_sandbox_paths(&profile, &len, &cap, "subpath", read);
+    hsy_sandbox_paths(&profile, &len, &cap, "subpath", write);
+    hsy_sandbox_paths(&profile, &len, &cap, "literal", exec);
+    if (system) hsy_sandbox_append(&profile, &len, &cap, " (subpath \"/usr\") (subpath \"/System\") (subpath \"/Library/Apple\") (subpath \"/private/var/db/dyld\") (literal \"/dev/urandom\") (literal \"/dev/random\") (literal \"/dev/zero\") (literal \"/dev/null\")");
+    hsy_sandbox_append(&profile, &len, &cap, ")))\n(deny file-write* (require-not (require-any (literal \"/dev/null\")");
+    hsy_sandbox_paths(&profile, &len, &cap, "subpath", write);
     hsy_sandbox_append(&profile, &len, &cap, ")))\n");
     if (!net) hsy_sandbox_append(&profile, &len, &cap, "(deny network-outbound (remote ip))\n(deny network-inbound (local ip))\n(deny network-bind (local ip))\n");
-    if (!run) hsy_sandbox_append(&profile, &len, &cap, "(deny process-exec*)\n");
+    if (!run) {
+        hsy_sandbox_append(&profile, &len, &cap, "(deny process-exec*)\n");
+        if (*exec) {
+            hsy_sandbox_append(&profile, &len, &cap, "(allow process-exec");
+            hsy_sandbox_paths(&profile, &len, &cap, "literal", exec);
+            hsy_sandbox_append(&profile, &len, &cap, ")\n");
+        }
+    }
+    return profile;
+}
+
+int32_t hsy_sandbox_apply(const char* read, const char* write, int32_t net, int32_t run, int32_t best_effort);
+int32_t hsy_sandbox_apply(const char* read, const char* write, int32_t net, int32_t run, int32_t best_effort) {
+    (void)best_effort;
+    char* profile = hsy_sandbox_profile(read, write, "", net, run, 1);
     char* error = NULL;
     int result = sandbox_init(profile, 0, &error);
     free(profile);
     if (result != 0) {
-        snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "sandbox_init: %s", error ? error : "refused");
+        snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "sandbox_init: %.400s", error ? error : "refused");
         if (error) sandbox_free_error(error);
         return -1;
     }
     return 0;
 }
 
+/* `sandbox.run`: the profile is written before the child is made, which only applies it. */
+static _Thread_local char* hsy_sandbox_next;
+static _Thread_local hsy_spawn_hook hsy_sandbox_hook;
+
+static int hsy_sandbox_child(void* arg) {
+    char* error = NULL;
+    return sandbox_init((const char*)arg, 0, &error) == 0 ? 0 : EPERM;
+}
+
+static void* hsy_sandbox_no_attributes(void* arg) { (void)arg; return NULL; }
+static int hsy_sandbox_no_start(void* arg, void* process) { (void)arg; (void)process; return 0; }
+
+static void hsy_sandbox_finished(void* arg) {
+    (void)arg;
+    free(hsy_sandbox_next);
+    hsy_sandbox_next = NULL;
+}
+
+int32_t hsy_sandbox_spawn(const char* read, const char* write, const char* exec, int32_t net, int32_t run, int32_t system);
+int32_t hsy_sandbox_spawn(const char* read, const char* write, const char* exec, int32_t net, int32_t run, int32_t system) {
+    hsy_sandbox_finished(NULL);
+    hsy_sandbox_next = hsy_sandbox_profile(read, write, exec, net, run, system);
+    hsy_sandbox_hook = (hsy_spawn_hook){ hsy_sandbox_child, hsy_sandbox_no_attributes, hsy_sandbox_no_start, hsy_sandbox_finished, hsy_sandbox_next };
+    hsy_next_spawn = &hsy_sandbox_hook;
+    return 0;
+}
+
 #elif defined(_WIN32)
 #include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
+#include <userenv.h>
+
 /* A running Windows program cannot take away its own access to files or the network: only
    starting other programs, refused by a job that holds one process at most. */
 int32_t hsy_sandbox_apply(const char* read, const char* write, int32_t net, int32_t run, int32_t best_effort);
@@ -257,6 +374,154 @@ int32_t hsy_sandbox_apply(const char* read, const char* write, int32_t net, int3
     return missing;
 }
 
+/* `sandbox.run`: the program starts in an AppContainer of its own, which reaches nothing of the
+   user's but what is given: its SID is added to the access list of each path given, and taken
+   out again once the program has ended, with the container. The network is a capability given
+   with `net`; `run=False` puts it in a job that holds one process. */
+typedef struct {
+    WCHAR name[96];
+    PSID container;
+    SID_AND_ATTRIBUTES capabilities[2];
+    BYTE capability_sids[2][SECURITY_MAX_SID_SIZE];
+    SECURITY_CAPABILITIES security;
+    LPPROC_THREAD_ATTRIBUTE_LIST attributes;
+    char* granted;
+    HANDLE job;
+    int run;
+} hsy_sandbox_spawn_rules;
+static _Thread_local hsy_sandbox_spawn_rules hsy_sandbox_next;
+static _Thread_local hsy_spawn_hook hsy_sandbox_hook;
+
+/* Gives (or with `revoke`, takes back) the container's access to each path of `paths`. */
+static int hsy_sandbox_grant(PSID sid, const char* paths, DWORD rights, int revoke) {
+    const char* p = paths;
+    while (*p) {
+        const char* end = strchr(p, '\n');
+        size_t n = end ? (size_t)(end - p) : strlen(p);
+        char path[MAX_PATH * 4];
+        if (n >= sizeof path) return -1;
+        memcpy(path, p, n);
+        path[n] = 0;
+        PACL old = NULL, updated = NULL;
+        PSECURITY_DESCRIPTOR sd = NULL;
+        if (GetNamedSecurityInfoA(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &old, NULL, &sd) != ERROR_SUCCESS) {
+            if (revoke) goto next;
+            snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "%.400s: its access list cannot be read", path);
+            return -1;
+        }
+        EXPLICIT_ACCESS_A access;
+        memset(&access, 0, sizeof access);
+        access.grfAccessPermissions = rights;
+        access.grfAccessMode = revoke ? REVOKE_ACCESS : GRANT_ACCESS;
+        access.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+        access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        access.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+        access.Trustee.ptstrName = (LPSTR)sid;
+        DWORD done = SetEntriesInAclA(1, &access, old, &updated);
+        if (done == ERROR_SUCCESS) done = SetNamedSecurityInfoA(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, updated, NULL);
+        LocalFree(updated);
+        LocalFree(sd);
+        if (done != ERROR_SUCCESS && !revoke) {
+            snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "%.400s: its access list cannot be changed (error %lu)", path, (unsigned long)done);
+            return -1;
+        }
+    next:
+        p += n;
+        if (*p == '\n') p++;
+    }
+    return 0;
+}
+
+static void* hsy_sandbox_attributes(void* arg) { return ((hsy_sandbox_spawn_rules*)arg)->attributes; }
+
+static int hsy_sandbox_started(void* arg, void* process) {
+    hsy_sandbox_spawn_rules* r = arg;
+    if (r->run) return 0;
+    r->job = CreateJobObjectA(NULL, NULL);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit;
+    memset(&limit, 0, sizeof limit);
+    limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    limit.BasicLimitInformation.ActiveProcessLimit = 1;
+    if (!r->job || !SetInformationJobObject(r->job, JobObjectExtendedLimitInformation, &limit, sizeof limit) || !AssignProcessToJobObject(r->job, (HANDLE)process)) return -1;
+    return 0;
+}
+
+static void hsy_sandbox_finished(void* arg) {
+    hsy_sandbox_spawn_rules* r = arg;
+    if (r->granted) {
+        hsy_sandbox_grant(r->container, r->granted, 0, 1);
+        free(r->granted);
+    }
+    if (r->attributes) {
+        DeleteProcThreadAttributeList(r->attributes);
+        free(r->attributes);
+    }
+    if (r->job) CloseHandle(r->job);
+    if (r->container) {
+        FreeSid(r->container);
+        DeleteAppContainerProfile(r->name);
+    }
+    memset(r, 0, sizeof *r);
+}
+
+int32_t hsy_sandbox_spawn(const char* read, const char* write, const char* exec, int32_t net, int32_t run, int32_t system);
+int32_t hsy_sandbox_spawn(const char* read, const char* write, const char* exec, int32_t net, int32_t run, int32_t system) {
+    (void)system;
+    static volatile LONG count;
+    hsy_sandbox_spawn_rules* r = &hsy_sandbox_next;
+    hsy_sandbox_finished(r);
+    r->run = run;
+    swprintf(r->name, 96, L"hesychia.sandbox.%lu.%ld", (unsigned long)GetCurrentProcessId(), (long)InterlockedIncrement(&count));
+    HRESULT made = CreateAppContainerProfile(r->name, r->name, L"Hesychia sandbox", NULL, 0, &r->container);
+    if (made == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) made = DeriveAppContainerSidFromAppContainerName(r->name, &r->container);
+    if (FAILED(made)) {
+        r->container = NULL;
+        snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "AppContainer: error 0x%08lx", (unsigned long)made);
+        return -1;
+    }
+    DWORD count_caps = 0;
+    if (net) {
+        WELL_KNOWN_SID_TYPE kinds[2] = { WinCapabilityInternetClientSid, WinCapabilityInternetClientServerSid };
+        for (int i = 0; i < 2; i++) {
+            DWORD size = SECURITY_MAX_SID_SIZE;
+            if (CreateWellKnownSid(kinds[i], NULL, r->capability_sids[i], &size)) {
+                r->capabilities[count_caps].Sid = r->capability_sids[i];
+                r->capabilities[count_caps].Attributes = SE_GROUP_ENABLED;
+                count_caps++;
+            }
+        }
+    }
+    r->security.AppContainerSid = r->container;
+    r->security.Capabilities = count_caps ? r->capabilities : NULL;
+    r->security.CapabilityCount = count_caps;
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+    r->attributes = malloc(size);
+    if (!r->attributes || !InitializeProcThreadAttributeList(r->attributes, 1, 0, &size) ||
+        !UpdateProcThreadAttribute(r->attributes, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &r->security, sizeof r->security, NULL, NULL)) {
+        free(r->attributes);
+        r->attributes = NULL;
+        hsy_sandbox_finished(r);
+        snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "AppContainer: its attributes cannot be set");
+        return -1;
+    }
+    /* Everything given, kept to be taken back: reading and starting under `read` and `exec`,
+       everything under `write`. */
+    size_t total = strlen(read) + strlen(write) + strlen(exec) + 3;
+    r->granted = malloc(total);
+    if (!r->granted) hsy_panic();
+    snprintf(r->granted, total, "%s%s%s%s%s", read, *read && (*write || *exec) ? "\n" : "", write, *write && *exec ? "\n" : "", exec);
+    if (hsy_sandbox_grant(r->container, read, GENERIC_READ | GENERIC_EXECUTE, 0) != 0 ||
+        hsy_sandbox_grant(r->container, exec, GENERIC_READ | GENERIC_EXECUTE, 0) != 0 ||
+        hsy_sandbox_grant(r->container, write, GENERIC_ALL, 0) != 0) {
+        hsy_sandbox_finished(r);
+        return -1;
+    }
+    hsy_sandbox_hook = (hsy_spawn_hook){ NULL, hsy_sandbox_attributes, hsy_sandbox_started, hsy_sandbox_finished, r };
+    hsy_next_spawn = &hsy_sandbox_hook;
+    return 0;
+}
+
 #else
 int32_t hsy_sandbox_apply(const char* read, const char* write, int32_t net, int32_t run, int32_t best_effort);
 int32_t hsy_sandbox_apply(const char* read, const char* write, int32_t net, int32_t run, int32_t best_effort) {
@@ -266,5 +531,12 @@ int32_t hsy_sandbox_apply(const char* read, const char* write, int32_t net, int3
         return -1;
     }
     return 7;
+}
+
+int32_t hsy_sandbox_spawn(const char* read, const char* write, const char* exec, int32_t net, int32_t run, int32_t system);
+int32_t hsy_sandbox_spawn(const char* read, const char* write, const char* exec, int32_t net, int32_t run, int32_t system) {
+    (void)read; (void)write; (void)exec; (void)net; (void)run; (void)system;
+    snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "this system has no sandbox Hesychia knows");
+    return -1;
 }
 #endif

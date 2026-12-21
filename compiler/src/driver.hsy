@@ -452,7 +452,8 @@ manual struct CFlags:
     # `crypto` is used: OpenSSL's libcrypto is linked, and on Windows the system's libraries it
     # uses.
     crypto: bool
-    # Files' owners and permissions are read: on Windows, through `advapi32`.
+    # Files' owners and permissions are read, or programs started in a sandbox: on Windows,
+    # through `advapi32` and `userenv`.
     security: bool
     # Libraries are opened while the program runs (`ai.gpu` opens Vulkan): `dlopen` is in
     # `libdl` on older Linux systems.
@@ -491,6 +492,7 @@ manual fn c_command(compiler: &str, platform: &Platform, c_path: &str, output: &
             command.push("-lbcrypt")
             command.push("-lws2_32")
     if flags.security and platform.os == "windows":
+        command.push("-luserenv")
         command.push("-ladvapi32")
     if flags.net and platform.os == "windows":
         command.push("-lws2_32")
