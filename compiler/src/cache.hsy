@@ -1,0 +1,180 @@
+# The build cache of `hsy run`: each program it builds is kept, under a key made of its C and
+# of the C compiler's command, and run again as long as neither changes. The C is translated on
+# each run (errors and warnings still show); only the C compiler, the slow part, is skipped.
+#
+# It lives in the user's cache folder: `$XDG_CACHE_HOME/hsy` or `~/.cache/hsy` on Linux,
+# `~/Library/Caches/hsy` on macOS, `%LOCALAPPDATA%\hsy` on Windows. An entry unused for
+# `KEEP_DAYS` days is removed, checked once a day; `hsy cache clean [days]` removes them now.
+# When the folder cannot be written, programs are built as if there were no cache.
+
+import fs
+import os
+import time
+from io import IoError
+from paths import join
+from platform import Failure, status
+from project import Platform
+from driver import CJob, c_command, compile_job, process_id
+
+comptime KEEP_DAYS: i64 = 30
+comptime DAY: i64 = 86400
+# The file of an entry that holds its key, and the one that says when it was last used.
+comptime KEY: str = "key"
+comptime USED: str = "used"
+# In the cache's folder: when old entries were last looked for.
+comptime SWEPT: str = "swept"
+
+# The cache's folder, `None` when the system names no home for it.
+manual fn folder() -> Optional[str]:
+    comptime if target.os == "windows":
+        const local: Optional[str] = os.env("LOCALAPPDATA")
+        if local is None or byte_len(local) == 0:
+            return None
+        return join(&local, "hsy")
+    else:
+        const home: Optional[str] = os.env("HOME")
+        comptime if target.os == "macos":
+            if home is None or byte_len(home) == 0:
+                return None
+            return join(&join(&home, "Library/Caches"), "hsy")
+        else:
+            const xdg: Optional[str] = os.env("XDG_CACHE_HOME")
+            if xdg is not None and byte_len(xdg) > 0:
+                return join(&xdg, "hsy")
+            if home is None or byte_len(home) == 0:
+                return None
+            return join(&join(&home, ".cache"), "hsy")
+
+# The folder of the entries.
+manual fn entries_dir(base: &str) -> str:
+    return join(base, "run")
+
+manual fn now() -> i64:
+    return i64(time.timestamp())
+
+# The binary for `job`: from the cache when it holds one built from the same C with the same
+# command, else built now and kept there. `None` when the cache cannot be used: the caller
+# then builds as it would without one.
+manual fn binary(job: &CJob, platform: &Platform, exe: &str) -> Optional[str] raises Failure:
+    const base: Optional[str] = folder()
+    if base is None:
+        return None
+    sweep(&base)
+    const key: str = key_of(job, platform)
+    const dir: str = join(&entries_dir(&base), &f"{key.hash():016x}-{byte_len(key):x}")
+    const program: str = join(&dir, &f"program{exe}")
+    if fs.exists(&program) and same_key(&dir, &key):
+        mark_used(&dir)
+        return program
+    try:
+        check fs.make_dir(&dir, parents=True)
+    except IoError as _:
+        return None
+    # Built under a name of its own, then renamed: a run of the same program at the same time
+    # never starts a half-written binary.
+    const building: str = join(&dir, &f"program-{process_id()}{exe}")
+    check compile_job(job, platform, &join(&dir, &f"program-{process_id()}.c"), &building, True)
+    try:
+        check fs.rename(&building, &program)
+        check fs.write_bytes(&join(&dir, &KEY), &key.bytes())
+    except IoError as _:
+        # Another run put the same binary in place first, and Windows does not replace a program
+        # that runs: that one is used.
+        try:
+            check fs.remove(&building)
+        except IoError as _:
+            pass
+        if not fs.exists(&program):
+            return None
+    mark_used(&dir)
+    return program
+
+# What an entry is built from: the C compiler's command, its paths left out, then the C.
+manual fn key_of(job: &CJob, platform: &Platform) -> str:
+    const command: vector[str] = c_command(&job.compiler, platform, "", "", &job.flags)
+    mut key: str = ""
+    for word in &command:
+        key += word + "\n"
+    return key + "\n" + job.code
+
+# Whether the entry in `dir` was built from `key`: the whole key is compared, not its hash.
+manual fn same_key(dir: &str, key: &str) -> bool:
+    try:
+        const kept: vector[u8] = check fs.read_bytes(&join(dir, &KEY))
+        return kept == key.bytes()
+    except IoError as _:
+        return False
+
+manual fn mark_used(dir: &str):
+    try:
+        check fs.write_bytes(&join(dir, &USED), &f"{now()}".bytes())
+    except IoError as _:
+        pass
+
+
+# Removes the entries unused for `KEEP_DAYS` days, at most once a day.
+manual fn sweep(base: &str):
+    const swept: str = join(base, &SWEPT)
+    const at: Optional[i64] = stamp(&swept)
+    if at is not None and now() - at < DAY:
+        return
+    try:
+        check fs.make_dir(base, parents=True)
+        check fs.write_bytes(&swept, &f"{now()}".bytes())
+    except IoError as _:
+        return
+    _ = remove_older(base, KEEP_DAYS)
+
+# The time written in the file `path`; `None` when there is none.
+manual fn stamp(path: &str) -> Optional[i64]:
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(path)
+        return check i64(str.from_any_bytes(&bytes).strip())
+    except IoError as _:
+        return None
+    except ParseError as _:
+        return None
+
+# Removes the entries unused for `days` days or more (each of them for 0), and gives how many.
+# An entry that does not say when it was used is left, unless `days` is 0: it may be one that
+# another run is writing.
+manual fn remove_older(base: &str, days: i64) -> size:
+    mut entries: vector[str] = []
+    try:
+        entries = check fs.list_dir(&entries_dir(base))
+    except IoError as _:
+        return 0
+    const limit: i64 = now() - days * DAY
+    mut removed: size = 0
+    for dir in &entries:
+        const used: Optional[i64] = stamp(&join(dir, &USED))
+        if days == 0 or (used is not None and used <= limit):
+            try:
+                check fs.remove(dir, recursive=True)
+                removed += 1
+            except IoError as _:
+                pass
+    return removed
+
+# `hsy cache clean [days]`: removes the entries unused for `days` days, 30 by default; 0
+# empties the cache.
+manual fn clean(args: &vector[str]) raises Failure:
+    if len(args) > 1:
+        raise Failure(message="usage: hsy cache clean [days]")
+    mut days: i64 = KEEP_DAYS
+    if len(args) == 1:
+        try:
+            days = check i64(args[0].copy())
+        except ParseError as _:
+            raise Failure(message=f"`{args[0]}` is not a number of days")
+        if days < 0:
+            raise Failure(message="the number of days cannot be negative")
+    const base: Optional[str] = folder()
+    if base is None:
+        return
+    const removed: size = remove_older(&base, days)
+    mut plural: str = "ies"
+    if removed == 1:
+        plural = "y"
+    status("Removed", &f"{removed} cache entr{plural}")
+
