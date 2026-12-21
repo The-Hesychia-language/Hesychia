@@ -309,7 +309,10 @@ manual fn build_and_run(input: &Input, options: &BuildOptions, name: &str, words
     const start: time.Instant = time.now()
     status("Compiling", &input.label)
     const job: CJob = check prepare(input, options, &host(), True)
-    const kept: Optional[str] = check cache.binary(&job, &host(), &exe_suffix(&host()))
+    # A binary with attached files is built each time: the cache knows only its C.
+    mut kept: Optional[str] = None
+    if len(input.attach) == 0:
+        kept = check cache.binary(&job, &host(), &exe_suffix(&host()))
     mut binary: str = ""
     mut temporary: bool = False
     if kept is not None:

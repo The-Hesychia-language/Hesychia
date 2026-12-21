@@ -937,6 +937,18 @@ path = "Grace.hsy"
 hsy run --bin Grace
 ```
 
+### Attached files
+Write a model or any data file into the binary, so that it runs alone, and read it in place.
+```toml
+[[bin]]
+name = "agent"
+path = "src/main.hsy"
+attach = ["models/qwen2.5-0.5b.Q4_K_M.gguf"]
+```
+```python
+model = llm.load(fs.attached("qwen2.5-0.5b.Q4_K_M.gguf"))
+```
+
 ### Cross-compiling
 Build for another machine.
 ```sh

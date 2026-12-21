@@ -107,11 +107,12 @@ manual struct State(Len):
     method len(&self) -> size:
         return self.inner.pos
 
-# The model at `path`: a `.gguf` file, or a folder holding a Hugging Face model. `context`
-# limits the tokens a text may have (the prompt and what follows), and with it the memory a
-# `State` takes; it is cut to what the model was trained for.
-manual fn load(path: &str, device: Device = Device.Auto, context: size = 4096) -> Model raises LlmError | IoError:
-    const inner: transformer.Model = check transformer.load(path)
+# The model at `source`: the path of a `.gguf` file or of a folder holding a Hugging Face model,
+# or a GGUF file already mapped (`fs.attached("model.gguf")`, a file built into the program).
+# `context` limits the tokens a text may have (the prompt and what follows), and with it the
+# memory a `State` takes; it is cut to what the model was trained for.
+manual fn load[S = str](source: &S, device: Device = Device.Auto, context: size = 4096) -> Model raises LlmError | IoError:
+    const inner: transformer.Model = check transformer.load(source)
     mut limit: size = context
     if inner.config.context > 0 and inner.config.context < limit:
         limit = inner.config.context

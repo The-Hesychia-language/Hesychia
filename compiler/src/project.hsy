@@ -26,6 +26,8 @@ manual struct Platform:
 manual struct Bin:
     name: str
     path: str
+    # `attach = ["models/x.gguf"]`: files written into the binary, read with `fs.attached`.
+    attach: vector[str]
 
 # Where a dependency comes from: a folder, or a repository at a tag, a branch or a commit.
 manual enum Source:
@@ -305,8 +307,38 @@ manual fn read_bins(table: &Value, dir: &str, shown: &str) -> vector[Bin] raises
         const full: str = join(dir, &path)
         if not fs.kind(&full, fs.Kind.File):
             raise failure(f"{shown}: `[[bin]] {name}`: no file `{path}`")
-        bins.push(Bin(name=name, path=full))
+        const attach: vector[str] = check read_attach(entry, dir, &name, shown)
+        bins.push(Bin(name=name, path=full, attach=attach))
     return bins
+
+# `attach` of a `[[bin]]`: files inside the project, by their paths, with names of their own,
+# since `fs.attached` finds them by name.
+manual fn read_attach(entry: &Value, dir: &str, bin: &str, shown: &str) -> vector[str] raises ProjectError:
+    const wrong: str = f"{shown}: `[[bin]] {bin}`: `attach` is a list of paths of files"
+    mut out: vector[str] = []
+    mut names: vector[str] = []
+    match field(entry, "attach"):
+        case None:
+            return out
+        case Value.List(items):
+            for item in &items:
+                match item:
+                    case Value.Text(path):
+                        if not is_inside(&path):
+                            raise failure(f"{shown}: `[[bin]] {bin}`: `attach` holds `{path}`, which is not inside the project")
+                        const full: str = join(dir, &path)
+                        if not fs.kind(&full, fs.Kind.File):
+                            raise failure(f"{shown}: `[[bin]] {bin}`: no file `{path}` to attach")
+                        const name: str = fs.name(&full)
+                        if name in names:
+                            raise failure(f"{shown}: `[[bin]] {bin}`: two attached files are named `{name}`")
+                        names.push(name.copy())
+                        out.push(full)
+                    case _:
+                        raise failure(wrong.copy())
+        case _:
+            raise failure(wrong.copy())
+    return out
 
 # Letters, digits, `-`, `_` and `.`, not first. Letters outside ASCII count as letters: every
 # character but white space, for the names people write.

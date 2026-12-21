@@ -62,6 +62,10 @@ priv extern fn map_data(map: ptr[u8]) -> ptr[u8]
 priv extern fn map_length(map: ptr[u8]) -> size
 @symbol("hsy_map_close")
 priv extern fn map_close(map: ptr[u8])
+@symbol("hsy_map_share")
+priv extern fn map_share(map: ptr[u8]) -> ptr[u8]
+@symbol("hsy_map_self")
+priv extern fn map_self() -> Optional[ptr[u8]]
 
 # What `kind` tests a path for.
 manual enum Kind:
@@ -476,6 +480,11 @@ manual struct Map(Index, Len, Drop):
     method address(&self) -> ptr[u8]:
         return self.at
 
+    # Another `Map` of the same bytes: the mapping stays until both are gone, for code that
+    # keeps a map it was lent.
+    method share(&self) -> Map:
+        return Map(handle=map_share(self.handle), at=self.at, length=self.length)
+
     method drop(&mut self):
         map_close(self.handle)
 
@@ -486,6 +495,61 @@ manual fn map(path: &str) -> Map raises IoError:
     if handle is None:
         raise failure(path)
     return Map(handle=handle, at=map_data(handle), length=map_length(handle))
+
+# The file `name` that `hsy build` attached to the program (`attach` in a `[[bin]]` of
+# `hesychia.toml`), mapped as `map` maps a file: read in place, page by page, never copied,
+# however large. `name` is the file's name, without its folder. A name the program was not
+# built with raises `IoError`, listing those it was.
+manual fn attached(name: &str) -> Map raises IoError:
+    const handle: Optional[ptr[u8]] = map_self()
+    if handle is None:
+        raise IoError(path=name.copy(), reason=f"cannot read the program's own file: {str.from_c(error_text())}")
+    const at: ptr[u8] = map_data(handle)
+    const length: size = map_length(handle)
+    # The end: `HSYATTCH` after the length of the table, which lists each file as the length
+    # of its name, its name, how far before the table it starts, and its size.
+    const magic: str = "HSYATTCH"
+    if length < 16 or text_at(at + length - 8, 8) != magic:
+        map_close(handle)
+        raise IoError(path=name.copy(), reason="the program was built with no attached file")
+    const table_length: u64 = word_at(at + length - 16)
+    if table_length > u64(length - 16):
+        map_close(handle)
+        raise IoError(path=name.copy(), reason="the program's attached files are damaged")
+    const table: size = length - 16 - size(table_length)
+    mut pos: size = table
+    mut names: vector[str] = []
+    while pos + 4 <= length - 16:
+        const name_length: size = size(word_at(at + pos) & 0xFFFFFFFF)
+        pos += 4
+        if pos + name_length + 16 > length - 16:
+            break
+        const found: str = text_at(at + pos, name_length)
+        pos += name_length
+        const back: u64 = word_at(at + pos)
+        const count: u64 = word_at(at + pos + 8)
+        pos += 16
+        if back > u64(table) or count > back:
+            break
+        if found == name:
+            return Map(handle=handle, at=at + table - size(back), length=size(count))
+        names.push(f"`{found}`")
+    map_close(handle)
+    raise IoError(path=name.copy(), reason=f"no attached file `{name}`: the program has {", ".join(&names)}")
+
+# The `count` bytes at `at` as a text.
+priv manual fn text_at(at: ptr[u8], count: size) -> str:
+    mut bytes: vector[u8] = []
+    for i in range(count):
+        bytes.push(at[i])
+    return str.from_any_bytes(&bytes)
+
+# The little-endian `u64` at `at`.
+priv manual fn word_at(at: ptr[u8]) -> u64:
+    mut value: u64 = 0
+    for k in range(size(8)):
+        value = value | (u64(at[k]) << u64(8 * k))
+    return value
 
 # Writes `bytes` and closes the file; with `flush_to_disk`, the bytes reach the disk first.
 priv manual fn write_stream(handle: ptr[u8], path: &str, bytes: &vector[u8], flush_to_disk: bool) raises IoError:

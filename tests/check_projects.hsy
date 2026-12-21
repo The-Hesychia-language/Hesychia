@@ -260,6 +260,32 @@ manual fn several_binaries(c: &mut Check):
     write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"tools\"\n\n[[bin]]\nname = \"x\"\npath = \"../x.hsy\"\n")
     refused(c, &dir, &["build"], "a `.hsy` file inside the project")
 
+# Files attached to a binary by `attach`, read in place with `fs.attached`, from wherever the
+# binary runs, in debug and release.
+manual fn attached_files(c: &mut Check):
+    const dir: str = workspace(c, "projects/attach")
+    write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"agent\"\n\n[[bin]]\nname = \"agent\"\npath = \"src/main.hsy\"\nattach = [\"data/words.txt\", \"data/more/blob.bin\"]\n")
+    write(&fs.join(&dir, "data/words.txt"), "one\ntwo\n")
+    write(&fs.join(&dir, "data/more/blob.bin"), "xyz")
+    write(&fs.join(&dir, "src/main.hsy"), "import fs\nfrom io import print, IoError\n\nmanaged fn main():\n    words = fs.attached(\"words.txt\")\n    blob = fs.attached(\"blob.bin\")\n    print(f\"{str.from_any_bytes(words.bytes(0, len(words))).quoted()} {len(blob)}\")\n    try:\n        _m = fs.attached(\"nope\")\n    except IoError as e:\n        print(e.reason)\n")
+    const expected: str = "\"one\\ntwo\\n\" 3\nno attached file `nope`: the program has `words.txt`, `blob.bin`\n"
+    c.expect(printed(c, &hsy(c, &dir, &["run"])) == expected, "attached files, with hsy run")
+    for mode in ["debug", "release"]:
+        mut args: vector[str] = ["build"]
+        if mode == "release":
+            args.push("--release")
+        if not c.expect(hsy(c, &dir, &args).ok(), &f"the binary with attached files does not build ({mode})"):
+            continue
+        const elsewhere: str = workspace(c, "projects/attach-run")
+        const ran: Ran = run_in(c, &elsewhere, &[program(&fs.join(&dir, &f"target/{mode}/agent"))])
+        c.expect(ran.ok() and unix(&ran.out) == expected, &f"attached files, run from another folder ({mode}):\n{ran.out}{ran.err}")
+    write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"agent\"\n\n[[bin]]\nname = \"agent\"\npath = \"src/main.hsy\"\nattach = [\"data/words.txt\", \"data/words.txt\"]\n")
+    refused(c, &dir, &["build"], "two attached files are named `words.txt`")
+    write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"agent\"\n\n[[bin]]\nname = \"agent\"\npath = \"src/main.hsy\"\nattach = [\"data/none.txt\"]\n")
+    refused(c, &dir, &["build"], "no file `data/none.txt` to attach")
+    write(&fs.join(&dir, "src/plain.hsy"), "import fs\nfrom io import print, IoError\n\nmanaged fn main():\n    try:\n        _m = fs.attached(\"words.txt\")\n    except IoError as e:\n        print(e.reason)\n")
+    c.expect(printed(c, &hsy(c, &dir, &["run", "src/plain.hsy"])) == "the program was built with no attached file\n", "a program without attached files")
+
 manual fn refused(c: &mut Check, dir: &str, args: &vector[str], message: &str):
     const ran: Ran = hsy(c, dir, args)
     c.expect(not ran.ok() and ran.err.contains(message), &f"{args}: expected `{message}` in:\n{ran.err}")
@@ -277,3 +303,4 @@ manual fn check_projects(c: &mut Check):
     settings_link_c_libraries(c)
     a_quine_copies_the_project(c)
     several_binaries(c)
+    attached_files(c)

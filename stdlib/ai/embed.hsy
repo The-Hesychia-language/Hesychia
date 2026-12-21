@@ -46,10 +46,11 @@ manual struct Model:
     method context(&self) -> size:
         return self.context
 
-# The model at `path`: a `.gguf` file, or a folder holding a Hugging Face model. `context` limits
+# The model at `source`: the path of a `.gguf` file or of a folder holding a Hugging Face model,
+# or a GGUF file already mapped (`fs.attached`). `context` limits
 # the tokens of a text; it is cut to what the model was trained for.
-manual fn load(path: &str, context: size = 8192) -> Model raises LlmError | IoError:
-    const inner: transformer.Model = check transformer.load(path)
+manual fn load[S = str](source: &S, context: size = 8192) -> Model raises LlmError | IoError:
+    const inner: transformer.Model = check transformer.load(source)
     check last_token_pooling(&inner)
     mut limit: size = context
     if inner.config.context > 0 and inner.config.context < limit:

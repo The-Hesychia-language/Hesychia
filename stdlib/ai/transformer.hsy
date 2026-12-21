@@ -2,6 +2,7 @@
 # settings read from a GGUF file or a Hugging Face `config.json`, run one token at a time.
 
 import fs
+from fs import Map
 import json
 import math
 import ai.weights
@@ -358,8 +359,17 @@ priv manual fn field_of(value: &json.Value, key: &str) -> json.Value:
     return json.Value.Null
 
 # The model at `path`: a GGUF file, or a folder holding a Hugging Face model.
-manual fn load(path: &str) -> Model raises LlmError | IoError:
-    const w: Weights = check weights.open(path)
+manual fn load[S = str](source: &S) -> Model raises LlmError | IoError:
+    comptime if S == str:
+        const w: Weights = check weights.open(source)
+        return check from_weights(w)
+    elif S == Map:
+        const w: Weights = check weights.open_map(source)
+        return check from_weights(w)
+    else:
+        comptime assert(False, "a model is read from a path or an `fs.Map`")
+
+priv manual fn from_weights(owned w: Weights) -> Model raises LlmError | IoError:
     if w.folder == "":
         const c: Config = check config_from_gguf(&w)
         mut t: Tokenizer = check tokenizer.from_weights(&w)

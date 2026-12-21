@@ -116,7 +116,15 @@ manual fn emit_copy(e: &mut Emitter, value: ExprId) -> str:
     const copy: str = copy_fn(&mut e.types, &ty)
     const c: str = c_type(&mut e.types, &ty)
     const name: str = temp(e, "source")
-    return f"({{ {c} {name} = {code}; {copy}(&{name}); }})"
+    if is_place(e, value):
+        return f"({{ {c} {name} = {code}; {copy}(&{name}); }})"
+    # A temporary, such as an item taken out of `s.split(" ")`, is released once copied.
+    const drop: Optional[str] = drop_fn(&mut e.types, &ty)
+    if drop is None:
+        return f"({{ {c} {name} = {code}; {copy}(&{name}); }})"
+    const release: str = drop
+    const out: str = temp(e, "copied")
+    return f"({{ {c} {name} = {code}; {c} {out} = {copy}(&{name}); {release}(&{name}); {out}; }})"
 
 # An operand that is only read: a place is used where it is, a temporary is stored and
 # released afterwards. Gives (setup, pointer, cleanup).

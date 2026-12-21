@@ -248,6 +248,13 @@ priv manual fn gguf_value(r: &mut Reader, kind: u32) -> Meta raises LlmError:
 
 priv manual fn read_gguf(path: &str) -> Weights raises LlmError | IoError:
     const map: fs.Map = check fs.map(path)
+    return check read_gguf_map(map, path)
+
+# The weights of a GGUF file already mapped, as `fs.attached` gives one: `map` is shared.
+manual fn open_map(map: &fs.Map) -> Weights raises LlmError:
+    return check read_gguf_map(map.share(), "the attached file")
+
+priv manual fn read_gguf_map(owned map: fs.Map, path: &str) -> Weights raises LlmError:
     mut r: Reader = Reader(at=map.address(), length=len(map), pos=0)
     check r.need(4)
     if r.at[0] != 71 or r.at[1] != 71 or r.at[2] != 85 or r.at[3] != 70:
