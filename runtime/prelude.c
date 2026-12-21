@@ -268,28 +268,6 @@ int hsy_move_new(const char* from, const char* to) {
 uint8_t* hsy_real_path(const char* path) { return (uint8_t*)realpath(path, NULL); }
 #endif
 
-/* Runs a program found on the PATH with the arguments `argv` (ended by NULL) and gives its
-   exit code, or -1 when it cannot start; for `os.run`, as `environ` is out of Hesychia's reach. */
-int hsy_run(char** argv);
-#ifdef _WIN32
-#include <process.h>
-int hsy_run(char** argv) {
-    intptr_t code = _spawnvp(_P_WAIT, argv[0], (const char* const*)argv);
-    return (int)code;
-}
-#else
-#include <spawn.h>
-#include <sys/wait.h>
-extern char** environ;
-int hsy_run(char** argv) {
-    pid_t pid;
-    if (posix_spawnp(&pid, argv[0], NULL, NULL, argv, environ) != 0) return -1;
-    int status;
-    if (waitpid(pid, &status, 0) < 0) return -1;
-    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
-}
-#endif
-
 /* Sets an environment variable for this program and the programs it starts, for `os.set_env`;
    0 when it succeeds. */
 int hsy_set_env(const char* name, const char* value);

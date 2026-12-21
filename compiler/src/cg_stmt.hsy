@@ -351,12 +351,12 @@ manual fn emit_comprehension(e: &mut Emitter, result: &str, fill: StmtId, ty: &T
     # Kept on separate lines: the body carries `#line` directives.
     return f"({{\n{body}{name}; }})"
 
-# `yes if cond else no`, from the `if` the checker filled its hidden variable with. Each branch
+# `yes if cond else no`, from the `if` the checker filled its hidden variable with; the test is
+# the expression's own `cond`, which a fallible call taken out before it has replaced. Each branch
 # computes its value in a block of its own, run only when chosen, as the right side of `and` /
 # `or` is; the variable starts empty, so nothing is released when a branch sets it, and it is
 # given away as the value.
-manual fn emit_ternary(e: &mut Emitter, result: &str, fill: StmtId, ty: &Type) -> str:
-    mut cond: ExprId = ExprId(at=0)
+manual fn emit_ternary(e: &mut Emitter, result: &str, fill: StmtId, cond: ExprId, ty: &Type) -> str:
     mut yes: ExprId = ExprId(at=0)
     mut no: ExprId = ExprId(at=0)
     match st(e, fill):
@@ -364,7 +364,6 @@ manual fn emit_ternary(e: &mut Emitter, result: &str, fill: StmtId, ty: &Type) -
             const rest: Optional[vector[StmtId]] = otherwise
             if len(branches) != 1 or rest is None:
                 panic("a conditional expression has one branch and an `else`")
-            cond = branches[0].cond
             yes = assigned_value(e, &branches[0].body)
             no = assigned_value(e, &rest)
         case _:

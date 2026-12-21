@@ -5,7 +5,7 @@
 # a type anywhere; full definitions follow in dependency order.
 
 from types import Type, Kind, TypeTable, FieldDef, typed, simple, int_type, shown, bits, signed
-from cg_runtime import runtime_alloc, runtime_str, runtime_shared, runtime_shared_header, runtime_channel, runtime_scope_header, runtime_scope, runtime_parallel, runtime_select, runtime_conn_stub, runtime_net, runtime_tls, runtime_arena, runtime_map, runtime_gpu, runtime_pairs, runtime_case, vector_functions_text
+from cg_runtime import runtime_alloc, runtime_str, runtime_shared, runtime_shared_header, runtime_channel, runtime_scope_header, runtime_scope, runtime_parallel, runtime_select, runtime_conn_stub, runtime_net, runtime_tls, runtime_arena, runtime_map, runtime_process, runtime_term, runtime_gpu, runtime_pairs, runtime_case, vector_functions_text
 
 manual struct TypeRegistry:
     table: TypeTable
@@ -34,6 +34,8 @@ manual struct TypeRegistry:
     uses_net: bool
     uses_arena: bool
     uses_map: bool
+    uses_process: bool
+    uses_term: bool
     uses_gpu: bool
     uses_pairs: bool
     uses_tls: bool
@@ -43,7 +45,7 @@ manual struct TypeRegistry:
     panic_handler: Optional[str]
 
 manual fn new_registry(owned table: TypeTable, owned panic_handler: Optional[str]) -> TypeRegistry:
-    return TypeRegistry(table=table, names=dict[str, str](), defined=dict[str, bool](), defining=0, waiting_vectors=[], forwards="", definitions="", prototypes="", functions="", made=dict[str, str](), uses_alloc=False, uses_str=False, uses_shared=False, uses_threads=False, uses_channels=False, uses_scope=False, uses_parallel=False, uses_select=False, uses_net=False, uses_arena=False, uses_map=False, uses_gpu=False, uses_pairs=False, uses_tls=False, uses_case=False, blocks="", panic_handler=panic_handler)
+    return TypeRegistry(table=table, names=dict[str, str](), defined=dict[str, bool](), defining=0, waiting_vectors=[], forwards="", definitions="", prototypes="", functions="", made=dict[str, str](), uses_alloc=False, uses_str=False, uses_shared=False, uses_threads=False, uses_channels=False, uses_scope=False, uses_parallel=False, uses_select=False, uses_net=False, uses_arena=False, uses_map=False, uses_process=False, uses_term=False, uses_gpu=False, uses_pairs=False, uses_tls=False, uses_case=False, blocks="", panic_handler=panic_handler)
 
 # --- integer types ---
 
@@ -451,6 +453,10 @@ manual fn render(r: &TypeRegistry) -> str:
         out += runtime_arena()
     if r.uses_map:
         out += runtime_map()
+    if r.uses_process:
+        out += runtime_process()
+    if r.uses_term:
+        out += runtime_term()
     if r.uses_gpu:
         out += runtime_gpu()
     if r.uses_pairs:

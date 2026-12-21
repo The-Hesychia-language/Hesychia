@@ -22,6 +22,7 @@ managed fn main():
 Build, run, test, and create projects.
 ```sh
 hsy run main.hsy                 # build and run
+hsy run -- verify                # the words after `--` go to the program
 hsy build main.hsy --release     # optimized binary
 hsy test                         # run @test functions
 hsy new app                      # new project
@@ -1264,6 +1265,19 @@ words = os.args()
 home = os.env("HOME")
 os.set_env("MODE", "test")
 code = os.run(["git", "status"])
+o = os.output(["git", "status"], cwd="project")
+text = str.from_any_bytes(o.out)
+```
+
+### `term`
+Keys as they are pressed, and the screen.
+```python
+import term
+
+term.clear()
+k = term.key(timeout=0.3)   # None after 0.3 s without a key
+if k == 'q':
+    print("bye")
 ```
 
 ### `random`
