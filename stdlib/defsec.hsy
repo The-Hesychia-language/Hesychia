@@ -15,7 +15,8 @@
 # imported, so none reads as fortified.
 
 import elf
-from elf import Elf, SegmentKind, DynamicTag, Kind, Machine, PF_X, DF_BIND_NOW, DF_1_NOW, DF_1_PIE
+import binary
+from elf import Elf, SegmentKind, SectionKind, DynamicTag, Kind, Machine, PF_X, PF_W, SHF_ALLOC, SHF_EXECINSTR, DF_BIND_NOW, DF_1_NOW, DF_1_PIE
 from binary import Order, Width, BinaryError, read_u32
 
 # How much of the relocation tables is made read-only once the program is loaded. `Partial`:
@@ -198,3 +199,93 @@ priv manual fn cet(file: &Elf) -> (bool, bool):
             except BinaryError as _e:
                 break
     return (False, False)
+
+# --- packing ----
+
+# The entropy of a section with bytes in the file. `suspicious`: at least `threshold` bits per
+# byte over 256 bytes or more, as compressed or encrypted data.
+manual struct SectionEntropy:
+    name: str
+    entropy: f64
+    executable: bool
+    suspicious: bool
+
+# The signs that a program is packed: its code compressed or encrypted, and unpacked by a stub
+# when it starts, as UPX or a packer such as woody does. `packed` when any of these shows:
+# an executable section that looks encrypted, UPX's mark, a segment both writable and
+# executable, or an entry point outside `.text` or in a writable segment.
+manual struct Packing(Show):
+    packed: bool
+    # Each allocated section with bytes in the file, in order.
+    sections: vector[SectionEntropy]
+    # `UPX!` in the file, or sections named `UPX0`, `UPX1`.
+    upx: bool
+    # The indexes in `file.segments` of the `PT_LOAD` segments both writable and executable.
+    rwx: vector[size]
+    # The section holding the entry point, `""` when none does.
+    entry_section: str
+    entry_writable: bool
+
+    method show(&self) -> str:
+        mut out: str = f"packed: {said(self.packed)} | UPX: {said(self.upx)} | RWX segments: {len(self.rwx)} | entry: "
+        if byte_len(self.entry_section) == 0:
+            out += "no section"
+        else:
+            out += self.entry_section
+        if self.entry_writable:
+            out += " (writable)"
+        mut high: vector[str] = []
+        for s in &self.sections:
+            if s.suspicious:
+                high.push(f"{s.name} {s.entropy:.2f}")
+        if len(high) > 0:
+            out += " | high entropy: " + ", ".join(&high)
+        return out
+
+# The signs of packing in `file`, parsed from `data`. `threshold`, in bits per byte, marks a
+# section as compressed or encrypted: 7.2 lets code (5 to 6.5) through.
+manual fn packing(file: &Elf, data: &vector[u8], threshold: f64 = 7.2) -> Packing:
+    mut sections: vector[SectionEntropy] = []
+    mut upx: bool = contains_text(data, "UPX!")
+    mut high_code: bool = False
+    for s in &file.sections:
+        if s.name == "UPX0" or s.name == "UPX1":
+            upx = True
+        if s.flags & SHF_ALLOC == 0 or s.kind == SectionKind.NoBits or s.size == 0:
+            continue
+        mut bytes: vector[u8] = []
+        try:
+            bytes = check binary.slice(data, size(s.offset), size(s.offset + s.size))
+        except BinaryError as _e:
+            continue
+        const e: f64 = binary.entropy(&bytes)
+        const executable: bool = s.flags & SHF_EXECINSTR != 0
+        const suspicious: bool = e >= threshold and len(bytes) >= 256
+        if suspicious and executable:
+            high_code = True
+        sections.push(SectionEntropy(name=s.name.copy(), entropy=e, executable=executable, suspicious=suspicious))
+    mut rwx: vector[size] = []
+    for i in range(len(file.segments)):
+        const g: elf.Segment = file.segments[i].copy()
+        if g.kind == SegmentKind.Load and g.flags & PF_W != 0 and g.flags & PF_X != 0:
+            rwx.push(i)
+    mut entry_section: str = ""
+    mut entry_writable: bool = False
+    const entry: u64 = file.header.entry
+    if file.header.kind != Kind.Rel and entry != 0:
+        for s in &file.sections:
+            if s.flags & SHF_ALLOC != 0 and entry >= s.addr and entry - s.addr < s.size:
+                entry_section = s.name.copy()
+        for g in &file.segments:
+            if g.kind == SegmentKind.Load and entry >= g.vaddr and entry - g.vaddr < g.memsz and g.flags & PF_W != 0:
+                entry_writable = True
+    const odd_entry: bool = (len(file.sections) > 0 and entry != 0 and file.header.kind != Kind.Rel and entry_section != ".text") or entry_writable
+    return Packing(packed=high_code or upx or len(rwx) > 0 or odd_entry, sections=sections, upx=upx, rwx=rwx, entry_section=entry_section, entry_writable=entry_writable)
+
+priv manual fn contains_text(data: &vector[u8], text: &str) -> bool:
+    mut at: size = binary.find(data, text.byte(0), 0, len(data))
+    while at < len(data):
+        if binary.starts(data, at, text):
+            return True
+        at = binary.find(data, text.byte(0), at + 1, len(data))
+    return False
