@@ -89,6 +89,14 @@ r = 17 % 5      # 2
 p = 2 ** 10     # 1024
 ```
 
+`//` rounds toward zero, and `%` takes the sign of the left side. Python rounds down instead, so
+the two differ on negative numbers.
+```python
+a = -7 // 2     # -3 (Python: -4)
+b = -7 % 2      # -1 (Python: 1)
+day = (day + 7 - 1) % 7   # the day before, from 0 to 6: add 7 first
+```
+
 ### Bitwise operators
 Work on the bits of integers.
 ```python
