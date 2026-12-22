@@ -523,9 +523,13 @@ manual fn emit_knowing(e: &mut Emitter, body: &vector[StmtId], knows: bool, cond
     if knows:
         fact = fact_of(e, cond, holds)
     const known: Optional[Fact] = fact
+    const facts: size = len(e.facts)
     if known is not None:
         e.facts.push(known)
     emit_body(e, body)
+    # What the condition shows holds in this branch alone.
+    while len(e.facts) > facts:
+        _ = e.facts.pop()
 
 # A `match` is an `if` chain on the subject, read through a pointer when it is a place.
 manual fn emit_match(e: &mut Emitter, subject: ExprId, cases: &vector[Case], by: MatchBy):
