@@ -1,0 +1,11 @@
+from io import print
+
+managed fn main():
+    a = shared([1, 2, 3, 4])
+    b = a
+    for i in range(len(a)):
+        b.pop()
+        b.pop()
+        print(f"{a[i]}")
+# expect: 1
+# stderr: panic

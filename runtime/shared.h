@@ -5,5 +5,40 @@ struct hsy_rc {
     uint8_t buffered;
     void (*children)(hsy_rc*, void (*)(hsy_rc*));
     void (*release)(hsy_rc*);
+    size_t size;
 };
+/* A thread that ends collects the cycles it made: its candidates are its own. */
+static void hsy_shared_exit(void);
+#define HSY_THREAD_END() hsy_shared_exit()
+
+/* A place lent to a call, a loop or a `match`, in a program that has `shared` values: several
+   names can lead to the value that holds it, so the borrow checker alone cannot tell that it
+   stays. Each is kept in a list on the stack while it is in use; releasing or replacing the
+   memory around it stops the program instead of leaving it dangling. `inside` marks a place
+   inside an `Optional` or an enum, which giving the whole another case also ends. */
+typedef struct hsy_pin {
+    const void* at;
+    bool inside;
+    struct hsy_pin* up;
+} hsy_pin;
+static _Thread_local hsy_pin* hsy_pins;
+
+HSY_UNUSED static void hsy_pin_end(hsy_pin* p) { hsy_pins = p->up; }
+/* Ended by itself when its block is left, however that happens. */
+#define HSY_PIN(name, place, in) \
+    __attribute__((cleanup(hsy_pin_end))) hsy_pin name = {(place), (in), hsy_pins}; hsy_pins = &name
+
+HSY_UNUSED static void hsy_check_pins(const void* from, size_t size, bool replaced) {
+    for (hsy_pin* p = hsy_pins; p; p = p->up) {
+        if ((uintptr_t)p->at - (uintptr_t)from < size && (p->inside || !replaced))
+            hsy_panic_says("a value reached through `shared` was changed while in use: use a `.copy()` of it");
+    }
+}
+/* Before `size` bytes at `from` are released, or their items moved. */
+#define HSY_HELD(from, size) do { if (hsy_pins) hsy_check_pins((from), (size), false); } while (0)
+/* Before the value there is given another one in place. */
+#define HSY_REPLACED(from, size) do { if (hsy_pins) hsy_check_pins((from), (size), true); } while (0)
+HSY_UNUSED __attribute__((noreturn)) static void hsy_absent(void) {
+    hsy_panic_says("a value reached through `shared` became `None` after its test");
+}
 

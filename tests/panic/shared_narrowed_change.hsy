@@ -1,0 +1,12 @@
+from io import print
+
+managed struct Holder:
+    label: Optional[str]
+
+managed fn main():
+    a = shared(Holder(label="present"))
+    b = a
+    if a.label is not None:
+        b.label = None
+        print(a.label)
+# stderr: became `None` after its test

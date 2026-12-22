@@ -1,0 +1,15 @@
+from io import print
+
+managed struct Box:
+    items: vector[str]
+
+managed fn clear(b: shared[Box], s: str):
+    print(s)
+    b.items.clear()
+    print(s)
+
+managed fn main():
+    a = shared(Box(items=["first", "second"]))
+    clear(a, a.items[0])
+# expect: first
+# stderr: a value reached through `shared` was changed while in use

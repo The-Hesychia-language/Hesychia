@@ -12,6 +12,7 @@ from cg_stmt import emit_body, ends_with_jump
 from cg_expr import emit_expr
 from cg_parts import open_scope, close_scope, own, wrap_return
 from cg_facts import steady_params
+from cg_lend import has_shared
 
 manual struct Options:
     # Emits `#line` directives that map C back to the `.hsy` sources.
@@ -29,10 +30,12 @@ manual struct Signature:
     ret: Type
     errors: vector[Type]
 
-# The variables to release at the end of a block, and whether it is a loop's body.
+# The variables to release at the end of a block, whether it is a loop's body, and the pins that
+# end with it (see `cg_lend`).
 manual struct Scope:
     vars: vector[(str, Type)]
     is_loop: bool
+    pins: vector[str]
 
 # An open `try`: the variable holding the caught error, the label of its `except` clauses, the
 # errors it catches, and the scopes open outside it.
@@ -55,6 +58,10 @@ manual struct Emitter:
     scopes: vector[Scope]
     # For each `match` being written, innermost last: how it reaches its subject.
     borrowed_match: vector[MatchBy]
+    # Whether what it binds by address is pinned.
+    pinned_match: vector[bool]
+    # Whether the program has `shared` values, so that places it lends may need a pin.
+    guarded: bool
     signatures: dict[str, Signature]
     # The function being written: its return and error types, and its level.
     fn_ret: Type
@@ -81,7 +88,8 @@ manual struct Emitter:
     facts: vector[Fact]
 
 manual fn generate(owned modules: vector[Lowered], owned table: TypeTable, owned signatures: dict[str, Signature], owned panic_handler: Optional[str], owned options: Options) -> str:
-    mut e: Emitter = Emitter(out="", indent=0, temps=0, helpers=no_helpers(), types=new_registry(table, panic_handler), tracks_where=False, scopes=[], borrowed_match=[], signatures=signatures, fn_ret=simple(Kind.Void), fn_raises=[], fn_level=Level.Manual, tries=[], lambdas="", options=options, modules=modules, m=0, file=0, unchecked=[], unchecked_at=[], steady=[], facts=[])
+    const guarded: bool = has_shared(&modules)
+    mut e: Emitter = Emitter(out="", indent=0, temps=0, helpers=no_helpers(), types=new_registry(table, panic_handler), tracks_where=False, scopes=[], borrowed_match=[], pinned_match=[], guarded=guarded, signatures=signatures, fn_ret=simple(Kind.Void), fn_raises=[], fn_level=Level.Manual, tries=[], lambdas="", options=options, modules=modules, m=0, file=0, unchecked=[], unchecked_at=[], steady=[], facts=[])
     return emit_program(&mut e)
 
 # --- reading the checked program ---

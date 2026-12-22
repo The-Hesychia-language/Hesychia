@@ -1,0 +1,359 @@
+# The order in which a call takes its arguments, and the places lent while other code runs.
+#
+# C evaluates arguments in any order. Here, what an argument computes comes first, in the order
+# written; then the addresses of the places it lends; then the values moved out of variables.
+# Nothing runs between taking an address and the call, so none is left pointing to memory that
+# another argument released, and a value is read before it is moved.
+#
+# In a program with `shared` values, the callee may still reach what it is lent by another name.
+# Such a place is pinned while it is lent (`runtime/shared.h`): releasing it stops the program.
+
+from ast import ExprId, ExprKind, Builtin
+from types import Type, Kind
+from lowered import Lowered
+from cg import Emitter, line, temp, ex, ety, add_node, set_node, espan
+from cg_types import c_type, drop_fn, drop_of, is_pointer, contains_shared
+from cg_expr import emit_expr, is_place
+from cg_stmt import evaluated
+
+# Whether the program has `shared` values: if not, the borrow checker sees every name a place
+# has, and nothing is pinned.
+manual fn has_shared(modules: &vector[Lowered]) -> bool:
+    for m in modules:
+        for at in m.types.keys():
+            if m.types[at].kind == Kind.Shared:
+                return True
+    return False
+
+# --- what an expression does ---
+
+# Whether evaluating `id` may run code of the program, or change something.
+manual fn acts(e: &Emitter, id: ExprId) -> bool:
+    match ex(e, id):
+        case ExprKind.CallTo(_, _, _, _) | ExprKind.CallValue(_, _) | ExprKind.CheckOf(_, _) | ExprKind.ComprehensionOf(_, _, _, _, _, _) | ExprKind.CollectionOf(_, _, _):
+            return True
+        case ExprKind.Builtin(op, args):
+            if not only_reads(op):
+                return True
+            return any_acts(e, &args)
+        case ExprKind.Binary(_, left, right):
+            return acts(e, left) or acts(e, right)
+        case ExprKind.TernaryOf(cond, yes, no, _):
+            return acts(e, cond) or acts(e, yes) or acts(e, no)
+        case _:
+            return any_acts(e, &evaluated(e, id))
+
+manual fn any_acts(e: &Emitter, ids: &vector[ExprId]) -> bool:
+    for id in ids:
+        if acts(e, id):
+            return True
+    return False
+
+manual fn only_reads(op: Builtin) -> bool:
+    match op:
+        case Builtin.VecLen | Builtin.StrLen | Builtin.StrBytes | Builtin.StrByte | Builtin.StrToC | Builtin.Hash | Builtin.PtrOf | Builtin.PtrCast | Builtin.WrappingAdd | Builtin.WrappingSub | Builtin.WrappingMul | Builtin.VecNew | Builtin.SimdNew | Builtin.SimdConvert | Builtin.MultiplyPairs:
+            return True
+        case _:
+            return False
+
+# Whether `id` reads the variable `name`, or a lambda in it captures it.
+manual fn mentions(e: &Emitter, id: ExprId, name: &str) -> bool:
+    match ex(e, id):
+        case ExprKind.Name(n):
+            return n == name
+        case ExprKind.LambdaOf(captures, _, _, _, _):
+            for capture in &captures:
+                if capture.name == name:
+                    return True
+            return False
+        case ExprKind.Binary(_, left, right):
+            return mentions(e, left, name) or mentions(e, right, name)
+        case _:
+            const parts: vector[ExprId] = evaluated(e, id)
+            for part in &parts:
+                if mentions(e, part, name):
+                    return True
+            return False
+
+# Whether an argument is the same whenever it is read.
+manual fn is_fixed(e: &Emitter, id: ExprId) -> bool:
+    match ex(e, id):
+        case ExprKind.Int(_) | ExprKind.Float(_) | ExprKind.Bool(_) | ExprKind.Str(_) | ExprKind.Char(_) | ExprKind.NoneValue | ExprKind.FnRef(_) | ExprKind.GlobalRef(_, _):
+            return True
+        case ExprKind.AddrOf(_, inner):
+            return is_fixed(e, inner)
+        case _:
+            return False
+
+# Whether the order of the arguments matters: one runs code while there are others to read, or
+# moves a variable that another reads.
+manual fn needs_order(e: &Emitter, args: &vector[ExprId]) -> bool:
+    mut read: size = 0
+    for arg in args:
+        if not is_fixed(e, arg):
+            read += 1
+    if read < 2:
+        return False
+    for i in range(len(args)):
+        if acts(e, args[i]):
+            return True
+        match ex(e, args[i]):
+            case ExprKind.Move(_, root):
+                for j in range(len(args)):
+                    if j != i and mentions(e, args[j], &root):
+                        return True
+            case _:
+                pass
+    return False
+
+# --- how a place is reached ---
+
+# `shared`: through a `shared` value. `lent`: through a reference, whose origin is not known
+# here. `moves`: in memory its owner may release or move (an item, a `heap`). `inside`: inside
+# an `Optional` or an enum, which may take another case.
+manual struct Reach:
+    shared: bool = False
+    lent: bool = False
+    moves: bool = False
+    inside: bool = False
+
+manual fn reach(e: &Emitter, id: ExprId) -> Reach:
+    match ex(e, id):
+        case ExprKind.Name(_):
+            return Reach(lent=ety(e, id).kind == Kind.Ref)
+        case ExprKind.AddrOf(_, inner):
+            return reach(e, inner)
+        case ExprKind.Field(base, name):
+            mut r: Reach = reach(e, base)
+            if name.starts_with("as."):
+                r.inside = True
+            return r
+        case ExprKind.Unwrap(base):
+            mut r: Reach = reach(e, base)
+            r.inside = True
+            return r
+        case ExprKind.Index(base, _):
+            const kind: Kind = ety(e, base).kind
+            if kind == Kind.Ptr:
+                # The item `c[k]` finds through `Index`; any other pointer is unchecked.
+                match ex(e, base):
+                    case ExprKind.CallTo(_, _, args, _):
+                        if len(args) == 0:
+                            return Reach()
+                        mut found: Reach = reach(e, args[0])
+                        found.moves = True
+                        return found
+                    case _:
+                        return Reach()
+            mut r: Reach = reach(e, base)
+            if kind == Kind.Vector:
+                r.moves = True
+            return r
+        case ExprKind.Deref(inner):
+            mut r: Reach = reach(e, inner)
+            const kind: Kind = ety(e, inner).kind
+            if kind == Kind.Shared:
+                r.shared = True
+            elif kind == Kind.Ref:
+                r.lent = True
+            elif kind == Kind.Heap:
+                r.moves = True
+            return r
+        case _:
+            return Reach()
+
+# Whether a place lent by this function needs a pin: one it was lent itself is pinned by the
+# caller, unless it goes further into it.
+manual fn is_open(e: &Emitter, r: Reach) -> bool:
+    return e.guarded and (r.shared or (r.lent and (r.moves or r.inside)))
+
+manual fn truth(yes: bool) -> str:
+    if yes:
+        return "true"
+    return "false"
+
+# Pins `place`, a pointer in C, until the block being written ends.
+manual fn pin_in_block(e: &mut Emitter, place: &str, r: Reach):
+    const name: str = temp(e, "pin")
+    line(e, &f"HSY_PIN({name}, {place}, {truth(r.inside)});")
+    const last: size = len(e.scopes) - 1
+    e.scopes[last].pins.push(name)
+
+# Whether giving a place of type `ty` another value changes the case of something inside it.
+manual fn has_cases(e: &Emitter, ty: &Type) -> bool:
+    match ty.kind:
+        case Kind.Optional:
+            return not is_pointer(&ty.args[0])
+        case Kind.Enum:
+            return not ty.flag
+        case Kind.Tuple | Kind.Array:
+            for item in &ty.args:
+                if has_cases(e, item):
+                    return True
+            return False
+        case Kind.Struct:
+            for f in &e.types.table.structs[ty.id].fields:
+                if has_cases(e, &f.ty):
+                    return True
+            return False
+        case _:
+            return False
+
+# --- arguments ---
+
+# Arguments ready to be written in a call: the statements before it, their C, the statements
+# after it.
+manual struct Passed:
+    setup: str
+    values: vector[str]
+    cleanup: str
+
+# Whether a callee given `args` can reach a `shared` value, by itself or through a function.
+manual fn reaches_shared(e: &Emitter, args: &vector[ExprId]) -> bool:
+    for arg in args:
+        mut ty: Type = ety(e, arg)
+        while ty.kind == Kind.Ref:
+            ty = ty.args[0].copy()
+        if ty.kind == Kind.Fn or contains_shared(&e.types, &ty):
+            return True
+    return False
+
+# A temporary that owns resources and is lent lives in a variable for the call when `keeps`,
+# and is released after it.
+manual fn pass_args(e: &mut Emitter, args: &vector[ExprId], keeps: bool) -> Passed:
+    const ordered: bool = needs_order(e, args)
+    const guards: bool = keeps and e.guarded and reaches_shared(e, args)
+    mut out: Passed = Passed(setup="", values=[], cleanup="")
+    mut undo: vector[(ExprId, ExprKind)] = []
+    # 0: computed, 1: the address of a place, 2: moved out of a variable.
+    mut turns: vector[size] = []
+    for arg in args:
+        mut turn: size = 0
+        match ex(e, arg):
+            case ExprKind.AddrOf(_, inner):
+                if is_place(e, inner):
+                    turn = 1
+            case ExprKind.Move(_, _):
+                turn = 2
+            case _:
+                pass
+        turns.push(turn)
+        out.values.push("")
+    for i in range(len(args)):
+        const arg: ExprId = args[i]
+        match ex(e, arg):
+            case ExprKind.AddrOf(_, inner):
+                if turns[i] == 1:
+                    out.setup += settle(e, inner, &mut undo)
+                    continue
+                if keeps and drop_fn(&mut e.types, &ety(e, inner)) is not None:
+                    const ty: Type = ety(e, inner)
+                    const c: str = c_type(&mut e.types, &ty)
+                    const name: str = temp(e, "lent")
+                    out.setup += f"{c} {name} = {emit_expr(e, inner)}; "
+                    out.cleanup += f"{drop_of(&mut e.types, &ty)}(&{name}); "
+                    out.values[i] = f"&{name}"
+                    continue
+            case _:
+                pass
+        if turns[i] == 0:
+            const code: str = emit_expr(e, arg)
+            if ordered and not is_fixed(e, arg):
+                out.values[i] = hold_arg(e, arg, &code, &mut out.setup)
+            else:
+                out.values[i] = code
+    mut first_pin: Optional[str] = None
+    for i in range(len(args)):
+        if turns[i] != 1:
+            continue
+        const code: str = emit_expr(e, args[i])
+        const r: Reach = reach(e, args[i])
+        if guards and is_open(e, r):
+            const held: str = hold_arg(e, args[i], &code, &mut out.setup)
+            const pin: str = temp(e, "pin")
+            out.setup += f"HSY_PIN({pin}, {held}, {truth(r.inside)}); "
+            if first_pin is None:
+                first_pin = pin
+            out.values[i] = held
+        elif ordered:
+            out.values[i] = hold_arg(e, args[i], &code, &mut out.setup)
+        else:
+            out.values[i] = code
+    for i in range(len(args)):
+        if turns[i] == 2:
+            const code: str = emit_expr(e, args[i])
+            if ordered:
+                out.values[i] = hold_arg(e, args[i], &code, &mut out.setup)
+            else:
+                out.values[i] = code
+    put_back(e, &undo)
+    if first_pin is not None:
+        out.cleanup = f"hsy_pins = {first_pin}.up; " + out.cleanup
+    return out
+
+# Gives an argument a variable of its own.
+manual fn hold_arg(e: &mut Emitter, arg: ExprId, code: &str, setup: &mut str) -> str:
+    const name: str = temp(e, "arg")
+    const ty: Type = ety(e, arg)
+    mut c: str = f"__typeof__({code})"
+    if ty.kind != Kind.Void:
+        c = c_type(&mut e.types, &ty)
+    setup += f"{c} {name} = {code}; "
+    return name
+
+# `code`, a call of type `result` in C (`void` for nothing), with what goes before and after it.
+manual fn around_call(e: &mut Emitter, passed: &Passed, code: &str, result: &str) -> str:
+    if byte_len(passed.setup) == 0:
+        return code.copy()
+    if result == "void":
+        return f"({{ {passed.setup}{code}; {passed.cleanup}}})"
+    const name: str = temp(e, "result")
+    return f"({{ {passed.setup}{result} {name} = {code}; {passed.cleanup}{name}; }})"
+
+# --- indexes ---
+
+# Computes the indexes of a place that run code, each in a variable of its own, and writes the
+# place with them: `rows[f()][g()]` is then a plain path, read at once, and `f` and `g` run
+# once. `put_back` gives the nodes their expressions again.
+manual fn settle(e: &mut Emitter, id: ExprId, undo: &mut vector[(ExprId, ExprKind)]) -> str:
+    match ex(e, id):
+        case ExprKind.Index(base, index):
+            if ety(e, base).kind == Kind.Ptr or not is_place(e, base):
+                return ""
+            mut setup: str = settle(e, base, undo)
+            if acts(e, index):
+                const ty: Type = ety(e, index)
+                e.temps += 1
+                const name: str = f"hsy_index{e.temps}"
+                setup += f"{c_type(&mut e.types, &ty)} {name} = {emit_expr(e, index)}; "
+                undo.push((index, ex(e, index)))
+                set_node(e, index, ExprKind.Name(name))
+            return setup
+        case ExprKind.Field(base, _) | ExprKind.Unwrap(base) | ExprKind.Deref(base) | ExprKind.AddrOf(_, base):
+            if not is_place(e, base):
+                return ""
+            return settle(e, base, undo)
+        case _:
+            return ""
+
+manual fn put_back(e: &mut Emitter, undo: &vector[(ExprId, ExprKind)]):
+    for each in undo:
+        set_node(e, each[0], each[1].copy())
+
+# The value an `Optional` holds, after a test that found it: another name for the `shared`
+# value around it may have emptied it since, which stops the program. `code` is the C of the
+# `Optional`, of type `ty`.
+manual fn emit_unwrap(e: &mut Emitter, inner: ExprId, ty: &Type, code: &str) -> str:
+    const pointer: bool = is_pointer(ty)
+    mut value: str = ".value"
+    if pointer:
+        value = ""
+    const r: Reach = reach(e, inner)
+    if not e.guarded or not (r.shared or r.lent) or not is_place(e, inner):
+        return code + value
+    const c: str = c_type(&mut e.types, &ety(e, inner))
+    const name: str = temp(e, "tested")
+    mut has: str = f"{name}->has"
+    if pointer:
+        has = f"*{name}"
+    return f"(*({{ {c}* {name} = &{code}; if (!{has}) hsy_absent(); {name}; }})){value}"

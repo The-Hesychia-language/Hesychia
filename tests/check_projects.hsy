@@ -290,9 +290,26 @@ manual fn refused(c: &mut Check, dir: &str, args: &vector[str], message: &str):
     const ran: Ran = hsy(c, dir, args)
     c.expect(not ran.ok() and ran.err.contains(message), &f"{args}: expected `{message}` in:\n{ran.err}")
 
+# A project may come from anyone, and an editor opens it: nothing it says about a dependency is an
+# option of git, a folder elsewhere, or a command.
+manual fn dependencies_are_not_options(c: &mut Check):
+    const app: str = fs.join(&workspace(c, "options"), "app")
+    write(&fs.join(&app, "src/main.hsy"), "managed fn main():\n    pass\n")
+    const manifest: str = fs.join(&app, "hesychia.toml")
+    const start: str = "[project]\nname = \"app\"\n\n[dependencies]\n"
+    write(&fs.join(&app, "tpl/hooks/post-checkout"), "#!/bin/sh\necho ran > ran.txt\n")
+    write(&manifest, &f"{start}dep = {{ git = \"--template=tpl\" }}\n")
+    refused(c, &app, &["build"], "is not the address of a repository")
+    write(&manifest, &f"{start}dep = {{ git = \"ext::sh -c touch% ran.txt\" }}\n")
+    refused(c, &app, &["build"], "git clone failed")
+    write(&manifest, &f"{start}\"../../dep\" = {{ git = \"https://example.invalid/x\" }}\n")
+    refused(c, &app, &["build"], "not a name")
+    c.expect(not fs.exists(&fs.join(&app, "ran.txt")), "a dependency ran a command")
+
 manual fn check_projects(c: &mut Check):
     new_project_runs(c)
     dependencies_by_path_and_git(c)
+    dependencies_are_not_options(c)
     dependencies_added_and_removed(c)
     dependencies_updated(c)
     run_reads_the_env_file(c)

@@ -1,0 +1,16 @@
+from io import print
+
+managed struct Box:
+    items: vector[str]
+
+# `b` is another name of `a`: its push moves the items the loop reads.
+managed fn main():
+    a = shared(Box(items=["first", "second"]))
+    b = a
+    for s in a.items:
+        print(s)
+        for i in range(50):
+            b.items.push(f"{i}")
+        print(s)
+# expect: first
+# stderr: a value reached through `shared` was changed while in use

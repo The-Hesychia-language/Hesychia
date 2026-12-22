@@ -291,6 +291,21 @@ managed fn main():
     v = vector[i32]()
     add_one(v)
 ```
+A change to what a parameter holds is seen by the caller, whatever its type. Another value given to a parameter stays in the function, and so does one given to a loop variable: it is the turn's own copy.
+```python
+managed fn clean(name: str) -> str:
+    name = name.strip()               # the caller keeps its text
+    return name
+
+managed fn move_to(p: Point, x: i32):
+    p.x = x                           # the caller sees it
+
+for line in lines:
+    line = line.strip()               # `lines` stays as it is
+for x in &mut values:
+    x *= 2                            # `values` is changed
+```
+Arguments are computed in the order they are written.
 
 ### Tuples
 Group values; read by position, or unpack.
@@ -775,6 +790,11 @@ alice = shared(Person(name="alice", friends=[]))
 bob = shared(Person(name="bob", friends=[]))
 alice.friends.push(bob)
 bob.friends.push(alice)
+```
+A loop, a call or a `match` that is using a part of a `shared` value holds it in place: releasing that part meanwhile, through any owner, stops the program with a message. Loop over a `.copy()` to change the original.
+```python
+for name in group.names.copy():
+    group.names.push(name + "!")
 ```
 
 ### `Drop`

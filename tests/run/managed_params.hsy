@@ -1,0 +1,51 @@
+from io import print
+
+managed struct Point:
+    x: i32
+
+managed struct Named:
+    x: i32
+    name: str
+
+managed struct Bag:
+    items: vector[i32]
+
+# Another value given to a parameter stays in the function.
+managed fn reassign(v: vector[i32], s: str, n: i32) -> i32:
+    v = [9, 9]
+    s += "!"
+    n += 1
+    return n + i32(len(v)) + i32(len(s))
+
+# A change to what it holds is seen by the caller, whatever the type holds, kept or not.
+managed fn move_to(p: Point, x: i32):
+    p.x = x
+
+managed fn move_named(p: Named, x: i32):
+    p.x = x
+
+managed fn through(p: Point):
+    move_to(p, 7)
+
+managed fn keep(v: vector[i32]) -> Bag:
+    v.push(1)
+    return Bag(items=v)
+
+managed fn main():
+    v = [1]
+    s = "a"
+    n = 1
+    print(f"{reassign(v, s, n)} {v} {s} {n}")
+    p = Point(x=1)
+    q = p
+    through(p)
+    named = Named(x=1, name="n")
+    move_named(named, 7)
+    print(f"{p.x} {q.x} {named.x}")
+    bag = keep(v)
+    bag.items.push(5)
+    print(f"{v} {bag.items}")
+    move_to(Point(x=1), 2)
+# expect: 6 [1] a 1
+# expect: 7 1 7
+# expect: [1, 1] [1, 1, 5]

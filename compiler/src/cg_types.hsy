@@ -141,6 +141,9 @@ manual fn c_ident(name: &str) -> str:
     for word in "stdin stdout stderr errno EOF BUFSIZ FILENAME_MAX FOPEN_MAX TMP_MAX L_tmpnam SEEK_SET SEEK_CUR SEEK_END EXIT_SUCCESS EXIT_FAILURE RAND_MAX MB_CUR_MAX NAN INFINITY HUGE_VAL CHAR_BIT".split(" "):
         if word == name:
             return name + "_"
+    # Indexes that code generation computes ahead, `hsy_index7`, are its own names already.
+    if name.starts_with("hsy_index"):
+        return name.copy()
     if name.starts_with("hsy_") or name.ends_with("_t"):
         return name + "_"
     return name.copy()
@@ -432,6 +435,8 @@ manual fn render(r: &TypeRegistry) -> str:
     mut header: str = threads
     if r.uses_shared:
         header += runtime_shared_header()
+    else:
+        header += "#define HSY_THREAD_END() ((void)0)\n#define HSY_HELD(from, size) ((void)0)\n#define HSY_REPLACED(from, size) ((void)0)\n"
     mut out: str = f"{header}{r.forwards}\n{r.definitions}{r.blocks}"
     const handler: Optional[str] = r.panic_handler.copy()
     if handler is not None:
@@ -544,6 +549,7 @@ manual fn drop_body(r: &mut TypeRegistry, ty: &Type) -> str:
             const d: Optional[str] = drop_fn(r, &ty.args[0])
             if d is not None:
                 out += indented(f"for (size_t i = 0; i < v->len; i++) {d}(&v->data[i]);")
+            out += indented("HSY_HELD(v->data, v->cap * sizeof *v->data);")
             out += indented("free(v->data);")
         case Kind.Shared:
             out += indented("if (*v) hsy_rc_dec(&(*v)->rc);")
@@ -572,7 +578,7 @@ manual fn drop_body(r: &mut TypeRegistry, ty: &Type) -> str:
             const d: Optional[str] = drop_fn(r, &ty.args[0])
             if d is not None:
                 inner_drop = f"{d}(*v); "
-            out += indented(f"if (*v) {{ {inner_drop}free(*v); }}")
+            out += indented(f"if (*v) {{ HSY_HELD(*v, sizeof **v); {inner_drop}free(*v); }}")
         case Kind.Array:
             const d: str = drop_of(r, &ty.args[0])
             out += indented(f"for (size_t i = 0; i < {ty.n}; i++) {d}(&v->items[i]);")

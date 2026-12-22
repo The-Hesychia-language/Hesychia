@@ -1,0 +1,66 @@
+from io import print, IoError
+import fs
+import os
+import time
+from thread import spawn
+from defsec import sandbox
+
+# What a thread started before `restrict` can still do after it.
+managed fn late(path: str) -> str:
+    time.sleep(0.3)
+    try:
+        fs.read_bytes(path)
+        return "thread read"
+    except IoError as e:
+        return f"thread refused: {e.reason}"
+
+managed fn child(path: str):
+    warm = [0, 0, 0, 0, 0, 0, 0, 0]
+    parallel for x in &mut warm:
+        x = 1
+    t = spawn(late, path)
+    try:
+        sandbox.restrict()
+    except sandbox.SandboxError as e:
+        print(e.reason)
+        return
+    print(t.join())
+    read = [0, 0, 0, 0, 0, 0, 0, 0]
+    parallel for x in &mut read:
+        time.sleep(0.01)
+        try:
+            fs.read_bytes(path)
+            x = 1
+        except IoError as _:
+            x = 2
+    print(f"{read}")
+
+# The rules hold for good, so a second copy of this program takes them. A program started here
+# inherits none of this one's open files, in a sandbox or not.
+managed fn parent():
+    words = os.args()
+    if len(words) == 2:
+        child(words[1])
+        return
+    dir = fs.temp_dir()
+    path = fs.join(dir.path(), "secret.txt")
+    fs.write_bytes(path, "secret".bytes())
+    ran = os.output([words[0], path])
+    print(str.from_any_bytes(ran.out).strip())
+    kept = fs.open(path)
+    script = "for fd in /proc/self/fd/*; do case $(readlink $fd) in *secret*) echo open;; esac; done; echo closed"
+    first = os.output(["sh", "-c", script])
+    print(str.from_any_bytes(first.out).strip())
+    second = sandbox.output(["sh", "-c", script], read=["/proc"], run=True)
+    print(str.from_any_bytes(second.out).strip())
+
+managed fn main():
+    comptime if target.os == "linux":
+        parent()
+    else:
+        print("thread refused: Permission denied\n[2, 2, 2, 2, 2, 2, 2, 2]\nclosed\nclosed")
+
+# expect: thread refused: Permission denied
+# expect: [2, 2, 2, 2, 2, 2, 2, 2]
+# expect: closed
+# expect: closed

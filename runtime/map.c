@@ -40,7 +40,7 @@ uint8_t* hsy_map_open(const char* path) {
     }
     CloseHandle(file);
 #else
-    int fd = open(path, O_RDONLY);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) { free(m); return NULL; }
     struct stat st;
     if (fstat(fd, &st) != 0) { close(fd); free(m); return NULL; }

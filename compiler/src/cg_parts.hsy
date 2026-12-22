@@ -9,11 +9,12 @@ from cg_types import drop_of, type_key, int_c_name, c_type, drop_fn, copy_fn, sh
 from cg_expr import emit_expr, emit_none, is_place, c_string, bounds_of, IntBounds
 from cg_stmt import emit_stmt, emit_body, emit_block, ends_with_jump, pattern_test, emit_bindings, take_part
 from cg_helpers import call, checked_index
+from cg_lend import Passed, needs_order, pass_args, around_call
 
 # --- owned values ---
 
 manual fn open_scope(e: &mut Emitter, is_loop: bool):
-    e.scopes.push(Scope(vars=[], is_loop=is_loop))
+    e.scopes.push(Scope(vars=[], is_loop=is_loop, pins=[]))
 
 # Ends a block; its variables are dropped unless the block already jumped away.
 manual fn close_scope(e: &mut Emitter, jumped: bool):
@@ -21,6 +22,8 @@ manual fn close_scope(e: &mut Emitter, jumped: bool):
     if scope is None:
         panic("a scope is open")
     if not jumped:
+        if len(scope.pins) > 0:
+            line(e, &f"hsy_pins = {scope.pins[0]}.up;")
         drop_vars(e, &scope.vars)
 
 # Records a variable to drop when its block ends, if it owns anything. It is dropped through a
@@ -59,6 +62,10 @@ manual fn drops_from(e: &mut Emitter, depth: size) -> str:
     for i in range(depth, len(e.scopes)):
         for v in &e.scopes[i].vars:
             vars.push(v.copy())
+    # What is released may be what a pin of these blocks protects: they end first.
+    for i in range(depth, len(e.scopes)):
+        if len(e.scopes[i].pins) > 0:
+            return f"hsy_pins = {e.scopes[i].pins[0]}.up; " + drops_code(e, &vars)
     return drops_code(e, &vars)
 
 # Threads are waited for last: one may be waiting for a sender of this block to go.
@@ -102,10 +109,14 @@ manual fn drop_temporary(e: &mut Emitter, ty: &Type, code: &str) -> Optional[str
     return f"{{ {c} {name} = {code}; {drop}(&{name}); }}"
 
 manual fn emit_move(e: &mut Emitter, value: ExprId, root: &str) -> str:
-    const c: str = c_type(&mut e.types, &ety(e, value))
+    const ty: Type = ety(e, value)
+    const c: str = c_type(&mut e.types, &ty)
     const code: str = emit_expr(e, value)
     const name: str = temp(e, "moved")
     const r: str = c_ident(root)
+    if ty.kind == Kind.Shared:
+        # Moved into its own graph (`a.next.push(a)`), it may be left in a cycle.
+        return f"({{ {c} {name} = {code}; memset(&{r}, 0, sizeof {r}); hsy_rc_suspect(&{name}->rc); {name}; }})"
     return f"({{ {c} {name} = {code}; memset(&{r}, 0, sizeof {r}); {name}; }})"
 
 manual fn emit_copy(e: &mut Emitter, value: ExprId) -> str:
@@ -230,13 +241,30 @@ manual fn emit_builtin(e: &mut Emitter, op: Builtin, args: &vector[ExprId], ty: 
     const text: Optional[str] = emit_text_builtin(e, op, args)
     if text is not None:
         return text
+    if takes_in_order(op) and needs_order(e, args):
+        const passed: Passed = pass_args(e, args, False)
+        const code: str = emit_builtin_with(e, op, args, &passed.values, ty)
+        const result: str = c_type(&mut e.types, ty)
+        return around_call(e, &passed, &code, &result)
     mut values: vector[str] = []
     for a in args:
         values.push(emit_expr(e, a))
-    const thread: Optional[str] = emit_thread_builtin(e, op, args, &values, ty)
+    return emit_builtin_with(e, op, args, &values, ty)
+
+# Operations that take the address of a value and other arguments.
+manual fn takes_in_order(op: Builtin) -> bool:
+    match op:
+        case Builtin.VecPush | Builtin.VecInsert | Builtin.VecRemove | Builtin.VecSwap | Builtin.StrByte | Builtin.WrappingAdd | Builtin.WrappingSub | Builtin.WrappingMul:
+            return True
+        case _:
+            return False
+
+# A runtime operation, its arguments already in C.
+manual fn emit_builtin_with(e: &mut Emitter, op: Builtin, args: &vector[ExprId], values: &vector[str], ty: &Type) -> str:
+    const thread: Optional[str] = emit_thread_builtin(e, op, args, values, ty)
     if thread is not None:
         return thread
-    const low: Optional[str] = emit_low_level_builtin(e, op, args, &values, ty)
+    const low: Optional[str] = emit_low_level_builtin(e, op, args, values, ty)
     if low is not None:
         return low
     match op:
@@ -248,7 +276,7 @@ manual fn emit_builtin(e: &mut Emitter, op: Builtin, args: &vector[ExprId], ty: 
             const c: str = c_type(&mut e.types, ty)
             const heap: str = temp(e, "heap")
             const value: str = temp(e, "value")
-            return f"({{ {c}* {heap} = {values[0]}; {c} {value} = *{heap}; free({heap}); {value}; }})"
+            return f"({{ {c}* {heap} = {values[0]}; {c} {value} = *{heap}; HSY_HELD({heap}, sizeof *{heap}); free({heap}); {value}; }})"
         case Builtin.SharedNew:
             return emit_shared_new(e, &ety(e, args[0]), &values[0])
         case Builtin.StrToC:
@@ -303,7 +331,7 @@ manual fn emit_builtin(e: &mut Emitter, op: Builtin, args: &vector[ExprId], ty: 
         case Builtin.Take:
             return emit_take(e, ty, &values[0])
         case _:
-            return emit_vector_method(e, op, args[0], &values)
+            return emit_vector_method(e, op, args[0], values)
 
 # `print`, `panic`, `len` and `byte_len` of a `str`, and `to_c()` of a literal: they read the
 # text where it is, a literal's at compile time.
@@ -340,7 +368,7 @@ manual fn emit_shared_new(e: &mut Emitter, inner: &Type, value: &str) -> str:
     const block: str = shared_block(&mut e.types, inner)
     const hooks: (str, str) = shared_hooks(&mut e.types, inner)
     const name: str = temp(e, "shared")
-    return f"({{ {block}* {name} = hsy_alloc(sizeof *{name}); {name}->rc = (hsy_rc){{1, 0, 0, {hooks[0]}, {hooks[1]}}}; {name}->value = {value}; {name}; }})"
+    return f"({{ {block}* {name} = hsy_alloc(sizeof *{name}); {name}->rc = (hsy_rc){{1, 0, 0, {hooks[0]}, {hooks[1]}, sizeof *{name}}}; {name}->value = {value}; {name}; }})"
 
 # `x.take()`: the value, and an empty one of the same type left behind.
 manual fn emit_take(e: &mut Emitter, ty: &Type, place: &str) -> str:
@@ -352,7 +380,7 @@ manual fn emit_take(e: &mut Emitter, ty: &Type, place: &str) -> str:
         empty = emit_none(e, ty)
     const at: str = temp(e, "at")
     const value: str = temp(e, "taken")
-    return f"({{ {c}* {at} = {place}; {c} {value} = *{at}; *{at} = {empty}; {value}; }})"
+    return f"({{ {c}* {at} = {place}; HSY_REPLACED({at}, sizeof *{at}); {c} {value} = *{at}; *{at} = {empty}; {value}; }})"
 
 # `v.push(x)` and the other methods of a vector, which take it by pointer.
 manual fn emit_vector_method(e: &mut Emitter, op: Builtin, receiver: ExprId, values: &vector[str]) -> str:
@@ -483,7 +511,12 @@ manual fn vector_name(e: &Emitter, id: ExprId) -> Optional[str]:
     match ex(e, id):
         case ExprKind.Name(name):
             return name.copy()
-        case ExprKind.AddrOf(_, inner) | ExprKind.Deref(inner):
+        case ExprKind.AddrOf(_, inner):
+            return vector_name(e, inner)
+        case ExprKind.Deref(inner):
+            # A `shared` value has other names, and in a program with some, so may a reference.
+            if ety(e, inner).kind == Kind.Shared or e.guarded:
+                return None
             return vector_name(e, inner)
         case _:
             return None
@@ -890,7 +923,7 @@ manual fn emit_spawn(e: &mut Emitter, args: &vector[ExprId], values: &vector[str
         store = call_code + ";"
     e.types.forwards += f"typedef struct {frame} {frame};\n"
     e.types.blocks += f"struct {frame} {{\n    {block}* thread;\n    {function} function;\n{fields}}};\n\n"
-    e.types.functions += f"static void* {run}(void* p) {{\n    {frame}* f = p;\n    {store}\n    free(f);\n    return NULL;\n}}\n\n"
+    e.types.functions += f"static void* {run}(void* p) {{\n    {frame}* f = p;\n    {store}\n    free(f);\n    HSY_THREAD_END();\n    return NULL;\n}}\n\n"
     const t: str = temp(e, "thread")
     const f: str = temp(e, "frame")
     mut moves: str = ""
@@ -1057,7 +1090,7 @@ manual fn emit_scoped_spawn(e: &mut Emitter, args: &vector[ExprId], values: &vec
             moves += f"{f}->a{i - 2} = {values[i]}; "
     e.types.forwards += f"typedef struct {frame} {frame};\n"
     # After the lambdas: the frame may hold a lambda's environment.
-    e.lambdas += f"struct {frame} {{\n    {block}* thread;\n    {function} function;\n{fields}}};\n\nstatic void* {run}(void* p) {{\n    {frame}* f = p;\n    {store}\n    free(f);\n    return NULL;\n}}\n\n"
+    e.lambdas += f"struct {frame} {{\n    {block}* thread;\n    {function} function;\n{fields}}};\n\nstatic void* {run}(void* p) {{\n    {frame}* f = p;\n    {store}\n    free(f);\n    HSY_THREAD_END();\n    return NULL;\n}}\n\n"
     if kept_env is not None:
         moves += f"{f}->env = *({kept_env}*){f}->function.env; {f}->function.env = &{f}->env; "
     return f"({{ {block}* {t} = hsy_alloc(sizeof *{t}); {t}->scoped = true; {t}->joined = false; {frame}* {f} = hsy_alloc(sizeof *{f}); {f}->thread = {t}; {f}->function = {values[1]}; {moves}if (pthread_create(&{t}->id, NULL, {run}, {f})) hsy_panic(); hsy_scope_add(&{values[0]}, {t}, {finish}); {t}; }})"
@@ -1139,7 +1172,7 @@ manual fn emit_parallel_for(e: &mut Emitter, iter: ExprId, worker: &FnDecl, c_na
     if is_closure:
         body = f"c->f.code(c->f.env, {item_of});"
     e.types.forwards += f"typedef struct {frame} {frame};\n"
-    e.lambdas += f"struct {frame} {{ {value_c} f; {fields} }};\n\nstatic void {run}(void* p, size_t lo, size_t hi) {{\n    {frame}* c = p;\n    for (size_t k = lo; k < hi; k++) {body}\n}}\n\n"
+    e.lambdas += f"struct {frame} {{ {value_c} f; {fields} }};\n\nstatic void {run}(void* p, size_t lo, size_t hi) {{\n    {frame}* c = p;\n    for (size_t k = lo; k < hi; k++) {body}\n    HSY_THREAD_END();\n}}\n\n"
     line(e, &setup)
     line(e, &f"hsy_parallel({count}, {run}, &hsy_frame);")
     e.indent -= 1

@@ -8,6 +8,7 @@ from cg_facts import fact_of
 from cg_types import c_type, drop_fn, variant_fields, variant_name, is_pointer, c_ident, int_c_name
 from cg_helpers import call, RANGE_NEXT
 from cg_expr import emit_expr, emit_binary, has_value, is_place, c_string
+from cg_lend import Reach, reach, is_open, pin_in_block, acts, settle, put_back, has_cases
 from cg_parts import vector_name, open_scope, close_scope, own, has_owned, drop_for_jump, drop_temporary, wrap_return, emit_raise, emit_nested_fn, emit_try, emit_with, emit_locked, emit_parallel_for, emit_select, emit_str_append
 
 manual fn emit_body(e: &mut Emitter, stmts: &vector[StmtId]):
@@ -239,9 +240,21 @@ manual fn emit_for(e: &mut Emitter, var: &str, iter: ExprId, body: &vector[StmtI
         case _:
             const iterated: Type = ety(e, iter)
             if iterated.kind == Kind.Str or (iterated.kind == Kind.Ref and iterated.args[0].kind == Kind.Str):
-                emit_text_for(e, var, iter, body)
+                emit_text_for(e, var, copy_read(e, iter), body)
             else:
-                emit_vector_for(e, var, iter, body)
+                emit_vector_for(e, var, copy_read(e, iter), body, copy_read(e, iter) != iter)
+
+# The copy a loop reads in place of the original, which it changes; any other `iter` as it is.
+manual fn copy_read(e: &Emitter, iter: ExprId) -> ExprId:
+    match ex(e, iter):
+        case ExprKind.AddrOf(_, inner):
+            match ex(e, inner):
+                case ExprKind.CopyOf(_):
+                    return inner
+                case _:
+                    return iter
+        case _:
+            return iter
 
 # `for c in &text` over the characters of a text, decoded one by one from its UTF-8; a text the
 # loop owns (a temporary, or a copy the loop changes the original of) is released after it.
@@ -256,6 +269,9 @@ manual fn emit_text_for(e: &mut Emitter, var: &str, iter: ExprId, body: &vector[
     const code: str = emit_expr(e, iter)
     if iter_ty.kind == Kind.Ref:
         line(e, &f"{c_type(&mut e.types, &iter_ty)} {text} = {code};")
+        const way: Reach = reach(e, iter)
+        if is_open(e, way):
+            pin_in_block(e, &text, way)
     else:
         const kept: str = temp(e, "kept")
         line(e, &f"hsy_str {kept} = {code};")
@@ -277,7 +293,7 @@ manual fn emit_text_for(e: &mut Emitter, var: &str, iter: ExprId, body: &vector[
 # `for x in v` over a vector: through `&` (each item by value if it is copied implicitly),
 # through `&mut`, or owning the vector, each item then moved into `x`. An owned vector, or a
 # copy taken because the loop changes the original, is released after the loop.
-manual fn emit_vector_for(e: &mut Emitter, var: &str, iter: ExprId, body: &vector[StmtId]):
+manual fn emit_vector_for(e: &mut Emitter, var: &str, iter: ExprId, body: &vector[StmtId], copied: bool):
     const iter_ty: Type = ety(e, iter)
     mut vector_ty: Type = iter_ty.copy()
     if iter_ty.kind == Kind.Ref:
@@ -300,13 +316,11 @@ manual fn emit_vector_for(e: &mut Emitter, var: &str, iter: ExprId, body: &vecto
         own(e, &vector, &iter_ty)
     else:
         line(e, &f"{c} {items} = {code};")
+    # The vector and the item of each turn may have other names, through a `shared` value.
+    const way: Reach = reach(e, iter)
+    if not owned_vector and is_open(e, way):
+        pin_in_block(e, &items, way)
     const place: str = f"{items}->data[{index}]"
-    mut copied: bool = False
-    match ex(e, iter):
-        case ExprKind.CopyOf(_):
-            copied = True
-        case _:
-            pass
     const is_copy: bool = e.types.table.is_copy(&item)
     mut binding: str = f"{item_c} {v} = {place};"
     # A copy is read like the original; a vector of its own gives its items away.
@@ -323,6 +337,8 @@ manual fn emit_vector_for(e: &mut Emitter, var: &str, iter: ExprId, body: &vecto
     line(e, &binding)
     if moves_items:
         take_part(e, &place, &v, &item)
+    if e.guarded and not owned_vector and (iter_ty.flag or not is_copy) and (way.shared or way.lent):
+        pin_in_block(e, &v, way)
     for s in body:
         emit_stmt(e, s)
     close_scope(e, ends_with_jump(e, body))
@@ -405,15 +421,30 @@ manual fn assigned_value(e: &Emitter, body: &vector[StmtId]) -> ExprId:
                 pass
     panic("a branch of a conditional expression assigns its value")
 
-# Assigning an owning value releases the old one, after the new one is computed.
+# Assigning an owning value releases the old one, after the new one is computed. The place is
+# looked up last: computing the value, or an index, may move what is around it.
 manual fn emit_assign(e: &mut Emitter, target: ExprId, op: Optional[BinOp], value: ExprId):
-    const lhs: str = emit_expr(e, target)
     const ty: Type = ety(e, target)
     mut appends: bool = False
     if op is not None:
         appends = ty.kind == Kind.Str and op == BinOp.Add
+    mut undo: vector[(ExprId, ExprKind)] = []
+    if op is not None:
+        # `v[f()] += x` calls `f` once, before `x`.
+        const setup: str = settle(e, target, &mut undo)
+        if byte_len(setup) > 0:
+            line(e, &f"{{ {setup}")
+            assign_settled(e, target, op, value, appends)
+            line(e, "}")
+            put_back(e, &undo)
+            return
+    assign_settled(e, target, op, value, appends)
+
+manual fn assign_settled(e: &mut Emitter, target: ExprId, op: Optional[BinOp], value: ExprId, appends: bool):
+    const ty: Type = ety(e, target)
     if appends:
-        const code: str = emit_str_append(e, &lhs, value)
+        const place: str = emit_expr(e, target)
+        const code: str = emit_str_append(e, &place, value)
         line(e, &code)
         return
     mut rhs: str = ""
@@ -422,10 +453,25 @@ manual fn emit_assign(e: &mut Emitter, target: ExprId, op: Optional[BinOp], valu
         rhs = emit_binary(e, operator, target, value)
     else:
         rhs = emit_expr(e, value)
+    mut undo: vector[(ExprId, ExprKind)] = []
+    const setup: str = settle(e, target, &mut undo)
+    const lhs: str = emit_expr(e, target)
+    put_back(e, &undo)
+    mut variable: bool = False
+    match ex(e, target):
+        case ExprKind.Name(_):
+            variable = True
+        case _:
+            pass
+    mut before: str = setup.copy()
+    if e.guarded and not variable and has_cases(e, &ty):
+        before += f"HSY_REPLACED(&{lhs}, sizeof {lhs}); "
     const drop: Optional[str] = drop_fn(&mut e.types, &ty)
     if drop is not None:
+        before += f"{drop}(&{lhs}); "
+    if byte_len(before) > 0 or (not variable and acts(e, value)):
         const c: str = c_type(&mut e.types, &ty)
-        line(e, &f"{{ {c} hsy_new = {rhs}; {drop}(&{lhs}); {lhs} = hsy_new; }}")
+        line(e, &f"{{ {c} hsy_new = {rhs}; {before}{lhs} = hsy_new; }}")
     else:
         line(e, &f"{lhs} = {rhs};")
 
@@ -483,6 +529,8 @@ manual fn emit_knowing(e: &mut Emitter, body: &vector[StmtId], knows: bool, cond
 manual fn emit_match(e: &mut Emitter, subject: ExprId, cases: &vector[Case], by: MatchBy):
     const borrowed: bool = by != MatchBy.Value
     e.borrowed_match.push(by)
+    const way: Reach = reach(e, subject)
+    e.pinned_match.push(e.guarded and borrowed and (way.shared or way.lent))
     const ty: Type = ety(e, subject)
     const c: str = c_type(&mut e.types, &ty)
     const name: str = temp(e, "match")
@@ -495,6 +543,8 @@ manual fn emit_match(e: &mut Emitter, subject: ExprId, cases: &vector[Case], by:
     if is_place(e, subject) or borrowed:
         line(e, &f"{c}* {name} = &{code};")
         value = f"(*{name})"
+        if borrowed and is_open(e, way):
+            pin_in_block(e, &name, way)
     else:
         line(e, &f"{c} {name} = {code};")
         own(e, &name, &ty)
@@ -508,6 +558,7 @@ manual fn emit_match(e: &mut Emitter, subject: ExprId, cases: &vector[Case], by:
         e.indent -= 1
         line(e, "}")
         _ = e.borrowed_match.pop()
+        _ = e.pinned_match.pop()
         return
     for i in range(len(cases)):
         # The match is exhaustive, so the last case needs no test.
@@ -543,6 +594,7 @@ manual fn emit_match(e: &mut Emitter, subject: ExprId, cases: &vector[Case], by:
     e.indent -= 1
     line(e, "}")
     _ = e.borrowed_match.pop()
+    _ = e.pinned_match.pop()
 
 # Cases of a `match` that has guards. A case whose guard fails leaves the others to be tried,
 # so each case is an `if` of its own that ends by leaving the match. The guard reads what the
@@ -736,7 +788,9 @@ manual fn emit_or_bindings(e: &mut Emitter, options: &vector[Pattern], ty: &Type
         e.indent -= 1
         line(e, "}")
     for n in &names:
-        if not by_address(e, &n[1]) and e.types.table.needs_drop(&n[1]):
+        if by_address(e, &n[1]):
+            pin_binding(e, &n[0])
+        elif e.types.table.needs_drop(&n[1]):
             own(e, &c_ident(&n[0]), &n[1])
 
 # Sorts by name, as a stable insertion sort.
@@ -788,9 +842,15 @@ manual fn bind(e: &mut Emitter, name: &str, part: &str, ty: &Type):
     const c: str = c_type(&mut e.types, ty)
     if by_address(e, ty):
         line(e, &f"{c}* {c_ident(name)} = &{part};")
+        pin_binding(e, name)
         return
     line(e, &f"{c} {c_ident(name)} = {part};")
     take_part(e, part, &c_ident(name), ty)
+
+# What a pattern binds by address is inside the subject, which another name may give another case.
+manual fn pin_binding(e: &mut Emitter, name: &str):
+    if len(e.pinned_match) > 0 and e.pinned_match[len(e.pinned_match) - 1]:
+        pin_in_block(e, &c_ident(name), Reach(inside=True))
 
 # A binding that owns resources takes them from the subject, which is left empty there.
 manual fn take_part(e: &mut Emitter, part: &str, binding: &str, ty: &Type):

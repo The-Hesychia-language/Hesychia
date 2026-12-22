@@ -1,0 +1,67 @@
+from io import print
+
+# Reading and changing `shared` values from inside loops, calls and matches that use them: all of
+# this leaves what is lent in place, and none of it stops the program.
+
+managed struct Node:
+    name: str
+    seen: bool
+    count: i32
+    next: vector[shared[Node]]
+
+    method visit(self) -> i32:
+        if self.seen:
+            return 0
+        self.seen = True
+        total = 1
+        for n in self.next:
+            total += n.visit()
+            n.count += 1
+        return total
+
+managed struct Box:
+    items: vector[str]
+    label: Optional[str]
+
+# Returns from inside the loop, `b` being the last name of its value.
+managed fn first_long(words: vector[str]) -> str:
+    b = shared(Box(items=words, label=None))
+    for w in b.items:
+        if len(w) > 3:
+            return w
+    return "none"
+
+managed fn relabel(b: shared[Box], text: str):
+    b.label = text
+    b.items.push(text)
+
+managed fn checked(b: shared[Box]) -> i32:
+    for w in b.items:
+        i32(w)
+    return 0
+
+managed fn main():
+    a = shared(Node(name="a", seen=False, count=0, next=[]))
+    b = shared(Node(name="b", seen=False, count=0, next=[a]))
+    a.next.push(b)
+    print(f"{a.visit()} {a.count} {b.count}")
+    print(first_long(["one", "three", "four"]))
+    box = shared(Box(items=["x"], label="old"))
+    relabel(box, box.items[0].copy())
+    relabel(box, "new")
+    print(f"{box.items} {box.label}")
+    for w in box.items.copy():
+        box.items.push(w)
+    print(f"{len(box.items)}")
+    try:
+        checked(box)
+    except ParseError as e:
+        print(e.text)
+    box.items.clear()
+    print(f"{len(box.items)}")
+# expect: 2 1 1
+# expect: three
+# expect: ['x', 'x', 'new'] 'new'
+# expect: 6
+# expect: x
+# expect: 0

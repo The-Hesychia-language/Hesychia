@@ -182,6 +182,21 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
+
+/* In the new process: every file and connection beyond the three standard streams closes when
+   the program starts, whatever opened it (a C library included). */
+static void hsy_process_close_others(void) {
+#if defined(__linux__) && defined(SYS_close_range)
+    /* CLOSE_RANGE_CLOEXEC, since Linux 5.11. */
+    if (syscall(SYS_close_range, 3u, ~0u, 4u) == 0) return;
+#endif
+    long last = sysconf(_SC_OPEN_MAX);
+    if (last < 0 || last > 65536) last = 65536;
+    for (int fd = 3; fd < last; fd++) fcntl(fd, F_SETFD, FD_CLOEXEC);
+}
 
 static int hsy_process_pipe(int ends[2]) {
     if (pipe(ends) != 0) return -1;
@@ -245,6 +260,7 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
         /* The child: on a failure it writes which step failed and `errno` to `report`, which
            closes by itself once the program starts. */
         int failed[2] = { 1, 0 };
+        hsy_process_close_others();
         if ((capture && (dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0)) || (has_input && dup2(in[0], 0) < 0)) { failed[0] = 2; failed[1] = errno; }
         else if (cwd && chdir(cwd) != 0) failed[1] = errno;
         else if (hook && (failed[1] = hook->child(hook->arg)) != 0) failed[0] = 3;

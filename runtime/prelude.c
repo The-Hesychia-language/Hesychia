@@ -64,6 +64,22 @@ const uint8_t* hsy_format_float(double x, int32_t precision, bool exponent) {
     return (const uint8_t*)text;
 }
 
+/* `fopen`, for a file the programs started by this one do not inherit. */
+FILE* hsy_open(const char* path, const char* mode);
+#ifdef _WIN32
+#include <io.h>
+__declspec(dllimport) int __stdcall SetHandleInformation(void* handle, unsigned long mask, unsigned long flags);
+static void hsy_keep_to_self(FILE* f) { SetHandleInformation((void*)_get_osfhandle(_fileno(f)), 1, 0); }
+#else
+#include <fcntl.h>
+static void hsy_keep_to_self(FILE* f) { fcntl(fileno(f), F_SETFD, FD_CLOEXEC); }
+#endif
+FILE* hsy_open(const char* path, const char* mode) {
+    FILE* f = fopen(path, mode);
+    if (f) hsy_keep_to_self(f);
+    return f;
+}
+
 /* What a path is, for `fs.kind`: 1 a file, 2 a folder, 3 a link, 0 nothing; links are not followed. */
 int hsy_path_kind(const char* path);
 /* Whether `path` is a file, links followed: 1 when it is, for `os.which`. */
@@ -224,7 +240,7 @@ static int hsy_move_file(const char* from, const char* to, unsigned long flags) 
 }
 FILE* hsy_create_new(const char* path, int private_file) {
     (void)private_file;
-    int fd = _open(path, _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
+    int fd = _open(path, _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
     if (fd < 0) return NULL;
     FILE* f = _fdopen(fd, "wb");
     if (!f) _close(fd);
@@ -250,7 +266,7 @@ uint8_t* hsy_real_path(const char* path) {
 #include <unistd.h>
 FILE* hsy_create_new(const char* path, int private_file) {
     /* O_EXCL: a link already at `path` is refused, never followed. */
-    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY, private_file ? 0600 : 0666);
+    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, private_file ? 0600 : 0666);
     if (fd < 0) return NULL;
     FILE* f = fdopen(fd, "wb");
     if (!f) close(fd);

@@ -20,6 +20,10 @@ const char* hsy_sandbox_reason(void) { return hsy_sandbox_text; }
 #include <linux/filter.h>
 #include <stddef.h>
 #include <linux/audit.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <time.h>
+#include <dirent.h>
 #ifndef O_PATH
 #define O_PATH 010000000
 #endif
@@ -93,7 +97,8 @@ static int hsy_sandbox_allow(int fd, const char* paths, uint64_t rights, int opt
    from them. `/dev/null` and the random devices come with them. */
 static const char hsy_sandbox_system[] = "/usr\n/lib\n/lib64\n/lib32\n/etc/ld.so.cache\n/etc/ld.so.conf\n/etc/ld.so.conf.d";
 
-static int hsy_sandbox_files(const char* read, const char* write, const char* exec, int system, int run, long abi) {
+/* The ruleset of these rights, ready to apply; -1 with a reason. */
+static int hsy_sandbox_ruleset(const char* read, const char* write, const char* exec, int system, int run, long abi) {
     uint64_t all = hsy_sandbox_fs_rights(abi);
     struct landlock_ruleset_attr attr = { .handled_access_fs = all };
     int fd = (int)syscall(SYS_landlock_create_ruleset, &attr, sizeof attr, 0);
@@ -110,11 +115,150 @@ static int hsy_sandbox_files(const char* read, const char* write, const char* ex
         (system && (hsy_sandbox_allow(fd, hsy_sandbox_system, reading, 1) != 0 ||
             hsy_sandbox_allow(fd, "/dev/zero\n/dev/urandom\n/dev/random", LANDLOCK_ACCESS_FS_READ_FILE, 1) != 0 ||
             hsy_sandbox_allow(fd, "/dev/null", LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE, 1) != 0));
-    if (!failed && syscall(SYS_landlock_restrict_self, fd, 0) != 0) {
-        snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "Landlock: %s", strerror(errno));
-        failed = 1;
+    if (failed) {
+        close(fd);
+        return -1;
     }
+    return fd;
+}
+
+static int hsy_sandbox_files(const char* read, const char* write, const char* exec, int system, int run, long abi) {
+    int fd = hsy_sandbox_ruleset(read, write, exec, system, run, abi);
+    if (fd < 0) return -1;
+    long done = syscall(SYS_landlock_restrict_self, fd, 0);
+    if (done != 0) snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "Landlock: %s", strerror(errno));
     close(fd);
+    return done == 0 ? 0 : -1;
+}
+
+/* Landlock restricts one thread, and those it starts later. The threads already there (those of
+   `parallel for`, of `spawn`, of a library) are each sent a signal whose handler applies the
+   ruleset, as the C library does for `setuid`; a new look at the list then finds the threads
+   they started meanwhile. */
+static int hsy_sandbox_shared_fd = -1;
+static _Atomic int hsy_sandbox_answers, hsy_sandbox_refusals;
+
+static void hsy_sandbox_on_signal(int number) {
+    (void)number;
+    int before = errno;
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || syscall(SYS_landlock_restrict_self, hsy_sandbox_shared_fd, 0) != 0)
+        atomic_fetch_add(&hsy_sandbox_refusals, 1);
+    atomic_fetch_add(&hsy_sandbox_answers, 1);
+    errno = before;
+}
+
+/* The other threads of the program, in `out`; their number, or -1 with a reason. */
+static int hsy_sandbox_threads(pid_t** out) {
+    *out = NULL;
+    DIR* tasks = opendir("/proc/self/task");
+    if (!tasks) {
+        snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "the program's threads cannot be listed (/proc): %s", strerror(errno));
+        return -1;
+    }
+    pid_t self = (pid_t)syscall(SYS_gettid);
+    int count = 0;
+    struct dirent* entry;
+    while ((entry = readdir(tasks))) {
+        pid_t id = (pid_t)atoi(entry->d_name);
+        if (id <= 0 || id == self) continue;
+        pid_t* grown = realloc(*out, (size_t)(count + 1) * sizeof **out);
+        if (!grown) hsy_panic();
+        *out = grown;
+        grown[count++] = id;
+    }
+    closedir(tasks);
+    return count;
+}
+
+/* Whether thread `id` lets signal `number` in. */
+static int hsy_sandbox_listens(pid_t id, int number) {
+    char path[64], text[256];
+    snprintf(path, sizeof path, "/proc/self/task/%d/status", (int)id);
+    FILE* f = fopen(path, "re");
+    if (!f) return 1; /* It has ended. */
+    unsigned long long blocked = 0;
+    while (fgets(text, sizeof text, f))
+        if (sscanf(text, "SigBlk: %llx", &blocked) == 1) break;
+    fclose(f);
+    return !((blocked >> (number - 1)) & 1);
+}
+
+/* Applies the ruleset `fd` to every other thread; -1 with a reason. */
+static int hsy_sandbox_others(int fd) {
+    int number = SIGRTMIN + 5;
+    pid_t* ids;
+    int count = hsy_sandbox_threads(&ids);
+    if (count <= 0) {
+        free(ids);
+        return count;
+    }
+    for (int i = 0; i < count; i++) {
+        /* A thread being started blocks signals for a moment. */
+        int waits = 0;
+        while (!hsy_sandbox_listens(ids[i], number) && ++waits <= 1000) {
+            struct timespec pause = { 0, 1000000 };
+            nanosleep(&pause, NULL);
+        }
+        if (waits > 1000) {
+            snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "a thread of the program blocks signals and cannot be restricted: call `restrict` before it starts");
+            free(ids);
+            return -1;
+        }
+    }
+    struct sigaction ours, before;
+    memset(&ours, 0, sizeof ours);
+    ours.sa_handler = hsy_sandbox_on_signal;
+    ours.sa_flags = SA_RESTART;
+    sigfillset(&ours.sa_mask);
+    if (sigaction(number, &ours, &before) != 0) {
+        snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "the program's threads cannot be reached: %s", strerror(errno));
+        free(ids);
+        return -1;
+    }
+    hsy_sandbox_shared_fd = fd;
+    atomic_store(&hsy_sandbox_refusals, 0);
+    pid_t* done = NULL;
+    int finished = 0, failed = 0, fresh = 1;
+    while (fresh && !failed) {
+        fresh = 0;
+        for (int i = 0; i < count && !failed; i++) {
+            int known = 0;
+            for (int k = 0; k < finished; k++) known |= done[k] == ids[i];
+            if (known) continue;
+            pid_t* grown = realloc(done, (size_t)(finished + 1) * sizeof *done);
+            if (!grown) hsy_panic();
+            done = grown;
+            done[finished++] = ids[i];
+            fresh = 1;
+            int answers = atomic_load(&hsy_sandbox_answers);
+            if (syscall(SYS_tgkill, getpid(), ids[i], number) != 0) continue; /* It has ended. */
+            int waits = 0;
+            while (atomic_load(&hsy_sandbox_answers) == answers) {
+                struct timespec pause = { 0, 100000 };
+                nanosleep(&pause, NULL);
+                if (syscall(SYS_tgkill, getpid(), ids[i], 0) != 0) break;
+                if (++waits > 50000) {
+                    failed = 1;
+                    break;
+                }
+            }
+        }
+        if (failed) break;
+        free(ids);
+        count = hsy_sandbox_threads(&ids);
+        if (count < 0) {
+            failed = 1;
+            break;
+        }
+    }
+    if (failed || atomic_load(&hsy_sandbox_refusals)) {
+        snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "a thread of the program could not be restricted");
+        failed = 1;
+    } else {
+        sigaction(number, &before, NULL);
+    }
+    free(ids);
+    free(done);
     return failed ? -1 : 0;
 }
 
@@ -154,8 +298,10 @@ static int hsy_sandbox_calls(int net, int run) {
 #undef HSY_OP
 #undef HSY_JUMP
     struct sock_fprog program = { .len = (unsigned short)n, .filter = code };
-    if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) != 0) {
-        snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "seccomp: %s", strerror(errno));
+    /* SECCOMP_FILTER_FLAG_TSYNC: every thread of the program at once, or none. */
+    long done = syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 1u, &program);
+    if (done != 0) {
+        snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "seccomp: %s", done > 0 ? "a thread has a filter of its own" : strerror(errno));
         return -1;
     }
     return 0;
@@ -182,9 +328,18 @@ int32_t hsy_sandbox_apply(const char* read, const char* write, int32_t net, int3
         snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "no_new_privs: %s", strerror(errno));
         return -1;
     }
-    if (!(missing & 1) && hsy_sandbox_files(read, write, "", 0, run, abi) != 0) return -1;
-    if (!(missing & 6) && (!net || !run) && hsy_sandbox_calls(net, run) != 0) return -1;
-    return missing;
+    int rules = -1;
+    if (!(missing & 1) && (rules = hsy_sandbox_ruleset(read, write, "", 0, run, abi)) < 0) return -1;
+    int failed = !(missing & 6) && (!net || !run) && hsy_sandbox_calls(net, run) != 0;
+    if (!failed && rules >= 0) {
+        failed = hsy_sandbox_others(rules) != 0;
+        if (!failed && syscall(SYS_landlock_restrict_self, rules, 0) != 0) {
+            snprintf(hsy_sandbox_text, sizeof hsy_sandbox_text, "Landlock: %s", strerror(errno));
+            failed = 1;
+        }
+    }
+    if (rules >= 0) close(rules);
+    return failed ? -1 : missing;
 }
 
 /* `sandbox.run`: the rules for the next program this thread starts, kept until it has ended. */

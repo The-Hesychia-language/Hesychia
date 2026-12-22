@@ -1,0 +1,44 @@
+from io import print
+
+managed struct Point:
+    x: i32
+
+# Another value given to a loop variable stays in the turn; a change to what it holds is made in
+# the vector.
+managed fn main():
+    names = [" ann ", " bob "]
+    for n in names:
+        n = n.strip()
+        n += "!"
+        print(n)
+    print(f"{names}")
+    values = [1, 2, 3]
+    for x in values:
+        x *= 10
+    print(f"{values}")
+    for x in &mut values:
+        x *= 10
+    parallel for x in &mut values:
+        x += 1
+    print(f"{values}")
+    points = [Point(x=1), Point(x=2)]
+    for p in points:
+        p.x += 1
+    print(f"{points}")
+    for w in "a b".split(" "):
+        w = w.upper()
+        if w == "A":
+            continue
+        print(w)
+    for i in range(2):
+        i = i * 10
+        print(f"{i}")
+# expect: ann!
+# expect: bob!
+# expect: [' ann ', ' bob ']
+# expect: [1, 2, 3]
+# expect: [11, 21, 31]
+# expect: [Point(x=2), Point(x=3)]
+# expect: B
+# expect: 0
+# expect: 10

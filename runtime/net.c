@@ -145,8 +145,18 @@ static struct addrinfo* hsy_net_resolve(const char* host, int32_t port, int type
     return found;
 }
 
+/* The programs started by this one do not inherit its connections. */
+static void hsy_sock_keep(hsy_sock s) {
+#ifdef _WIN32
+    SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);
+#else
+    fcntl(s, F_SETFD, FD_CLOEXEC);
+#endif
+}
+
 static hsy_sock hsy_net_socket(const struct addrinfo* a) {
     hsy_sock s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+    if (s != HSY_NO_SOCKET) hsy_sock_keep(s);
 #ifdef SO_NOSIGPIPE
     if (s != HSY_NO_SOCKET) {
         int on = 1;
@@ -234,6 +244,7 @@ int64_t hsy_net_accept(int64_t listener, double seconds) {
         hsy_net_failed();
         return -1;
     }
+    hsy_sock_keep(s);
 #ifdef SO_NOSIGPIPE
     int on = 1;
     setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);

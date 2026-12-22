@@ -1,0 +1,10 @@
+from io import print
+managed fn f(v: vector[i32], c: bool):
+    v.push(1)
+    if c:
+        v = []
+    v.push(2)
+managed fn main():
+    v = [0]
+    f(v, True)
+# error: `v` is given another value here, while the function also changes what the caller gave it

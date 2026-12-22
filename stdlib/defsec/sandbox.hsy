@@ -8,8 +8,9 @@
 #     # from here: no other file, no network, no program started
 #
 # On Linux (5.13 or later) through Landlock for files and seccomp for the rest; on macOS through
-# its sandbox. Files already open stay usable: the rules apply to what is opened next, and to
-# the programs it starts, which inherit them. Everything not given is refused: `read=["/"]`
+# its sandbox. Every thread is restricted, those already running included. Files already open
+# stay usable by the program: the rules apply to what is opened next, and to the programs it
+# starts, which inherit the rules and none of its open files. Everything not given is refused: `read=["/"]`
 # keeps reading everything. `net=False` refuses Internet sockets (TCP and UDP, IPv4 and IPv6),
 # `run=False` refuses starting programs. A Windows program cannot restrict its own files or
 # network once running: there, only `run=False` applies, with `best_effort=True`.

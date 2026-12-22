@@ -91,7 +91,9 @@ manual fn sleep(duration: f64, unit: Unit = Unit.S):
         win_sleep(u32(total // 1000000))
     else:
         mut wanted: Timespec = Timespec(seconds=total // 1000000000, nanoseconds=total % 1000000000)
-        c_nanosleep(ptr(&wanted), None)
+        # A signal ends the wait early, and leaves in `wanted` what is left of it.
+        while c_nanosleep(ptr(&wanted), ptr(&wanted)) != 0:
+            pass
 
 # A day and a time, in UTC; written `2026/11/16 00:06:00`.
 manual struct Date(Show):
