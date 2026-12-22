@@ -9,7 +9,7 @@ typedef SOCKET hsy_sock;
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#include <sys/select.h>
+#include <poll.h>
 #include <netdb.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -47,13 +47,23 @@ static void hsy_net_failed(void) {
 
 /* Waits until `s` can be read (or written, with `writing`), `seconds` at most. */
 static bool hsy_net_ready(hsy_sock s, double seconds, bool writing) {
-    fd_set set;
+#ifdef _WIN32
+    /* A connection refused shows among the exceptions, and nowhere else. */
+    fd_set set, refused;
     FD_ZERO(&set);
     FD_SET(s, &set);
+    refused = set;
     struct timeval limit;
     limit.tv_sec = (long)seconds;
     limit.tv_usec = (long)((seconds - (double)(long)seconds) * 1e6);
-    int found = select((int)s + 1, writing ? NULL : &set, writing ? &set : NULL, NULL, &limit);
+    int found = select(0, writing ? NULL : &set, writing ? &set : NULL, writing ? &refused : NULL, &limit);
+#else
+    /* `poll`, as `select` writes out of its sets for a socket numbered 1024 or more. */
+    struct pollfd end = { s, writing ? POLLOUT : POLLIN, 0 };
+    double wait = seconds * 1000.0;
+    int found;
+    do found = poll(&end, 1, wait > 2147483647.0 ? 2147483647 : wait < 1.0 ? 1 : (int)wait); while (found < 0 && errno == EINTR);
+#endif
     if (found > 0) return true;
     if (found == 0) snprintf(hsy_net_reason, sizeof hsy_net_reason, "timed out");
     else hsy_net_failed();
@@ -145,8 +155,18 @@ static struct addrinfo* hsy_net_resolve(const char* host, int32_t port, int type
     return found;
 }
 
+/* The programs started by this one do not inherit its connections. */
+static void hsy_sock_keep(hsy_sock s) {
+#ifdef _WIN32
+    SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);
+#else
+    fcntl(s, F_SETFD, FD_CLOEXEC);
+#endif
+}
+
 static hsy_sock hsy_net_socket(const struct addrinfo* a) {
     hsy_sock s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+    if (s != HSY_NO_SOCKET) hsy_sock_keep(s);
 #ifdef SO_NOSIGPIPE
     if (s != HSY_NO_SOCKET) {
         int on = 1;
@@ -234,6 +254,7 @@ int64_t hsy_net_accept(int64_t listener, double seconds) {
         hsy_net_failed();
         return -1;
     }
+    hsy_sock_keep(s);
 #ifdef SO_NOSIGPIPE
     int on = 1;
     setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);

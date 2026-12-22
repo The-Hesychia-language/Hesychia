@@ -260,13 +260,73 @@ manual fn several_binaries(c: &mut Check):
     write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"tools\"\n\n[[bin]]\nname = \"x\"\npath = \"../x.hsy\"\n")
     refused(c, &dir, &["build"], "a `.hsy` file inside the project")
 
+# Files attached to a binary by `attach`, read in place with `fs.attached`, from wherever the
+# binary runs, in debug and release.
+manual fn attached_files(c: &mut Check):
+    const dir: str = workspace(c, "projects/attach")
+    write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"agent\"\n\n[[bin]]\nname = \"agent\"\npath = \"src/main.hsy\"\nattach = [\"data/words.txt\", \"data/more/blob.bin\"]\n")
+    write(&fs.join(&dir, "data/words.txt"), "one\ntwo\n")
+    write(&fs.join(&dir, "data/more/blob.bin"), "xyz")
+    write(&fs.join(&dir, "src/main.hsy"), "import fs\nfrom io import print, IoError\n\nmanaged fn main():\n    words = fs.attached(\"words.txt\")\n    blob = fs.attached(\"blob.bin\")\n    print(f\"{str.from_any_bytes(words.bytes(0, len(words))).quoted()} {len(blob)}\")\n    try:\n        _m = fs.attached(\"nope\")\n    except IoError as e:\n        print(e.reason)\n")
+    const expected: str = "\"one\\ntwo\\n\" 3\nno attached file `nope`: the program has `words.txt`, `blob.bin`\n"
+    c.expect(printed(c, &hsy(c, &dir, &["run"])) == expected, "attached files, with hsy run")
+    for mode in ["debug", "release"]:
+        mut args: vector[str] = ["build"]
+        if mode == "release":
+            args.push("--release")
+        if not c.expect(hsy(c, &dir, &args).ok(), &f"the binary with attached files does not build ({mode})"):
+            continue
+        const elsewhere: str = workspace(c, "projects/attach-run")
+        const ran: Ran = run_in(c, &elsewhere, &[program(&fs.join(&dir, &f"target/{mode}/agent"))])
+        c.expect(ran.ok() and unix(&ran.out) == expected, &f"attached files, run from another folder ({mode}):\n{ran.out}{ran.err}")
+    write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"agent\"\n\n[[bin]]\nname = \"agent\"\npath = \"src/main.hsy\"\nattach = [\"data/words.txt\", \"data/words.txt\"]\n")
+    refused(c, &dir, &["build"], "two attached files are named `words.txt`")
+    write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"agent\"\n\n[[bin]]\nname = \"agent\"\npath = \"src/main.hsy\"\nattach = [\"data/none.txt\"]\n")
+    refused(c, &dir, &["build"], "no file `data/none.txt` to attach")
+    write(&fs.join(&dir, "src/plain.hsy"), "import fs\nfrom io import print, IoError\n\nmanaged fn main():\n    try:\n        _m = fs.attached(\"words.txt\")\n    except IoError as e:\n        print(e.reason)\n")
+    c.expect(printed(c, &hsy(c, &dir, &["run", "src/plain.hsy"])) == "the program was built with no attached file\n", "a program without attached files")
+
 manual fn refused(c: &mut Check, dir: &str, args: &vector[str], message: &str):
     const ran: Ran = hsy(c, dir, args)
     c.expect(not ran.ok() and ran.err.contains(message), &f"{args}: expected `{message}` in:\n{ran.err}")
 
+# A project may come from anyone, and an editor opens it: nothing it says about a dependency is an
+# option of git, a folder elsewhere, or a command.
+manual fn dependencies_are_not_options(c: &mut Check):
+    const app: str = fs.join(&workspace(c, "options"), "app")
+    write(&fs.join(&app, "src/main.hsy"), "managed fn main():\n    pass\n")
+    const manifest: str = fs.join(&app, "hesychia.toml")
+    const start: str = "[project]\nname = \"app\"\n\n[dependencies]\n"
+    write(&fs.join(&app, "tpl/hooks/post-checkout"), "#!/bin/sh\necho ran > ran.txt\n")
+    write(&manifest, &f"{start}dep = {{ git = \"--template=tpl\" }}\n")
+    refused(c, &app, &["build"], "is not the address of a repository")
+    write(&manifest, &f"{start}dep = {{ git = \"ext::sh -c touch% ran.txt\" }}\n")
+    refused(c, &app, &["build"], "git clone failed")
+    write(&manifest, &f"{start}\"../../dep\" = {{ git = \"https://example.invalid/x\" }}\n")
+    refused(c, &app, &["build"], "not a name")
+    c.expect(not fs.exists(&fs.join(&app, "ran.txt")), "a dependency ran a command")
+
+# A dependency given another address is fetched from there, not kept from the first.
+manual fn a_dependency_changes_address(c: &mut Check):
+    const dir: str = workspace(c, "address")
+    const app: str = fs.join(&dir, "app")
+    for name in ["one", "two"]:
+        const repo: str = fs.join(&dir, &name)
+        write(&fs.join(&repo, "hesychia.toml"), "[project]\nname = \"dep\"\n")
+        write(&fs.join(&repo, "src/who.hsy"), &f"managed fn who() -> str:\n    return \"{name}\"\n")
+        git(c, &repo, &["init", "-q"])
+        git(c, &repo, &["add", "."])
+        git(c, &repo, &["commit", "-qm", "one"])
+    write(&fs.join(&app, "src/main.hsy"), "from io import print\nimport dep.who\n\nmanaged fn main():\n    print(who.who())\n")
+    for name in ["one", "two"]:
+        write(&fs.join(&app, "hesychia.toml"), &f"[project]\nname = \"app\"\n\n[dependencies]\ndep = {{ git = \"{file_url(&fs.join(&dir, &name))}\" }}\n")
+        c.expect(printed(c, &hsy(c, &app, &["run"])) == name + "\n", &f"the dependency does not come from `{name}`")
+
 manual fn check_projects(c: &mut Check):
     new_project_runs(c)
     dependencies_by_path_and_git(c)
+    dependencies_are_not_options(c)
+    a_dependency_changes_address(c)
     dependencies_added_and_removed(c)
     dependencies_updated(c)
     run_reads_the_env_file(c)
@@ -277,3 +337,4 @@ manual fn check_projects(c: &mut Check):
     settings_link_c_libraries(c)
     a_quine_copies_the_project(c)
     several_binaries(c)
+    attached_files(c)

@@ -46,8 +46,10 @@ typedef struct {
     size_t next;    /* the next slice to take */
     size_t running; /* slices taken and not ended */
     size_t threads;
+    bool stop;      /* the program ends: the threads do too */
+    pthread_t* ids;
 } hsy_pool_t;
-static hsy_pool_t hsy_pool = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER, NULL, 0, 0, 0, 0};
+static hsy_pool_t hsy_pool = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER, NULL, 0, 0, 0, 0, false, NULL};
 static pthread_mutex_t hsy_pool_busy = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t hsy_pool_started = PTHREAD_ONCE_INIT;
 
@@ -68,27 +70,40 @@ static bool hsy_pool_take(void) {
 static void* hsy_pool_thread(void* unused) {
     (void)unused;
     pthread_mutex_lock(&hsy_pool.lock);
-    for (;;) {
+    while (!hsy_pool.stop) {
         if (!hsy_pool_take()) pthread_cond_wait(&hsy_pool.work, &hsy_pool.lock);
     }
+    pthread_mutex_unlock(&hsy_pool.lock);
     return NULL;
+}
+
+/* When the program ends: the threads end first, rather than being cut wherever they wait. Not
+   while a loop runs, as when its body calls `os.exit`. */
+static void hsy_pool_end(void) {
+    if (pthread_mutex_trylock(&hsy_pool_busy) != 0) return;
+    pthread_mutex_lock(&hsy_pool.lock);
+    hsy_pool.stop = true;
+    pthread_cond_broadcast(&hsy_pool.work);
+    pthread_mutex_unlock(&hsy_pool.lock);
+    for (size_t i = 0; i < hsy_pool.threads; i++) pthread_join(hsy_pool.ids[i], NULL);
+    free(hsy_pool.ids);
 }
 
 static void hsy_pool_start(void) {
     size_t k = hsy_cores();
+    hsy_pool.ids = hsy_alloc(k * sizeof *hsy_pool.ids);
     for (size_t i = 1; i < k; i++) {
-        pthread_t id;
-        if (pthread_create(&id, NULL, hsy_pool_thread, NULL) != 0) break;
-        pthread_detach(id);
+        if (pthread_create(&hsy_pool.ids[hsy_pool.threads], NULL, hsy_pool_thread, NULL) != 0) break;
         hsy_pool.threads += 1;
     }
+    atexit(hsy_pool_end);
 }
 
 /* Each slice on a thread of its own, for a loop that starts while the pool is busy. */
 static void hsy_parallel_spawn(hsy_slice* slices, size_t k) {
     pthread_t* ids = hsy_alloc(k * sizeof *ids);
     for (size_t i = 1; i < k; i++) {
-        if (pthread_create(&ids[i], NULL, hsy_slice_run, &slices[i])) hsy_panic();
+        if (pthread_create(&ids[i], NULL, hsy_slice_run, &slices[i])) hsy_panic("a thread could not be started");
     }
     hsy_slice_run(&slices[0]);
     for (size_t i = 1; i < k; i++) pthread_join(ids[i], NULL);

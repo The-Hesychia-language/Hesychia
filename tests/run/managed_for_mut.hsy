@@ -6,13 +6,13 @@ managed struct Account:
 
 managed fn main():
     values = [1, 2, 3]
-    for x in values:
+    for x in &mut values:
         x *= 10
     accounts = [Account(owner="ann", balance=5), Account(owner="bob", balance=7)]
     for a in accounts:
         a.balance += 100
     names = ["x", "y"]
-    for n in names:
+    for n in &mut names:
         n += "!"
     total = 0
     for v in values:

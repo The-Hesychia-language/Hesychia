@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <time.h>
 
 #define HSY_STR2(x) #x
 #define HSY_STR(x) HSY_STR2(x)
@@ -17,8 +18,14 @@
 
 #define HSY_UNUSED __attribute__((unused))
 
-__attribute__((noreturn)) HSY_UNUSED static void hsy_panic(void);
-__attribute__((noreturn)) HSY_UNUSED static void hsy_panic_says(const char* text);
+__attribute__((noreturn, cold)) HSY_UNUSED static void hsy_panic(const char* text);
+
+/* An index past the end; a negative one comes here as a number above any length. */
+__attribute__((noreturn, cold, noinline)) HSY_UNUSED static void hsy_out_of_range(uint64_t i, size_t len) {
+    char text[96];
+    snprintf(text, sizeof text, "index %lld is out of range: the length is %llu", (long long)i, (unsigned long long)len);
+    hsy_panic(text);
+}
 
 /* Where the program is, in a debug build or under `hsy test`: the file and line of the
    statement of the program's own code that runs, which a panic or an uncaught error names. */
@@ -27,6 +34,19 @@ HSY_UNUSED static const char* hsy_where_file = "";
 HSY_UNUSED static void hsy_where(void) {
     if (hsy_where_line) fprintf(stderr, "at %s:%d\n", hsy_where_file, hsy_where_line);
 }
+
+/* Set by `defsec.sandbox` for the next program this thread starts, and taken by `os.run` and
+   `os.output`: `child` runs in the new process before the program does (Unix; an `errno`, or 0),
+   `attributes` gives the attributes of its creation and `started` takes it, suspended, before it
+   runs (Windows; 0 when it goes on), `finished` runs once it has ended. */
+typedef struct hsy_spawn_hook {
+    int (*child)(void* arg);
+    void* (*attributes)(void* arg);
+    int (*started)(void* arg, void* process);
+    void (*finished)(void* arg);
+    void* arg;
+} hsy_spawn_hook;
+HSY_UNUSED static _Thread_local hsy_spawn_hook* hsy_next_spawn;
 
 /* The program's arguments, for `os.args()`. */
 static int hsy_argc;
@@ -51,8 +71,37 @@ const uint8_t* hsy_format_float(double x, int32_t precision, bool exponent) {
     return (const uint8_t*)text;
 }
 
+/* `fopen`, for a file the programs started by this one do not inherit. */
+FILE* hsy_open(const char* path, const char* mode);
+#ifdef _WIN32
+#include <io.h>
+__declspec(dllimport) int __stdcall SetHandleInformation(void* handle, unsigned long mask, unsigned long flags);
+static void hsy_keep_to_self(FILE* f) { SetHandleInformation((void*)_get_osfhandle(_fileno(f)), 1, 0); }
+#else
+#include <fcntl.h>
+static void hsy_keep_to_self(FILE* f) { fcntl(fileno(f), F_SETFD, FD_CLOEXEC); }
+#endif
+FILE* hsy_open(const char* path, const char* mode) {
+    FILE* f = fopen(path, mode);
+    if (f) hsy_keep_to_self(f);
+    return f;
+}
+
+/* Removes a file. Windows refuses for one marked read-only, as Git marks its own, where other
+   systems look at the folder's permissions alone: the mark is taken off first. */
+int hsy_remove(const char* path);
+int hsy_remove(const char* path) {
+#ifdef _WIN32
+    if (remove(path) == 0) return 0;
+    if (errno != EACCES || _chmod(path, 0600) != 0) return -1;
+#endif
+    return remove(path);
+}
+
 /* What a path is, for `fs.kind`: 1 a file, 2 a folder, 3 a link, 0 nothing; links are not followed. */
 int hsy_path_kind(const char* path);
+/* Whether `path` is a file, links followed: 1 when it is, for `os.which`. */
+int hsy_is_file(const char* path);
 #ifdef _WIN32
 #include <sys/stat.h>
 int hsy_path_kind(const char* path) {
@@ -60,12 +109,20 @@ int hsy_path_kind(const char* path) {
     if (_stat64(path, &st) != 0) return 0;
     return (st.st_mode & _S_IFDIR) ? 2 : 1;
 }
+int hsy_is_file(const char* path) {
+    struct _stat64 st;
+    return _stat64(path, &st) == 0 && (st.st_mode & _S_IFREG) ? 1 : 0;
+}
 #else
 #include <sys/stat.h>
 int hsy_path_kind(const char* path) {
     struct stat st;
     if (lstat(path, &st) != 0) return 0;
     return S_ISLNK(st.st_mode) ? 3 : S_ISDIR(st.st_mode) ? 2 : 1;
+}
+int hsy_is_file(const char* path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode) ? 1 : 0;
 }
 #endif
 
@@ -201,7 +258,7 @@ static int hsy_move_file(const char* from, const char* to, unsigned long flags) 
 }
 FILE* hsy_create_new(const char* path, int private_file) {
     (void)private_file;
-    int fd = _open(path, _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
+    int fd = _open(path, _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
     if (fd < 0) return NULL;
     FILE* f = _fdopen(fd, "wb");
     if (!f) _close(fd);
@@ -227,7 +284,7 @@ uint8_t* hsy_real_path(const char* path) {
 #include <unistd.h>
 FILE* hsy_create_new(const char* path, int private_file) {
     /* O_EXCL: a link already at `path` is refused, never followed. */
-    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY, private_file ? 0600 : 0666);
+    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, private_file ? 0600 : 0666);
     if (fd < 0) return NULL;
     FILE* f = fdopen(fd, "wb");
     if (!f) close(fd);
@@ -277,6 +334,15 @@ int hsy_set_env(const char* name, const char* value) { return _putenv_s(name, va
 int hsy_set_env(const char* name, const char* value) { return setenv(name, value, 1); }
 #endif
 
+/* Removes an environment variable from this program and the programs it starts, for
+   `os.secret`; 0 when it succeeds. */
+int hsy_unset_env(const char* name);
+#ifdef _WIN32
+int hsy_unset_env(const char* name) { return _putenv_s(name, "") == 0 ? 0 : -1; }
+#else
+int hsy_unset_env(const char* name) { return unsetenv(name); }
+#endif
+
 /* The state of `random`, one per thread: four words of xoshiro256**, then whether they are set. */
 uint64_t* hsy_random_state(void);
 uint64_t* hsy_random_state(void) {
@@ -313,8 +379,39 @@ int hsy_system_bytes(uint8_t* out, size_t n) {
 }
 #endif
 
-/* splitmix64: spreads the bits of a value, for `hash()`; the prelude's `str.hash` calls it too. */
+/* Overwrites `n` bytes with zeros in a way the C compiler keeps, though nothing reads them
+   afterwards: for `Secret` when it is released. */
+void hsy_wipe(uint8_t* p, size_t n);
+void hsy_wipe(uint8_t* p, size_t n) {
+    volatile uint8_t* v = p;
+    for (size_t i = 0; i < n; i++) v[i] = 0;
+    __asm__ __volatile__("" : : "r"(p) : "memory");
+}
+
+/* Whether `n` bytes are the same, in a time that depends on `n` alone and not on where they
+   differ: for `crypto.equal` and `Secret`'s `==`. */
+bool hsy_same_bytes(const uint8_t* a, const uint8_t* b, size_t n);
+bool hsy_same_bytes(const uint8_t* a, const uint8_t* b, size_t n) {
+    volatile uint8_t diff = 0;
+    for (size_t i = 0; i < n; i++) diff |= a[i] ^ b[i];
+    return diff == 0;
+}
+
+/* Two secret words drawn when the program starts: without them, someone who chooses the keys of
+   a `dict` could make them all fall in the same slots, and each look-up go through them all. */
+static uint64_t hsy_hash_keys[2];
+uint64_t hsy_hash_key(size_t i);
+uint64_t hsy_hash_key(size_t i) { return hsy_hash_keys[i & 1]; }
+HSY_UNUSED static void hsy_hash_start(void) {
+    if (!hsy_system_bytes((uint8_t*)hsy_hash_keys, sizeof hsy_hash_keys)) {
+        hsy_hash_keys[0] = (uint64_t)(uintptr_t)&hsy_hash_keys;
+        hsy_hash_keys[1] = (uint64_t)time(NULL);
+    }
+}
+
+/* splitmix64 of a value and a secret word: spreads the bits of a number, for `hash()`. */
 uint64_t hsy_hash64(uint64_t x) {
+    x ^= hsy_hash_keys[0];
     x += 0x9e3779b97f4a7c15u;
     x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9u;
     x = (x ^ (x >> 27)) * 0x94d049bb133111ebu;

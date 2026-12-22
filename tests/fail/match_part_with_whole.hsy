@@ -1,0 +1,18 @@
+from io import print
+
+manual enum Value:
+    Text(s: str)
+    Number(n: u64)
+
+manual fn clear(v: &mut Value, s: &str):
+    v = Value.Number(1)
+    print(s)
+
+manual fn main():
+    mut v: Value = Value.Text("some " + "text")
+    match &v:
+        case Value.Text(s):
+            clear(&mut v, s)
+        case _:
+            pass
+# error: `s`, another argument, is a part of `v`

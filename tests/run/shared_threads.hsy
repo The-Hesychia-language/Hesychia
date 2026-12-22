@@ -1,0 +1,22 @@
+from io import print
+from thread import spawn
+
+managed struct Node:
+    name: str
+    next: vector[shared[Node]]
+
+# Each thread makes cycles of its own, which its own collector releases.
+managed fn work(n: i32) -> i32:
+    for i in range(n):
+        a = shared(Node(name=f"a{i}", next=[]))
+        b = shared(Node(name=f"b{i}", next=[]))
+        a.next.push(b)
+        b.next.push(a)
+    return n
+
+managed fn main():
+    t = spawn(work, 6000)
+    u = spawn(work, 6000)
+    done = work(6000)
+    print(f"{t.join() + u.join() + done}")
+# expect: 18000

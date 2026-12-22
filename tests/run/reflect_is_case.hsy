@@ -1,0 +1,25 @@
+from io import print
+
+manual enum Shape:
+    Circle(radius: f64)
+    Rect(w: i64, h: i64)
+    Empty
+
+# The case `x` is and its fields, through `is_case`.
+manual fn describe[T](x: &T) -> str:
+    comptime for v in variants(T):
+        if is_case(x, v):
+            mut out: str = v.name.copy()
+            comptime for f in fields(v):
+                out += f" {f.name}={field(x, f)}"
+            return out
+    return "?"
+
+manual fn main():
+    const r: Shape = Shape.Rect(2, 3)
+    print(describe(&r))
+    print(describe(&Shape.Circle(1.5)))
+    print(describe(&Shape.Empty))
+# expect: Rect w=2 h=3
+# expect: Circle radius=1.5
+# expect: Empty

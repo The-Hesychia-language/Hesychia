@@ -2,6 +2,7 @@
 # settings read from a GGUF file or a Hugging Face `config.json`, run one token at a time.
 
 import fs
+from fs import Map
 import json
 import math
 import ai.weights
@@ -358,8 +359,17 @@ priv manual fn field_of(value: &json.Value, key: &str) -> json.Value:
     return json.Value.Null
 
 # The model at `path`: a GGUF file, or a folder holding a Hugging Face model.
-manual fn load(path: &str) -> Model raises LlmError | IoError:
-    const w: Weights = check weights.open(path)
+manual fn load[S = str](source: &S) -> Model raises LlmError | IoError:
+    comptime if S == str:
+        const w: Weights = check weights.open(source)
+        return check from_weights(w)
+    elif S == Map:
+        const w: Weights = check weights.open_map(source)
+        return check from_weights(w)
+    else:
+        comptime assert(False, "a model is read from a path or an `fs.Map`")
+
+priv manual fn from_weights(owned w: Weights) -> Model raises LlmError | IoError:
     if w.folder == "":
         const c: Config = check config_from_gguf(&w)
         mut t: Tokenizer = check tokenizer.from_weights(&w)
@@ -415,10 +425,14 @@ manual struct State:
     hb2: Matrix
     scores: Matrix
     logits: vector[f32]
+    # Without the output head: the last token's state after the output norm, in place of
+    # `logits` (for `ai.embed`).
+    hidden: vector[f32]
 
 # A state for `context` positions at most; without `cache`, the key-value cache is kept
-# elsewhere (on the graphics card) and tokens go one at a time.
-manual fn state(m: &Model, context: size, cache: bool = True) -> State:
+# elsewhere (on the graphics card) and tokens go one at a time. Without `head`, reading gives
+# `hidden` and no logits.
+manual fn state(m: &Model, context: size, cache: bool = True, head: bool = True) -> State:
     const c: Config = m.config.copy()
     const kv_dim: size = c.kv_heads * c.head_dim
     const wide: size = max(&c.dim, c.heads * c.head_dim)
@@ -431,9 +445,14 @@ manual fn state(m: &Model, context: size, cache: bool = True) -> State:
             keys.push(matrix.halves(context, kv_dim))
             values.push(matrix.halves(context, kv_dim))
     mut logits: vector[f32] = []
-    for _ in range(c.vocab):
-        logits.push(0.0)
-    return State(pos=0, context=context, keys=keys, values=values, k=matrix.zeros(batch, kv_dim), v=matrix.zeros(batch, kv_dim), x=matrix.zeros(batch, c.dim), xb=matrix.zeros(batch, wide), xb2=matrix.zeros(batch, wide), q=matrix.zeros(batch, c.heads * c.head_dim), hb=matrix.zeros(batch, c.ffn), hb2=matrix.zeros(batch, c.ffn), scores=matrix.zeros(c.heads, context), logits=logits)
+    mut hidden: vector[f32] = []
+    if head:
+        for _ in range(c.vocab):
+            logits.push(0.0)
+    else:
+        for _ in range(c.dim):
+            hidden.push(0.0)
+    return State(pos=0, context=context, keys=keys, values=values, k=matrix.zeros(batch, kv_dim), v=matrix.zeros(batch, kv_dim), x=matrix.zeros(batch, c.dim), xb=matrix.zeros(batch, wide), xb2=matrix.zeros(batch, wide), q=matrix.zeros(batch, c.heads * c.head_dim), hb=matrix.zeros(batch, c.ffn), hb2=matrix.zeros(batch, c.ffn), scores=matrix.zeros(c.heads, context), logits=logits, hidden=hidden)
 
 priv manual fn add_bias(x: ptr[f32], bias: &vector[f32]):
     for i in range(len(bias)):
@@ -469,8 +488,11 @@ priv manual fn block(m: &Model, s: &mut State, tokens: &vector[u32], start: size
     for l in range(c.layers):
         through_layer(&c, &m.layers[l], s, l, count)
     if logits:
-        kernels.rms_norm(s.xb.row(0), s.x.row(count - 1), ptr(&m.out_norm[0]), c.dim, c.eps)
-        kernels.matmul(&[m.output.copy()], &[ptr(&mut s.logits[0])], &[c.vocab], &s.xb, 1)
+        if len(s.hidden) > 0:
+            kernels.rms_norm(ptr(&mut s.hidden[0]), s.x.row(count - 1), ptr(&m.out_norm[0]), c.dim, c.eps)
+        else:
+            kernels.rms_norm(s.xb.row(0), s.x.row(count - 1), ptr(&m.out_norm[0]), c.dim, c.eps)
+            kernels.matmul(&[m.output.copy()], &[ptr(&mut s.logits[0])], &[c.vocab], &s.xb, 1)
     s.pos += count
 
 # One block of `count` tokens through layer `l`.

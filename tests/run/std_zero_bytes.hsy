@@ -1,0 +1,41 @@
+from io import print, IoError
+import fs
+import os
+import net
+
+# C ends a text at its first zero byte: a name that holds one is refused, rather than taken for
+# the name its beginning makes.
+managed fn main():
+    dir = fs.temp_dir()
+    path = fs.join(dir.path(), "a.txt")
+    fs.write_bytes(path, "secret".bytes())
+    hidden = path + "\0.csv"
+    print(f"{fs.exists(path)} {fs.exists(hidden)} {fs.kind(hidden, fs.Kind.File)}")
+    try:
+        data = fs.read_bytes(hidden)
+        print(f"read {len(data)}")
+    except IoError as _:
+        print("not read")
+    try:
+        fs.write_bytes(hidden, "x".bytes())
+        print("written")
+    except IoError as _:
+        print("not written")
+    print(str.from_any_bytes(fs.read_bytes(path)))
+    try:
+        os.run(["echo", "a\0b"])
+    except IoError as e:
+        print(e.reason)
+    try:
+        conn = net.connect("localhost\0.evil.com", 9)
+        print("connected")
+    except IoError as e:
+        print(e.reason)
+    print(f"{os.env("PATH\0x")}")
+# expect: True False False
+# expect: not read
+# expect: not written
+# expect: secret
+# expect: an argument of a program holds no zero byte
+# expect: a name holds no zero byte
+# expect: None

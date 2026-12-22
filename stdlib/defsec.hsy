@@ -1,0 +1,291 @@
+# defsec: defensive security — reading how well a program is protected, to harden it.
+#
+#     import defsec
+#     import elf
+#
+#     const file: elf.Elf = check elf.parse(&check fs.read_bytes("server"))
+#     const p: defsec.Protections = defsec.checksec(&file)
+#     print(f"{p}")                 # RELRO: full | canary: yes | NX: yes | PIE: yes | ...
+#     if p.relro != defsec.Relro.Full or not p.canary:
+#         ...                       # refuse to ship it
+#
+# What a binary says of itself, read from the file alone, as the `checksec` tool does. The
+# canary and FORTIFY are found through the symbols their checks call: in a statically linked
+# binary, the C library's own copy of `__stack_chk_fail` reads as a canary, and no function is
+# imported, so none reads as fortified.
+
+import elf
+import binary
+from elf import Elf, SegmentKind, SectionKind, DynamicTag, Kind, Machine, PF_X, PF_W, SHF_ALLOC, SHF_EXECINSTR, DF_BIND_NOW, DF_1_NOW, DF_1_PIE
+from binary import Order, Width, BinaryError, read_u32
+
+# How much of the relocation tables is made read-only once the program is loaded. `Partial`:
+# all but the GOT entries of functions, bound on their first call and so open to overwriting;
+# `Full`: everything, all symbols bound at start (`-z relro -z now`).
+manual enum Relro:
+    No
+    Partial
+    Full
+
+# Whether the program is loaded at a random address. `Library`: a shared library, which always
+# is, and is not a program.
+manual enum Pie:
+    No
+    Yes
+    Library
+
+# The protections of a binary, as `checksec` reads them.
+@derive(Equal)
+manual struct Protections(Show):
+    relro: Relro
+    # A stack canary: overflows of a local buffer are caught before the function returns.
+    canary: bool
+    # The stack cannot run code (`PT_GNU_STACK` without `PF_X`).
+    nx: bool
+    pie: Pie
+    # The checked versions of the C library's functions it calls (`__memcpy_chk`...), from
+    # `-D_FORTIFY_SOURCE`; empty when it calls none.
+    fortified: vector[str]
+    # Folders searched first for its libraries: whoever can write there replaces them.
+    rpath: Optional[str]
+    runpath: Optional[str]
+    # No `.symtab`: its functions have no names left.
+    stripped: bool
+    # Intel CET, on x86: indirect branch tracking (calls and jumps land on `endbr64` only), and
+    # the shadow stack (a return address overwritten no longer matches its copy).
+    ibt: bool
+    shstk: bool
+
+    # One line, as `checksec` gives it.
+    method show(&self) -> str:
+        mut relro: str = "no"
+        match self.relro:
+            case Relro.Partial:
+                relro = "partial"
+            case Relro.Full:
+                relro = "full"
+            case _:
+                pass
+        mut pie: str = "no"
+        match self.pie:
+            case Pie.Yes:
+                pie = "yes"
+            case Pie.Library:
+                pie = "library"
+            case _:
+                pass
+        mut rpath: str = "none"
+        const r: Optional[str] = self.rpath.copy()
+        if r is not None:
+            rpath = r
+        mut runpath: str = "none"
+        const rr: Optional[str] = self.runpath.copy()
+        if rr is not None:
+            runpath = rr
+        return f"RELRO: {relro} | canary: {said(self.canary)} | NX: {said(self.nx)} | PIE: {pie} | FORTIFY: {len(self.fortified)} | RPATH: {rpath} | RUNPATH: {runpath} | stripped: {said(self.stripped)} | IBT: {said(self.ibt)} | SHSTK: {said(self.shstk)}"
+
+priv manual fn said(yes: bool) -> str:
+    if yes:
+        return "yes"
+    return "no"
+
+# The protections of `file`.
+manual fn checksec(file: &Elf) -> Protections:
+    const features: (bool, bool) = cet(file)
+    return Protections(relro=relro(file), canary=has_canary(file), nx=nx(file), pie=pie(file), fortified=fortified(file), rpath=dynamic_text(file, DynamicTag.Rpath), runpath=dynamic_text(file, DynamicTag.Runpath), stripped=stripped(file), ibt=features[0], shstk=features[1])
+
+priv manual fn has_segment(file: &Elf, owned kind: SegmentKind) -> bool:
+    for s in &file.segments:
+        if s.kind == kind:
+            return True
+    return False
+
+priv manual fn dynamic_value(file: &Elf, owned tag: DynamicTag) -> Optional[u64]:
+    for d in &file.dynamic:
+        if d.tag == tag:
+            return d.value
+    return None
+
+priv manual fn dynamic_text(file: &Elf, owned tag: DynamicTag) -> Optional[str]:
+    for d in &file.dynamic:
+        if d.tag == tag:
+            return d.text.copy()
+    return None
+
+priv manual fn relro(file: &Elf) -> Relro:
+    if not has_segment(file, SegmentKind.GnuRelro):
+        return Relro.No
+    if dynamic_value(file, DynamicTag.BindNow) is not None:
+        return Relro.Full
+    const flags: Optional[u64] = dynamic_value(file, DynamicTag.Flags)
+    if flags is not None and flags & DF_BIND_NOW != 0:
+        return Relro.Full
+    const flags1: Optional[u64] = dynamic_value(file, DynamicTag.Flags1)
+    if flags1 is not None and flags1 & DF_1_NOW != 0:
+        return Relro.Full
+    return Relro.Partial
+
+# Without `PT_GNU_STACK`, the kernel gives an executable stack.
+priv manual fn nx(file: &Elf) -> bool:
+    for s in &file.segments:
+        if s.kind == SegmentKind.GnuStack:
+            return s.flags & PF_X == 0
+    return False
+
+priv manual fn pie(file: &Elf) -> Pie:
+    if file.header.kind != Kind.Dyn:
+        return Pie.No
+    const flags1: Optional[u64] = dynamic_value(file, DynamicTag.Flags1)
+    if flags1 is not None and flags1 & DF_1_PIE != 0:
+        return Pie.Yes
+    if has_segment(file, SegmentKind.Interp):
+        return Pie.Yes
+    return Pie.Library
+
+priv manual fn named(file: &Elf, name: &str) -> bool:
+    for s in &file.symbols:
+        if s.name == name:
+            return True
+    for s in &file.dynamic_symbols:
+        if s.name == name:
+            return True
+    return False
+
+priv manual fn has_canary(file: &Elf) -> bool:
+    return named(file, "__stack_chk_fail") or named(file, "__stack_chk_guard") or named(file, "__intel_security_cookie")
+
+# The `__*_chk` functions called, each once, in the order found: imported, undefined in the
+# file (a library that defines them, as the C library, does not call them); the canary's own
+# are not.
+priv manual fn fortified(file: &Elf) -> vector[str]:
+    mut out: vector[str] = []
+    add_fortified(&file.dynamic_symbols, &mut out)
+    add_fortified(&file.symbols, &mut out)
+    return out
+
+priv manual fn add_fortified(symbols: &vector[elf.Symbol], out: &mut vector[str]):
+    for s in symbols:
+        if s.shndx == 0 and s.name.starts_with("__") and s.name.ends_with("_chk") and not s.name.starts_with("__stack_chk") and not out.contains(&s.name):
+            out.push(s.name.copy())
+
+priv manual fn stripped(file: &Elf) -> bool:
+    for s in &file.sections:
+        if s.kind == elf.SectionKind.SymTab:
+            return False
+    return True
+
+# `GNU_PROPERTY_X86_FEATURE_1_AND` in the GNU property note (`NT_GNU_PROPERTY_TYPE_0`): its
+# bit 0 is IBT, bit 1 SHSTK. Each property is a type, a size and its data, padded to 8 bytes
+# in a 64-bit file and 4 in a 32-bit one.
+priv manual fn cet(file: &Elf) -> (bool, bool):
+    if file.header.machine != Machine.X86_64 and file.header.machine != Machine.X86:
+        return (False, False)
+    const order: Order = file.header.data
+    mut pad: size = 8
+    if file.header.width == Width.Bits32:
+        pad = 4
+    for n in &file.notes:
+        if n.name != "GNU" or n.kind != 5:
+            continue
+        mut at: size = 0
+        while at + 8 <= len(n.desc):
+            try:
+                const kind: i64 = check read_u32(&n.desc, at, order)
+                const count: size = size(check read_u32(&n.desc, at + 4, order))
+                if kind == 0xc0000002 and count >= 4:
+                    const bits: i64 = check read_u32(&n.desc, at + 8, order)
+                    return (bits & 1 != 0, bits & 2 != 0)
+                at += 8 + (count + pad - 1) // pad * pad
+            except BinaryError as _e:
+                break
+    return (False, False)
+
+# --- packing ----
+
+# The entropy of a section with bytes in the file. `suspicious`: at least `threshold` bits per
+# byte over 256 bytes or more, as compressed or encrypted data.
+manual struct SectionEntropy:
+    name: str
+    entropy: f64
+    executable: bool
+    suspicious: bool
+
+# The signs that a program is packed: its code compressed or encrypted, and unpacked by a stub
+# when it starts, as UPX or a packer such as woody does. `packed` when any of these shows:
+# an executable section that looks encrypted, UPX's mark, a segment both writable and
+# executable, or an entry point outside `.text` or in a writable segment.
+manual struct Packing(Show):
+    packed: bool
+    # Each allocated section with bytes in the file, in order.
+    sections: vector[SectionEntropy]
+    # `UPX!` in the file, or sections named `UPX0`, `UPX1`.
+    upx: bool
+    # The indexes in `file.segments` of the `PT_LOAD` segments both writable and executable.
+    rwx: vector[size]
+    # The section holding the entry point, `""` when none does.
+    entry_section: str
+    entry_writable: bool
+
+    method show(&self) -> str:
+        mut out: str = f"packed: {said(self.packed)} | UPX: {said(self.upx)} | RWX segments: {len(self.rwx)} | entry: "
+        if byte_len(self.entry_section) == 0:
+            out += "no section"
+        else:
+            out += self.entry_section
+        if self.entry_writable:
+            out += " (writable)"
+        mut high: vector[str] = []
+        for s in &self.sections:
+            if s.suspicious:
+                high.push(f"{s.name} {s.entropy:.2f}")
+        if len(high) > 0:
+            out += " | high entropy: " + ", ".join(&high)
+        return out
+
+# The signs of packing in `file`, parsed from `data`. `threshold`, in bits per byte, marks a
+# section as compressed or encrypted: 7.2 lets code (5 to 6.5) through.
+manual fn packing(file: &Elf, data: &vector[u8], threshold: f64 = 7.2) -> Packing:
+    mut sections: vector[SectionEntropy] = []
+    mut upx: bool = contains_text(data, "UPX!")
+    mut high_code: bool = False
+    for s in &file.sections:
+        if s.name == "UPX0" or s.name == "UPX1":
+            upx = True
+        if s.flags & SHF_ALLOC == 0 or s.kind == SectionKind.NoBits or s.size == 0:
+            continue
+        mut bytes: vector[u8] = []
+        try:
+            bytes = check binary.slice(data, size(s.offset), size(s.offset + s.size))
+        except BinaryError as _e:
+            continue
+        const e: f64 = binary.entropy(&bytes)
+        const executable: bool = s.flags & SHF_EXECINSTR != 0
+        const suspicious: bool = e >= threshold and len(bytes) >= 256
+        if suspicious and executable:
+            high_code = True
+        sections.push(SectionEntropy(name=s.name.copy(), entropy=e, executable=executable, suspicious=suspicious))
+    mut rwx: vector[size] = []
+    for i in range(len(file.segments)):
+        const g: elf.Segment = file.segments[i].copy()
+        if g.kind == SegmentKind.Load and g.flags & PF_W != 0 and g.flags & PF_X != 0:
+            rwx.push(i)
+    mut entry_section: str = ""
+    mut entry_writable: bool = False
+    const entry: u64 = file.header.entry
+    if file.header.kind != Kind.Rel and entry != 0:
+        for s in &file.sections:
+            if s.flags & SHF_ALLOC != 0 and entry >= s.addr and entry - s.addr < s.size:
+                entry_section = s.name.copy()
+        for g in &file.segments:
+            if g.kind == SegmentKind.Load and entry >= g.vaddr and entry - g.vaddr < g.memsz and g.flags & PF_W != 0:
+                entry_writable = True
+    const odd_entry: bool = (len(file.sections) > 0 and entry != 0 and file.header.kind != Kind.Rel and entry_section != ".text") or entry_writable
+    return Packing(packed=high_code or upx or len(rwx) > 0 or odd_entry, sections=sections, upx=upx, rwx=rwx, entry_section=entry_section, entry_writable=entry_writable)
+
+priv manual fn contains_text(data: &vector[u8], text: &str) -> bool:
+    mut at: size = binary.find(data, text.byte(0), 0, len(data))
+    while at < len(data):
+        if binary.starts(data, at, text):
+            return True
+        at = binary.find(data, text.byte(0), at + 1, len(data))
+    return False

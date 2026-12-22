@@ -1,0 +1,64 @@
+from io import print, IoError
+import fs
+
+# `paths` without the folder `base` in front.
+manual fn short(paths: &vector[str], base: &str) -> str:
+    mut out: vector[str] = []
+    for p in paths:
+        out.push(p.byte_slice(byte_len(base) + 1, byte_len(p)))
+    return ", ".join(&out)
+
+managed fn main():
+    mut kept = ""
+    if True:
+        scratch = fs.temp_dir()
+        base = scratch.path()
+        kept = base.copy()
+        fs.make_dir(fs.join(base, "data/sub/.hidden"), parents=True)
+        for name in ["data/a.csv", "data/b.csv", "data/note.txt", "data/.old.csv", "data/sub/c.csv", "data/sub/.hidden/d.csv"]:
+            fs.write_bytes(fs.join(base, name), name.bytes())
+        print(short(fs.find(fs.join(base, "data/*.csv")), base))
+        print(short(fs.find(fs.join(base, "data/**/*.csv")), base))
+        print(short(fs.find(fs.join(base, "data/.*.csv")), base))
+        print(short(fs.find(fs.join(base, "data/?.csv")), base))
+        print(short(fs.find(fs.join(base, "data/sub")), base))
+        nothing = fs.find(fs.join(base, "none/*.csv"))
+        print(f"{len(nothing)}")
+
+        a = fs.join(base, "data/a.csv")
+        b = fs.join(base, "data/b.csv")
+        copied = fs.join(base, "copy.csv")
+        fs.copy(a, copied)
+        try:
+            fs.copy(b, copied)
+        except IoError as e:
+            print(e.reason)
+        fs.copy(b, copied, overwrite=True)
+        print(str.from_any_bytes(fs.read_bytes(copied)))
+        try:
+            fs.copy(fs.join(base, "data"), fs.join(base, "tree"))
+        except IoError as e:
+            print(e.reason)
+        fs.copy(fs.join(base, "data"), fs.join(base, "tree"), recursive=True)
+        print(short(fs.find(fs.join(base, "tree/**/*.csv")), base))
+        print(f"{fs.exists(fs.join(base, "tree/sub/.hidden/d.csv"))}")
+
+        file = fs.temp_file()
+        print(f"{fs.kind(file.path(), fs.Kind.File)}")
+        kept_file = file.path()
+        print(f"{fs.exists(kept)}")
+    print(f"{fs.exists(kept)}")
+# expect: data/a.csv, data/b.csv
+# expect: data/a.csv, data/b.csv, data/sub/c.csv
+# expect: data/.old.csv
+# expect: data/a.csv, data/b.csv
+# expect: data/sub
+# expect: 0
+# expect: already exists
+# expect: data/b.csv
+# expect: a folder: copy it with `recursive=True`
+# expect: tree/a.csv, tree/b.csv, tree/sub/c.csv
+# expect: True
+# expect: True
+# expect: True
+# expect: False

@@ -10,11 +10,31 @@
 # A model is a GGUF file (llama.cpp's format, quantized or not) or a Hugging Face folder of
 # `.safetensors` with its `config.json` and `tokenizer.json`. The Llama family is supported:
 # Llama 2 and 3, Mistral, Qwen 2, 2.5 and 3. Pickle files (`.bin`, `.pt`) run code when they are
-# loaded and are refused.
+# loaded and are refused. `connect` gives a model served elsewhere, behind the chat API of
+# OpenAI, which the same functions use.
 #
 # `generate` and `stream` give the text that follows a prompt; `generate[T]` a `T` the model
 # writes as JSON, held to the JSON of `T` token by token. Underneath, `manual` code can go
 # token by token: `encode` the prompt, `step` the model through it, and `decode` the result.
+#
+# `chat_tools[T]` lets the model call tools, the cases of an enum `T`, the comment above each
+# case telling the model what it does:
+#
+#     manual enum Tool:
+#         # The weather now in a city.
+#         Weather(city: str)
+#
+#     managed fn main():
+#         model = llm.load("models/qwen2.5-7b-instruct.Q4_K_M.gguf")
+#         messages = [llm.Message(role=llm.Role.User, text="Il fait quel temps à Lyon ?")]
+#         reply = llm.chat_tools[Tool](model, &messages)
+#         match reply:
+#             case llm.Reply.Text(t):
+#                 print(t)
+#             case llm.Reply.Call(Tool.Weather(city)):
+#                 messages.push(llm.called(&reply))
+#                 messages.push(llm.Message(role=llm.Role.Tool, text=weather(city)))
+#                 print(llm.chat(model, &messages))
 
 import random
 import ai.transformer
@@ -24,6 +44,7 @@ import ai.gpu
 import ai.weights
 import ai.schema
 import json
+import http
 import fs
 from thread import atomic
 from io import File, IoError, print, flush, stdout
@@ -39,26 +60,36 @@ manual enum Device:
     Auto
     Cpu
     Gpu
+    # Served elsewhere: a model from `connect`.
+    Remote
 
 # A model loaded from its file: weights mapped from the disk, its tokenizer, its settings, and
 # its copy on the graphics card when it runs there.
 manual struct Model:
-    priv inner: transformer.Model
+    # The model, when it is on this machine.
+    priv inner: vector[transformer.Model]
     priv context: size
     priv runner: vector[gpu.Runner]
+    priv remote: vector[Remote]
 
     # The most tokens a `State` of this model holds: the prompt and what is generated.
     method context(&self) -> size:
         return self.context
 
-    # Where the model runs: `Device.Gpu` or `Device.Cpu`.
+    # Where the model runs: `Device.Gpu`, `Device.Cpu`, or `Device.Remote` for a model from
+    # `connect`.
     method device(&self) -> Device:
+        if len(self.remote) > 0:
+            return Device.Remote
         if len(self.runner) > 0:
             return Device.Gpu
         return Device.Cpu
 
-    # The name of the graphics card the model runs on, or `""` on the processor.
+    # The name of the graphics card the model runs on, the address of a distant model, or `""`
+    # on the processor.
     method device_name(&self) -> str:
+        if len(self.remote) > 0:
+            return self.remote[0].base.copy()
         if len(self.runner) > 0:
             return self.runner[0].device.name()
         return ""
@@ -76,11 +107,12 @@ manual struct State(Len):
     method len(&self) -> size:
         return self.inner.pos
 
-# The model at `path`: a `.gguf` file, or a folder holding a Hugging Face model. `context`
-# limits the tokens a text may have (the prompt and what follows), and with it the memory a
-# `State` takes; it is cut to what the model was trained for.
-manual fn load(path: &str, device: Device = Device.Auto, context: size = 4096) -> Model raises LlmError | IoError:
-    const inner: transformer.Model = check transformer.load(path)
+# The model at `source`: the path of a `.gguf` file or of a folder holding a Hugging Face model,
+# or a GGUF file already mapped (`fs.attached("model.gguf")`, a file built into the program).
+# `context` limits the tokens a text may have (the prompt and what follows), and with it the
+# memory a `State` takes; it is cut to what the model was trained for.
+manual fn load[S = str](source: &S, device: Device = Device.Auto, context: size = 4096) -> Model raises LlmError | IoError:
+    const inner: transformer.Model = check transformer.load(source)
     mut limit: size = context
     if inner.config.context > 0 and inner.config.context < limit:
         limit = inner.config.context
@@ -97,32 +129,46 @@ manual fn load(path: &str, device: Device = Device.Auto, context: size = 4096) -
                 pass
         case Device.Cpu:
             pass
-    return Model(inner=inner, context=limit, runner=runner)
+        case Device.Remote:
+            raise LlmError(reason="a distant model comes from `connect`")
+    return Model(inner=[inner], context=limit, runner=runner, remote=[])
 
 # Numbers the states, from 1.
 priv const STATES: atomic[u64] = atomic(u64(0))
 
 # A new, empty state for `model`.
 manual fn state(model: &Model) -> State:
-    return State(inner=transformer.state(&model.inner, model.context, cache=len(model.runner) == 0), id=STATES.add(1) + 1, recent=[])
+    need_local(model, "state")
+    return State(inner=transformer.state(&model.inner[0], model.context, cache=len(model.runner) == 0), id=STATES.add(1) + 1, recent=[])
 
 # The tokens of `text`, the model's start token first when it uses one. Special tokens written
 # in the text, such as `<|eot_id|>`, are read as themselves.
 manual fn encode(model: &Model, text: &str) -> vector[u32]:
-    return tokenizer.encode(&model.inner.tokenizer, text)
+    need_local(model, "encode")
+    return tokenizer.encode(&model.inner[0].tokenizer, text)
 
 # The text of `tokens`.
 manual fn decode(model: &Model, tokens: &vector[u32]) -> str:
-    return tokenizer.decode(&model.inner.tokenizer, tokens)
+    need_local(model, "decode")
+    return tokenizer.decode(&model.inner[0].tokenizer, tokens)
 
 # The bytes one token stands for: a character can be cut between tokens, so text is written
 # once its bytes are whole (`decode` does it for a list of tokens).
 manual fn piece(model: &Model, token: u32) -> vector[u8]:
-    return tokenizer.piece(&model.inner.tokenizer, token)
+    need_local(model, "piece")
+    return tokenizer.piece(&model.inner[0].tokenizer, token)
 
 # Whether `token` ends a text: end of sequence, end of turn.
 manual fn is_end(model: &Model, token: u32) -> bool:
-    return model.inner.tokenizer.is_end(token)
+    need_local(model, "is_end")
+    return model.inner[0].tokenizer.is_end(token)
+
+# How many tokens the model reads `text` as, its start token included when it has one: to check
+# that a prompt fits `model.context()`.
+manual fn count_tokens(model: &Model, text: &str) -> size:
+    need_local(model, "count_tokens")
+    const tokens: vector[u32] = tokenizer.encode(&model.inner[0].tokenizer, text)
+    return len(tokens)
 
 # Reads `tokens` after what `state` holds, then picks the token that follows. A `temperature`
 # of 0 always takes the likeliest token; above, `top_k` keeps the likeliest tokens only, and
@@ -130,6 +176,7 @@ manual fn is_end(model: &Model, token: u32) -> bool:
 # the tokens among the last 64 read less likely (1.0 leaves them as they are), so that small
 # models loop less.
 manual fn step(model: &Model, state: &mut State, tokens: &vector[u32], temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: f32 = 1.1) -> u32 raises LlmError:
+    check refuse_remote(model, "step")
     check read(model, state, tokens)
     mut logits: vector[f32] = state.inner.logits.copy()
     if repeat_penalty != 1.0:
@@ -142,9 +189,9 @@ priv manual fn read(model: &Model, state: &mut State, tokens: &vector[u32]) rais
         raise LlmError(reason="no token to read")
     const id: u64 = state.id
     if len(model.runner) > 0:
-        check gpu.forward(&model.runner[0], &model.inner, &mut state.inner, tokens, id)
+        check gpu.forward(&model.runner[0], &model.inner[0], &mut state.inner, tokens, id)
     else:
-        check transformer.forward(&model.inner, &mut state.inner, tokens)
+        check transformer.forward(&model.inner[0], &mut state.inner, tokens)
     for token in tokens:
         state.recent.push(token)
     if len(state.recent) > RECENT:
@@ -182,6 +229,11 @@ manual fn logits(state: &State) -> vector[f32]:
 # marks of JSON repeat. `LlmError` says when the JSON is not whole after
 # `max_tokens`.
 manual fn generate[T = str](model: &Model, prompt: &str, max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: Optional[f32] = None, owned stop: Optional[vector[str]] = None, seed: Optional[u64] = None) -> T raises LlmError:
+    if len(model.remote) > 0:
+        comptime if T == str:
+            return check remote_complete(&model.remote[0], prompt, max_tokens, temperature, top_p, &stop, seed)
+        else:
+            raise LlmError(reason="a distant model writes a `T` through `chat[T]`")
     comptime if T == str:
         mut penalty: f32 = 1.1
         if repeat_penalty is not None:
@@ -199,6 +251,11 @@ manual fn generate[T = str](model: &Model, prompt: &str, max_tokens: size = 256,
 
 # As `generate`, writing the text to `to` as it comes, then giving it whole.
 manual fn stream(model: &Model, prompt: &str, to: &File, max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: f32 = 1.1, owned stop: Optional[vector[str]] = None, seed: Optional[u64] = None) -> str raises LlmError | IoError:
+    if len(model.remote) > 0:
+        const text: str = check remote_complete(&model.remote[0], prompt, max_tokens, temperature, top_p, &stop, seed)
+        print(text, end="", to=to)
+        check flush(to)
+        return text
     return check run(model, prompt, Settings(max_tokens=max_tokens, temperature=temperature, top_k=top_k, top_p=top_p, repeat_penalty=repeat_penalty, stop=stop, seed=seed), to, True)
 
 # The settings of one generation.
@@ -254,13 +311,7 @@ priv manual fn run_json[T](model: &Model, prompt: &str, owned settings: Settings
     if seed is not None:
         random.seed(seed)
     const grammar: schema.Schema = schema.schema[T]()
-    const texts: vector[bool] = tokenizer.text_tokens(&model.inner.tokenizer)
-    mut pieces: vector[vector[u8]] = []
-    for i in range(len(texts)):
-        if texts[i]:
-            pieces.push(tokenizer.piece(&model.inner.tokenizer, u32(i)))
-        else:
-            pieces.push(vector[u8]())
+    const pieces: vector[vector[u8]] = text_pieces(model)
     mut m: schema.Matcher = schema.matcher(&grammar)
     mut s: State = state(model)
     mut out: vector[u8] = []
@@ -269,7 +320,7 @@ priv manual fn run_json[T](model: &Model, prompt: &str, owned settings: Settings
         mut logits: vector[f32] = s.inner.logits.copy()
         if settings.repeat_penalty != 1.0:
             penalize(&mut logits, &s.recent, settings.repeat_penalty)
-        const next: u32 = check pick_json(&grammar, &m, &pieces, &model.inner.tokenizer.ends, &logits, &settings)
+        const next: u32 = check pick_json(&grammar, &m, &pieces, &model.inner[0].tokenizer.ends, &logits, &settings)
         if is_end(model, next):
             # A number alone, which the model ended there.
             return check read_json[T](&out)
@@ -292,7 +343,7 @@ priv manual fn read_json[T](out: &vector[u8]) -> T raises LlmError:
 
 # The next token of a JSON: drawn as `sample` does, among the likeliest tokens whose bytes go
 # on what `m` has read, and the end tokens where the text may stop.
-priv manual fn pick_json(grammar: &schema.Schema, m: &schema.Matcher, pieces: &vector[vector[u8]], ends: &vector[u32], logits: &vector[f32], settings: &Settings) -> u32 raises LlmError:
+priv manual fn pick_json(grammar: &schema.Schema, m: &schema.Matcher, pieces: &vector[vector[u8]], ends: &vector[u32], logits: &vector[f32], settings: &Settings, blank: bool = False) -> u32 raises LlmError:
     mut want: size = settings.top_k
     if settings.temperature <= 0.0 or want == 0 or want > len(logits):
         want = len(logits)
@@ -317,7 +368,7 @@ priv manual fn pick_json(grammar: &schema.Schema, m: &schema.Matcher, pieces: &v
     for key in &ranked:
         const id: size = size(u32.truncate(key))
         mut trial: schema.Matcher = m.copy()
-        if (can_end and u32(id) in ends) or schema.feed_all(grammar, &mut trial, &pieces[id]):
+        if (can_end and u32(id) in ends) or schema.feed_all(grammar, &mut trial, &pieces[id]) or (blank and is_blank(&pieces[id])):
             kept[id] = logits[id]
             found += 1
             if found == want:
@@ -325,6 +376,26 @@ priv manual fn pick_json(grammar: &schema.Schema, m: &schema.Matcher, pieces: &v
     if found == 0:
         raise LlmError(reason="no token of the model goes on its JSON")
     return sample(&kept, settings.temperature, settings.top_k, settings.top_p)
+
+# Whether `bytes` are spaces and line breaks only, and some.
+priv manual fn is_blank(bytes: &vector[u8]) -> bool:
+    if len(bytes) == 0:
+        return False
+    for b in bytes:
+        if b != 32 and b != 10 and b != 13 and b != 9:
+            return False
+    return True
+
+# The bytes of each token of the vocabulary that writes text, nothing for the others.
+priv manual fn text_pieces(model: &Model) -> vector[vector[u8]]:
+    const texts: vector[bool] = tokenizer.text_tokens(&model.inner[0].tokenizer)
+    mut pieces: vector[vector[u8]] = []
+    for i in range(len(texts)):
+        if texts[i]:
+            pieces.push(tokenizer.piece(&model.inner[0].tokenizer, u32(i)))
+        else:
+            pieces.push(vector[u8]())
+    return pieces
 
 # Where the first stop text found in `out` starts, or None.
 priv manual fn stop_at(out: &vector[u8], stops: &vector[vector[u8]]) -> Optional[size]:
@@ -379,7 +450,8 @@ priv manual fn write_whole(out: &vector[u8], start: size, limit: size, to: &File
 # scores after the last one, so that a long prompt read once is read back in an instant by
 # `load_state`. The file is bound to the model: another model refuses it.
 manual fn save_state(model: &Model, state: &State, path: &str) raises LlmError | IoError:
-    const c: transformer.Config = model.inner.config.copy()
+    check refuse_remote(model, "save_state")
+    const c: transformer.Config = model.inner[0].config.copy()
     const kv_dim: size = c.kv_heads * c.head_dim
     const pos: size = state.inner.pos
     mut out: vector[u8] = "HSYSTATE".bytes()
@@ -411,8 +483,9 @@ manual fn save_state(model: &Model, state: &State, path: &str) raises LlmError |
 
 # A state read from a file `save_state` wrote for this model.
 manual fn load_state(model: &Model, path: &str) -> State raises LlmError | IoError:
+    check refuse_remote(model, "load_state")
     const data: vector[u8] = check fs.read_bytes(path)
-    const c: transformer.Config = model.inner.config.copy()
+    const c: transformer.Config = model.inner[0].config.copy()
     const kv_dim: size = c.kv_heads * c.head_dim
     mut r: Reading = Reading(at=8)
     if len(data) < 8 or str.from_any_bytes(&data[0:8]) != "HSYSTATE":
@@ -455,12 +528,12 @@ comptime STATE_VERSION: u32 = 2
 
 # A number that tells models apart: their sizes, and the first bytes of their embeddings.
 priv manual fn fingerprint(model: &Model) -> u64:
-    const e: weights.Tensor = model.inner.embedding.copy()
+    const e: weights.Tensor = model.inner[0].embedding.copy()
     mut h: u64 = 14695981039346656037
     const n: size = min(&size(e.bytes), size(4096))
     for i in range(n):
         h = (h ^ u64(e.data[i])).wrapping_mul(1099511628211)
-    return h ^ u64(model.inner.config.dim)
+    return h ^ u64(model.inner[0].config.dim)
 
 # `value` as `count` little-endian bytes.
 priv manual fn push_word(out: &mut vector[u8], value: u64, count: size):
@@ -506,47 +579,237 @@ manual enum Role:
     User
     # What the model answered.
     Assistant
+    # A tool the model called: the text is the JSON of the call, as `called` writes it.
+    Call
+    # What the tool called last gave back.
+    Tool
 
 manual struct Message:
     role: Role
     text: str
 
+# The answer of `chat_tools`: words, or a call of one of the tools of `T`.
+manual enum Reply[T]:
+    Text(text: str)
+    Call(tool: T)
+
+# The message that writes `reply` in the conversation, so that the model reads again what it
+# answered: its words, or its call before the tool's result.
+manual fn called[T](reply: &Reply[T]) -> Message:
+    match reply:
+        case Reply.Text(text):
+            return Message(role=Role.Assistant, text=text.copy())
+        case Reply.Call(tool):
+            return Message(role=Role.Call, text=call_text(tool))
+
+# The JSON of a call: `{"name": "weather", "arguments": {"city": "Lyon"}}`.
+priv manual fn call_text[T](tool: &T) -> str:
+    comptime for v in variants(T):
+        if is_case(tool, v):
+            mut args: vector[str] = []
+            comptime for f in fields(v):
+                const key: str = f.name
+                args.push(f"{json.to_text(&key)}: {json.to_text(&field(tool, f))}")
+            const name: str = schema.tool_name(&v.name)
+            return f"{{\"name\": {json.to_text(&name)}, \"arguments\": {{{", ".join(&args)}}}}}"
+    panic("a value of no case")
+
 # The text of a conversation as the model was trained to read it (Llama 3, ChatML for Qwen,
 # `[INST]` for Mistral and Llama 2), ending where the model's answer starts. The format comes
 # from the model's special tokens and chat template; a model with none raises `LlmError`.
 manual fn chat_text(model: &Model, messages: &vector[Message]) -> str raises LlmError:
-    mut out: str = ""
-    match model.inner.tokenizer.chat:
+    return check render(model, messages, &[])
+
+# As `chat_text`, the tools of `T` described where the model's format puts them: what
+# `chat_tools[T]` gives the model. Llama 3.1, Qwen's ChatML (Hermes) and Mistral's
+# `[TOOL_CALLS]` know tools; any other format raises `LlmError`.
+manual fn chat_tools_text[T](model: &Model, messages: &vector[Message]) -> str raises LlmError:
+    return check render(model, messages, &tool_definitions[T]())
+
+# Each tool of `T` as the JSON that describes a function to a model.
+priv manual fn tool_definitions[T]() -> vector[str]:
+    comptime if not is_enum(T):
+        comptime assert(False, "the tools are the cases of an enum")
+    mut out: vector[str] = []
+    comptime for v in variants(T):
+        const sample: T = empty[T](v)
+        mut properties: vector[str] = []
+        mut required: vector[str] = []
+        comptime for f in fields(v):
+            const key: str = f.name
+            properties.push(f"{json.to_text(&key)}: {type_schema(&field(sample, f))}")
+            if not is_optional_slot(&field(sample, f)):
+                required.push(json.to_text(&key))
+        const name: str = schema.tool_name(&v.name)
+        const doc: str = v.doc
+        out.push(f"{{\"type\": \"function\", \"function\": {{\"name\": {json.to_text(&name)}, \"description\": {json.to_text(&doc)}, \"parameters\": {{\"type\": \"object\", \"properties\": {{{", ".join(&properties)}}}, \"required\": [{", ".join(&required)}]}}}}}}")
+    return out
+
+priv manual fn is_optional_slot[X](_slot: &X) -> bool:
+    comptime if is_optional(X):
+        return True
+    else:
+        return False
+
+# The JSON Schema of the type of `_slot`, for the description of a tool.
+priv manual fn type_schema[X](_slot: &X) -> str:
+    comptime if X == str:
+        return "{\"type\": \"string\"}"
+    elif X == bool:
+        return "{\"type\": \"boolean\"}"
+    elif is_float(X):
+        return "{\"type\": \"number\"}"
+    elif is_int(X):
+        return "{\"type\": \"integer\"}"
+    elif X == Optional:
+        const one: item(X) = empty[item(X)]()
+        return type_schema(&one)
+    elif X == vector:
+        const one: item(X) = empty[item(X)]()
+        return f"{{\"type\": \"array\", \"items\": {type_schema(&one)}}}"
+    elif X == dict:
+        const one: item(X) = empty[item(X)]()
+        return f"{{\"type\": \"object\", \"additionalProperties\": {type_schema(&one)}}}"
+    elif is_enum(X):
+        mut names: vector[str] = []
+        comptime for v in variants(X):
+            comptime for _f in fields(v):
+                comptime assert(False, "the argument of a tool is an enum whose cases carry no data")
+            names.push(json.to_text(&v.name.kebab_case()))
+        return f"{{\"type\": \"string\", \"enum\": [{", ".join(&names)}]}}"
+    elif is_struct(X):
+        const sample: X = empty[X]()
+        mut properties: vector[str] = []
+        mut required: vector[str] = []
+        comptime for f in fields(X):
+            const key: str = f.name
+            mut described: str = type_schema(&field(sample, f))
+            const doc: str = f.doc
+            if doc != "":
+                described = described.byte_slice(0, byte_len(described) - 1) + f", \"description\": {json.to_text(&doc)}}}"
+            properties.push(f"{json.to_text(&key)}: {described}")
+            if not is_optional_slot(&field(sample, f)):
+                required.push(json.to_text(&key))
+        return f"{{\"type\": \"object\", \"properties\": {{{", ".join(&properties)}}}, \"required\": [{", ".join(&required)}]}}"
+    else:
+        comptime assert(False, "the arguments of a tool are texts, numbers, `bool`, structs, enums, `vector`, `dict` and `Optional`")
+
+# The conversation in the model's format, with `tools` when there are some.
+priv manual fn render(model: &Model, messages: &vector[Message], tools: &vector[str]) -> str raises LlmError:
+    check refuse_remote(model, "chat_text")
+    match model.inner[0].tokenizer.chat:
         case tokenizer.Chat.Llama3:
-            for m in messages:
-                out += f"<|start_header_id|>{role_name(m.role)}<|end_header_id|>\n\n{m.text}<|eot_id|>"
-            out += "<|start_header_id|>assistant<|end_header_id|>\n\n"
+            return llama3_text(messages, tools)
         case tokenizer.Chat.ChatMl:
-            for m in messages:
-                out += f"<|im_start|>{role_name(m.role)}\n{m.text}<|im_end|>\n"
-            out += "<|im_start|>assistant\n"
+            return chat_ml_text(messages, tools)
         case tokenizer.Chat.Inst | tokenizer.Chat.Llama2:
-            const llama2: bool = model.inner.tokenizer.chat == tokenizer.Chat.Llama2
-            mut system: str = ""
-            mut first: bool = True
-            for m in messages:
-                match m.role:
-                    case Role.System:
-                        system += m.text
-                    case Role.User:
-                        mut question: str = m.text.copy()
-                        if first and system != "":
-                            if llama2:
-                                question = f"<<SYS>>\n{system}\n<</SYS>>\n\n{question}"
-                            else:
-                                question = f"{system}\n\n{question}"
-                        out += f"[INST] {question} [/INST]"
-                        first = False
-                    case Role.Assistant:
-                        out += f"{m.text}</s>"
+            const llama2: bool = model.inner[0].tokenizer.chat == tokenizer.Chat.Llama2
+            if len(tools) > 0 and (llama2 or "[TOOL_CALLS]" not in model.inner[0].tokenizer.ids):
+                raise LlmError(reason="the model's format knows no tools (Llama 3.1, Qwen's ChatML and Mistral's [TOOL_CALLS] do)")
+            return inst_text(messages, tools, llama2)
         case tokenizer.Chat.Unknown:
             raise LlmError(reason="the model names no conversation format (Llama 3, ChatML or [INST])")
+
+priv manual fn llama3_text(messages: &vector[Message], tools: &vector[str]) -> str:
+    mut out: str = ""
+    mut first_user: bool = True
+    for m in messages:
+        mut role: str = "assistant"
+        mut text: str = m.text.copy()
+        match m.role:
+            case Role.System:
+                role = "system"
+            case Role.User:
+                role = "user"
+                if first_user and len(tools) > 0:
+                    text = "Given the following functions, please respond with a JSON for a function call with its proper arguments that best answers the given prompt.\n\nRespond in the format {\"name\": function name, \"parameters\": dictionary of argument name and its value}. Do not use variables.\n\n" + "\n\n".join(tools) + "\n\n" + text
+                first_user = False
+            case Role.Assistant:
+                pass
+            case Role.Call:
+                # Llama 3.1 names the arguments `parameters`.
+                text = replace_first(&text, ", \"arguments\": ", ", \"parameters\": ")
+            case Role.Tool:
+                role = "ipython"
+        out += f"<|start_header_id|>{role}<|end_header_id|>\n\n{text}<|eot_id|>"
+    out += "<|start_header_id|>assistant<|end_header_id|>\n\n"
     return out
+
+# `text` with the first `old` in it replaced by `new`.
+priv manual fn replace_first(text: &str, old: &str, new: &str) -> str:
+    const at: Optional[size] = text.find(old)
+    if at is None:
+        return text.copy()
+    return text[0:at] + new + text[at + len(old):len(text)]
+
+priv manual fn chat_ml_text(messages: &vector[Message], tools: &vector[str]) -> str:
+    mut out: str = ""
+    mut start: size = 0
+    if len(tools) > 0:
+        # The tools go to the system message, written first.
+        mut system: str = ""
+        if len(messages) > 0 and messages[0].role == Role.System:
+            system = messages[0].text + "\n\n"
+            start = 1
+        out += f"<|im_start|>system\n{system}# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n" + "\n".join(tools) + "\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n"
+    for i in range(start, len(messages)):
+        const m: Message = messages[i].copy()
+        match m.role:
+            case Role.Call:
+                out += f"<|im_start|>assistant\n<tool_call>\n{m.text}\n</tool_call><|im_end|>\n"
+            case Role.Tool:
+                # The results that follow each other go in one message.
+                if i == 0 or messages[i - 1].role != Role.Tool:
+                    out += "<|im_start|>user"
+                out += f"\n<tool_response>\n{m.text}\n</tool_response>"
+                if i + 1 == len(messages) or messages[i + 1].role != Role.Tool:
+                    out += "<|im_end|>\n"
+            case _:
+                out += f"<|im_start|>{role_name(m.role)}\n{m.text}<|im_end|>\n"
+    out += "<|im_start|>assistant\n"
+    return out
+
+priv manual fn inst_text(messages: &vector[Message], tools: &vector[str], llama2: bool) -> str:
+    mut out: str = ""
+    mut system: str = ""
+    mut first: bool = True
+    # The tools are written before the last question; Mistral names each call by 9 characters.
+    mut last_user: size = len(messages)
+    for i in range(len(messages)):
+        if messages[i].role == Role.User:
+            last_user = i
+    mut calls: size = 0
+    for i in range(len(messages)):
+        const m: Message = messages[i].copy()
+        match m.role:
+            case Role.System:
+                system += m.text
+            case Role.User:
+                if i == last_user and len(tools) > 0:
+                    out += "[AVAILABLE_TOOLS] [" + ", ".join(tools) + "][/AVAILABLE_TOOLS]"
+                mut question: str = m.text.copy()
+                if first and system != "":
+                    if llama2:
+                        question = f"<<SYS>>\n{system}\n<</SYS>>\n\n{question}"
+                    else:
+                        question = f"{system}\n\n{question}"
+                out += f"[INST] {question} [/INST]"
+                first = False
+            case Role.Assistant:
+                out += f"{m.text}</s>"
+            case Role.Call:
+                calls += 1
+                out += "[TOOL_CALLS] [" + m.text.byte_slice(0, byte_len(m.text) - 1) + f", \"id\": \"{call_id(calls)}\"}}]</s>"
+            case Role.Tool:
+                out += f"[TOOL_RESULTS] {{\"content\": {json.to_text(&m.text)}, \"call_id\": \"{call_id(calls)}\"}}[/TOOL_RESULTS]"
+    return out
+
+# The name of the `n`-th call, 9 digits as Mistral wants.
+priv manual fn call_id(n: size) -> str:
+    mut text: str = f"{n}"
+    while byte_len(text) < 9:
+        text = "0" + text
+    return text
 
 priv manual fn role_name(role: Role) -> str:
     match role:
@@ -554,14 +817,342 @@ priv manual fn role_name(role: Role) -> str:
             return "system"
         case Role.User:
             return "user"
-        case Role.Assistant:
+        case Role.Assistant | Role.Call:
             return "assistant"
+        case Role.Tool:
+            return "tool"
 
 # The model's answer to a conversation: `generate` on its `chat_text`; `chat[T]` an answer
 # written as the JSON of a `T`.
 manual fn chat[T = str](model: &Model, messages: &vector[Message], max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: Optional[f32] = None, owned stop: Optional[vector[str]] = None, seed: Optional[u64] = None) -> T raises LlmError:
+    if len(model.remote) > 0:
+        return check remote_chat[T](&model.remote[0], messages, max_tokens, temperature, top_p, &stop, seed)
     const text: str = check chat_text(model, messages)
     return check generate[T](model, &text, max_tokens, temperature, top_k, top_p, repeat_penalty, stop, seed)
+
+# The model's answer to a conversation, where it may call one of the tools of `T`, an enum whose
+# cases are the tools and their fields the arguments (the comment above a case is its
+# description). The model writes freely; once it starts a call, only the JSON of a call of one
+# of the tools may follow, so that it always reads. After a `Reply.Call`, write `called(&reply)`
+# and then the tool's result as a `Role.Tool` message to the conversation, and ask again. See
+# `step` for the settings; `repeat_penalty` is 1.1 for words and 1.0 in a call unless given.
+manual fn chat_tools[T](model: &Model, messages: &vector[Message], max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: Optional[f32] = None, seed: Optional[u64] = None) -> Reply[T] raises LlmError:
+    if len(model.remote) > 0:
+        return check remote_tools[T](&model.remote[0], messages, max_tokens, temperature, top_p, seed)
+    const prompt: str = check chat_tools_text[T](model, messages)
+    if seed is not None:
+        random.seed(seed)
+    const format: tokenizer.Chat = model.inner[0].tokenizer.chat
+    # What starts a call, and how the call is written.
+    mut marker: str = "<tool_call>"
+    mut key: str = "arguments"
+    mut list: bool = False
+    if format == tokenizer.Chat.Llama3:
+        marker = "<|python_tag|>"
+        key = "parameters"
+    elif format == tokenizer.Chat.Inst:
+        marker = "[TOOL_CALLS]"
+        list = True
+    mut marker_id: Optional[u32] = None
+    if marker in model.inner[0].tokenizer.ids:
+        marker_id = model.inner[0].tokenizer.ids[marker]
+    mut words: f32 = 1.1
+    mut in_call: f32 = 1.0
+    if repeat_penalty is not None:
+        words = repeat_penalty
+        in_call = repeat_penalty
+    mut s: State = state(model)
+    mut out: vector[u8] = []
+    mut left: size = max_tokens
+    # Llama 3.1 writes a call as JSON from the start of its answer.
+    mut may_open: bool = format == tokenizer.Chat.Llama3
+    mut next: u32 = check step(model, &mut s, &encode(model, &prompt), temperature, top_k, top_p, words)
+    while left > 0:
+        if is_end(model, next):
+            break
+        left -= 1
+        mut call: Optional[vector[u8]] = None
+        if marker_id is not None and next == marker_id:
+            call = vector[u8]()
+        else:
+            for b in piece(model, next):
+                out.push(b)
+            const at: Optional[size] = find_bytes(&out, &marker.bytes())
+            if at is not None:
+                call = out[at + byte_len(marker):len(out)]
+            elif may_open:
+                mut lead: size = 0
+                while lead < len(out) and is_blank(&[out[lead]]):
+                    lead += 1
+                if lead < len(out):
+                    if out[lead] == 123:
+                        call = out[lead:len(out)]
+                    else:
+                        may_open = False
+        if call is not None:
+            check read(model, &mut s, &[next])
+            const settings: Settings = Settings(max_tokens=left, temperature=temperature, top_k=top_k, top_p=top_p, repeat_penalty=in_call, stop=None, seed=None)
+            return Reply.Call(check run_call[T](model, &mut s, &call, &key, list, &settings))
+        if len(s) >= model.context:
+            break
+        next = check step(model, &mut s, &[next], temperature, top_k, top_p, words)
+    return Reply.Text(str.from_any_bytes(&out))
+
+# Where `part` first starts in `bytes`, or None.
+priv manual fn find_bytes(bytes: &vector[u8], part: &vector[u8]) -> Optional[size]:
+    return stop_at(bytes, &[part.copy()])
+
+# The rest of a call whose first bytes are `start`, the model held to the JSON of a call of one
+# of the tools of `T`, and the call read.
+priv manual fn run_call[T](model: &Model, s: &mut State, start: &vector[u8], key: &str, list: bool, settings: &Settings) -> T raises LlmError:
+    const grammar: schema.Schema = schema.tools[T](key, list)
+    const pieces: vector[vector[u8]] = text_pieces(model)
+    mut m: schema.Matcher = schema.matcher(&grammar)
+    mut out: vector[u8] = []
+    mut lead: size = 0
+    while lead < len(start) and is_blank(&[start[lead]]):
+        lead += 1
+    if lead < len(start):
+        out = start[lead:len(start)]
+        if not schema.feed_all(&grammar, &mut m, &out):
+            raise LlmError(reason="the model's call does not fit its tools")
+    mut left: size = settings.max_tokens
+    while not m.is_done():
+        if len(s) >= model.context:
+            raise LlmError(reason=f"the context of {model.context} tokens is full before the model's call is whole")
+        if left == 0:
+            raise LlmError(reason=f"the model's call is not whole after {len(out)} bytes")
+        left -= 1
+        mut logits: vector[f32] = s.inner.logits.copy()
+        if settings.repeat_penalty != 1.0:
+            penalize(&mut logits, &s.recent, settings.repeat_penalty)
+        const next: u32 = check pick_json(&grammar, &m, &pieces, &model.inner[0].tokenizer.ends, &logits, settings, len(out) == 0)
+        if schema.feed_all(&grammar, &mut m, &pieces[size(next)]):
+            for b in &pieces[size(next)]:
+                out.push(b)
+        if not m.is_done():
+            check read(model, s, &[next])
+    return check read_call[T](&out, key, list)
+
+# The call of one of the tools of `T` that `bytes` write.
+priv manual fn read_call[T](bytes: &vector[u8], key: &str, list: bool) -> T raises LlmError:
+    mut value: json.Value = json.Value.Null
+    try:
+        value = check json.parse(&str.from_any_bytes(bytes))
+    except json.JsonError as e:
+        raise LlmError(reason=f"the model's call does not read: {e.reason}")
+    if list:
+        mut first: json.Value = json.Value.Null
+        match &value:
+            case json.Value.List(items):
+                if len(items) > 0:
+                    first = items[0].copy()
+            case _:
+                pass
+        value = first
+    mut name: str = ""
+    mut args: dict[str, json.Value] = dict()
+    match &value:
+        case json.Value.Object(fields):
+            if "name" in fields:
+                match &fields["name"]:
+                    case json.Value.Text(t):
+                        name = t.copy()
+                    case _:
+                        pass
+            if key in fields:
+                match &fields[key]:
+                    case json.Value.Object(given):
+                        args = given.copy()
+                    case _:
+                        pass
+        case _:
+            pass
+    comptime for v in variants(T):
+        if schema.tool_name(&v.name) == name:
+            mut out: T = empty[T](v)
+            comptime for f in fields(v):
+                const field_name: str = f.name
+                if field_name in args:
+                    try:
+                        check assign(&mut field(out, f), &args[field_name])
+                    except json.JsonError as e:
+                        raise LlmError(reason=f"the argument `{field_name}` of `{name}` does not read: {e.reason}")
+                elif not is_optional_slot(&field(out, f)):
+                    raise LlmError(reason=f"the call of `{name}` has no `{field_name}`")
+            return out
+    raise LlmError(reason=f"the model called `{name}`, which is not one of its tools")
+
+# `slot` set to `value`, read as its type.
+priv manual fn assign[X](slot: &mut X, value: &json.Value) raises json.JsonError:
+    slot = check json.parse[X](&json.to_text(value))
+
+# --- a distant model -------------------------------------------------------------------
+
+# A model served elsewhere, behind the chat API of OpenAI (`POST <base>/chat/completions`),
+# which OpenAI, Mistral, Ollama, vLLM and llama-server all answer.
+priv manual struct Remote:
+    base: str
+    name: str
+    key: Optional[Secret[str]]
+    timeout: f64
+
+# The model `name` served at `base` (`https://api.openai.com/v1`, `http://localhost:11434/v1`
+# for Ollama), sent `key` as a bearer token when there is one. `chat`, `chat[T]` (through the
+# server's `json_schema`), `chat_tools[T]` and `generate` (through `<base>/completions`) work as
+# for a model on this machine; `top_k` and `repeat_penalty` are not sent, and `stream` writes
+# the text once it is whole. What needs the model itself (`state`, `step`, `encode`, `logits`…)
+# raises `LlmError` where it can fail, and stops the program otherwise. Nothing is sent before
+# the first request.
+manual fn connect(base: &str, name: &str, owned key: Optional[Secret[str]] = None, timeout: f64 = 300.0) -> Model:
+    mut url: str = base.copy()
+    while url.ends_with("/"):
+        url = url.byte_slice(0, byte_len(url) - 1)
+    return Model(inner=[], context=0, runner=[], remote=[Remote(base=url, name=name.copy(), key=key, timeout=timeout)])
+
+# Stops the program when `model` is distant: for what needs the model's own weights.
+priv manual fn need_local(model: &Model, what: &str):
+    if len(model.remote) > 0:
+        panic(f"llm.{what} needs a model loaded on this machine, not one from `connect`")
+
+priv manual fn refuse_remote(model: &Model, what: &str) raises LlmError:
+    if len(model.remote) > 0:
+        raise LlmError(reason=f"llm.{what} needs a model loaded on this machine, not one from `connect`")
+
+# Sends `body` to `<base><path>` and reads the JSON of the answer.
+priv manual fn post_json(r: &Remote, path: &str, body: &str) -> json.Value raises LlmError:
+    const url: str = r.base + path
+    mut headers: dict[str, str] = dict()
+    if r.key is not None:
+        headers["Authorization"] = f"Bearer {r.key.revealed}"
+    mut answer: http.Response = empty[http.Response]()
+    try:
+        answer = check http.post(&url, &body.bytes(), content_type="application/json", headers=&headers, timeout=r.timeout)
+    except http.HttpError as e:
+        raise LlmError(reason=f"{url}: {e.reason}")
+    const text: str = str.from_any_bytes(&answer.body)
+    mut value: json.Value = json.Value.Null
+    try:
+        value = check json.parse(&text)
+    except json.JsonError as _:
+        pass
+    const status: i64 = http.code(&answer.status)
+    if status != 200:
+        mut said: str = text.copy()
+        match member(&member(&value, "error"), "message"):
+            case json.Value.Text(t):
+                said = t
+            case _:
+                pass
+        raise LlmError(reason=f"{url} answered {status}: {said}")
+    if value == json.Value.Null:
+        raise LlmError(reason=f"{url} did not answer JSON")
+    return value
+
+# The field `key` of an object, `Null` when there is none.
+priv manual fn member(value: &json.Value, key: &str) -> json.Value:
+    match value:
+        case json.Value.Object(fields):
+            if key in fields:
+                return fields[key].copy()
+        case _:
+            pass
+    return json.Value.Null
+
+# The first answer of a reply of the server: `choices[0]`.
+priv manual fn first_choice(value: &json.Value) -> json.Value raises LlmError:
+    match member(value, "choices"):
+        case json.Value.List(items):
+            if len(items) > 0:
+                return items[0].copy()
+        case _:
+            pass
+    raise LlmError(reason="the server's answer has no `choices`")
+
+priv manual fn text_of(value: &json.Value) -> str:
+    match value:
+        case json.Value.Text(t):
+            return t.copy()
+        case _:
+            return ""
+
+# The settings of a request, after `"model"`.
+priv manual fn settings_json(max_tokens: size, temperature: f32, top_p: f32, stop: &Optional[vector[str]], seed: Optional[u64]) -> str:
+    mut out: str = f", \"max_tokens\": {max_tokens}, \"temperature\": {temperature}, \"top_p\": {top_p}"
+    const listed: Optional[vector[str]] = stop.copy()
+    if listed is not None and len(listed) > 0:
+        mut texts: vector[str] = []
+        for t in &listed:
+            texts.push(json.to_text(t))
+        out += f", \"stop\": [{", ".join(&texts)}]"
+    if seed is not None:
+        out += f", \"seed\": {seed}"
+    return out
+
+# The conversation as the chat API reads it; a call and its result are named `call_<n>`.
+priv manual fn messages_json(messages: &vector[Message]) -> str raises LlmError:
+    mut out: vector[str] = []
+    mut calls: size = 0
+    for m in messages:
+        match m.role:
+            case Role.Call:
+                calls += 1
+                mut call: json.Value = json.Value.Null
+                try:
+                    call = check json.parse(&m.text)
+                except json.JsonError as e:
+                    raise LlmError(reason=f"a `Role.Call` message is not the JSON of a call: {e.reason}")
+                const name: str = text_of(&member(&call, "name"))
+                const arguments: str = json.to_text(&member(&call, "arguments"))
+                out.push(f"{{\"role\": \"assistant\", \"content\": null, \"tool_calls\": [{{\"id\": \"call_{calls}\", \"type\": \"function\", \"function\": {{\"name\": {json.to_text(&name)}, \"arguments\": {json.to_text(&arguments)}}}}}]}}")
+            case Role.Tool:
+                out.push(f"{{\"role\": \"tool\", \"tool_call_id\": \"call_{calls}\", \"content\": {json.to_text(&m.text)}}}")
+            case _:
+                out.push(f"{{\"role\": \"{role_name(m.role)}\", \"content\": {json.to_text(&m.text)}}}")
+    return "[" + ", ".join(&out) + "]"
+
+# `chat[T]` on a distant model: a `T` asked through `response_format`.
+priv manual fn remote_chat[T](r: &Remote, messages: &vector[Message], max_tokens: size, temperature: f32, top_p: f32, stop: &Optional[vector[str]], seed: Optional[u64]) -> T raises LlmError:
+    mut body: str = f"{{\"model\": {json.to_text(&r.name)}, \"messages\": {check messages_json(messages)}" + settings_json(max_tokens, temperature, top_p, stop, seed)
+    comptime if T != str:
+        const sample: T = empty[T]()
+        body += f", \"response_format\": {{\"type\": \"json_schema\", \"json_schema\": {{\"name\": \"answer\", \"schema\": {type_schema(&sample)}}}}}"
+    body += "}"
+    const answer: json.Value = check post_json(r, "/chat/completions", &body)
+    const content: str = text_of(&member(&member(&check first_choice(&answer), "message"), "content"))
+    comptime if T == str:
+        return content
+    else:
+        try:
+            return check json.parse[T](&content)
+        except json.JsonError as e:
+            raise LlmError(reason=f"the model's JSON does not read: {e.reason}")
+
+# `chat_tools[T]` on a distant model: the tools sent as functions, the first call read.
+priv manual fn remote_tools[T](r: &Remote, messages: &vector[Message], max_tokens: size, temperature: f32, top_p: f32, seed: Optional[u64]) -> Reply[T] raises LlmError:
+    const tools: vector[str] = tool_definitions[T]()
+    const body: str = f"{{\"model\": {json.to_text(&r.name)}, \"messages\": {check messages_json(messages)}" + settings_json(max_tokens, temperature, top_p, &None, seed) + ", \"tools\": [" + ", ".join(&tools) + "]}"
+    const answer: json.Value = check post_json(r, "/chat/completions", &body)
+    const message: json.Value = member(&check first_choice(&answer), "message")
+    match member(&message, "tool_calls"):
+        case json.Value.List(calls):
+            if len(calls) > 0:
+                const function: json.Value = member(&calls[0], "function")
+                const name: str = text_of(&member(&function, "name"))
+                mut arguments: str = text_of(&member(&function, "arguments"))
+                if arguments == "":
+                    arguments = "{}"
+                const call: str = f"{{\"name\": {json.to_text(&name)}, \"arguments\": {arguments}}}"
+                return Reply.Call(check read_call[T](&call.bytes(), "arguments", False))
+        case _:
+            pass
+    return Reply.Text(text_of(&member(&message, "content")))
+
+# `generate` on a distant model, through `<base>/completions`.
+priv manual fn remote_complete(r: &Remote, prompt: &str, max_tokens: size, temperature: f32, top_p: f32, stop: &Optional[vector[str]], seed: Optional[u64]) -> str raises LlmError:
+    const body: str = f"{{\"model\": {json.to_text(&r.name)}, \"prompt\": {json.to_text(prompt)}" + settings_json(max_tokens, temperature, top_p, stop, seed) + "}"
+    const answer: json.Value = check post_json(r, "/completions", &body)
+    return text_of(&member(&check first_choice(&answer), "text"))
 
 # --- inside ----------------------------------------------------------------------------
 

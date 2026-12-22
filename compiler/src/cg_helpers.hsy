@@ -136,12 +136,12 @@ manual fn definition(helper: &Helper) -> str:
         case 12:
             return float_to_int(&fname, &t, &helper.to)
         case 13:
-            const body: str = f"if (!{scalar_value("x")}) hsy_panic();\n    return (uint32_t)x;"
+            const body: str = f"if (!{scalar_value("x")}) hsy_panic(\"the number is not a character\");\n    return (uint32_t)x;"
             return function(&fname, "uint32_t", &f"{int_c_name(&t)} x", &body)
         case _:
             if t == "wide":
-                return function(&fname, "size_t", "__int128 i, size_t len", "if (i < 0 || i >= (__int128)len) hsy_panic();\n    return (size_t)i;")
-            return function(&fname, "size_t", "uint64_t i, size_t len", "if (__builtin_expect(i >= (uint64_t)len, 0)) hsy_panic();\n    return (size_t)i;")
+                return function(&fname, "size_t", "__int128 i, size_t len", "if (i < 0 || i >= (__int128)len) hsy_out_of_range((uint64_t)i, len);\n    return (size_t)i;")
+            return function(&fname, "size_t", "uint64_t i, size_t len", "if (__builtin_expect(i >= (uint64_t)len, 0)) hsy_out_of_range(i, len);\n    return (size_t)i;")
 
 # `position` checked against `length`. Up to 64 bits, one unsigned comparison does: a negative
 # index converted to `uint64_t` is larger than any length. 128-bit indexes compare as `__int128`.
@@ -158,7 +158,12 @@ manual fn overflow_op(name: &str, t: &str, builtin: &str) -> str:
     mut checked: str = f"__builtin_{builtin}_overflow(a, b, &r)"
     if builtin == "mul":
         checked = multiply(&c, "a", "b", "&r")
-    const body: str = f"{c} r;\n    if ({checked}) hsy_panic();\n    return r;"
+    mut what: str = "the multiplication"
+    if builtin == "add":
+        what = "the addition"
+    elif builtin == "sub":
+        what = "the subtraction"
+    const body: str = f"{c} r;\n    if ({checked}) hsy_panic(\"{what} does not fit in `{t}`\");\n    return r;"
     return function(name, &c, &f"{c} a, {c} b", &body)
 
 # `x * y` into `out`, true when it overflows: the prelude's own functions for 128-bit integers,
@@ -172,7 +177,7 @@ manual fn multiply(c: &str, x: &str, y: &str, out: &str) -> str:
 
 manual fn negation(name: &str, t: &str) -> str:
     const c: str = int_c_name(t)
-    const body: str = f"{c} r;\n    if (__builtin_sub_overflow(({c})0, a, &r)) hsy_panic();\n    return r;"
+    const body: str = f"{c} r;\n    if (__builtin_sub_overflow(({c})0, a, &r)) hsy_panic(\"the opposite does not fit in `{t}`\");\n    return r;"
     return function(name, &c, &f"{c} a", &body)
 
 # Exponentiation by squaring; a negative exponent stops the program.
@@ -180,10 +185,10 @@ manual fn power(name: &str, t: &str) -> str:
     const c: str = int_c_name(t)
     mut negative_check: str = ""
     if signed(t):
-        negative_check = "if (exp < 0) hsy_panic();\n    "
+        negative_check = "if (exp < 0) hsy_panic(\"the exponent is negative\");\n    "
     const step: str = multiply(&c, "result", "base", "&result")
     const square: str = multiply(&c, "base", "base", "&base")
-    const body: str = f"{negative_check}{c} result = 1;\n    while (exp > 0) {{\n        if ((exp & 1) && {step}) hsy_panic();\n        exp >>= 1;\n        if (exp > 0 && {square}) hsy_panic();\n    }}\n    return result;"
+    const body: str = f"{negative_check}{c} result = 1;\n    while (exp > 0) {{\n        if ((exp & 1) && {step}) hsy_panic(\"the power does not fit in `{t}`\");\n        exp >>= 1;\n        if (exp > 0 && {square}) hsy_panic(\"the power does not fit in `{t}`\");\n    }}\n    return result;"
     return function(name, &c, &f"{c} base, {c} exp", &body)
 
 # The next value of a `range` loop; overflowing means the loop is over.
@@ -199,21 +204,21 @@ manual fn scalar_value(x: &str) -> str:
 # The builtin computes `x + 0` exactly and reports whether it fits in the target type.
 manual fn int_to_int(name: &str, source: &str, to: &str) -> str:
     const c: str = int_c_name(to)
-    const body: str = f"{c} r;\n    if (__builtin_add_overflow(x, 0, &r)) hsy_panic();\n    return r;"
+    const body: str = f"{c} r;\n    if (__builtin_add_overflow(x, 0, &r)) hsy_panic(\"the value does not fit in `{to}`\");\n    return r;"
     return function(name, &c, &f"{int_c_name(source)} x", &body)
 
 # Truncating division; dividing the minimum signed value by -1 overflows.
 manual fn division(name: &str, t: &str) -> str:
     const c: str = int_c_name(t)
-    mut body: str = "if (b == 0) hsy_panic();\n"
+    mut body: str = "if (b == 0) hsy_panic(\"division by zero\");\n"
     if signed(t):
-        body += f"    if (b == -1) {{\n        {c} r;\n        if ({multiply(&c, "a", "b", "&r")}) hsy_panic();\n        return r;\n    }}\n"
+        body += f"    if (b == -1) {{\n        {c} r;\n        if ({multiply(&c, "a", "b", "&r")}) hsy_panic(\"the division does not fit in `{t}`\");\n        return r;\n    }}\n"
     body += "    return a / b;"
     return function(name, &c, &f"{c} a, {c} b", &body)
 
 manual fn modulo(name: &str, t: &str) -> str:
     const c: str = int_c_name(t)
-    mut body: str = "if (b == 0) hsy_panic();\n"
+    mut body: str = "if (b == 0) hsy_panic(\"division by zero\");\n"
     if signed(t):
         body += "    if (b == -1) return 0;\n"
     body += "    return a % b;"
@@ -222,7 +227,7 @@ manual fn modulo(name: &str, t: &str) -> str:
 # Shifting by the width of the type or more stops the program.
 manual fn shift(name: &str, t: &str, result: &str) -> str:
     const c: str = int_c_name(t)
-    const body: str = f"if (n >= {bits(t)}) hsy_panic();\n    return {result};"
+    const body: str = f"if (n >= {bits(t)}) hsy_panic(\"shift amount out of range\");\n    return {result};"
     return function(name, &c, &f"{c} a, unsigned __int128 n", &body)
 
 # Left shift that stops the program when a bit is lost: the result must shift back to the
@@ -230,7 +235,7 @@ manual fn shift(name: &str, t: &str, result: &str) -> str:
 manual fn left_shift(name: &str, t: &str) -> str:
     const c: str = int_c_name(t)
     const u: str = int_c_name(&unsigned_of(t))
-    const body: str = f"if (n >= {bits(t)}) hsy_panic();\n    {c} r = ({c})(({u})a << n);\n    if (r >> n != a) hsy_panic();\n    return r;"
+    const body: str = f"if (n >= {bits(t)}) hsy_panic(\"shift amount out of range\");\n    {c} r = ({c})(({u})a << n);\n    if (r >> n != a) hsy_panic(\"the shift does not fit in `{t}`\");\n    return r;"
     return function(name, &c, &f"{c} a, unsigned __int128 n", &body)
 
 # 2 to the power `n`, as the shortest float text that reads back the same: `2147483648.0`, `1.8446744073709552e19`.
@@ -271,7 +276,7 @@ manual fn float_to_int(name: &str, source: &str, to: &str) -> str:
     mut c_from: str = "double"
     if source == "f32":
         c_from = "float"
-    const body: str = f"if (!({low} && x < {high})) hsy_panic();\n    return ({int_c_name(to)})x;"
+    const body: str = f"if (!({low} && x < {high})) hsy_panic(\"the value does not fit in `{to}`\");\n    return ({int_c_name(to)})x;"
     return function(name, &int_c_name(to), &f"{c_from} x", &body)
 
 manual fn power_of_two_value(n: u32) -> f64:

@@ -1,0 +1,21 @@
+from io import print
+
+# The first type met is a vector of `shared` nodes, which hold such vectors themselves.
+managed struct Node:
+    value: i32
+    kids: vector[shared[Node]]
+
+managed fn make(value: i32) -> vector[shared[Node]]:
+    return [shared(Node(value=value, kids=[]))]
+
+managed fn total(all: vector[shared[Node]]) -> i32:
+    sum = 0
+    for n in all:
+        sum += n.value + total(n.kids)
+    return sum
+
+managed fn main():
+    all = make(1)
+    all[0].kids.push(shared(Node(value=2, kids=make(3))))
+    print(f"{len(all[0].kids)} {total(all)} {make(7)[0].value}")
+# expect: 1 6 7

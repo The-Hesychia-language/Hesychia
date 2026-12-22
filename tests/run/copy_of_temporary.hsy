@@ -1,0 +1,16 @@
+from io import print
+
+manual struct Box:
+    items: vector[str]
+
+manual fn make() -> Box:
+    return Box(items=["a", "b"])
+
+# `.copy()` of a temporary value releases it once copied (valgrind checks it).
+manual fn main():
+    const line: str = "GET /x HTTP/1.1"
+    mut target: str = ""
+    target = line.split(" ")[1].copy()
+    const items: vector[str] = make().items.copy()
+    print(f"{target} {items}")
+# expect: /x ['a', 'b']

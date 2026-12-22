@@ -12,8 +12,12 @@ priv extern fn c_getenv(name: ptr[u8]) -> Optional[ptr[u8]]
 priv extern fn c_getcwd(buffer: ptr[u8], length: size) -> Optional[ptr[u8]]
 @symbol("hsy_set_env")
 priv extern fn c_set_env(name: ptr[u8], value: ptr[u8]) -> i32
+@symbol("hsy_unset_env")
+priv extern fn c_unset_env(name: ptr[u8]) -> i32
+@symbol("hsy_wipe")
+priv extern fn wipe(at: ptr[u8], count: size)
 @symbol("hsy_process_run")
-priv extern fn c_process_run(argv: ptr[Optional[ptr[u8]]], cwd: Optional[ptr[u8]], capture: i32) -> ptr[u8]
+priv extern fn c_process_run(argv: ptr[Optional[ptr[u8]]], cwd: Optional[ptr[u8]], capture: i32, input: ptr[u8], input_length: size, has_input: i32) -> ptr[u8]
 @symbol("hsy_process_code")
 priv extern fn c_process_code(process: ptr[u8]) -> i32
 @symbol("hsy_process_failure")
@@ -28,6 +32,10 @@ priv extern fn c_process_length(process: ptr[u8], which: i32) -> size
 priv extern fn c_process_close(process: ptr[u8])
 @symbol("hsy_error_text")
 priv extern fn error_text() -> ptr[u8]
+@symbol("access")
+priv extern fn c_access(path: ptr[u8], mode: i32) -> i32
+@symbol("hsy_is_file")
+priv extern fn is_file(path: ptr[u8]) -> i32
 @symbol("exit")
 priv extern fn c_exit(code: i32)
 
@@ -40,15 +48,37 @@ manual fn args() -> vector[str]:
 
 # The value of an environment variable.
 manual fn env(name: &str) -> Optional[str]:
+    if name.contains("\0"):
+        return None
     const value: Optional[ptr[u8]] = c_getenv(name.to_c())
     if value is None:
         return None
     return str.from_c(value)
 
+# An environment variable holding a key, a token or a password, as a `Secret`: shown `***`,
+# wiped when released. By default it is then taken out of the environment: its text there is
+# overwritten with zeros (on Linux, `/proc/<pid>/environ` no longer shows it) and the variable
+# removed, so the programs started with `run` and `output` do not inherit it, and a second
+# `secret(name)` gives `None`. `keep=True` leaves it where it was.
+manual fn secret(name: &str, keep: bool = False) -> Optional[Secret[str]]:
+    if name.contains("\0"):
+        return None
+    const value: Optional[ptr[u8]] = c_getenv(name.to_c())
+    if value is None:
+        return None
+    const text: str = str.from_c(value)
+    if not keep:
+        wipe(value, byte_len(text))
+        _ = c_unset_env(name.to_c())
+    return Secret(text)
+
 # Sets an environment variable, for this program and the programs it runs from then on.
 manual fn set_env(name: &str, value: &str) raises IoError:
     if byte_len(name) == 0 or name.contains("="):
         raise IoError(path=name.copy(), reason="an environment variable's name is not empty and has no `=`")
+    # C ends a text at its first zero byte.
+    if name.contains("\0") or value.contains("\0"):
+        raise IoError(path=name.copy(), reason="an environment variable holds no zero byte")
     if c_set_env(name.to_c(), value.to_c()) != 0:
         raise IoError(path=name.copy(), reason=str.from_c(error_text()))
 
@@ -72,26 +102,32 @@ manual struct Output:
 
 # Runs a program, its name first, `os.run(["git", "status"])`, and gives its exit code. Its
 # output goes where this program's goes. `cwd=` names the folder it runs in, this program's
-# by default.
-manual fn run(command: &vector[str], cwd: &str = "") -> i32 raises IoError:
-    const process: ptr[u8] = check start(command, cwd, False)
+# by default. `input=` is the text the program reads as its input, `os.run(["sort"],
+# input="b\na\n")`; without it, the program reads this program's input.
+manual fn run(command: &vector[str], cwd: &str = "", input: &str = "") -> i32 raises IoError:
+    const process: ptr[u8] = check start(command, cwd, False, input)
     const code: i32 = c_process_code(process)
     c_process_close(process)
     return code
 
-# Runs a program as `run` does, and gives what it wrote, its output and its errors apart:
-# `os.output(["hsy", "--version"]).out`. It waits until the program has ended.
-manual fn output(command: &vector[str], cwd: &str = "") -> Output raises IoError:
-    const process: ptr[u8] = check start(command, cwd, True)
+# Runs a program as `run` does, `input=` included, and gives what it wrote, its output and its
+# errors apart: `os.output(["hsy", "--version"]).out`. It waits until the program has ended.
+manual fn output(command: &vector[str], cwd: &str = "", input: &str = "") -> Output raises IoError:
+    const process: ptr[u8] = check start(command, cwd, True, input)
     const result: Output = Output(code=c_process_code(process), out=bytes_of(process, 1), err=bytes_of(process, 2))
     c_process_close(process)
     return result
 
 # The program of `command`, run to its end; `IoError` if the folder or the program is missing.
-priv manual fn start(command: &vector[str], cwd: &str, capture: bool) -> ptr[u8] raises IoError:
+priv manual fn start(command: &vector[str], cwd: &str, capture: bool, input: &str) -> ptr[u8] raises IoError:
     if len(command) == 0:
         raise IoError(path="", reason="a program to run needs its name")
     mut argv: vector[Optional[ptr[u8]]] = []
+    for word in command:
+        if word.contains("\0"):
+            raise IoError(path=command[0].copy(), reason="an argument of a program holds no zero byte")
+    if cwd.contains("\0"):
+        raise IoError(path=cwd.copy(), reason="no such folder")
     for i in range(len(command)):
         argv.push(command[i].to_c())
     argv.push(None)
@@ -101,7 +137,10 @@ priv manual fn start(command: &vector[str], cwd: &str, capture: bool) -> ptr[u8]
     mut flag: i32 = 0
     if capture:
         flag = 1
-    const process: ptr[u8] = c_process_run(ptr(&argv[0]), folder, flag)
+    mut has_input: i32 = 0
+    if byte_len(input) > 0:
+        has_input = 1
+    const process: ptr[u8] = c_process_run(ptr(&argv[0]), folder, flag, input.to_c(), byte_len(input), has_input)
     const failure: i32 = c_process_failure(process)
     if failure == 0:
         return process
@@ -117,6 +156,60 @@ priv manual fn bytes_of(process: ptr[u8], which: i32) -> vector[u8]:
     for i in range(c_process_length(process, which)):
         bytes.push(data[i])
     return bytes
+
+# The path of the program `name` that `run` would start, found as the system finds it: in each
+# folder of `PATH`, and on Windows with each extension of `PATHEXT` (`.exe`, `.bat`...). `None`
+# when it is nowhere; a `name` with a `/` (or `\` on Windows) is given back if it exists.
+manual fn which(name: &str) -> Optional[str]:
+    comptime if target.os == "windows":
+        if name.contains("/") or name.contains("\\"):
+            return found_file(name)
+        mut extensions: vector[str] = [""]
+        const listed: Optional[str] = env("PATHEXT")
+        if listed is not None:
+            for ext in listed.split(";"):
+                if byte_len(ext) > 0:
+                    extensions.push(ext.lower())
+        else:
+            extensions = ["", ".exe", ".bat", ".cmd"]
+        for folder in path_folders(";"):
+            for ext in &extensions:
+                const candidate: Optional[str] = found_file(&(folder + "\\" + name + ext))
+                if candidate is not None:
+                    return candidate
+        return None
+    else:
+        if name.contains("/"):
+            return runnable(name)
+        for folder in path_folders(":"):
+            const candidate: Optional[str] = runnable(&(folder + "/" + name))
+            if candidate is not None:
+                return candidate
+        return None
+
+# The folders of `PATH`, an empty one being the current folder.
+priv manual fn path_folders(separator: &str) -> vector[str]:
+    mut folders: vector[str] = []
+    const listed: Optional[str] = env("PATH")
+    if listed is None:
+        return folders
+    for folder in listed.split(separator):
+        if byte_len(folder) == 0:
+            folders.push(".")
+        else:
+            folders.push(folder.copy())
+    return folders
+
+# `path` when it is a file this program may run.
+priv manual fn runnable(path: &str) -> Optional[str]:
+    if not path.contains("\0") and c_access(path.to_c(), 1) == 0 and is_file(path.to_c()) == 1:
+        return path.copy()
+    return None
+
+priv manual fn found_file(path: &str) -> Optional[str]:
+    if not path.contains("\0") and is_file(path.to_c()) == 1:
+        return path.copy()
+    return None
 
 # Ends the program now, with `code` (0 for success). Values still alive are not released.
 manual fn exit(code: i32):

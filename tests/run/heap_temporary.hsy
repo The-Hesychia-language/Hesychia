@@ -1,0 +1,38 @@
+from io import print
+
+managed struct Box:
+    name: str
+    items: vector[str]
+    next: Optional[heap[Box]]
+
+managed fn make(name: str) -> heap[Box]:
+    return Box(name=name, items=[name + "1", name + "2"], next=None)
+
+managed fn told(name: str) -> heap[Box]:
+    print(f"make {name}")
+    return make(name)
+
+managed fn told_index() -> i32:
+    print("index")
+    return 1
+
+managed fn main():
+    name = make("a").name
+    print(f"{name} {make("b").name} {make("c").items[1]} {len(make("d").items)}")
+    for item in make("e").items:
+        print(item)
+    for item in make("f").items[0]:
+        print(f"{item}")
+    kept = [make("g").items, make("h").items]
+    print(f"{kept}")
+    # The call runs once.
+    print(f"{told("i").items[told_index()]}")
+# expect: a b c2 2
+# expect: e1
+# expect: e2
+# expect: f
+# expect: 1
+# expect: [['g1', 'g2'], ['h1', 'h2']]
+# expect: make i
+# expect: index
+# expect: i2

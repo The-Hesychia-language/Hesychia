@@ -36,7 +36,7 @@ static hsy_page* hsy_page_new(size_t size) {
     if (memory == MAP_FAILED) memory = NULL;
 #endif
     if (!memory) {
-        hsy_panic_says("out of memory");
+        hsy_panic("out of memory");
     }
     hsy_page* page = (hsy_page*)memory;
     page->next = NULL;
@@ -59,7 +59,7 @@ static size_t hsy_whole_pages(size_t size) {
 uint8_t* hsy_arena_new(size_t page);
 uint8_t* hsy_arena_new(size_t page) {
     hsy_arena* a = (hsy_arena*)calloc(1, sizeof(hsy_arena));
-    if (!a) hsy_panic();
+    if (!a) hsy_panic("out of memory");
     a->page = hsy_whole_pages(page < sizeof(hsy_page) * 2 ? sizeof(hsy_page) * 2 : page);
     a->pages = hsy_page_new(a->page);
     a->generation = hsy_arena_next_generation();
@@ -69,14 +69,15 @@ uint8_t* hsy_arena_bytes(uint8_t* arena, size_t count, size_t align);
 uint8_t* hsy_arena_bytes(uint8_t* arena, size_t count, size_t align) {
     hsy_arena* a = (hsy_arena*)arena;
     if (align == 0 || (align & (align - 1)) != 0) {
-        hsy_panic_says("mem: an alignment is a power of two");
+        hsy_panic("mem: an alignment is a power of two");
     }
+    if (count > (size_t)-1 / 4 || align > (size_t)-1 / 4) hsy_panic("mem: more bytes asked for than there can be");
     hsy_page* page = a->pages;
     size_t at = (page->used + align - 1) & ~(align - 1);
     if (at + count > page->size || at < page->used) {
         /* A new page, large enough for this request when it is larger than a page. */
         size_t need = sizeof(hsy_page) + align + count;
-        if (need < count) hsy_panic();
+        if (need < count) hsy_panic("more bytes asked for than there can be");
         hsy_page* fresh = hsy_page_new(need > a->page ? hsy_whole_pages(need) : a->page);
         fresh->next = a->pages;
         a->pages = fresh;
@@ -93,7 +94,7 @@ void hsy_arena_keep(uint8_t* arena, void* value, void (*release)(void*)) {
     if (a->count == a->cap) {
         size_t cap = a->cap ? a->cap * 2 : 16;
         hsy_arena_entry* grown = (hsy_arena_entry*)realloc(a->entries, cap * sizeof(hsy_arena_entry));
-        if (!grown) hsy_panic();
+        if (!grown) hsy_panic("out of memory");
         a->entries = grown;
         a->cap = cap;
     }
@@ -124,12 +125,12 @@ uint64_t hsy_arena_generation(uint8_t* arena) { return ((hsy_arena*)arena)->gene
 void* hsy_arena_at(uint8_t* arena, uint64_t generation, void* at, size_t count, size_t index, size_t size);
 void* hsy_arena_at(uint8_t* arena, uint64_t generation, void* at, size_t count, size_t index, size_t size) {
     if (((hsy_arena*)arena)->generation != generation) {
-        hsy_panic_says("mem: this `Ref` belongs to another arena, or to one reset since");
+        hsy_panic("mem: this `Ref` belongs to another arena, or to one reset since");
     }
     if (index >= count) {
         char text[96];
         snprintf(text, sizeof text, "mem: index %zu is out of bounds for a `Ref` of %zu", index, count);
-        hsy_panic_says(text);
+        hsy_panic(text);
     }
     return (uint8_t*)at + index * size;
 }

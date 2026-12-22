@@ -1,0 +1,25 @@
+from io import print
+
+manual fn count(x: i32, names: &dict[str, str] = {}, tags: &set[str] = {}, v: &vector[i32] = []) -> size:
+    return len(names) + len(tags) + len(v)
+
+managed fn total(items: vector[str] = []) -> i64:
+    return len(items)
+
+manual struct Settings:
+    labels: dict[str, str] = {}
+    priv seen: vector[str]
+
+    method add(&mut self, owned key: str, owned value: str):
+        self.labels[key] = value
+
+managed fn main():
+    print(f"{count(1)} {count(1, names={"a": "b"}, v=[1, 2])} {count(1, tags={"t"})}")
+    print(f"{total()} {total(["x", "y"])}")
+    mut s = Settings()
+    s.add("k", "v")
+    mut other = Settings()
+    print(f"{len(s.labels)} {len(other.labels)}")
+# expect: 0 3 1
+# expect: 0 2
+# expect: 1 0

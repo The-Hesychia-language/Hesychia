@@ -1,6 +1,7 @@
 # Compilation pipeline: source, C, then a native binary through the system C compiler.
 
-from io import print, stderr, IoError
+from io import print, stderr, IoError, File
+import io
 import os
 import fs
 from diag import Diagnostic
@@ -40,6 +41,9 @@ manual struct Input:
     # Each binary the project builds, by name, with its file: `[[bin]]`, or the project's name
     # and `src/main.hsy`. `entry` and `name` are those of the one being built.
     bins: vector[(str, str)]
+    # The files each binary has attached, by its name, and those of the one being built.
+    attached: dict[str, vector[str]]
+    attach: vector[str]
 
 manual struct BuildOptions:
     release: bool
@@ -71,7 +75,7 @@ manual fn last_dot(name: &str) -> Optional[size]:
 
 manual fn file_input(path: &str) -> Input:
     const name: str = stem(path)
-    return Input(entry=path.copy(), project=single_file(path), name=name.copy(), target_dir=None, label=path.copy(), bins=[(name.copy(), path.copy())])
+    return Input(entry=path.copy(), project=single_file(path), name=name.copy(), target_dir=None, label=path.copy(), bins=[(name.copy(), path.copy())], attached=dict(), attach=[])
 
 # The project whose `hesychia.toml` is in `dir` or above, built from `src/main.hsy` or from the
 # files of its `[[bin]]`.
@@ -87,16 +91,21 @@ manual fn project_input(dir: &str) -> Input raises Failure:
     mut name: str = "out"
     mut version: str = ""
     mut bins: vector[(str, str)] = []
+    mut attached: dict[str, vector[str]] = dict()
     const manifest: Optional[Manifest] = project.manifest.copy()
     if manifest is not None:
         name = manifest.name.copy()
         version = manifest.version.copy()
         for bin in &manifest.bins:
             bins.push((bin.name.copy(), bin.path.copy()))
+            attached[bin.name.copy()] = bin.attach.copy()
     if len(bins) == 0:
         bins.push((name.copy(), join(&root, "src/main.hsy")))
     const first: (str, str) = bins[0].copy()
-    return Input(entry=first[1].copy(), project=project, name=first[0].copy(), target_dir=join(&root, "target"), label=f"{name} v{version} ({root})", bins=bins)
+    mut attach: vector[str] = []
+    if first[0] in attached:
+        attach = attached[first[0]].copy()
+    return Input(entry=first[1].copy(), project=project, name=first[0].copy(), target_dir=join(&root, "target"), label=f"{name} v{version} ({root})", bins=bins, attached=attached, attach=attach)
 
 # The binaries to build: the one `--bin` names, or all of them.
 manual fn binaries(input: &Input, only: &Optional[str]) -> vector[(str, str)] raises Failure:
@@ -121,6 +130,9 @@ manual fn runnable(input: &Input, only: &Optional[str]) -> (str, str) raises Fai
 manual fn select(input: &mut Input, bin: &(str, str)):
     input.name = bin[0].copy()
     input.entry = bin[1].copy()
+    input.attach = []
+    if bin[0] in input.attached:
+        input.attach = input.attached[bin[0]].copy()
 
 manual fn bin_names(input: &Input) -> str:
     mut names_listed: vector[str] = []
@@ -160,6 +172,10 @@ manual fn temp_dir() -> str:
         return "C:\\Windows\\Temp"
     else:
         return "/tmp"
+
+# This process's number, for names of files no other process uses.
+manual fn process_id() -> i32:
+    return c_getpid()
 
 # A path in the temporary folder, unique to this process.
 manual fn temp_path(name: &str) -> str:
@@ -368,9 +384,21 @@ manual fn signatures(tables: &Tables) -> dict[str, Signature]:
 
 # Compiles the input into a binary for `platform` and gives its path; `only` says it is the one
 # platform this command builds for.
-manual fn build(input: &Input, options: &BuildOptions, platform: &Platform, only: bool) -> str raises Failure:
+# The C of a program, and how the C compiler is to build it.
+manual struct CJob:
+    compiler: str
+    code: str
+    flags: CFlags
+
+# Translates the program to C, and finds the C compiler and the flags it needs.
+manual fn prepare(input: &Input, options: &BuildOptions, platform: &Platform, only: bool) -> CJob raises Failure:
     const compiler: str = check c_compiler(platform, only)
     const c_code: str = check compile_to_c(input, options, platform)
+    const flags: CFlags = CFlags(release=options.release, intel_asm=has_line(&c_code, "__asm__ volatile"), threads=has_line(&c_code, "#include <pthread.h>"), net=has_line(&c_code, "#include <winsock2.h>"), tls=has_line(&c_code, "#include <openssl/ssl.h>"), crypto=has_line(&c_code, "#include <openssl/evp.h>"), security=has_line(&c_code, "#include <aclapi.h>"), libraries=has_line(&c_code, "#include <dlfcn.h>"), links=input.project.links.copy(), attached="")
+    return CJob(compiler=compiler, code=c_code, flags=flags)
+
+manual fn build(input: &Input, options: &BuildOptions, platform: &Platform, only: bool) -> str raises Failure:
+    const job: CJob = check prepare(input, options, platform, only)
     mut output: str = binary_path(input, platform, options.release)
     const chosen: Optional[str] = options.output.copy()
     if chosen is not None:
@@ -381,30 +409,118 @@ manual fn build(input: &Input, options: &BuildOptions, platform: &Platform, only
             check fs.make_dir(&dir, parents=True)
         except IoError as e:
             raise Failure(message=f"cannot create {dir}: {e.reason}")
-    mut c_path: str = ""
+    mut c_path: str = temp_path(&f"hsy-{input.name}") + ".c"
     if options.emit_c:
         c_path = with_extension(&output, "c")
-    else:
-        c_path = temp_path(&f"hsy-{input.name}") + ".c"
+    if len(input.attach) == 0:
+        check compile_job(&job, platform, &c_path, &output, not options.emit_c)
+        return output
+    if platform.os == "macos":
+        # The linker places them in a section of their own, which the code signature covers.
+        const payload: str = temp_path(&f"hsy-{input.name}") + ".attached"
+        try:
+            const out: File = check fs.open(&payload, fs.Mode.Write)
+            check write_attached(&input.attach, &out, 0)
+        except IoError as e:
+            raise Failure(message=f"cannot attach the files: {e.reason}")
+        mut with_payload: CJob = job.copy()
+        with_payload.flags.attached = payload.copy()
+        mut failed: Optional[Failure] = None
+        try:
+            check compile_job(&with_payload, platform, &c_path, &output, not options.emit_c)
+        except Failure as f:
+            failed = f
+        try:
+            check fs.remove(&payload)
+        except IoError as _:
+            pass
+        const stopped: Optional[Failure] = failed
+        if stopped is not None:
+            raise stopped
+        return output
+    check compile_job(&job, platform, &c_path, &output, not options.emit_c)
     try:
-        check fs.write_bytes(&c_path, &c_code.bytes())
+        const info: fs.Stat = check fs.stat(&output)
+        const end: u64 = info.size
+        const out: File = check fs.open(&output, fs.Mode.Append)
+        check write_attached(&input.attach, &out, end)
+    except IoError as e:
+        raise Failure(message=f"cannot attach the files to {output}: {e.reason}")
+    return output
+
+# Writes `files` to `out`, whose next byte is `base` bytes into its file: each file at a multiple
+# of 4096 bytes, so that it can be mapped as it is, then the table `fs.attached` reads (for each,
+# the length of its name, its name, how far before the table it starts, and its size), the
+# length of the table, and `HSYATTCH`.
+manual fn write_attached(files: &vector[str], out: &File, base: u64) raises IoError:
+    mut pos: u64 = base
+    mut table: vector[u8] = []
+    mut starts: vector[u64] = []
+    mut sizes: vector[u64] = []
+    for path in files:
+        const pad: u64 = (4096 - pos % 4096) % 4096
+        check write_all(out, &vector_of(0, size(pad)))
+        pos += pad
+        starts.push(pos)
+        const source: File = check fs.open(path)
+        mut count: u64 = 0
+        while True:
+            const chunk: vector[u8] = check io.sys_read(&source, 1048576)
+            if len(chunk) == 0:
+                break
+            check write_all(out, &chunk)
+            count += u64(len(chunk))
+        sizes.push(count)
+        pos += count
+    for i in range(len(files)):
+        const name: vector[u8] = fs.name(&files[i]).bytes()
+        push_word(&mut table, u64(len(name)), 4)
+        for b in &name:
+            table.push(b)
+        push_word(&mut table, pos - starts[i], 8)
+        push_word(&mut table, sizes[i], 8)
+    push_word(&mut table, u64(len(table)), 8)
+    for b in "HSYATTCH".bytes():
+        table.push(b)
+    check write_all(out, &table)
+
+manual fn write_all(out: &File, bytes: &vector[u8]) raises IoError:
+    mut done: size = 0
+    while done < len(bytes):
+        const rest: vector[u8] = bytes[done:len(bytes)]
+        done += check io.sys_write(out, &rest)
+
+manual fn vector_of(byte: u8, count: size) -> vector[u8]:
+    mut out: vector[u8] = []
+    for _ in range(count):
+        out.push(byte)
+    return out
+
+# `value` as `count` little-endian bytes.
+manual fn push_word(out: &mut vector[u8], value: u64, count: size):
+    for k in range(count):
+        out.push(u8.truncate(value >> u64(8 * k)))
+
+# Writes the C of `job` to `c_path` and builds `output` from it; the C is removed afterwards
+# when `remove_c`.
+manual fn compile_job(job: &CJob, platform: &Platform, c_path: &str, output: &str, remove_c: bool) raises Failure:
+    try:
+        check fs.write_bytes(c_path, &job.code.bytes())
     except IoError as e:
         raise Failure(message=f"cannot write {c_path}: {e.reason}")
-    const flags: CFlags = CFlags(release=options.release, intel_asm=has_line(&c_code, "__asm__ volatile"), threads=has_line(&c_code, "#include <pthread.h>"), net=has_line(&c_code, "#include <winsock2.h>"), tls=has_line(&c_code, "#include <openssl/ssl.h>"), libraries=has_line(&c_code, "#include <dlfcn.h>"), links=input.project.links.copy())
     mut failed: Optional[Failure] = None
     try:
-        check run_c_compiler(&compiler, platform, &c_path, &output, &flags)
+        check run_c_compiler(&job.compiler, platform, c_path, output, &job.flags)
     except Failure as f:
         failed = f
-    if not options.emit_c:
+    if remove_c:
         try:
-            check fs.remove(&c_path)
+            check fs.remove(c_path)
         except IoError as _:
             pass
     const stopped: Optional[Failure] = failed
     if stopped is not None:
         raise stopped
-    return output
 
 # Whether a line of the C starts with `start`: code, not a string that holds it.
 manual fn has_line(c_code: &str, start: &str) -> bool:
@@ -431,13 +547,33 @@ manual struct CFlags:
     # TLS connections are made: OpenSSL is linked, and on Windows the system's certificate and
     # random-number libraries it uses.
     tls: bool
+    # `crypto` is used: OpenSSL's libcrypto is linked, and on Windows the system's libraries it
+    # uses.
+    crypto: bool
+    # Files' owners and permissions are read, or programs started in a sandbox: on Windows,
+    # through `advapi32` and `userenv`.
+    security: bool
     # Libraries are opened while the program runs (`ai.gpu` opens Vulkan): `dlopen` is in
     # `libdl` on older Linux systems.
     libraries: bool
     # `[settings] links`, after the code that uses them.
     links: vector[str]
+    # On macOS, the file of attached files the linker places in `__HSY,__attached`; `""` when
+    # there are none.
+    attached: str
 
 manual fn run_c_compiler(compiler: &str, platform: &Platform, c_path: &str, output: &str, flags: &CFlags) raises Failure:
+    const command: vector[str] = c_command(compiler, platform, c_path, output, flags)
+    mut code: i32 = 0
+    try:
+        code = check os.run(&command)
+    except IoError as e:
+        raise Failure(message=f"cannot run the C compiler `{compiler}` for {triple(platform)}: {e.reason}")
+    if code != 0:
+        raise Failure(message=f"the C compiler `{compiler}` failed on the generated code")
+
+# The command that builds `output` from `c_path`.
+manual fn c_command(compiler: &str, platform: &Platform, c_path: &str, output: &str, flags: &CFlags) -> vector[str]:
     mut command: vector[str] = [compiler.copy(), "-std=c11", "-o", output.copy(), c_path.copy()]
     const optimization: vector[str] = c_flags(platform, flags.release)
     for f in &optimization:
@@ -450,22 +586,24 @@ manual fn run_c_compiler(compiler: &str, platform: &Platform, c_path: &str, outp
         command.push(f"-l{name}")
     if flags.tls:
         command.push("-lssl")
+    if flags.tls or flags.crypto:
         command.push("-lcrypto")
         if platform.os == "windows":
             command.push("-lcrypt32")
             command.push("-lbcrypt")
+            command.push("-lws2_32")
+    if flags.security and platform.os == "windows":
+        command.push("-luserenv")
+        command.push("-ladvapi32")
     if flags.net and platform.os == "windows":
         command.push("-lws2_32")
     if flags.libraries and platform.os != "windows":
         command.push("-ldl")
+    if flags.attached != "":
+        command.push(f"-Wl,-sectcreate,__HSY,__attached,{flags.attached}")
+        command.push("-Wl,-sectalign,__HSY,__attached,0x4000")
     command.push("-lm")
-    mut code: i32 = 0
-    try:
-        code = check os.run(&command)
-    except IoError as e:
-        raise Failure(message=f"cannot run the C compiler `{compiler}` for {triple(platform)}: {e.reason}")
-    if code != 0:
-        raise Failure(message=f"the C compiler `{compiler}` failed on the generated code")
+    return command
 
 # Debug keeps symbols for debuggers; release optimizes for speed (-O2) and drops unused code. Both
 # read `#pragma omp simd`, set on loops whose turns are independent (-fopenmp-simd: no OpenMP
@@ -476,6 +614,21 @@ manual fn c_flags(platform: &Platform, release: bool) -> vector[str]:
     mut flags: vector[str] = ["-O0", "-g", "-fopenmp-simd"]
     if release:
         flags = ["-O2", "-fopenmp-simd", "-ffunction-sections", "-fdata-sections"]
+    # A `ptr[T]` may read the bytes of a value of another type, which C lets a compiler assume
+    # never happens.
+    flags.push("-fno-strict-aliasing")
+    if platform.os == "linux":
+        # What `defsec.checksec` looks for, asked for rather than left to the distribution: a
+        # stack overwritten is noticed, addresses change at each run, and the tables the loader
+        # fills are read-only afterwards.
+        flags.push("-fstack-protector-strong")
+        flags.push("-Wl,-z,relro,-z,now,-z,noexecstack")
+        if platform.env != "musl":
+            flags.push("-fPIE")
+            flags.push("-pie")
+        if release:
+            flags.push("-U_FORTIFY_SOURCE")
+            flags.push("-D_FORTIFY_SOURCE=2")
     if platform.os == "windows":
         flags.push("-static")
         flags.push("-Wl,--stack,8388608")

@@ -89,6 +89,14 @@ r = 17 % 5      # 2
 p = 2 ** 10     # 1024
 ```
 
+`//` rounds toward zero, and `%` takes the sign of the left side. Python rounds down instead, so
+the two differ on negative numbers.
+```python
+a = -7 // 2     # -3 (Python: -4)
+b = -7 % 2      # -1 (Python: 1)
+day = (day + 7 - 1) % 7   # the day before, from 0 to 6: add 7 first
+```
+
 ### Bitwise operators
 Work on the bits of integers.
 ```python
@@ -291,6 +299,21 @@ managed fn main():
     v = vector[i32]()
     add_one(v)
 ```
+A change to what a parameter holds is seen by the caller, whatever its type. Another value given to a parameter stays in the function, and so does one given to a loop variable: it is the turn's own copy.
+```python
+managed fn clean(name: str) -> str:
+    name = name.strip()               # the caller keeps its text
+    return name
+
+managed fn move_to(p: Point, x: i32):
+    p.x = x                           # the caller sees it
+
+for line in lines:
+    line = line.strip()               # `lines` stays as it is
+for x in &mut values:
+    x *= 2                            # `values` is changed
+```
+Arguments are computed in the order they are written.
 
 ### Tuples
 Group values; read by position, or unpack.
@@ -386,6 +409,15 @@ Read a text one character at a time: each one is a `char`.
 for c in "a1b2":
     if c >= '0' and c <= '9':
         print(f"digit {c}")
+```
+
+### Keys of a `dict`, items of a `set`
+Go over them in the order they were added. `manual` writes `for name in &ages:`.
+```python
+for name in ages:
+    print(f"{name} {ages[name]}")
+for tag in tags:
+    print(tag)
 ```
 
 ### Unpacking in loops
@@ -488,6 +520,7 @@ managed struct Options:
 
 o = Options(path="a")
 ```
+`[]` and `{}` are defaults too, for an empty `vector`, `dict` or `set`, and so for a parameter: `managed fn get(url: str, headers: dict[str, str] = {})`. A new empty one is made each time the value is left out.
 
 ### Methods
 Functions attached to a type, receiving `self`.
@@ -611,6 +644,7 @@ match &shape:
     case _:
         pass
 ```
+The parts are read before `x` is given another value; `.copy()` keeps one for after.
 
 ### Changing through a match
 `match &mut x:` binds each part as a `&mut` reference: changing it changes `x`.
@@ -775,6 +809,11 @@ bob = shared(Person(name="bob", friends=[]))
 alice.friends.push(bob)
 bob.friends.push(alice)
 ```
+A loop, a call or a `match` that is using a part of a `shared` value holds it in place: releasing that part meanwhile, through any owner, stops the program with a message. Loop over a `.copy()` to change the original.
+```python
+for name in group.names.copy():
+    group.names.push(name + "!")
+```
 
 ### `Drop`
 Run code just before a value is released.
@@ -934,6 +973,18 @@ path = "Grace.hsy"
 ```
 ```sh
 hsy run --bin Grace
+```
+
+### Attached files
+Write a model or any data file into the binary, so that it runs alone, and read it in place.
+```toml
+[[bin]]
+name = "agent"
+path = "src/main.hsy"
+attach = ["models/qwen2.5-0.5b.Q4_K_M.gguf"]
+```
+```python
+model = llm.load(fs.attached("qwen2.5-0.5b.Q4_K_M.gguf"))
 ```
 
 ### Cross-compiling
@@ -1649,3 +1700,68 @@ The scores of every token after the last one read.
 scores = llm.logits(state)
 ```
 
+
+### A distant model
+The same functions on a model served elsewhere: OpenAI, Mistral, or Ollama on another machine.
+```python
+import os
+
+model = llm.connect("https://api.openai.com/v1", "gpt-4o-mini", key=os.secret("OPENAI_API_KEY"))
+answer = llm.chat(model, messages)
+review = llm.chat[Review](model, messages)
+```
+
+### Tools
+Let the model call your functions: the cases of an enum are the tools, their fields the arguments, the comment above each case its description.
+```python
+manual enum Tool:
+    # The weather now in a city.
+    Weather(city: str)
+    # The notes closest to `query`.
+    Search(query: str, count: i64)
+
+messages = [llm.Message(role=llm.Role.User, text="Il fait quel temps à Lyon ?")]
+reply = llm.chat_tools[Tool](model, messages)
+match reply:
+    case llm.Reply.Text(t):
+        print(t)
+    case llm.Reply.Call(Tool.Weather(city)):
+        messages.push(llm.called(reply))
+        messages.push(llm.Message(role=llm.Role.Tool, text=weather(city)))
+        print(llm.chat(model, messages))
+    case llm.Reply.Call(Tool.Search(query, count)):
+        messages.push(llm.called(reply))
+        messages.push(llm.Message(role=llm.Role.Tool, text=search(query, count)))
+        print(llm.chat(model, messages))
+```
+
+### `ai.embed`
+Turn texts into vectors and find the ones closest to a question, with a model of embeddings (Qwen3-Embedding).
+```python
+import ai.embed
+
+model = embed.load("models/qwen3-embedding-0.6b.Q8_0.gguf")
+notes = ["Le chat dort au soleil", "Rust gère la mémoire", "Le félin se repose"]
+index = embed.index(model, notes)
+for hit in embed.search(model, index, "un animal qui dort", count=2):
+    print(f"{hit.score:.3f}  {notes[hit.position]}")
+embed.save(index, "notes.idx")
+index = embed.load_index(model, "notes.idx")
+```
+
+### Long documents
+Cut a document into parts that fit the model, overlapping a little, then index them.
+```python
+text = str.from_any_bytes(fs.read_bytes("notes.md"))
+parts = embed.chunks(model, text, size=512, overlap=64)
+index = embed.index(model, parts)
+print(f"{len(parts)} parts, {embed.count_tokens(model, parts[0])} tokens in the first")
+```
+
+### Vectors
+One text as a vector, and how close two of them are.
+```python
+a = embed.vector(model, "Le chat dort")
+q = embed.vector(model, "un animal qui dort", kind=embed.Kind.Query)
+print(f"{embed.similarity(a, q):.3f}")
+```

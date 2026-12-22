@@ -1,11 +1,13 @@
 enum { HSY_BLACK, HSY_GRAY, HSY_WHITE, HSY_PURPLE };
-static hsy_rc** hsy_roots;
-static size_t hsy_root_count, hsy_root_cap;
-static int hsy_collecting;
+/* Per thread, as `shared` values are: nothing that holds one goes to another thread. */
+static _Thread_local hsy_rc** hsy_roots;
+static _Thread_local size_t hsy_root_count, hsy_root_cap;
+static _Thread_local int hsy_collecting;
 
 HSY_UNUSED static void hsy_rc_no_children(hsy_rc* s, void (*f)(hsy_rc*)) { (void)s; (void)f; }
 HSY_UNUSED static void hsy_rc_no_release(hsy_rc* s) { (void)s; }
 static void hsy_collect_cycles(void);
+static void hsy_rc_suspect(hsy_rc* s);
 
 HSY_UNUSED static void hsy_rc_inc(hsy_rc* s) {
     s->count++;
@@ -15,11 +17,18 @@ HSY_UNUSED static void hsy_rc_inc(hsy_rc* s) {
 static void hsy_rc_dec(hsy_rc* s) {
     if (hsy_collecting) return;
     if (--s->count == 0) {
+        HSY_HELD(s, s->size);
         s->color = HSY_BLACK;
         s->release(s);
         if (!s->buffered) free(s);
         return;
     }
+    hsy_rc_suspect(s);
+}
+
+/* `s` lost an owner, or its last name was moved into another value: it may now only be held by
+   a cycle, which the next collection finds out. */
+static void hsy_rc_suspect(hsy_rc* s) {
     if (s->color == HSY_PURPLE) return;
     s->color = HSY_PURPLE;
     if (s->buffered) return;
@@ -60,8 +69,8 @@ static void hsy_scan(hsy_rc* s) {
     s->children(s, hsy_scan);
 }
 
-static hsy_rc** hsy_white;
-static size_t hsy_white_count, hsy_white_cap;
+static _Thread_local hsy_rc** hsy_white;
+static _Thread_local size_t hsy_white_count, hsy_white_cap;
 static void hsy_collect_white(hsy_rc* s) {
     if (s->color != HSY_WHITE || s->buffered) return;
     s->color = HSY_BLACK;
@@ -93,7 +102,10 @@ static void hsy_collect_cycles(void) {
     }
     // The values of a garbage cycle are released without counting: they all go.
     hsy_collecting = 1;
-    for (size_t i = 0; i < hsy_white_count; i++) hsy_white[i]->release(hsy_white[i]);
+    for (size_t i = 0; i < hsy_white_count; i++) {
+        HSY_HELD(hsy_white[i], hsy_white[i]->size);
+        hsy_white[i]->release(hsy_white[i]);
+    }
     hsy_collecting = 0;
     for (size_t i = 0; i < hsy_white_count; i++) free(hsy_white[i]);
     hsy_white_count = 0;
@@ -103,5 +115,7 @@ HSY_UNUSED static void hsy_shared_exit(void) {
     hsy_collect_cycles();
     free(hsy_roots);
     free(hsy_white);
+    hsy_roots = hsy_white = NULL;
+    hsy_root_cap = hsy_white_cap = 0;
 }
 

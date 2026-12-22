@@ -5,7 +5,7 @@ import fs
 import os
 import toml
 from toml import Value, TomlError
-from text import decode, is_letter, is_digit, is_space
+from text import decode, is_letter, is_digit, is_space, is_name
 from paths import join, parent, ancestors, same_place, ends_part, root_len
 
 comptime MANIFEST: str = "hesychia.toml"
@@ -26,6 +26,8 @@ manual struct Platform:
 manual struct Bin:
     name: str
     path: str
+    # `attach = ["models/x.gguf"]`: files written into the binary, read with `fs.attached`.
+    attach: vector[str]
 
 # Where a dependency comes from: a folder, or a repository at a tag, a branch or a commit.
 manual enum Source:
@@ -169,6 +171,9 @@ manual fn read_manifest(dir: &str) -> Manifest raises ProjectError:
     match field(&table, "dependencies"):
         case Value.Table(deps):
             for dep in sorted_keys(&deps):
+                # It names a module, and the folder the dependency is kept in.
+                if not is_name(&dep):
+                    raise failure(f"{path}: dependency `{dep}`: not a name")
                 try:
                     const source: Source = check dependency_source(&deps[dep], dir)
                     dependencies.push(Dependency(name=dep.copy(), source=source))
@@ -305,8 +310,38 @@ manual fn read_bins(table: &Value, dir: &str, shown: &str) -> vector[Bin] raises
         const full: str = join(dir, &path)
         if not fs.kind(&full, fs.Kind.File):
             raise failure(f"{shown}: `[[bin]] {name}`: no file `{path}`")
-        bins.push(Bin(name=name, path=full))
+        const attach: vector[str] = check read_attach(entry, dir, &name, shown)
+        bins.push(Bin(name=name, path=full, attach=attach))
     return bins
+
+# `attach` of a `[[bin]]`: files inside the project, by their paths, with names of their own,
+# since `fs.attached` finds them by name.
+manual fn read_attach(entry: &Value, dir: &str, bin: &str, shown: &str) -> vector[str] raises ProjectError:
+    const wrong: str = f"{shown}: `[[bin]] {bin}`: `attach` is a list of paths of files"
+    mut out: vector[str] = []
+    mut names: vector[str] = []
+    match field(entry, "attach"):
+        case None:
+            return out
+        case Value.List(items):
+            for item in &items:
+                match item:
+                    case Value.Text(path):
+                        if not is_inside(&path):
+                            raise failure(f"{shown}: `[[bin]] {bin}`: `attach` holds `{path}`, which is not inside the project")
+                        const full: str = join(dir, &path)
+                        if not fs.kind(&full, fs.Kind.File):
+                            raise failure(f"{shown}: `[[bin]] {bin}`: no file `{path}` to attach")
+                        const name: str = fs.name(&full)
+                        if name in names:
+                            raise failure(f"{shown}: `[[bin]] {bin}`: two attached files are named `{name}`")
+                        names.push(name.copy())
+                        out.push(full)
+                    case _:
+                        raise failure(wrong.copy())
+        case _:
+            raise failure(wrong.copy())
+    return out
 
 # Letters, digits, `-`, `_` and `.`, not first. Letters outside ASCII count as letters: every
 # character but white space, for the names people write.
@@ -461,7 +496,9 @@ manual fn dependency_manifest(name: &str, folder: &str) -> Manifest raises Proje
 
 # Runs git, quietly where it can be, and tells whether it succeeded.
 manual fn git(owned folder: Optional[str], owned words: vector[str]) -> bool:
-    mut command: vector[str] = ["git"]
+    # A repository runs nothing here: neither its hooks nor its file watcher, nor a transport that
+    # is a command.
+    mut command: vector[str] = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never"]
     if folder is not None:
         command.push("-C")
         command.push(folder.copy())
@@ -476,17 +513,28 @@ manual fn git(owned folder: Optional[str], owned words: vector[str]) -> bool:
 # reference names now, which the lock then records. The commit checked out is read from
 # `.git/HEAD`, which a detached checkout fills with it.
 manual fn fetch(name: &str, url: &str, reference: &GitRef, cache: &str, lock: &mut Lock) -> str raises ProjectError:
+    # Git would read these as options.
+    if url.starts_with("-"):
+        raise failure(f"dependency `{name}`: `{url}` is not the address of a repository")
     const folder: str = join(cache, name)
+    if fs.kind(&join(&folder, ".git"), fs.Kind.Dir) and not is_clone_of(&folder, url):
+        # The dependency comes from another address than when it was fetched.
+        try:
+            check fs.remove(&folder, recursive=True)
+        except fs.IoError as e:
+            raise failure(f"cannot remove {folder}: {e.reason}")
     if not fs.kind(&join(&folder, ".git"), fs.Kind.Dir):
         try:
             check fs.make_dir(cache, parents=True)
         except fs.IoError as e:
             raise failure(f"cannot create {cache}: {e.reason}")
-        if not git(None, ["clone", "--quiet", url.copy(), folder.copy()]):
+        if not git(None, ["clone", "--quiet", "--template=", "--", url.copy(), folder.copy()]):
             raise failure(f"cannot fetch dependency `{name}` from {url}: git clone failed")
     const locked: Optional[str] = lock.commit(name, url, reference)
     mut commit: str = ""
     if locked is not None:
+        if not is_commit(&locked):
+            raise failure(f"{LOCKFILE}: `{locked}`, for `{name}`, is not a commit")
         commit = locked
     else:
         mut target: str = "origin/HEAD"
@@ -496,6 +544,8 @@ manual fn fetch(name: &str, url: &str, reference: &GitRef, cache: &str, lock: &m
             case GitRef.Branch(branch):
                 target = f"origin/{branch}"
             case GitRef.Rev(rev):
+                if rev.starts_with("-"):
+                    raise failure(f"dependency `{name}`: `{rev}` is not a commit")
                 target = rev.copy()
             case GitRef.Default:
                 pass
@@ -512,6 +562,25 @@ manual fn fetch(name: &str, url: &str, reference: &GitRef, cache: &str, lock: &m
             raise failure(f"dependency `{name}`: cannot check out {commit}")
     lock.record(name, url, reference, &commit)
     return folder
+
+# Whether the repository at `folder` was cloned from `url`.
+manual fn is_clone_of(folder: &str, url: &str) -> bool:
+    try:
+        const said: os.Output = check os.output(&["git", "-C", folder.copy(), "config", "--local", "--get", "remote.origin.url"])
+        return str.from_any_bytes(&said.out).strip() == url
+    except os.IoError as _unstarted:
+        return True
+
+# Whether `text` is the full name of a commit: hexadecimal digits, 40 (SHA-1) or 64 (SHA-256).
+manual fn is_commit(text: &str) -> bool:
+    const n: size = byte_len(text)
+    if n != 40 and n != 64:
+        return False
+    for i in range(n):
+        const b: u8 = text.byte(i)
+        if not ((b >= 48 and b <= 57) or (b >= 97 and b <= 102)):
+            return False
+    return True
 
 # The commit of a detached checkout: the first line of `.git/HEAD`.
 manual fn head_commit(folder: &str) -> Optional[str]:

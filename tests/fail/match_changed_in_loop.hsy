@@ -1,0 +1,16 @@
+from io import print
+
+manual enum Value:
+    Text(s: str)
+    Number(n: u64)
+
+manual fn main():
+    mut v: Value = Value.Text("some " + "text")
+    match &v:
+        case Value.Text(s):
+            for _ in range(2):
+                print(s)
+                v = Value.Number(5)
+        case _:
+            pass
+# error: changed here, and the next turn of the loop reads it

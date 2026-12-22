@@ -1,0 +1,72 @@
+from io import print, IoError
+import fs
+import os
+from defsec import integrity
+from defsec.integrity import IntegrityError
+
+manual fn run() raises IoError | IntegrityError:
+    const dir: fs.Temp = check fs.temp_dir()
+    const root: str = fs.join(&dir.path(), "tree")
+    const baseline: str = fs.join(&dir.path(), "baseline.json")
+    check fs.make_dir(&fs.join(&root, "models"), parents=True)
+    check fs.write_bytes(&fs.join(&root, "models/a.gguf"), &"weights".bytes())
+    check fs.write_bytes(&fs.join(&root, "run.sh"), &"echo hi".bytes())
+    check fs.write_bytes(&fs.join(&root, "tool"), &"binary".bytes())
+    check os.run(&["ln", "-s", "models/a.gguf", fs.join(&root, "current")])
+    const key: Secret[str] = Secret("k3y".copy())
+    const snap: integrity.Snapshot = check integrity.snapshot(&root)
+    for e in &snap.entries:
+        print(f"{e.path} {e.kind} {e.size} [{e.target}]")
+    check integrity.save(&snap, &baseline, &key)
+    print(f"{integrity.compare(&snap, &check integrity.snapshot(&root)).clean()}")
+    # A model replaced, a script removed, a file added, a tool made setuid, a link moved.
+    check fs.write_bytes(&fs.join(&root, "models/a.gguf"), &"WEIGHTS".bytes())
+    check fs.remove(&fs.join(&root, "run.sh"))
+    check fs.write_bytes(&fs.join(&root, "new.txt"), &"x".bytes())
+    check os.run(&["chmod", "4755", fs.join(&root, "tool")])
+    check fs.remove(&fs.join(&root, "current"))
+    check os.run(&["ln", "-s", "/etc/passwd", fs.join(&root, "current")])
+    const before: integrity.Snapshot = check integrity.load(&baseline, &key)
+    const changes: integrity.Changes = integrity.compare(&before, &check integrity.snapshot(&root))
+    print(f"{changes.clean()}")
+    print(f"{changes}")
+    # Another key, and a baseline rewritten to match the change, are both refused.
+    try:
+        check integrity.load(&baseline, &Secret("other".copy()))
+    except IntegrityError as e:
+        print(e.reason)
+    const text: str = str.from_any_bytes(&check fs.read_bytes(&baseline))
+    check fs.write_bytes(&baseline, &text.replace("\"size\": 7", "\"size\": 8").bytes())
+    try:
+        check integrity.load(&baseline, &key)
+    except IntegrityError as e:
+        print(e.reason)
+
+# Links and modes as Unix has them.
+manual fn main():
+    comptime if target.os == "windows":
+        print(EXPECTED)
+    else:
+        try:
+            check run()
+        except IoError as e:
+            print(e.reason)
+        except IntegrityError as e:
+            print(e.reason)
+
+comptime EXPECTED: str = "current Kind.Link 0 [models/a.gguf]\nmodels Kind.Dir 0 []\nmodels/a.gguf Kind.File 7 []\nrun.sh Kind.File 7 []\ntool Kind.File 6 []\nTrue\nFalse\n+ new.txt\n- run.sh\n~ current (target)\n~ models/a.gguf (content)\n~ tool (permissions)\nits signature does not match: the file was changed, or the key is another\nits signature does not match: the file was changed, or the key is another"
+
+# expect: current Kind.Link 0 [models/a.gguf]
+# expect: models Kind.Dir 0 []
+# expect: models/a.gguf Kind.File 7 []
+# expect: run.sh Kind.File 7 []
+# expect: tool Kind.File 6 []
+# expect: True
+# expect: False
+# expect: + new.txt
+# expect: - run.sh
+# expect: ~ current (target)
+# expect: ~ models/a.gguf (content)
+# expect: ~ tool (permissions)
+# expect: its signature does not match: the file was changed, or the key is another
+# expect: its signature does not match: the file was changed, or the key is another

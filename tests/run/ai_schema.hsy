@@ -9,6 +9,10 @@ manual struct Point:
     x: i64
     y: f64
 
+manual enum Tool:
+    GetWeather(city: str)
+    Stop
+
 manual struct Item:
     name: str
     mood: Mood
@@ -46,6 +50,11 @@ manual fn main():
     const big: schema.Schema = schema.schema[i64]()
     print(f"{reads(&big, "9007199254740992")} {reads(&big, "9007199254740993")} {reads(&big, "-9007199254740992")}")
     print(f"{reads(&number, "1e307")} {reads(&number, "1e308")} {reads(&number, "12e307")} {reads(&number, "0.5e-999999999999")} {reads(&number, "1E+3")}")
+    # A call of one of the tools of an enum: its name, then its arguments.
+    const tools: schema.Schema = schema.tools[Tool]("arguments")
+    print(f"{reads(&tools, "{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Lyon\"}}")} {reads(&tools, "{\"name\":\"stop\",\"arguments\":{}}")} {reads(&tools, "{\"name\": \"get_w")} {reads(&tools, "{\"name\": \"rain\"")} {reads(&tools, "{\"name\": \"stop\", \"parameters\"")} {reads(&tools, "{\"name\": \"get_weather\", \"arguments\": {\"city\": 3}}")}")
+    const calls: schema.Schema = schema.tools[Tool]("parameters", list=True)
+    print(f"{reads(&calls, "[{\"name\": \"stop\", \"parameters\": {}}]")} {reads(&calls, "[{\"name\": \"stop\", \"parameters\": {}}, {")}")
 # expect: whole
 # expect: on the way
 # expect: no
@@ -63,3 +72,5 @@ manual fn main():
 # expect: may end no no may end no no
 # expect: may end no may end
 # expect: may end no no may end may end
+# expect: whole whole on the way no no no
+# expect: whole on the way

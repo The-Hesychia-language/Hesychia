@@ -1,0 +1,315 @@
+# defsec.signature: rules of byte patterns, to find known malware, tools or files in data, as
+# YARA does; rules are written in Hesychia, as values.
+#
+#     from defsec import signature
+#     from defsec.signature import Rule, Condition
+#
+#     const rules: vector[Rule] = [
+#         Rule(name="upx", patterns=[signature.text("UPX!"), check signature.hex("60 BE ?? ?? ?? ?? 8D BE")], condition=Condition.All),
+#         Rule(name="shell", patterns=[signature.text("/bin/sh"), signature.text("cmd.exe", nocase=True, wide=True)], condition=Condition.Any),
+#     ]
+#     for found in signature.scan(&data, &rules):
+#         print(f"{found.rule}: {len(found.hits)} hits")
+#
+# A hex pattern is written as YARA writes it: bytes in hexadecimal (`4D 5A`), spaces optional;
+# `??` for any byte, `A?` and `?B` for a byte known by one half; `[4]` for 4 bytes of any value,
+# `[2-6]` for 2 to 6 of them; `(AB CD | EF ?? | 00)` for one of several sequences, nested as
+# wanted. Each pattern is tried at every offset of the data: the shortest jump that matches is
+# taken, and wide jumps cost time on large data.
+
+from binary import find
+
+# A hex pattern that cannot be read: where in the text, and why.
+manual struct SignatureError:
+    at: size
+    reason: str
+
+# One step of a compiled pattern. `Byte`: a byte whose bits under `mask` are `value`. `Skip`:
+# `low` to `high` bytes of any value. `Fork`: one of the sequences starting at `branches`.
+# `Goto`: the end of a sequence of a `Fork`, on to what follows it.
+priv manual enum Step:
+    Byte(value: u8, mask: u8)
+    Skip(low: size, high: size)
+    Fork(branches: vector[size])
+    Goto(to: size)
+
+# A pattern to look for, made by `text` or `hex`; `source` is how it was written.
+manual struct Pattern:
+    source: str
+    priv steps: vector[Step]
+
+# How many of a rule's patterns must be found for it to match: any one, all of them, or at
+# least `count`.
+manual enum Condition:
+    Any
+    All
+    AtLeast(count: size)
+
+manual struct Rule:
+    name: str
+    patterns: vector[Pattern]
+    condition: Condition
+
+# Pattern `pattern` of the rule (its index in `patterns`) found at offset `at`, over `length`
+# bytes.
+manual struct Hit:
+    pattern: size
+    at: size
+    length: size
+
+# A rule that matched, and every hit of its patterns, by pattern then offset.
+manual struct Found:
+    rule: str
+    hits: vector[Hit]
+
+# The most hits kept for one pattern: a pattern made of `??` alone would match everywhere.
+comptime HITS_MAX: size = 1000
+
+# `text` as bytes: its UTF-8 bytes, or UTF-16 little-endian with `wide` (`"cmd"` is `63 00 6D 00
+# 64 00`, as Windows programs keep their texts); with `nocase`, ASCII letters in either case.
+manual fn text(text: &str, nocase: bool = False, wide: bool = False) -> Pattern:
+    mut steps: vector[Step] = []
+    if wide:
+        for c in text:
+            const code: u32 = u32(c)
+            if code < 0x10000:
+                unit(&mut steps, code, nocase)
+            else:
+                const rest: u32 = code - 0x10000
+                unit(&mut steps, 0xd800 + (rest >> 10), False)
+                unit(&mut steps, 0xdc00 + (rest & 0x3ff), False)
+    else:
+        const bytes: vector[u8] = text.bytes()
+        for b in &bytes:
+            steps.push(letter(b, nocase))
+    return Pattern(source=text.quoted(), steps=steps)
+
+# A UTF-16 code unit, low byte first.
+priv manual fn unit(steps: &mut vector[Step], code: u32, nocase: bool):
+    steps.push(letter(u8(code & 0xff), nocase and code < 0x80))
+    steps.push(Step.Byte(value=u8(code >> 8), mask=0xff))
+
+# An ASCII letter in either case differs from the other by the bit 0x20 alone.
+priv manual fn letter(b: u8, nocase: bool) -> Step:
+    if nocase and ((b >= 65 and b <= 90) or (b >= 97 and b <= 122)):
+        return Step.Byte(value=b & 0xdf, mask=0xdf)
+    return Step.Byte(value=b, mask=0xff)
+
+# The pattern written in hexadecimal in `source`; raises `SignatureError` where it cannot be read.
+manual fn hex(source: &str) -> Pattern raises SignatureError:
+    mut reader: Reader = Reader(text=source.bytes(), at=0, steps=[])
+    check reader.sequence(False)
+    if reader.at < len(reader.text):
+        raise SignatureError(at=reader.at, reason=f"unexpected `{reader.char()}`")
+    if len(reader.steps) == 0:
+        raise SignatureError(at=0, reason="an empty pattern")
+    if starts_or_ends_with_skip(&reader.steps):
+        raise SignatureError(at=0, reason="a pattern cannot start or end with a jump")
+    return Pattern(source=source.copy(), steps=reader.steps.take())
+
+priv manual fn starts_or_ends_with_skip(steps: &vector[Step]) -> bool:
+    match &steps[0]:
+        case Step.Skip(_, _):
+            return True
+        case _:
+            pass
+    match &steps[len(steps) - 1]:
+        case Step.Skip(_, _):
+            return True
+        case _:
+            return False
+
+# Reads a hex pattern into steps.
+priv manual struct Reader:
+    text: vector[u8]
+    at: size
+    steps: vector[Step]
+
+    method char(&self) -> str:
+        return str.from_any_bytes(&self.text[self.at:self.at + 1])
+
+    method skip_spaces(&mut self):
+        while self.at < len(self.text) and (self.text[self.at] == 32 or self.text[self.at] == 9 or self.text[self.at] == 10 or self.text[self.at] == 13):
+            self.at += 1
+
+    # Items up to the end, or to `|` or `)` inside an alternative.
+    method sequence(&mut self, inside: bool) raises SignatureError:
+        const first: size = len(self.steps)
+        self.skip_spaces()
+        while self.at < len(self.text):
+            const b: u8 = self.text[self.at]
+            if b == 124 or b == 41:
+                if not inside:
+                    raise SignatureError(at=self.at, reason=f"`{self.char()}` outside an alternative")
+                break
+            if b == 91:
+                check self.jump()
+            elif b == 40:
+                check self.alternative()
+            else:
+                check self.byte()
+            self.skip_spaces()
+        if inside and len(self.steps) == first:
+            raise SignatureError(at=self.at, reason="an empty choice in an alternative")
+
+    method byte(&mut self) raises SignatureError:
+        if self.at + 1 >= len(self.text):
+            raise SignatureError(at=self.at, reason="a byte takes two hexadecimal digits")
+        const high: Optional[u8] = digit(self.text[self.at])
+        const low: Optional[u8] = digit(self.text[self.at + 1])
+        const high_any: bool = self.text[self.at] == 63
+        const low_any: bool = self.text[self.at + 1] == 63
+        if high is None and not high_any:
+            raise SignatureError(at=self.at, reason=f"`{self.char()}` is not a hexadecimal digit or `?`")
+        if low is None and not low_any:
+            self.at += 1
+            raise SignatureError(at=self.at, reason=f"`{self.char()}` is not a hexadecimal digit or `?`")
+        mut value: u8 = 0
+        mut mask: u8 = 0
+        if high is not None:
+            value |= high << 4
+            mask |= 0xf0
+        if low is not None:
+            value |= low
+            mask |= 0x0f
+        self.steps.push(Step.Byte(value=value, mask=mask))
+        self.at += 2
+
+    # `[n]` or `[low-high]`.
+    method jump(&mut self) raises SignatureError:
+        const start: size = self.at
+        self.at += 1
+        const low: size = check self.number()
+        mut high: size = low
+        if self.at < len(self.text) and self.text[self.at] == 45:
+            self.at += 1
+            high = check self.number()
+        if self.at >= len(self.text) or self.text[self.at] != 93:
+            raise SignatureError(at=self.at, reason="a jump ends with `]`")
+        self.at += 1
+        if high < low:
+            raise SignatureError(at=start, reason=f"a jump from {low} to {high} bytes")
+        self.steps.push(Step.Skip(low=low, high=high))
+
+    method number(&mut self) -> size raises SignatureError:
+        self.skip_spaces()
+        const start: size = self.at
+        mut n: size = 0
+        while self.at < len(self.text) and self.text[self.at] >= 48 and self.text[self.at] <= 57:
+            if n > 100000000:
+                raise SignatureError(at=start, reason="a jump too long")
+            n = n * 10 + size(self.text[self.at] - 48)
+            self.at += 1
+        if self.at == start:
+            raise SignatureError(at=start, reason="a jump takes a number of bytes")
+        self.skip_spaces()
+        return n
+
+    # `(a | b | c)`: a `Fork` to each choice, each ending with a `Goto` past the last.
+    method alternative(&mut self) raises SignatureError:
+        const start: size = self.at
+        self.at += 1
+        const fork: size = len(self.steps)
+        self.steps.push(Step.Fork(branches=[]))
+        mut branches: vector[size] = []
+        mut gotos: vector[size] = []
+        while True:
+            branches.push(len(self.steps))
+            check self.sequence(True)
+            gotos.push(len(self.steps))
+            self.steps.push(Step.Goto(to=0))
+            if self.at >= len(self.text):
+                raise SignatureError(at=start, reason="an alternative ends with `)`")
+            const b: u8 = self.text[self.at]
+            self.at += 1
+            if b == 41:
+                break
+        if len(branches) < 2:
+            raise SignatureError(at=start, reason="an alternative takes two choices or more, split by `|`")
+        const end: size = len(self.steps)
+        for g in &gotos:
+            self.steps[g] = Step.Goto(to=end)
+        self.steps[fork] = Step.Fork(branches=branches)
+
+priv manual fn digit(b: u8) -> Optional[u8]:
+    if b >= 48 and b <= 57:
+        return b - 48
+    if b >= 97 and b <= 102:
+        return b - 87
+    if b >= 65 and b <= 70:
+        return b - 55
+    return None
+
+# Where the steps from `pc` match `data` at `pos`: the offset past the match, or `None`.
+priv manual fn run(steps: &vector[Step], start_pc: size, data: &vector[u8], start_pos: size) -> Optional[size]:
+    mut pc: size = start_pc
+    mut pos: size = start_pos
+    while pc < len(steps):
+        match &steps[pc]:
+            case Step.Byte(value, mask):
+                if pos >= len(data) or data[pos] & mask != value:
+                    return None
+                pos += 1
+                pc += 1
+            case Step.Skip(low, high):
+                for k in range(low, high + 1):
+                    if pos + k > len(data):
+                        return None
+                    const end: Optional[size] = run(steps, pc + 1, data, pos + k)
+                    if end is not None:
+                        return end
+                return None
+            case Step.Fork(branches):
+                for b in branches:
+                    const end: Optional[size] = run(steps, b, data, pos)
+                    if end is not None:
+                        return end
+                return None
+            case Step.Goto(to):
+                pc = to
+    return pos
+
+# The hits of one pattern in `data`, `HITS_MAX` at most.
+priv manual fn hits_of(p: &Pattern, index: size, data: &vector[u8], out: &mut vector[Hit]):
+    mut anchor: Optional[u8] = None
+    match &p.steps[0]:
+        case Step.Byte(value, mask):
+            if mask == 0xff:
+                anchor = value
+        case _:
+            pass
+    mut count: size = 0
+    mut pos: size = 0
+    while pos < len(data) and count < HITS_MAX:
+        if anchor is not None:
+            pos = find(data, anchor, pos, len(data))
+            if pos >= len(data):
+                return
+        const end: Optional[size] = run(&p.steps, 0, data, pos)
+        if end is not None:
+            out.push(Hit(pattern=index, at=pos, length=end - pos))
+            count += 1
+        pos += 1
+
+# The rules of `rules` that match `data`, in their order, with their hits.
+manual fn scan(data: &vector[u8], rules: &vector[Rule]) -> vector[Found]:
+    mut out: vector[Found] = []
+    for rule in rules:
+        mut hits: vector[Hit] = []
+        mut found: size = 0
+        for i in range(len(rule.patterns)):
+            const before: size = len(hits)
+            hits_of(&rule.patterns[i], i, data, &mut hits)
+            if len(hits) > before:
+                found += 1
+        mut matched: bool = False
+        match &rule.condition:
+            case Condition.Any:
+                matched = found > 0
+            case Condition.All:
+                matched = len(rule.patterns) > 0 and found == len(rule.patterns)
+            case Condition.AtLeast(count):
+                matched = found >= count and found > 0
+        if matched:
+            out.push(Found(rule=rule.name.copy(), hits=hits))
+    return out

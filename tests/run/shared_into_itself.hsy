@@ -1,0 +1,15 @@
+from io import print
+
+managed struct Node:
+    name: str
+    next: vector[shared[Node]]
+
+# The last use of `a` is an argument of a method of its own field.
+managed fn main():
+    a = shared(Node(name="a", next=[]))
+    a.next.push(a)
+    b = shared(Node(name="b", next=[]))
+    b.next.push(b)
+    b.next.insert(0, b)
+    print(f"{len(b.next)} {b.next[0].name}")
+# expect: 2 b

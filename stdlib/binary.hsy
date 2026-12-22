@@ -9,6 +9,8 @@
 # error the parser handles, not a crash. Numbers come back as `i64`, which holds every value
 # up to 32 bits, so they can be added without overflowing a `u8`.
 
+import math
+
 # The order of a number's bytes. `Big`: the most significant byte first, as we write numbers
 # (0x1234 is stored 12 34: PNG, JPEG, network protocols). `Little`: the least significant
 # first (34 12: BMP, GIF, x86). TIFF says which in its first two bytes, "MM" or "II".
@@ -176,3 +178,71 @@ manual fn pad(owned data: vector[u8], length: size, byte: u8) -> vector[u8]:
     while len(out) < length:
         out.push(byte)
     return out
+
+# --- entropy ----------------------------------------------------------------------
+
+# Shannon entropy of the bytes, in bits per byte: 0 when they are all the same, 8 when every
+# value is as frequent. Text and code sit around 4 to 6.5; compressed or encrypted data near 8,
+# which is how a packed program or a ciphertext shows. 0 for no bytes.
+manual fn entropy(data: &vector[u8]) -> f64:
+    if len(data) == 0:
+        return 0.0
+    mut counts: vector[u64] = []
+    for _ in range(256):
+        counts.push(0)
+    for b in data:
+        counts[size(b)] += 1
+    const total: f64 = f64(len(data))
+    mut bits: f64 = 0.0
+    for c in &counts:
+        if c > 0:
+            const p: f64 = f64(c) / total
+            bits -= p * math.log(p, 2.0)
+    return bits
+
+# --- hexadecimal ------------------------------------------------------------------
+
+# The bytes written as lowercase hexadecimal, two digits each: `[222, 173]` gives `"dead"`, as
+# checksums are published.
+manual fn to_hex(data: &vector[u8]) -> str:
+    const digits: str = "0123456789abcdef"
+    mut out: vector[u8] = []
+    for b in data:
+        out.push(digits.byte(size(b >> 4)))
+        out.push(digits.byte(size(b & 15)))
+    return text_of_ascii(&out)
+
+# The bytes of hexadecimal `text`, capitals accepted; raises `BinaryError` on an odd length or a
+# character that is not a digit.
+manual fn from_hex(text: &str) -> vector[u8] raises BinaryError:
+    const n: size = byte_len(text)
+    if n % 2 != 0:
+        raise BinaryError(at=n, needed=1, length=n, reason=f"{n} hexadecimal digits: an even count is needed")
+    mut out: vector[u8] = []
+    mut i: size = 0
+    while i < n:
+        const high: Optional[u8] = hex_value(text.byte(i))
+        const low: Optional[u8] = hex_value(text.byte(i + 1))
+        if high is None:
+            raise BinaryError(at=i, needed=1, length=n, reason=f"not a hexadecimal digit at {i}")
+        if low is None:
+            raise BinaryError(at=i + 1, needed=1, length=n, reason=f"not a hexadecimal digit at {i + 1}")
+        out.push((high << 4) | low)
+        i += 2
+    return out
+
+priv manual fn hex_value(b: u8) -> Optional[u8]:
+    if b >= 48 and b <= 57:
+        return b - 48
+    if b >= 97 and b <= 102:
+        return b - 87
+    if b >= 65 and b <= 70:
+        return b - 55
+    return None
+
+# ASCII bytes, valid UTF-8 by construction, as a `str`.
+priv manual fn text_of_ascii(bytes: &vector[u8]) -> str:
+    const text: Optional[str] = str.from_bytes(bytes)
+    if text is None:
+        panic("binary: not ASCII")
+    return text

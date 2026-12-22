@@ -1,0 +1,16 @@
+from io import print
+import os
+
+# An argument is bytes, not always text: those that are not UTF-8 become U+FFFD.
+managed fn main():
+    words = os.args()
+    if len(words) == 2:
+        for c in words[1]:
+            print(f"{u32(c):x}", end=" ")
+        print(f"{len(words[1])}")
+        return
+    comptime if target.os == "windows":
+        print("e9 fffd fffd 62 4")
+    else:
+        os.run(["sh", "-c", "\"$0\" \"$(printf '\\303\\251\\377\\360b')\"", words[0]])
+# expect: e9 fffd fffd 62 4

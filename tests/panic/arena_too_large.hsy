@@ -1,0 +1,7 @@
+import mem
+
+manual fn main():
+    mut a: mem.Arena = mem.arena()
+    const r: mem.Ref[u8] = a.bytes(18446744073709551600)
+    a[r, 100000] = 1
+# stderr: more bytes asked for than there can be

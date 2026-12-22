@@ -109,11 +109,18 @@ manual struct Checker:
     # Where a `managed` function keeps a parameter inferred `owned`: `function.position`.
     kept_at: dict[str, Span]
     # While inferring parameter modes: the parameters probed, by position with their type, and
-    # how each variable watched uses its parameter: (position, 0 read, 1 changed, 2 kept; where).
+    # how each variable watched uses its parameter: its position, the uses met (1 what it holds is
+    # changed, 2 it is kept, 4 it is given another value), and where it is kept.
     probe_params: vector[(size, Type)]
     probe_vars: dict[size, (size, i32, Optional[Span])]
     # The error that stopped the last probe of a `managed` function, by its index.
     probe_errors: dict[size, Located]
+    # Where a watched variable is given another value; and the functions that do so to a
+    # parameter whose content they change too, which is refused.
+    reassigned: dict[size, Span]
+    param_conflicts: dict[size, Located]
+    # The `managed` functions run by `spawn`, which own their parameters.
+    spawned: dict[size, bool]
     # Arguments `managed` borrows by itself, as `file:node`, with `&mut` when True.
     lent: dict[str, bool]
     # The branch each `comptime if` of the body kept, as `file:statement`.
@@ -154,8 +161,18 @@ manual struct Checker:
     # changes the items, which iterate with `&mut`.
     loop_vars: dict[size, str]
     mut_loops: dict[str, bool]
+    # The variables of all `managed` loops; the loops whose body gives its variable another value,
+    # which is then the turn's own copy of the item; and the variables that hold such copies.
+    loop_names: dict[size, str]
+    own_loops: dict[str, bool]
+    loop_copies: dict[size, (str, Span)]
     # Vectors being iterated by `for`, innermost last, and whether the loop changes them.
     iterating: vector[(size, bool)]
+    # The names a `match` binds inside a place it does not own: the place, and where they were last
+    # read, in how many loops. The changes met since the last statement began: the place, where,
+    # and in how many loops. A name inside a place that changed is counted as moved away.
+    matched: dict[size, Inside]
+    changes: vector[(size, str, Span, size)]
     # Type parameters in scope: `Param` in a generic body, concrete in a specialization; and
     # the traits each must implement, in a generic body.
     type_params: vector[(str, Type)]
@@ -181,6 +198,13 @@ manual struct Checker:
     # The changes made to nodes and their tables, for `restore`.
     journal: vector[Undo]
 
+manual struct Inside:
+    var: size
+    text: str
+    name: str
+    depth: size
+    read_in: size
+
 # What checking a program gives: its warnings, and each module as code generation reads it.
 manual struct Checked:
     warnings: vector[Located]
@@ -190,7 +214,7 @@ manual struct Checked:
 
 # Checks every body of the program. `items` are the modules' items after resolution.
 manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdlib: &vector[bool]) -> Checked raises Located | Unsupported:
-    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), lambda_bounds=[], comprehensions=0, heaped=dict[str, bool](), allocated=dict[str, bool](), lending=[], lend_error=None, locked=[], parallel_reads=[], workers=0, modes_forced=False, values=[], tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), mut_loops=dict[str, bool](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[], rewrites=[], out=[], methods_open=False, operator_call=ExprId(at=0), caught=Catch.All(""), lambdas=0, journal=[])
+    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), reassigned=dict[size, Span](), param_conflicts=dict[size, Located](), spawned=dict[size, bool](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), lambda_bounds=[], comprehensions=0, heaped=dict[str, bool](), allocated=dict[str, bool](), lending=[], lend_error=None, locked=[], parallel_reads=[], workers=0, modes_forced=False, values=[], tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), matched=dict[size, Inside](), changes=[], mut_loops=dict[str, bool](), loop_names=dict[size, str](), own_loops=dict[str, bool](), loop_copies=dict[size, (str, Span)](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[], rewrites=[], out=[], methods_open=False, operator_call=ExprId(at=0), caught=Catch.All(""), lambdas=0, journal=[])
     for _ in range(len(items)):
         c.types.push(dict[size, Type]())
         c.marks.push(dict[size, Mark]())
@@ -373,6 +397,9 @@ manual fn check_methods(tables: &mut Tables, c: &mut Checker, methods: &vector[F
 # one the probe met: with modes left at `&`, the real check would stop at the first change of
 # a parameter instead.
 manual fn check_real_body(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: size) raises Located | Unsupported:
+    const conflict: Optional[Located] = c.param_conflicts.get(&index)
+    if conflict is not None:
+        raise conflict
     try:
         check check_body(tables, c, f, index)
     except Located as e:
@@ -505,6 +532,7 @@ manual fn check_body(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: si
     c.widened = dict[str, Type]()
     c.copies = dict[str, bool]()
     c.mut_loops = dict[str, bool]()
+    c.own_loops = dict[str, bool]()
     c.infer_raises = c.is_managed
     const original: Snapshot = snapshot(tables, c)
     const warnings: size = len(c.warnings)
@@ -538,6 +566,8 @@ manual fn check_body_once(tables: &mut Tables, c: &mut Checker, f: &FnDecl, inde
     c.narrowed = []
     c.copied = dict[size, Span]()
     c.moved_into = dict[size, (str, Span)]()
+    c.matched = dict[size, Inside]()
+    c.changes = []
     c.probe_vars = dict[size, (size, i32, Optional[Span])]()
     const depth: size = len(c.scopes)
     const probed: vector[(size, Type)] = c.probe_params.copy()
@@ -573,8 +603,9 @@ manual fn check_body_once(tables: &mut Tables, c: &mut Checker, f: &FnDecl, inde
 
 # --- `managed` parameter modes ---
 
-# Infers the mode of each `managed` parameter written without one: `owned` if the body keeps
-# it, `&mut` if it changes it, `&` otherwise. Calls between functions make modes depend on each
+# Infers the mode of each `managed` parameter written without one: `&mut` if the body changes
+# what it holds, which the caller then sees; `owned` if it keeps it or gives it another value,
+# which the caller does not see; `&` otherwise. Calls between functions make modes depend on each
 # other, so the bodies are probed until none changes.
 manual fn infer_modes(tables: &mut Tables, c: &mut Checker, items: &vector[vector[Item]]) raises Unsupported:
     mut changed: bool = True
@@ -615,6 +646,7 @@ manual fn infer_modes(tables: &mut Tables, c: &mut Checker, items: &vector[vecto
 manual fn probe_fn(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: size) -> bool raises Unsupported:
     if index not in tables.managed_fns:
         return False
+    const spawned: bool = index in c.spawned
     mut params: vector[(size, Type)] = []
     const inferred: Optional[vector[(size, Type)]] = tables.inferred.get(&index)
     if inferred is not None:
@@ -657,14 +689,31 @@ manual fn probe_fn(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: size
         for each in &params:
             if each[0] == position:
                 base = each[1].copy()
-        mut used: i32 = watched[1]
-        # Changing what a `shared` value holds does not change the handle itself.
-        if base.kind == Kind.Shared and used == 1:
-            used = 0
+        const changes: bool = watched[1] & 1 != 0 and base.kind != Kind.Shared
+        const keeps: bool = watched[1] & 2 != 0
+        const reassigns: bool = watched[1] & 4 != 0
+        # Another value is the function's own affair; a change to what the caller gave is seen by
+        # the caller. A parameter cannot be both: which it is would depend on the path taken.
+        const text: bool = base.kind == Kind.Str
+        const at: Optional[Span] = c.reassigned.get(&var)
+        if changes and reassigns and not text and at is not None:
+            const p: str = tables.fns[index].params[position].name.copy()
+            c.param_conflicts[index] = error(c.file, at, f"`{p}` is given another value here, while the function also changes what the caller gave it", "keep the new value in a variable of its own")
+            return False
+        const by_value: bool = tables.types.is_copy(&base)
+        # 0 by `&`, 1 by `&mut`, 2 owned. A copied type is given by value unless it is changed.
+        mut mode: i32 = 0
+        if spawned:
+            mode = 2
+        elif changes and not (text and reassigns) and not (keeps and tables.types.has_drop_impl(&base)):
+            mode = 1
+        elif keeps or reassigns or by_value:
+            mode = 2
         const current: Type = tables.fns[index].params[position].ty.copy()
         const declared: i32 = mode_of(&current)
-        mut mode: i32 = used
-        if declared > mode:
+        # From one look to the next, a parameter goes from read to kept, and from either to
+        # changed, never back: the looks come to an end.
+        if declared == 1 or (declared == 2 and mode == 0):
             mode = declared
         if mode != declared:
             if mode == 0:
@@ -692,7 +741,7 @@ manual fn mode_of(ty: &Type) -> i32:
         return 1
     return 0
 
-# Records how a watched variable is used; the strongest use counts.
+# Records how a watched variable is used.
 manual fn note_use(c: &mut Checker, var: size, mode: i32, at: Optional[Span]):
     const seen: Optional[(size, i32, Optional[Span])] = c.probe_vars.get(&var)
     if seen is None:
@@ -700,10 +749,7 @@ manual fn note_use(c: &mut Checker, var: size, mode: i32, at: Optional[Span]):
     mut kept: Optional[Span] = seen[2]
     if mode == 2 and kept is None:
         kept = at
-    mut strongest: i32 = seen[1]
-    if mode > strongest:
-        strongest = mode
-    c.probe_vars[var] = (seen[0], strongest, kept)
+    c.probe_vars[var] = (seen[0], seen[1] | mode, kept)
 
 # --- scopes and variables ---
 
@@ -771,6 +817,47 @@ manual fn mark_used(c: &mut Checker, name: &str):
     if at is not None:
         c.scopes[at[0]][at[1]][1].used = True
 
+# --- names bound inside a matched place ---
+
+# Whether one of two places holds the other, or they are the same: `a.b` and `a.b.c`.
+manual fn overlap(a: &str, b: &str) -> bool:
+    mut short: str = a.copy()
+    mut long: str = b.copy()
+    if byte_len(a) > byte_len(b):
+        short = b.copy()
+        long = a.copy()
+    if not long.starts_with(&short):
+        return False
+    if byte_len(long) == byte_len(short):
+        return True
+    const next: u8 = long.byte(byte_len(short))
+    return next == 46 or next == 91
+
+# Closes the names bound inside the places changed since the last call: what they point to may
+# be gone. In a loop, one read earlier in the turn would be read again in the next.
+manual fn settle_changes(c: &mut Checker) raises Located:
+    while len(c.changes) > 0:
+        const change: (size, str, Span, size) = c.changes.remove(0)
+        mut loops: size = change[3]
+        const leaves: Optional[size] = c.leaves_to
+        if leaves is not None and leaves < loops:
+            loops = leaves
+        for id in c.matched.keys():
+            const inside: Inside = c.matched[id].copy()
+            if inside.var != change[0] or not overlap(&inside.text, &change[1]):
+                continue
+            if loops > inside.depth and inside.read_in >= loops:
+                raise error(c.file, change[2], f"`{inside.name}` is a part of `{inside.text}`, changed here, and the next turn of the loop reads it", f"make a copy first, with `{inside.name}.copy()`")
+            if id not in c.moved:
+                c.moved[id] = change[2]
+                c.changes.push((id, inside.name.copy(), change[2], change[3]))
+
+# Records a name that a `match` binds by reference inside `place`.
+manual fn bind_inside(c: &mut Checker, id: size, name: &str, place: &Optional[Place]):
+    const of: Optional[Place] = place.copy()
+    if of is not None and of.var != GLOBAL:
+        c.matched[id] = Inside(var=of.var, text=of.text.copy(), name=name.copy(), depth=c.loop_depth, read_in=c.loop_depth)
+
 # --- statements ---
 
 manual fn stmt_kind(tables: &Tables, c: &Checker, id: StmtId) -> StmtKind:
@@ -788,6 +875,7 @@ manual fn check_block(tables: &mut Tables, c: &mut Checker, body: &vector[StmtId
 
 manual fn check_stmts(tables: &mut Tables, c: &mut Checker, body: &vector[StmtId]) raises Located | Unsupported:
     for i in range(len(body)):
+        check settle_changes(c)
         mut rest: vector[StmtId] = []
         for j in range(i + 1, len(body)):
             rest.push(body[j])
@@ -821,6 +909,7 @@ manual fn check_stmts(tables: &mut Tables, c: &mut Checker, body: &vector[StmtId
             c.lend_error = None
             if lent is not None:
                 raise lent
+            check settle_changes(c)
         except Located as e:
             c.leaves_to = outer
             raise e
@@ -860,6 +949,10 @@ manual fn check_stmt(tables: &mut Tables, c: &mut Checker, id: StmtId) raises Lo
         case StmtKind.While(cond, body):
             check check_loop_body(tables, c, cond, &body)
         case StmtKind.For(var, iter, body):
+            if c.is_managed and f"{span.line}:{span.col}" in c.own_loops and not var.starts_with("hsy_"):
+                with_own_item(tables, c, id, &var, iter, &body, span)
+                check check_stmt(tables, c, id)
+                return
             check check_for(tables, c, &var, iter, &body, span)
         case StmtKind.Return(value):
             check check_return(tables, c, value, span)
@@ -1189,14 +1282,22 @@ manual fn add_narrowed(c: &mut Checker, entry: &(size, str)):
             return
     c.narrowed.push(entry.copy())
 
+# Records that what a variable holds is changed.
+manual fn forget_narrowing(c: &mut Checker, var: size, text: &str, at: Span):
+    note_use(c, var, 1, None)
+    c.changes.push((var, text.copy(), at, c.loop_depth))
+    const copied: Optional[(str, Span)] = c.loop_copies.get(&var)
+    if copied is not None and c.lend_error is None:
+        c.lend_error = error(c.file, copied[1], f"this loop gives `{copied[0]}` another value, and also changes what it holds", "keep the new value in a variable of its own")
+    forget_value(c, var)
+
 # Records that a variable is changed: what it was narrowed to no longer holds.
-manual fn forget_narrowing(c: &mut Checker, var: size):
+manual fn forget_value(c: &mut Checker, var: size):
     mut kept: vector[(size, str)] = []
     for each in &c.narrowed:
         if each[0] != var:
             kept.push(each.copy())
     c.narrowed = kept
-    note_use(c, var, 1, None)
     for i in range(len(c.iterating)):
         if c.iterating[i][0] == var:
             c.iterating[i] = (var, True)
@@ -1220,7 +1321,15 @@ manual fn check_var(tables: &mut Tables, c: &mut Checker, mutable: bool, names: 
         # value.
         const found: Type = check check_expr(tables, c, value, None)
         check consume(tables, c, value)
+        const plain: bool = is_numeric(&found) or found.kind == Kind.Bool or found.kind == Kind.Char or found.kind == Kind.Str
         check declare_target(tables, c, names, tuple, found, mutable, span)
+        match expr_kind(tables, c, value):
+            case ExprKind.Name(n):
+                const made: Optional[Var] = local(c, &names[0])
+                if n.starts_with("hsy_item_own") and made is not None and not plain:
+                    c.loop_copies[made.id] = (names[0].copy(), span)
+            case _:
+                pass
         return
     if written is None:
         mut shown_name: str = names[0].copy()
@@ -1332,10 +1441,18 @@ manual fn assign_to_variable(tables: &mut Tables, c: &mut Checker, target: ExprI
     if reads:
         mark_used(c, name)
         check check_not_moved(tables, c, var.id, name, span)
+    if own_loop(c, var.id):
+        mut item: Type = var.ty.copy()
+        if item.kind == Kind.Ref:
+            item = var.ty.args[0].copy()
+        set_type(c, target, &item)
+        return item
     if var.boxed:
         # A large variable is written where it lives, on the heap.
         mark_used(c, name)
-        forget_narrowing(c, var.id)
+        note_reassigned(c, var.id, span)
+        c.changes.push((var.id, name.copy(), span, c.loop_depth))
+        forget_value(c, var.id)
         return deref_heap(tables, c, target, var.ty.copy())
     if var.ty.kind == Kind.Ref:
         if not var.ty.flag and not loop_needs_mut(c, var.id):
@@ -1352,9 +1469,35 @@ manual fn assign_to_variable(tables: &mut Tables, c: &mut Checker, target: ExprI
     _ = c.moved.remove(&var.id)
     # A new value: the copies of the old one are not meant to follow it.
     _ = c.copied.remove(&var.id)
-    forget_narrowing(c, var.id)
+    note_reassigned(c, var.id, span)
+    c.changes.push((var.id, name.copy(), span, c.loop_depth))
+    forget_value(c, var.id)
     set_type(c, target, &var.ty)
     return var.ty.copy()
+
+manual fn note_reassigned(c: &mut Checker, var: size, at: Span):
+    note_use(c, var, 4, None)
+    if var not in c.reassigned:
+        c.reassigned[var] = at
+
+# `managed`: a loop variable is given another value, as `line = line.strip()`. The vector keeps
+# its item: the variable is the turn's own copy, which the next check of the function makes.
+manual fn own_loop(c: &mut Checker, var: size) -> bool:
+    const key: Optional[str] = c.loop_names.get(&var)
+    if key is None:
+        return False
+    c.own_loops[key] = True
+    c.recheck = True
+    return True
+
+# `for x in v: body` as `for item in v: x = item; body`, for a loop that gives `x` other values.
+manual fn with_own_item(tables: &mut Tables, c: &mut Checker, stmt: StmtId, var: &str, iter: ExprId, body: &vector[StmtId], span: Span):
+    const item: str = f"hsy_item_own{span.line}_{span.col}"
+    const value: ExprId = add_expr(tables, c, ExprKind.Name(item.copy()), span)
+    mut whole: vector[StmtId] = [add_stmt(tables, c, StmtKind.Var(True, [var.copy()], False, None, value), span)]
+    for each in body:
+        whole.push(each)
+    set_stmt(tables, c, stmt.at, StmtKind.For(item, iter, whole))
 
 # Checks a value that is stored or passed on: non-copy places are moved, and a `T` given where
 # an `Optional[T]` is expected is wrapped.
@@ -1394,6 +1537,15 @@ manual fn check_for(tables: &mut Tables, c: &mut Checker, var: &str, iter: ExprI
     decl.depth += 1
     if c.is_managed and iterated is not None:
         c.loop_vars[decl.id] = f"{span.line}:{span.col}"
+    mut written_mut: bool = False
+    match expr_kind(tables, c, iter):
+        case ExprKind.AddrOf(m, _):
+            # `for x in &mut v`: `x` is the item itself, whatever is done to it.
+            written_mut = m
+        case _:
+            pass
+    if c.is_managed and not written_mut and not var.starts_with("hsy_"):
+        c.loop_names[decl.id] = f"{span.line}:{span.col}"
     if iterated is not None:
         c.iterating.push((iterated, False))
     mut failed: Optional[Located] = None
@@ -1423,6 +1575,9 @@ manual fn check_for(tables: &mut Tables, c: &mut Checker, var: &str, iter: ExprI
         mut what: str = "vector"
         if vector.kind == Kind.Str:
             what = "text"
+        const keyed: Optional[str] = iterated_keys(tables, c, iter)
+        if keyed is not None:
+            what = keyed
         if not c.is_managed:
             raise error(c.file, expr_span(tables, c, iter), f"this loop changes the {what} it iterates", "copy it into a variable first, or use a `range` loop")
         # `managed` iterates on a copy taken first.
@@ -1433,8 +1588,10 @@ manual fn check_for(tables: &mut Tables, c: &mut Checker, var: &str, iter: ExprI
                 value = inner
             case _:
                 value = new_node(tables, c, ExprKind.Deref(hold(tables, c, iter, &iter_ty)), expr_span(tables, c, iter), &vector)
-        rewrite(c, iter, ExprKind.CopyOf(value))
-        set_type(c, iter, &vector)
+        # A borrow of the copy: its items are read as those of the original are.
+        const copy: ExprId = new_node(tables, c, ExprKind.CopyOf(value), expr_span(tables, c, iter), &vector)
+        rewrite(c, iter, ExprKind.AddrOf(False, copy))
+        set_type(c, iter, &typed(Kind.Ref, [vector], "", 0, 0, False))
 
 # What `for` iterates, and how: a `range`; `&v`, items read; `&mut v`, items changed through
 # `&mut`; or, in `manual`, `v` itself, its items moved into the loop. `managed` borrows by
@@ -1467,8 +1624,34 @@ manual fn check_iterable(tables: &mut Tables, c: &mut Checker, iter: ExprId, at:
             mutable = m
             borrowed = True
             root = inner
+            const keyed: Optional[Type] = check iterate_keys(tables, c, iter, inner, &vector, m, span)
+            if keyed is not None:
+                vector = keyed
         case _:
+            const saved: Snapshot = snapshot(tables, c)
             vector = check check_expr(tables, c, iter, None)
+            const name: Optional[str] = keyed_name(tables, &vector)
+            if name is not None and c.is_managed and place_of(tables, c, iter) is None:
+                # A temporary, `for x in a.union(b)`: `managed` goes over its keys.
+                restore(tables, c, &saved)
+                const made: ExprId = add_expr(tables, c, expr_kind(tables, c, iter), span)
+                mut listed: str = "keys"
+                if name == "set":
+                    listed = "values"
+                set_expr(tables, c, iter.at, ExprKind.Method(made, listed, [], []))
+                const keys: Type = check check_expr(tables, c, iter, None)
+                return check iterate_owned(tables, c, iter, &keys)
+            const mutated: bool = f"{at.line}:{at.col}" in c.mut_loops
+            const keyed: Optional[Type] = check iterate_keys(tables, c, iter, iter, &vector, mutated, span)
+            if keyed is not None:
+                const item: Type = keyed.args[0].copy()
+                const source: Optional[Place] = place_of(tables, c, root)
+                mut var: Optional[size] = None
+                if source is not None:
+                    var = source.var
+                if tables.types.is_copy(&item):
+                    return (item, var)
+                return (typed(Kind.Ref, [item], "", 0, 0, False), var)
             const mark: Optional[Mark] = c.marks[c.file].get(&iter.at)
             mut through_ref: bool = False
             match expr_kind(tables, c, iter):
@@ -1505,14 +1688,14 @@ manual fn check_iterable(tables: &mut Tables, c: &mut Checker, iter: ExprId, at:
         const text_var: Optional[size] = text_place.var
         return (simple(Kind.Char), text_var)
     if vector.kind != Kind.Vector:
-        raise error(c.file, span, "only `range(...)` can be iterated for now", "iterate a vector, a text, or a `range`")
+        raise error(c.file, span, f"a `{shown(&vector)}` cannot be iterated", "iterate a vector, a text, a `dict`, a `set` or a `range`")
     const place: Optional[Place] = place_of(tables, c, root)
     if place is None:
         raise error(c.file, span, "only a vector in a variable, field or item can be iterated")
     if mutable and borrowed:
         if not place.mutable:
             raise error(c.file, span, f"cannot change the items of `{place.text}`", "its variable must be `mut`, or reached through `&mut`")
-        forget_narrowing(c, place.var)
+        forget_narrowing(c, place.var, &place.text, span)
     const item: Type = vector.args[0].copy()
     const var: Optional[size] = place.var
     if mutable:
@@ -1520,6 +1703,75 @@ manual fn check_iterable(tables: &mut Tables, c: &mut Checker, iter: ExprId, at:
     if tables.types.is_copy(&item):
         return (item, var)
     return (typed(Kind.Ref, [item], "", 0, 0, False), var)
+
+# `for k in d` and `for x in s`, on a `dict` and a `set`: `iter` becomes a borrow of the vector
+# that holds the keys, in the order they were added. Returns the type of that vector; None when
+# `base`, what is iterated, is neither.
+manual fn iterate_keys(tables: &mut Tables, c: &mut Checker, iter: ExprId, base: ExprId, ty: &Type, mutable: bool, span: Span) -> Optional[Type] raises Located | Unsupported:
+    const name: Optional[str] = keyed_name(tables, ty)
+    if name is None:
+        return None
+    if mutable:
+        raise error(c.file, span, f"what a `{name}` holds cannot be changed through a loop", "go over a copy, `list = d.keys()` or `s.values()`")
+    const at: Span = expr_span(tables, c, base)
+    if place_of(tables, c, base) is None:
+        raise error(c.file, span, f"only a `{name}` in a variable, field or item can be iterated", "store it in a variable, or go over a copy of its keys: `.keys()` on a `dict`, `.values()` on a `set`")
+    const mark: Optional[Mark] = c.marks[c.file].get(&base.at)
+    const through_ref: bool = mark is not None and mark == Mark.Deref
+    if base == iter and not c.is_managed and not through_ref:
+        raise error(c.file, span, f"a `{name}` is iterated through a borrow", "write `for x in &d`")
+    mut held: ExprId = base
+    if base == iter:
+        held = hold(tables, c, iter, ty)
+    mut owner: Type = ty.copy()
+    if name == "set":
+        const table: Type = field_type(tables, &owner, "table")
+        held = new_node(tables, c, ExprKind.Field(held, "table"), at, &table)
+        owner = table
+    const keys: Type = field_type(tables, &owner, "names")
+    const field: ExprId = new_node(tables, c, ExprKind.Field(held, "names"), at, &keys)
+    rewrite(c, iter, ExprKind.AddrOf(False, field))
+    set_type(c, iter, &typed(Kind.Ref, [keys.copy()], "", 0, 0, False))
+    return keys
+
+# `dict` or `set` when `iterate_keys` made `iter` a borrow of its keys.
+manual fn iterated_keys(tables: &Tables, c: &Checker, iter: ExprId) -> Optional[str]:
+    mut keys: ExprId = iter
+    match rewritten(tables, c, iter):
+        case ExprKind.AddrOf(_, inner):
+            keys = inner
+        case _:
+            return None
+    mut found: Optional[str] = None
+    for _ in range(2):
+        match expr_kind(tables, c, keys):
+            case ExprKind.Field(base, _):
+                const name: Optional[str] = keyed_name(tables, &type_of(c, base))
+                if name is not None:
+                    found = name
+                keys = base
+            case _:
+                break
+    return found
+
+# `dict` or `set`, for the prelude's own.
+manual fn keyed_name(tables: &Tables, ty: &Type) -> Optional[str]:
+    if ty.kind != Kind.Struct:
+        return None
+    const origin: Optional[(size, vector[Type])] = tables.origin(False, ty.id)
+    if origin is None:
+        return None
+    const template: size = origin[0]
+    const name: str = tables.struct_templates[template].decl.name.copy()
+    if tables.module_paths[tables.struct_templates[template].module] == "prelude" and (name == "dict" or name == "set"):
+        return name
+    return None
+
+manual fn field_type(tables: &Tables, ty: &Type, name: &str) -> Type:
+    for f in &tables.types.structs[ty.id].fields:
+        if f.name == name:
+            return f.ty.copy()
+    panic("the prelude's `dict` and `set` have this field")
 
 # `for x in v` in `manual`: `v` is moved into the loop, and each item into `x`.
 manual fn iterate_owned(tables: &mut Tables, c: &mut Checker, iter: ExprId, found: &Type) -> (Type, Optional[size]) raises Located | Unsupported:
@@ -1532,7 +1784,7 @@ manual fn iterate_owned(tables: &mut Tables, c: &mut Checker, iter: ExprId, foun
         const none: Optional[size] = None
         return (simple(Kind.Char), none)
     if found.kind != Kind.Vector:
-        raise error(c.file, expr_span(tables, c, iter), "only `range(...)` can be iterated for now", "iterate a vector, a text, or a `range`")
+        raise error(c.file, expr_span(tables, c, iter), f"a `{shown(found)}` cannot be iterated", "iterate a vector, a text, a `dict`, a `set` or a `range`")
     check consume(tables, c, iter)
     const none: Optional[size] = None
     return (found.args[0].copy(), none)
@@ -1840,6 +2092,11 @@ manual fn literal(value: &Value) -> ExprKind:
             return ExprKind.Variant(index, [])
         case Value.NoneValue:
             return ExprKind.NoneValue
+        case Value.Empty(braces):
+            if braces:
+                const values: vector[ExprId] = []
+                return ExprKind.Collection([], values)
+            return ExprKind.List([])
         case Value.TypeValue(_):
             panic("a type never becomes a runtime value")
 
@@ -2489,6 +2746,11 @@ manual fn consume(tables: &mut Tables, c: &mut Checker, id: ExprId) raises Locat
         return
     const place: Optional[Place] = place_of(tables, c, id)
     if place is None:
+        if behind_temporary(tables, c, id):
+            # `find(5).name`: the value it is in goes on without it, so what is kept is a copy.
+            if tables.types.has_drop_impl(&ty):
+                raise error(c.file, expr_span(tables, c, id), f"`{shown(&ty)}` implements `Drop` and cannot be taken out of the value that holds it", "store that value in a variable first, and borrow it from there")
+            rewrite(c, id, ExprKind.CopyOf(hold(tables, c, id, &ty)))
         return
     const span: Span = expr_span(tables, c, id)
     if place.var == GLOBAL:
@@ -2532,14 +2794,30 @@ manual fn consume(tables: &mut Tables, c: &mut Checker, id: ExprId) raises Locat
     if place.depth < limit and not c.returning and not refills:
         raise error(c.file, span, f"`{place.text}` would be moved again on the next iteration", f"move a copy with `{place.text}.copy()`")
     c.moved[place.var] = span
+    c.changes.push((place.var, place.text.copy(), span, c.loop_depth))
     note_use(c, place.var, 2, span)
     if tables.types.needs_drop(&ty):
         set_mark(c, id.at, Mark.Moved)
         rewrite(c, id, ExprKind.Move(hold(tables, c, id, &ty), place.text.copy()))
 
+# Whether `id` is a part reached through a `heap` or a `shared` value that no variable holds.
+manual fn behind_temporary(tables: &Tables, c: &Checker, id: ExprId) -> bool:
+    if f"{c.file}:{id.at}" in c.heaped and f"{c.file}:{id.at}" not in c.allocated:
+        return True
+    match expr_kind(tables, c, id):
+        case ExprKind.Field(base, _) | ExprKind.Index(base, _):
+            return behind_temporary(tables, c, base)
+        case _:
+            return False
+
 # Fails if a variable read here was moved before.
 manual fn check_not_moved(tables: &Tables, c: &mut Checker, id: size, name: &str, span: Span) raises Located:
     const moved: Optional[Span] = c.moved.get(&id)
+    const inside: Optional[Inside] = c.matched.get(&id)
+    if inside is not None:
+        if moved is not None:
+            raise error(c.file, span, f"`{name}` is a part of `{inside.text}`, which was changed on line {moved.line}", f"use it before the change, or make a copy first with `{name}.copy()`")
+        c.matched[id].read_in = c.loop_depth
     if moved is None:
         return
     const var: Optional[Var] = local(c, name)
@@ -2661,6 +2939,8 @@ manual fn check_field(tables: &mut Tables, c: &mut Checker, id: ExprId, owned ex
     const ty: Type = deref_heap(tables, c, base, check check_expr(tables, c, base, None))
     # `as.Case.field`, which `field(x, f)` makes in a `comptime for` over the cases of an enum:
     # a field of the case that `x` is.
+    if ty.kind == Kind.Enum and name.starts_with("is."):
+        return simple(Kind.Bool)
     if ty.kind == Kind.Enum and name.starts_with("as."):
         const parts: vector[str] = name.split(".")
         if len(parts) >= 3:
@@ -2843,7 +3123,7 @@ manual fn assign_to_part(tables: &mut Tables, c: &mut Checker, target: ExprId) -
     if not place.mutable and not loop_needs_mut(c, place.var):
         check outside_write(c, &place.text, span)
         raise error(c.file, span, f"cannot assign to `{place.text}`", "its variable must be `mut`, or reached through `&mut`")
-    forget_narrowing(c, place.var)
+    forget_narrowing(c, place.var, &place.text, span)
     return ty
 
 # `[a, b, c]`: all items share the first one's type, or the expected one's; a vector when one
@@ -3146,7 +3426,7 @@ manual fn check_address(tables: &mut Tables, c: &mut Checker, arg: ExprId, span:
     if mutable and not place.mutable:
         raise error(c.file, expr_span(tables, c, inner), f"cannot take `&mut {place.text}`")
     if mutable:
-        forget_narrowing(c, place.var)
+        forget_narrowing(c, place.var, &place.text, expr_span(tables, c, inner))
     set_type(c, arg, &typed(Kind.Ref, [ty.copy()], "", 0, 0, mutable))
     return typed(Kind.Ptr, [ty])
 
@@ -3169,9 +3449,7 @@ manual fn check_len_arg(tables: &mut Tables, c: &mut Checker, call: ExprId, arg:
         rewrite(c, call, ExprKind.Builtin(Builtin.StrLen, [read_only(tables, c, arg)]))
         return int_type("size")
     if ty.kind == Kind.Vector:
-        if place_of(tables, c, arg) is None:
-            raise error(c.file, expr_span(tables, c, arg), "`len` borrows its value; store it in a variable first")
-        rewrite(c, call, ExprKind.Builtin(Builtin.VecLen, [borrowed(tables, c, arg, False)]))
+        rewrite(c, call, ExprKind.Builtin(Builtin.VecLen, [read_only(tables, c, arg)]))
         return int_type("size")
     raise error(c.file, expr_span(tables, c, arg), f"a `{shown(&ty)}` value has no length")
 
@@ -3348,6 +3626,7 @@ manual fn check_sys_call(c: &Checker, callee: &str, c_name: &str, span: Span) ra
 # Checks the arguments of a call to the function `index`. `pre` is the receiver of a method,
 # already taken.
 manual fn check_fn_call(tables: &mut Tables, c: &mut Checker, call: ExprId, callee: &str, index: size, args: &vector[ExprId], span: Span, owned pre: Optional[Pre]) -> Type raises Located | Unsupported:
+    const before: size = len(c.changes)
     note_fn(tables, span, callee, index)
     const sig: FnSig = tables.fns[index].copy()
     check check_sys_call(c, callee, &sig.c_name, span)
@@ -3409,7 +3688,7 @@ manual fn check_fn_call(tables: &mut Tables, c: &mut Checker, call: ExprId, call
         check check_variadic_arg(tables, c, arg)
         all.push(arg)
         passed.push(arg)
-    check check_call_conflicts(tables, c, &receiver, &all)
+    check check_call_conflicts(tables, c, &receiver, &all, before)
     rewrite(c, call, ExprKind.CallTo(callee.copy(), [], passed, sig.c_name.copy()))
     return sig.ret.copy()
 
@@ -3434,6 +3713,8 @@ manual fn default_arg(tables: &mut Tables, c: &mut Checker, p: &ParamSig, span: 
                     known = g.ty.copy()
         case Value.Variant(ty, _):
             known = ty.copy()
+        case Value.Empty(_):
+            return check empty_arg(tables, c, &value, &p.ty, span)
         case _:
             pass
     const inner: ExprId = tables.asts[c.file].add_expr(literal(&value), span)
@@ -3447,6 +3728,24 @@ manual fn default_arg(tables: &mut Tables, c: &mut Checker, p: &ParamSig, span: 
     set_type(c, inner, &ty)
     if p.ty.kind == Kind.Ref:
         set_type(c, arg, &typed(Kind.Ref, [ty.copy()], "", 0, 0, False))
+    return arg
+
+# `[]` or `{}` left to a parameter: a new empty collection of its type, borrowed for a `&`.
+manual fn empty_arg(tables: &mut Tables, c: &mut Checker, value: &Value, ty: &Type, span: Span) -> ExprId raises Located | Unsupported:
+    mut held: Type = ty.copy()
+    if ty.kind == Kind.Ref:
+        held = ty.args[0].copy()
+    mut kind: ExprKind = literal(value)
+    # `{}` reads as a `dict`; a `set` is the same braces without values.
+    if held.kind == Kind.Struct and held.name.starts_with("set["):
+        kind = ExprKind.Collection([], None)
+    const inner: ExprId = tables.asts[c.file].add_expr(kind, span)
+    if ty.kind != Kind.Ref:
+        check check_value(tables, c, inner, ty)
+        return inner
+    check check_value(tables, c, inner, &ty.args[0])
+    const arg: ExprId = tables.asts[c.file].add_expr(ExprKind.AddrOf(ty.flag, inner), span)
+    set_type(c, arg, ty)
     return arg
 
 manual fn check_variadic_arg(tables: &mut Tables, c: &mut Checker, arg: ExprId) raises Located | Unsupported:
@@ -3510,13 +3809,14 @@ manual fn check_arg_as_written(tables: &mut Tables, c: &mut Checker, arg: ExprId
                 var = local(c, &name)
             if var is not None:
                 mark_used(c, &name)
+                check check_not_moved(tables, c, var.id, &name, expr_span(tables, c, arg))
                 # Passing a reference on: same target, at most the same rights.
                 if var.ty.kind == Kind.Ref and var.ty.args[0] == target and (var.ty.flag or not mutable):
                     # Passed as it is, even when an earlier look read it through `Deref`.
                     _ = remove_rewrite(c, arg.at)
                     set_type(c, arg, &var.ty)
                     if mutable:
-                        forget_narrowing(c, var.id)
+                        forget_narrowing(c, var.id, &name, expr_span(tables, c, arg))
                     return
         case _:
             pass
@@ -3562,11 +3862,14 @@ manual fn check_arg_as_written(tables: &mut Tables, c: &mut Checker, arg: ExprId
     if place is None:
         if not borrowed_mut:
             return
+        # `managed` lends a value made on the spot too: its changes go away with it.
+        if c.is_managed and not syntax:
+            return
         raise error(c.file, expr_span(tables, c, inner), "only variables, fields, items and literals can be borrowed")
     if borrowed_mut and not place.mutable and not loop_needs_mut(c, place.var):
         raise error(c.file, expr_span(tables, c, inner), f"cannot borrow `{place.text}` with `&mut`", "its variable must be `mut`, or reached through `&mut`")
     if borrowed_mut:
-        forget_narrowing(c, place.var)
+        forget_narrowing(c, place.var, &place.text, expr_span(tables, c, inner))
     if mutable and not borrowed_mut:
         raise error(c.file, expr_span(tables, c, arg), f"expected `{shown(ty)}`, found `&{shown(&found)}`", f"borrow it with `&mut {place.text}`")
 
@@ -3576,7 +3879,8 @@ manual fn conflicts(a: i32, b: i32) -> bool:
 
 # Within one call, a value borrowed with `&mut` cannot be used by any other argument, and a
 # moved value cannot also be borrowed.
-manual fn check_call_conflicts(tables: &Tables, c: &Checker, pre: &Optional[Pre], ordered: &vector[Optional[ExprId]]) raises Located:
+# `before` is how many changes there were before the arguments.
+manual fn check_call_conflicts(tables: &Tables, c: &Checker, pre: &Optional[Pre], ordered: &vector[Optional[ExprId]], before: size) raises Located:
     # Each argument: the expression naming its place, how it uses it, and where it is.
     mut taken: vector[(ExprId, i32, ExprId)] = []
     const receiver: Optional[Pre] = pre.copy()
@@ -3618,6 +3922,9 @@ manual fn check_call_conflicts(tables: &Tables, c: &Checker, pre: &Optional[Pre]
                 else:
                     taken.push((arg, 3, arg))
     mut uses: vector[(size, i32)] = []
+    # The places the names given are inside of: read by the call for as long as it runs.
+    mut inside: vector[(size, str, str)] = []
+    mut lent_mut: vector[(size, str, ExprId)] = []
     for entry in &taken:
         if entry[1] < 0:
             match expr_kind(tables, c, entry[0]):
@@ -3639,6 +3946,19 @@ manual fn check_call_conflicts(tables: &Tables, c: &Checker, pre: &Optional[Pre]
             if used[0] == place.var and conflicts(entry[1], used[1]):
                 raise error(c.file, expr_span(tables, c, entry[2]), f"`{place.text}` is already used by another argument", "a value borrowed with `&mut` cannot be used elsewhere in the same call")
         uses.push((place.var, entry[1]))
+        if entry[1] == 2 or entry[1] == 3:
+            lent_mut.push((place.var, place.text.copy(), entry[2]))
+        const of: Optional[Inside] = c.matched.get(&place.var)
+        if of is not None and (entry[1] != 0 or type_of(c, entry[0]).kind == Kind.Ref):
+            inside.push((of.var, of.text.copy(), of.name.copy()))
+    for part in &inside:
+        for whole in &lent_mut:
+            if whole[0] == part[0] and overlap(&whole[1], &part[1]):
+                raise error(c.file, expr_span(tables, c, whole[2]), f"`{part[2]}`, another argument, is a part of `{part[1]}`", f"give a copy of it, `{part[2]}.copy()`")
+        for i in range(before, len(c.changes)):
+            const change: (size, str, Span, size) = c.changes[i].copy()
+            if change[0] == part[0] and overlap(&change[1], &part[1]):
+                raise error(c.file, change[2], f"`{part[2]}`, another argument, is a part of `{part[1]}`, changed here", f"give a copy of it, `{part[2]}.copy()`")
 
 # Puts positional then named arguments into parameter order. A parameter left to its default
 # is None: its value is known to fit.
@@ -3686,20 +4006,25 @@ manual fn check_construct(tables: &mut Tables, c: &mut Checker, call: ExprId, id
     const name: str = tables.types.structs[id].name.copy()
     note_ref(tables, span, &name, ref_item(tables.types.structs[id].module, None, &name))
     const ty: Type = typed(Kind.Struct, [], &name, id)
-    mut all_private: bool = True
     mut any_private: bool = False
     for f in &fields:
-        all_private = all_private and f.private
         any_private = any_private or f.private
-    # `S()` on a struct whose fields are all private: each field starts empty.
-    if len(args) == 0 and len(fields) > 0 and all_private:
+    # `S()` on a struct with private fields, its public ones having defaults: each private field
+    # starts empty, each public one with its default.
+    if len(args) == 0 and len(fields) > 0 and any_private:
         mut empty: bool = True
         for f in &fields:
-            empty = empty and has_empty_value(tables, &f.ty)
+            if f.private:
+                empty = empty and has_empty_value(tables, &f.ty)
+            else:
+                empty = empty and f.default is not None
         if empty:
             mut values: vector[ExprId] = []
             for f in &fields:
-                values.push(empty_value(tables, c, &f.ty, span))
+                if f.private:
+                    values.push(empty_value(tables, c, &f.ty, span))
+                else:
+                    values.push(field_start(tables, c, f, span))
             rewrite(c, call, ExprKind.Construct(values))
             return ty
     if tables.types.structs[id].module != c.module and any_private:
@@ -3872,6 +4197,8 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
     const ty: Type = deref_heap(tables, c, receiver, check check_expr(tables, c, receiver, None))
     if ty.kind == Kind.Param:
         return check check_param_method(tables, c, receiver, &ty.name, &name, &args, span)
+    if name == "hash" and c.fn_name != "hash" and len(c.type_params) == 0 and gives_hash(tables, &ty):
+        raise error(c.file, span, "`hash` only places the keys of a `dict` or a `set`, and changes at each run", "for a digest, use `crypto.hash`; `hash` can be called in a `hash` method and in generic code")
     if ty.kind == Kind.Struct:
         if name == "put" and is_arena(tables, ty.id):
             return check check_arena_put(tables, c, id, receiver, &args, &expected, span)
@@ -3886,6 +4213,12 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
     if tables.recording:
         note_ref(tables, span, &name, RefTarget.Builtin(f"{base_name(&shown(&ty))}.{name}"))
     return check check_builtin_method(tables, c, id, receiver, &ty, &name, &args, span)
+
+# The type implements `Hash`: its `hash` is the one `dict` and `set` call.
+manual fn gives_hash(tables: &Tables, ty: &Type) -> bool:
+    if ty.kind == Kind.Struct or ty.kind == Kind.Enum:
+        return has_operator(tables, ty, "hash")
+    return ty.kind == Kind.Int or ty.kind == Kind.Bool or ty.kind == Kind.Char or ty.kind == Kind.Str
 
 # `T.checked(x)`, `T.truncate(x)` and `T.reinterpret(x)`.
 manual fn check_cast(tables: &mut Tables, c: &mut Checker, owned target: Type, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
@@ -4009,7 +4342,7 @@ manual fn self_argument(tables: &mut Tables, c: &mut Checker, receiver: ExprId, 
         raise error(c.file, expr_span(tables, c, receiver), f"`{name}` borrows its value; store it in a variable first")
     const mutable: bool = kind == Receiver.Mut
     if mutable:
-        forget_narrowing(c, place.var)
+        forget_narrowing(c, place.var, &place.text, expr_span(tables, c, receiver))
     if mutable and not place.mutable and not loop_needs_mut(c, place.var):
         check outside_write(c, &place.text, expr_span(tables, c, receiver))
         raise error(c.file, expr_span(tables, c, receiver), f"`{name}` changes `{place.text}`, which is not mutable", "declare the variable with `mut`")
@@ -4161,7 +4494,7 @@ manual fn check_builtin_method(tables: &mut Tables, c: &mut Checker, call: ExprI
             check outside_write(c, &place.text, expr_span(tables, c, receiver))
             raise error(c.file, expr_span(tables, c, receiver), f"`{name}` changes `{place.text}`, which is not mutable", "declare the variable with `mut`")
         if sig.mutates:
-            forget_narrowing(c, place.var)
+            forget_narrowing(c, place.var, &place.text, expr_span(tables, c, receiver))
     for i in range(len(args)):
         check check_value(tables, c, args[i], &sig.params[i])
     # The receiver as the operation takes it: a literal's characters live in the program, the
@@ -4210,6 +4543,7 @@ manual fn check_match(tables: &mut Tables, c: &mut Checker, stmt: StmtId, subjec
         case _:
             pass
     const ty: Type = check check_expr(tables, c, target, None)
+    const matched: Optional[Place] = place_of(tables, c, target)
     if explicit != 0:
         check check_matched_place(tables, c, target, explicit == 2)
     const mark: Optional[Mark] = c.marks[c.file].get(&target.at)
@@ -4234,6 +4568,7 @@ manual fn check_match(tables: &mut Tables, c: &mut Checker, stmt: StmtId, subjec
     if taking:
         check consume(tables, c, target)
     check check_exhaustive(tables, c, cases, &ty, span)
+    check settle_changes(c)
     mut start: dict[size, Span] = c.moved.copy()
     mut merged: dict[size, Span] = start.copy()
     for i in range(len(cases)):
@@ -4266,6 +4601,8 @@ manual fn check_match(tables: &mut Tables, c: &mut Checker, stmt: StmtId, subjec
         for b in &bindings[i]:
             mut var: Var = new_var(c, b[1].copy(), False, b[2])
             var.used = guard is not None
+            if b[1].kind == Kind.Ref:
+                bind_inside(c, var.id, &b[0], &matched)
             check declare(tables, c, &b[0], var)
         check check_block(tables, c, &cases[i].body)
         pop_scope(c)
@@ -4362,7 +4699,7 @@ manual fn check_matched_place(tables: &Tables, c: &mut Checker, subject: ExprId,
         if not place.mutable and not loop_needs_mut(c, place.var):
             check outside_write(c, &place.text, expr_span(tables, c, subject))
             raise error(c.file, expr_span(tables, c, subject), f"`match &mut` changes `{place.text}`, which is not mutable", "declare the variable with `mut`")
-        forget_narrowing(c, place.var)
+        forget_narrowing(c, place.var, &place.text, expr_span(tables, c, subject))
 
 # Checks a pattern against the subject type and returns the names it binds.
 manual fn check_pattern(tables: &mut Tables, c: &mut Checker, pattern: &Pattern, ty: &Type, may_bind: bool) -> vector[(str, Type, Span)] raises Located | Unsupported:
@@ -4515,13 +4852,54 @@ manual fn check_exhaustive(tables: &Tables, c: &mut Checker, cases: &vector[Case
     mut subject: Type = ty.copy()
     if subject.kind == Kind.Optional:
         subject = ty.args[0].copy()
+    mut unguarded: vector[Pattern] = []
     for case_ in cases:
         if case_.guard is None:
             collect_covered(tables, c, &case_.pattern, &subject, &mut covered)
+            unguarded.push(case_.pattern.copy())
+    add_nested(tables, c, &unguarded, &subject, &mut covered)
     const missing: vector[str] = missing_cases(tables, ty, &covered)
     if len(missing) > 0:
         const listed: str = ", ".join(&missing)
         raise error(c.file, span, f"this `match` does not cover {listed}", "add the missing cases, or `case _:`")
+
+# A variant of one field that no case takes whole, as `Reply.Call(Tool.Weather(city))`, is
+# covered when the patterns of its field, together, match every value of that field.
+manual fn add_nested(tables: &Tables, c: &Checker, patterns: &vector[Pattern], subject: &Type, out: &mut Covered):
+    if subject.kind != Kind.Enum:
+        return
+    const variants: size = len(tables.types.enums[subject.id].variants)
+    for i in range(variants):
+        if i in out.variants or len(tables.types.enums[subject.id].variants[i].fields) != 1:
+            continue
+        const name: str = tables.types.enums[subject.id].variants[i].name.copy()
+        mut inner: vector[Pattern] = []
+        for p in patterns:
+            match p:
+                case Pattern.Variant(path, fields, _):
+                    const given: Optional[vector[Pattern]] = fields.copy()
+                    if given is not None and len(given) == 1 and path[len(path) - 1] == name:
+                        inner.push(given[0].copy())
+                case _:
+                    pass
+        if len(inner) > 0 and covers_all(tables, c, &inner, &tables.types.enums[subject.id].variants[i].fields[0].ty):
+            out.variants.push(i)
+
+# Whether `patterns`, together, match every value of `ty`.
+manual fn covers_all(tables: &Tables, c: &Checker, patterns: &vector[Pattern], ty: &Type) -> bool:
+    mut covered: Covered = Covered(variants=[], bools=[], none=False)
+    mut subject: Type = ty.copy()
+    if subject.kind == Kind.Optional:
+        subject = ty.args[0].copy()
+    for p in patterns:
+        match p:
+            case Pattern.Wildcard(_) | Pattern.Bind(_, _):
+                return True
+            case _:
+                collect_covered(tables, c, p, &subject, &mut covered)
+    add_nested(tables, c, patterns, &subject, &mut covered)
+    const missing: vector[str] = missing_cases(tables, ty, &covered)
+    return len(missing) == 0
 
 manual fn collect_covered(tables: &Tables, c: &Checker, pattern: &Pattern, subject: &Type, out: &mut Covered):
     if subject.kind == Kind.Errors:
@@ -5695,6 +6073,7 @@ manual fn function_value(tables: &Tables, c: &mut Checker, name: &str, span: Spa
 
 # `f(x)` where `f` is a variable holding a function.
 manual fn check_value_call(tables: &mut Tables, c: &mut Checker, call: ExprId, callee: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+    const before: size = len(c.changes)
     const function: Type = check function_value(tables, c, callee, span)
     const count: size = len(function.args) - 1
     if len(args) != count:
@@ -5708,7 +6087,7 @@ manual fn check_value_call(tables: &mut Tables, c: &mut Checker, call: ExprId, c
                 pass
         check check_arg(tables, c, args[i], &function.args[i])
         ordered.push(args[i])
-    check check_call_conflicts(tables, c, &None, &ordered)
+    check check_call_conflicts(tables, c, &None, &ordered, before)
     rewrite(c, call, ExprKind.CallValue(function_node(tables, c, callee, span), args.copy()))
     return function.args[count].copy()
 
@@ -5864,7 +6243,7 @@ manual fn check_captures(tables: &Tables, c: &mut Checker, captures: &vector[Cap
         if capture.mutable and not writable:
             raise error(c.file, capture.span, f"cannot capture `{capture.name}` with `&mut`", "its variable must be `mut`, or reached through `&mut`")
         if capture.mutable:
-            forget_narrowing(c, var.id)
+            forget_narrowing(c, var.id, &capture.name, capture.span)
         seen.push((capture.name.copy(), typed(Kind.Ref, [target], "", 0, 0, capture.mutable)))
     return seen
 
@@ -6190,6 +6569,11 @@ manual fn field_start(tables: &mut Tables, c: &mut Checker, field: &FieldDef, sp
     const default: Optional[Value] = field.default.copy()
     if default is None:
         return starting_value(tables, c, &field.ty, span)
+    match &default:
+        case Value.Empty(_):
+            return starting_value(tables, c, &field.ty, span)
+        case _:
+            pass
     const value: ExprId = new_node(tables, c, literal(&default), span, &field.ty)
     if field.ty.kind != Kind.Optional:
         return value
@@ -6552,6 +6936,7 @@ manual fn own_spawned_params(tables: &mut Tables, c: &mut Checker, index: size, 
     if inferred is None:
         return found
     for each in &inferred:
+        c.spawned[index] = True
         if tables.fns[index].params[each[0]].ty != each[1]:
             tables.fns[index].params[each[0]].ty = each[1].copy()
             c.modes_forced = True
@@ -6917,7 +7302,9 @@ manual fn check_parallel_for(tables: &mut Tables, c: &mut Checker, stmt: StmtId,
             pass
     # `managed` lends the vector, with `&mut` when the body changes its item.
     if c.is_managed and not range and not borrowed:
-        iter = add_expr(tables, c, ExprKind.AddrOf(assigns(tables, c, body, var), written), expr_span(tables, c, written))
+        if assigns(tables, c, body, var, True):
+            raise error(c.file, span, f"giving `{var}` another value does not change the vector", f"write `parallel for {var} in &mut ...` to change its items")
+        iter = add_expr(tables, c, ExprKind.AddrOf(assigns(tables, c, body, var, False), written), expr_span(tables, c, written))
         borrowed = True
     if not range and not borrowed:
         raise error(c.file, expr_span(tables, c, iter), "a `parallel for` goes over `range(...)`, `&v` or `&mut v`")
@@ -7039,26 +7426,32 @@ manual fn leaves(tables: &mut Tables, c: &mut Checker, body: &vector[StmtId], in
             case _:
                 pass
 
-# Whether the body assigns to `var` or to a part of it.
-manual fn assigns(tables: &Tables, c: &Checker, body: &vector[StmtId], var: &str) -> bool:
+# Whether the body assigns to `var` or, unless `whole`, to a part of it.
+manual fn assigns(tables: &Tables, c: &Checker, body: &vector[StmtId], var: &str, whole: bool) -> bool:
     for stmt in body:
         match stmt_kind(tables, c, stmt):
             case StmtKind.Assign(target, _, _):
                 const root: Optional[str] = root_name(tables, c, target)
-                if root is not None and root == var:
+                mut direct: bool = False
+                match expr_kind(tables, c, target):
+                    case ExprKind.Name(_):
+                        direct = True
+                    case _:
+                        pass
+                if root is not None and root == var and (direct or not whole):
                     return True
             case StmtKind.If(branches, otherwise):
                 for branch in &branches:
-                    if assigns(tables, c, &branch.body, var):
+                    if assigns(tables, c, &branch.body, var, whole):
                         return True
-                if otherwise is not None and assigns(tables, c, &otherwise, var):
+                if otherwise is not None and assigns(tables, c, &otherwise, var, whole):
                     return True
             case StmtKind.While(_, inner) | StmtKind.For(_, _, inner) | StmtKind.With(_, _, inner) | StmtKind.Try(inner, _):
-                if assigns(tables, c, &inner, var):
+                if assigns(tables, c, &inner, var, whole):
                     return True
             case StmtKind.Match(_, cases):
                 for arm in &cases:
-                    if assigns(tables, c, &arm.body, var):
+                    if assigns(tables, c, &arm.body, var, whole):
                         return True
             case _:
                 pass
@@ -7233,7 +7626,7 @@ manual fn check_asm(tables: &mut Tables, c: &mut Checker, operands: &vector[AsmO
             raise error(c.file, operand.span, "an `out` operand is a variable, field or item")
         if not place.mutable:
             raise error(c.file, expr_span(tables, c, given), f"`asm` writes `{place.text}`, which is not mutable", "declare it with `mut`")
-        forget_narrowing(c, place.var)
+        forget_narrowing(c, place.var, &place.text, expr_span(tables, c, given))
 
 # `doc(T)`: the comment above the struct or the enum `T`.
 manual fn check_doc(tables: &mut Tables, c: &mut Checker, id: ExprId, arg: ExprId, span: Span) -> Type raises Located | Unsupported:
@@ -7628,6 +8021,9 @@ manual fn use_part(tables: &mut Tables, c: &mut Checker, id: ExprId, var: &str, 
                 set_expr(tables, c, id.at, ExprKind.Call(callee.copy(), type_args.copy(), [type_name, case_name]))
             elif callee == "empty" and len(args) == 1 and is_var(tables, c, args[0], var) and part.of is not None:
                 tables.asts[c.file].exprs[args[0].at].kind = ExprKind.Str(part.name.copy())
+            elif callee == "is_case" and len(args) == 2 and is_var(tables, c, args[1], var) and part.of is not None:
+                # `is_case(x, v)`: whether `x` is the case `v` of its enum.
+                set_expr(tables, c, id.at, ExprKind.Field(args[0], f"is.{part.name}"))
         case _:
             pass
     return None

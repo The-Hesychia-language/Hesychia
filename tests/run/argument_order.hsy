@@ -1,0 +1,34 @@
+from io import print
+
+managed fn say(n: i32) -> i32:
+    print(f"{n}", end=" ")
+    return n
+
+managed fn three(a: i32, b: i32, c: i32) -> i32:
+    return a * 100 + b * 10 + c
+
+managed fn grow(v: vector[i32]) -> i32:
+    for i in range(100):
+        v.push(i)
+    return 1
+
+# Arguments are computed in the order written, on every C compiler; an index runs once, before
+# the vector is looked up.
+managed fn main():
+    print(f"= {three(say(1), say(2), say(3))}")
+    r = [[1, 2], [3, 4]]
+    print(f"= {r[say(0)][say(1)]}")
+    r[say(1)][say(0)] += 5
+    print(f"= {r}")
+    v = [10, 20, 30]
+    print(f"{v[grow(v)]}")
+    v[grow(v)] = grow(v)
+    print(f"{len(v)} {v[1]}")
+    r[0].push(grow(r[1]))
+    print(f"{r[0]}")
+# expect: 1 2 3 = 123
+# expect: 0 1 = 2
+# expect: 1 0 = [[1, 2], [8, 4]]
+# expect: 20
+# expect: 303 1
+# expect: [1, 2, 1]

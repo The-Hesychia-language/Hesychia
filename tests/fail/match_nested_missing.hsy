@@ -1,0 +1,16 @@
+manual enum Inner:
+    A
+    B(x: i32)
+
+manual enum Outer:
+    Wrap(i: Inner)
+    Other
+
+manual fn main():
+    const o: Outer = Outer.Other
+    match o:
+        case Outer.Wrap(Inner.A):
+            pass
+        case Outer.Other:
+            pass
+# error: this `match` does not cover `Outer.Wrap`

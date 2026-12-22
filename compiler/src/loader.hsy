@@ -146,16 +146,18 @@ manual fn graph(project: &Project, main_path: &str, owned text: str, test: &Opti
         const pending: Pending = queue[next].copy()
         next += 1
         mut file: ParsedFile = check parse_file(&pending)
+        file.imports = check with_submodules(project, file.imports.take(), &pending)
         for each in &mut file.imports:
             const found: Found = check locate_from(project, &each.module, each.span, &pending)
             each.module = found.name.copy()
-            const full: str = ".".join(&found.name)
-            if not seen.contains(&full):
-                seen.add(full.copy())
-                mut next_module: Pending = check read(&found, full, each.span, &pending.shown, open)
-                next_module.source = len(sources)
-                sources.push(next_module.shown.copy())
-                queue.push(next_module)
+            check enqueue(&found, each.span, &pending, open, &mut seen, &mut sources, &mut queue)
+            # `from a import b`, where `a.b` is a module: loaded too, for when `a` has no item `b`.
+            const names: Optional[vector[(str, Optional[str])]] = each.names.copy()
+            if names is not None:
+                for pair in &names:
+                    const sub: Optional[Found] = submodule(project, &each.module, &pair[0], each.span, &pending)
+                    if sub is not None:
+                        check enqueue(&sub, each.span, &pending, open, &mut seen, &mut sources, &mut queue)
         const stdlib: bool = pending.package is None
         if not stdlib and open is None:
             const root: bool = len(modules) == 0
@@ -172,6 +174,63 @@ manual fn graph(project: &Project, main_path: &str, owned text: str, test: &Opti
             path = pending.shown.copy()
         modules.push(Module(name=pending.name.copy(), stdlib=stdlib, path=path, file=file, package=pending.package, text=pending.text.copy()))
     return Graph(modules=modules, sources=sources, module_files=module_files)
+
+# Queues the module `found` once.
+manual fn enqueue(found: &Found, span: Span, pending: &Pending, open: &Optional[dict[str, str]], seen: &mut set[str], sources: &mut vector[str], queue: &mut vector[Pending]) raises LoadError:
+    const full: str = ".".join(&found.name)
+    if seen.contains(&full):
+        return
+    seen.add(full.copy())
+    mut next_module: Pending = check read(found, full, span, &pending.shown, open)
+    next_module.source = len(sources)
+    sources.push(next_module.shown.copy())
+    queue.push(next_module)
+
+# The module `parts.name`, if there is one.
+manual fn submodule(project: &Project, parts: &vector[str], name: &str, span: Span, pending: &Pending) -> Optional[Found]:
+    mut longer: vector[str] = parts.copy()
+    longer.push(name.copy())
+    try:
+        const found: Found = check locate_from(project, &longer, span, pending)
+        # A dependency's module is named before its file is looked for.
+        const path: Optional[str] = found.path.copy()
+        if path is not None and not fs.kind(&path, fs.Kind.File):
+            return None
+        return found
+    except LoadError as _:
+        return None
+
+# As Python does, `from a import b, c` takes the modules `a.b` and `a.c` when there is no module
+# `a`, as in a folder of modules alone: the import becomes `import a.b as b`, `import a.c as c`.
+# Where `a` is a module, its items come first, then its submodules (see `build_namespace`).
+manual fn with_submodules(project: &Project, owned imports: vector[Import], pending: &Pending) -> vector[Import] raises LoadError:
+    mut out: vector[Import] = []
+    for each in &imports:
+        const names: Optional[vector[(str, Optional[str])]] = each.names.copy()
+        if names is None:
+            out.push(each.copy())
+            continue
+        mut module_found: bool = True
+        try:
+            check locate_from(project, &each.module, each.span, pending)
+        except LoadError as missing:
+            module_found = False
+            mut split: vector[Import] = []
+            for pair in &names:
+                if submodule(project, &each.module, &pair[0], each.span, pending) is None:
+                    raise missing.copy()
+                mut parts: vector[str] = each.module.copy()
+                parts.push(pair[0].copy())
+                mut alias: str = pair[0].copy()
+                const given: Optional[str] = pair[1].copy()
+                if given is not None:
+                    alias = given
+                split.push(Import(module=parts, alias=alias, names=None, span=each.span))
+            for one in &split:
+                out.push(one.copy())
+        if module_found:
+            out.push(each.copy())
+    return out
 
 # The program that runs the test `name`: the main file without its `main`, and a `main` that calls
 # the test, written in a source of its own.

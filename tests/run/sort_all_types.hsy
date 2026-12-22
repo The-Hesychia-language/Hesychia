@@ -1,0 +1,95 @@
+from io import print
+
+# A sorted vector must be in order, and hold what it held.
+manual fn ordered[T: Order](v: &vector[T]) -> bool:
+    for i in range(size(1), len(v)):
+        if v[i] < v[i - 1]:
+            return False
+    return True
+
+manual struct Item(Order):
+    key: i32
+    at: size
+
+    method compare(&self, other: &Self) -> i32:
+        if self.key < other.key:
+            return -1
+        return 1 if self.key > other.key else 0
+
+# `n` values of `T` spread over its whole range, sorted: in order, and the same in total.
+manual fn check_type[T](name: &str, sizes: &vector[size]):
+    mut good: bool = True
+    mut x: u64 = 42
+    for n in sizes:
+        mut v: vector[T] = []
+        mut before: u64 = 0
+        for _ in range(n):
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            comptime if is_int(T):
+                const item: T = T.truncate(x >> 13)
+                v.push(item)
+                before = before.wrapping_add(u64.truncate(item).wrapping_mul(u64.truncate(item) | 1))
+        v.sort()
+        mut after: u64 = 0
+        for item in &v:
+            comptime if is_int(T):
+                after = after.wrapping_add(u64.truncate(item).wrapping_mul(u64.truncate(item) | 1))
+        good = good and ordered(&v) and before == after and len(v) == n
+    print(f"{name} {good}")
+
+manual fn main():
+    const sizes: vector[size] = [0, 1, 2, 15, 16, 17, 33, 511, 512, 513, 5000]
+    check_type[u8]("u8", &sizes)
+    check_type[i8]("i8", &sizes)
+    check_type[u16]("u16", &sizes)
+    check_type[i16]("i16", &sizes)
+    check_type[u32]("u32", &sizes)
+    check_type[i32]("i32", &sizes)
+    check_type[u64]("u64", &sizes)
+    check_type[i64]("i64", &sizes)
+    check_type[u128]("u128", &sizes)
+    check_type[i128]("i128", &sizes)
+    check_type[size]("size", &sizes)
+    check_type[offset]("offset", &sizes)
+    mut floats: vector[f64] = []
+    mut letters: vector[char] = []
+    mut names: vector[str] = []
+    mut items: vector[Item] = []
+    for i in range(size(2000)):
+        const k: size = (i * 7919) % 1009
+        floats.push(f64(k) / 8.0 - 50.0)
+        letters.push(char(u32(k) + 200))
+        names.push(f"n{k}")
+        items.push(Item(key=i32(k % 10), at=i))
+    floats.sort()
+    letters.sort()
+    names.sort()
+    items.sort()
+    print(f"{ordered(&floats)} {ordered(&letters)} {ordered(&names)}")
+    # Equal items keep their order.
+    mut stable: bool = ordered(&items)
+    for i in range(size(1), len(items)):
+        if items[i].key == items[i - 1].key and items[i].at < items[i - 1].at:
+            stable = False
+    print(f"{stable}")
+    # The ends of the range.
+    mut ends: vector[i64] = []
+    for i in range(600):
+        ends.push(0 if i % 3 == 0 else (-9223372036854775807 - 1 if i % 3 == 1 else 9223372036854775807))
+    ends.sort()
+    print(f"{ends[0]} {ends[300]} {ends[599]}")
+# expect: u8 True
+# expect: i8 True
+# expect: u16 True
+# expect: i16 True
+# expect: u32 True
+# expect: i32 True
+# expect: u64 True
+# expect: i64 True
+# expect: u128 True
+# expect: i128 True
+# expect: size True
+# expect: offset True
+# expect: True True True
+# expect: True
+# expect: -9223372036854775808 0 9223372036854775807

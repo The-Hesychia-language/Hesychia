@@ -55,6 +55,7 @@ HSY_UNUSED static uint32_t hsy_str_next_char(const hsy_str* s, size_t* at) {
     if (c >= 0xF0) { c &= 0x07; n = 4; }
     else if (c >= 0xE0) { c &= 0x0F; n = 3; }
     else if (c >= 0xC0) { c &= 0x1F; n = 2; }
+    if (n > s->len - *at) n = s->len - *at;
     for (size_t i = 1; i < n; i++) c = (c << 6) | (p[i] & 0x3F);
     *at += n;
     return c;
@@ -68,7 +69,7 @@ HSY_UNUSED static int hsy_str_cmp(const hsy_str* a, const hsy_str* b) {
 }
 
 HSY_UNUSED static uint8_t hsy_str_byte(const hsy_str* s, size_t i) {
-    if (i >= s->len) hsy_panic();
+    if (i >= s->len) hsy_out_of_range(i, s->len);
     return (uint8_t)s->data[i];
 }
 
@@ -101,8 +102,25 @@ HSY_UNUSED static uint8_t* hsy_str_c(const hsy_str* s) {
 }
 
 HSY_UNUSED static hsy_str hsy_str_from_c(const uint8_t* p) {
-    hsy_str r = {0};
-    hsy_str_append(&r, (const char*)p, strlen((const char*)p));
+    const char* text = (const char*)p;
+    size_t n = strlen(text);
+    bool ok;
+    hsy_str r = hsy_str_from_bytes(text, n, &ok);
+    if (ok) return r;
+    /* Not UTF-8, as a file's name or an argument may be: each byte that is not part of a
+       character becomes U+FFFD, as `str.from_any_bytes` does. */
+    for (size_t i = 0; i < n;) {
+        size_t length = 1;
+        while (length < 4 && i + length < n && ((unsigned char)text[i + length] & 0xC0) == 0x80) length++;
+        for (; length > 0; length--) {
+            hsy_str one = hsy_str_from_bytes(text + i, length, &ok);
+            hsy_str_drop(&one);
+            if (ok) break;
+        }
+        if (length) hsy_str_append(&r, text + i, length);
+        else hsy_str_append(&r, "\xEF\xBF\xBD", 3);
+        i += length ? length : 1;
+    }
     return r;
 }
 
@@ -201,3 +219,16 @@ HSY_UNUSED static void hsy_print(const hsy_str* s, const hsy_str* end, void* str
     fwrite(end->data ? end->data : "", 1, end->len, (FILE*)stream);
 }
 
+
+/* `Secret[str]`: the text's own buffer overwritten with zeros, then released; a literal (no
+   buffer of its own) has nothing to overwrite. */
+void hsy_str_wipe(hsy_str* s);
+void hsy_str_wipe(hsy_str* s) {
+    if (s->cap) hsy_wipe((uint8_t*)s->data, s->cap);
+}
+
+/* `Secret[str]`'s `==`: lengths first, then the bytes in constant time. */
+bool hsy_str_same(const hsy_str* a, const hsy_str* b);
+bool hsy_str_same(const hsy_str* a, const hsy_str* b) {
+    return a->len == b->len && (a->len == 0 || hsy_same_bytes((const uint8_t*)a->data, (const uint8_t*)b->data, a->len));
+}

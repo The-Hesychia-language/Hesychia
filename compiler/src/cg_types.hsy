@@ -5,7 +5,7 @@
 # a type anywhere; full definitions follow in dependency order.
 
 from types import Type, Kind, TypeTable, FieldDef, typed, simple, int_type, shown, bits, signed
-from cg_runtime import runtime_alloc, runtime_str, runtime_shared, runtime_shared_header, runtime_channel, runtime_scope_header, runtime_scope, runtime_parallel, runtime_select, runtime_conn_stub, runtime_net, runtime_tls, runtime_arena, runtime_map, runtime_process, runtime_term, runtime_gpu, runtime_pairs, runtime_case, vector_functions_text
+from cg_runtime import runtime_alloc, runtime_str, runtime_shared, runtime_shared_header, runtime_channel, runtime_scope_header, runtime_scope, runtime_parallel, runtime_select, runtime_conn_stub, runtime_net, runtime_tls, runtime_crypto, runtime_access, runtime_sandbox, runtime_arena, runtime_map, runtime_process, runtime_term, runtime_gpu, runtime_pairs, runtime_case, vector_functions_text
 
 manual struct TypeRegistry:
     table: TypeTable
@@ -16,6 +16,9 @@ manual struct TypeRegistry:
     defining: size
     # Vectors whose functions wait for every type being defined to be complete.
     waiting_vectors: vector[(str, Type)]
+    # The blocks of `shared` values, whose value is defined once the type being defined is: it may
+    # hold that type, as a node holds a vector of `shared` nodes.
+    waiting_blocks: vector[(str, Type)]
     forwards: str
     definitions: str
     # Prototypes and bodies of the drop, copy and vector functions.
@@ -39,13 +42,16 @@ manual struct TypeRegistry:
     uses_gpu: bool
     uses_pairs: bool
     uses_tls: bool
+    uses_crypto: bool
+    uses_access: bool
+    uses_sandbox: bool
     uses_case: bool
     # Blocks of `shared[T]` values, defined after every other type: they hold a `T`.
     blocks: str
     panic_handler: Optional[str]
 
 manual fn new_registry(owned table: TypeTable, owned panic_handler: Optional[str]) -> TypeRegistry:
-    return TypeRegistry(table=table, names=dict[str, str](), defined=dict[str, bool](), defining=0, waiting_vectors=[], forwards="", definitions="", prototypes="", functions="", made=dict[str, str](), uses_alloc=False, uses_str=False, uses_shared=False, uses_threads=False, uses_channels=False, uses_scope=False, uses_parallel=False, uses_select=False, uses_net=False, uses_arena=False, uses_map=False, uses_process=False, uses_term=False, uses_gpu=False, uses_pairs=False, uses_tls=False, uses_case=False, blocks="", panic_handler=panic_handler)
+    return TypeRegistry(table=table, names=dict[str, str](), defined=dict[str, bool](), defining=0, waiting_vectors=[], waiting_blocks=[], forwards="", definitions="", prototypes="", functions="", made=dict[str, str](), uses_alloc=False, uses_str=False, uses_shared=False, uses_threads=False, uses_channels=False, uses_scope=False, uses_parallel=False, uses_select=False, uses_net=False, uses_arena=False, uses_map=False, uses_process=False, uses_term=False, uses_gpu=False, uses_pairs=False, uses_tls=False, uses_crypto=False, uses_access=False, uses_sandbox=False, uses_case=False, blocks="", panic_handler=panic_handler)
 
 # --- integer types ---
 
@@ -138,6 +144,9 @@ manual fn c_ident(name: &str) -> str:
     for word in "stdin stdout stderr errno EOF BUFSIZ FILENAME_MAX FOPEN_MAX TMP_MAX L_tmpnam SEEK_SET SEEK_CUR SEEK_END EXIT_SUCCESS EXIT_FAILURE RAND_MAX MB_CUR_MAX NAN INFINITY HUGE_VAL CHAR_BIT".split(" "):
         if word == name:
             return name + "_"
+    # Indexes that code generation computes ahead, `hsy_index7`, are its own names already.
+    if name.starts_with("hsy_index"):
+        return name.copy()
     if name.starts_with("hsy_") or name.ends_with("_t"):
         return name + "_"
     return name.copy()
@@ -158,6 +167,7 @@ manual fn c_type(r: &mut TypeRegistry, ty: &Type) -> str:
             define(r, ty, &name)
             r.defining -= 1
             if r.defining == 0:
+                define_blocks(r)
                 while len(r.waiting_vectors) > 0:
                     const waiting: Optional[(str, Type)] = r.waiting_vectors.pop()
                     if waiting is not None:
@@ -426,9 +436,15 @@ manual fn render(r: &TypeRegistry) -> str:
         threads = runtime_scope_header()
     elif r.uses_threads:
         threads = "#include <pthread.h>\n\n"
-    mut header: str = threads
+    mut header: str = ""
+    if r.uses_net:
+        # Before `windows.h`, which the threads and other parts of the runtime include.
+        header = "#ifdef _WIN32\n#include <winsock2.h>\n#endif\n"
+    header += threads
     if r.uses_shared:
         header += runtime_shared_header()
+    else:
+        header += "#define HSY_THREAD_END() ((void)0)\n#define HSY_HELD(from, size) ((void)0)\n#define HSY_REPLACED(from, size) ((void)0)\n"
     mut out: str = f"{header}{r.forwards}\n{r.definitions}{r.blocks}"
     const handler: Optional[str] = r.panic_handler.copy()
     if handler is not None:
@@ -461,6 +477,12 @@ manual fn render(r: &TypeRegistry) -> str:
         out += runtime_gpu()
     if r.uses_pairs:
         out += runtime_pairs()
+    if r.uses_crypto:
+        out += runtime_crypto()
+    if r.uses_access:
+        out += runtime_access()
+    if r.uses_sandbox:
+        out += runtime_sandbox()
     if r.uses_net:
         out += runtime_net()
         if r.uses_tls:
@@ -535,6 +557,7 @@ manual fn drop_body(r: &mut TypeRegistry, ty: &Type) -> str:
             const d: Optional[str] = drop_fn(r, &ty.args[0])
             if d is not None:
                 out += indented(f"for (size_t i = 0; i < v->len; i++) {d}(&v->data[i]);")
+            out += indented("HSY_HELD(v->data, v->cap * sizeof *v->data);")
             out += indented("free(v->data);")
         case Kind.Shared:
             out += indented("if (*v) hsy_rc_dec(&(*v)->rc);")
@@ -563,7 +586,7 @@ manual fn drop_body(r: &mut TypeRegistry, ty: &Type) -> str:
             const d: Optional[str] = drop_fn(r, &ty.args[0])
             if d is not None:
                 inner_drop = f"{d}(*v); "
-            out += indented(f"if (*v) {{ {inner_drop}free(*v); }}")
+            out += indented(f"if (*v) {{ HSY_HELD(*v, sizeof **v); {inner_drop}free(*v); }}")
         case Kind.Array:
             const d: str = drop_of(r, &ty.args[0])
             out += indented(f"for (size_t i = 0; i < {ty.n}; i++) {d}(&v->items[i]);")
@@ -829,9 +852,17 @@ manual fn shared_block(r: &mut TypeRegistry, inner: &Type) -> str:
     const name: str = f"hsy_shared_{len(r.made)}"
     r.made[key] = name.copy()
     r.forwards += f"typedef struct {name} {name};\n"
-    const value: str = c_type(r, inner)
-    r.blocks += f"struct {name} {{\n    hsy_rc rc;\n    {value} value;\n}};\n\n"
+    r.waiting_blocks.push((name.copy(), inner.copy()))
+    if r.defining == 0:
+        define_blocks(r)
     return name
+
+manual fn define_blocks(r: &mut TypeRegistry):
+    while len(r.waiting_blocks) > 0:
+        const waiting: Optional[(str, Type)] = r.waiting_blocks.pop()
+        if waiting is not None:
+            const value: str = c_type(r, &waiting[1])
+            r.blocks += f"struct {waiting[0]} {{\n    hsy_rc rc;\n    {value} value;\n}};\n\n"
 
 # The functions a new block of `shared[T]` points to: visit its `shared` children, and release
 # what its value owns.

@@ -6,12 +6,12 @@
 #elif defined(__ARM_NEON) && defined(__aarch64__)
 #include <arm_neon.h>
 #endif
-static inline void hsy_multiply_pairs(const int16_t* a, const int16_t* b, int32_t* out, size_t pairs) {
+HSY_UNUSED static inline void hsy_multiply_pairs(const int16_t* a, const int16_t* b, int32_t* out, size_t pairs) {
     size_t i = 0;
 #if defined(__SSE2__)
     for (; i + 4 <= pairs; i += 4) {
         __m128i sum = _mm_madd_epi16(_mm_loadu_si128((const __m128i*)(a + 2 * i)), _mm_loadu_si128((const __m128i*)(b + 2 * i)));
-        if (_mm_movemask_epi8(_mm_cmpeq_epi32(sum, _mm_set1_epi32(INT32_MIN)))) hsy_panic_says("multiply_pairs: a sum does not fit in `i32`");
+        if (_mm_movemask_epi8(_mm_cmpeq_epi32(sum, _mm_set1_epi32(INT32_MIN)))) hsy_panic("multiply_pairs: a sum does not fit in `i32`");
         _mm_storeu_si128((__m128i*)(out + i), sum);
     }
 #elif defined(__ARM_NEON) && defined(__aarch64__)
@@ -24,13 +24,13 @@ static inline void hsy_multiply_pairs(const int16_t* a, const int16_t* b, int32_
         int64x2_t check_high = vpaddlq_s32(high);
         if (vgetq_lane_s64(check_low, 0) > INT32_MAX || vgetq_lane_s64(check_low, 1) > INT32_MAX
             || vgetq_lane_s64(check_high, 0) > INT32_MAX || vgetq_lane_s64(check_high, 1) > INT32_MAX)
-            hsy_panic_says("multiply_pairs: a sum does not fit in `i32`");
+            hsy_panic("multiply_pairs: a sum does not fit in `i32`");
         vst1q_s32(out + i, vpaddq_s32(low, high));
     }
 #endif
     for (; i < pairs; i++) {
         int64_t sum = (int64_t)a[2 * i] * b[2 * i] + (int64_t)a[2 * i + 1] * b[2 * i + 1];
-        if (sum > INT32_MAX) hsy_panic_says("multiply_pairs: a sum does not fit in `i32`");
+        if (sum > INT32_MAX) hsy_panic("multiply_pairs: a sum does not fit in `i32`");
         out[i] = (int32_t)sum;
     }
 }
@@ -41,7 +41,7 @@ typedef int16_t hsy_pairs_h __attribute__((vector_size(16)));
 static inline __attribute__((always_inline)) hsy_pairs_v hsy_multiply_pairs4(hsy_pairs_h a, hsy_pairs_h b) {
 #if defined(__SSE2__)
     __m128i sum = _mm_madd_epi16((__m128i)a, (__m128i)b);
-    if (__builtin_expect(_mm_movemask_epi8(_mm_cmpeq_epi32(sum, _mm_set1_epi32(INT32_MIN))), 0)) hsy_panic_says("multiply_pairs: a sum does not fit in `i32`");
+    if (__builtin_expect(_mm_movemask_epi8(_mm_cmpeq_epi32(sum, _mm_set1_epi32(INT32_MIN))), 0)) hsy_panic("multiply_pairs: a sum does not fit in `i32`");
     return (hsy_pairs_v)sum;
 #else
     hsy_pairs_v out;

@@ -8,6 +8,7 @@ from cg_helpers import call, scalar_value, debug_float, ADD, SUB, MUL, DIV, MOD,
 from cg_parts import emit_format, emit_bytes, emit_check, emit_move, emit_builtin, emit_copy, emit_str_binary, read_operand, emit_closure, emit_lambda, emit_vector_literal, emit_vector_index
 from cg_stmt import emit_comprehension, emit_hoisted_logic, emit_ternary
 from cg_facts import sum_fits
+from cg_lend import Passed, pass_args, around_call, settle, put_back, emit_unwrap, needs_order, in_order
 
 # A C string literal holding the UTF-8 bytes of `text`.
 manual fn c_string(text: &str) -> str:
@@ -49,10 +50,31 @@ manual fn is_place(e: &Emitter, id: ExprId) -> bool:
         case _:
             return False
 
+# A `shared` or `heap` value read through before any variable holds it, `find(5).name`: the function owns
+# it from there, until it ends or comes here again.
+manual fn keep(e: &mut Emitter, id: ExprId) -> str:
+    const ty: Type = ety(e, id)
+    const c: str = c_type(&mut e.types, &ty)
+    const drop: str = drop_of(&mut e.types, &ty)
+    const keeper: str = temp(e, "keeper")
+    const made: str = temp(e, "made")
+    e.keepers += f"    __attribute__((cleanup({drop}))) {c} {keeper} = NULL;\n"
+    return f"({{ {c} {made} = {emit_expr(e, id)}; {drop}(&{keeper}); {keeper} = {made}; {made}; }})"
+
 # `base.name`. The field of a temporary value, as in `make().age`, is taken out of it (copied,
 # when it owns memory) and the temporary is released.
 manual fn emit_field(e: &mut Emitter, id: ExprId, base: ExprId, name: &str) -> str:
     const base_code: str = emit_expr(e, base)
+    # `is.Case`, which `is_case(x, v)` makes: whether the enum is that case.
+    if name.starts_with("is."):
+        const base_ty: Type = ety(e, base)
+        const wanted: str = name.byte_slice(3, byte_len(name))
+        mut index: size = 0
+        for v in &e.types.table.enums[base_ty.id].variants:
+            if v.name == wanted:
+                break
+            index += 1
+        return f"({base_code}.tag == {index})"
     mut drop: Optional[str] = None
     if not is_place(e, base):
         drop = drop_fn(&mut e.types, &ety(e, base))
@@ -100,19 +122,20 @@ manual fn emit_expr(e: &mut Emitter, id: ExprId) -> str:
                 return emit_closure(e, &captures, &params, body, &c_name, &ty.args[0])
             return emit_lambda(e, &params, body, &c_name, &ty)
         case ExprKind.CallValue(callee, args):
-            mut values: vector[str] = []
-            for a in &args:
-                values.push(emit_expr(e, a))
+            const passed: Passed = pass_args(e, &args, True)
+            mut code: str = ""
             match ex(e, callee):
                 # A borrowed function: its code gets its environment first.
                 case ExprKind.Deref(held):
-                    const code: str = emit_expr(e, held)
-                    mut all: vector[str] = [f"{code}.env"]
-                    for v in &values:
+                    const function: str = emit_expr(e, held)
+                    mut all: vector[str] = [f"{function}.env"]
+                    for v in &passed.values:
                         all.push(v.copy())
-                    return f"{code}.code({", ".join(&all)})"
+                    code = f"{function}.code({", ".join(&all)})"
                 case _:
-                    return f"{emit_expr(e, callee)}({", ".join(&values)})"
+                    code = f"{emit_expr(e, callee)}({", ".join(&passed.values)})"
+            const result: str = c_type(&mut e.types, &ty)
+            return around_call(e, &passed, &code, &result)
         case ExprKind.CheckOf(called, errors):
             return emit_check(e, called, &errors)
         case ExprKind.Move(value, root):
@@ -138,6 +161,18 @@ manual fn emit_expr(e: &mut Emitter, id: ExprId) -> str:
             return emit_field(e, id, base, &name)
         case ExprKind.Index(base, index):
             const base_ty: Type = ety(e, base)
+            # Indexes that run code are computed before the place is looked up.
+            mut undo: vector[(ExprId, ExprKind)] = []
+            mut setup: str = settle(e, id, &mut undo)
+            if base_ty.kind == Kind.Ptr or (byte_len(setup) == 0 and not is_place(e, base) and base_ty.kind != Kind.Vector):
+                setup += in_order(e, &[base, index], &mut undo)
+            if byte_len(setup) > 0:
+                const place: str = emit_expr(e, id)
+                put_back(e, &undo)
+                if base_ty.kind == Kind.Simd:
+                    # A lane has no address.
+                    return f"({{ {setup}{place}; }})"
+                return f"(*({{ {setup}&{place}; }}))"
             if base_ty.kind == Kind.Vector:
                 return emit_vector_index(e, base, index)
             if base_ty.kind == Kind.Ptr:
@@ -166,7 +201,11 @@ manual fn emit_expr(e: &mut Emitter, id: ExprId) -> str:
             return f"(&(({c}[1]){{{emit_expr(e, inner)}}})[0])"
         case ExprKind.Deref(inner):
             if ety(e, inner).kind == Kind.Shared:
+                if not is_place(e, inner):
+                    return f"({keep(e, inner)}->value)"
                 return f"({emit_expr(e, inner)}->value)"
+            if ety(e, inner).kind == Kind.Heap and not is_place(e, inner):
+                return f"(*{keep(e, inner)})"
             return f"(*{emit_expr(e, inner)})"
         case ExprKind.CopyOf(inner):
             return emit_copy(e, inner)
@@ -194,9 +233,7 @@ manual fn emit_expr(e: &mut Emitter, id: ExprId) -> str:
             return emit_wrap(e, &ty, inner)
         case ExprKind.Unwrap(inner):
             const code: str = emit_expr(e, inner)
-            if is_pointer(&ty):
-                return code
-            return code + ".value"
+            return emit_unwrap(e, inner, &ty, &code)
         case _:
             panic("rewritten by the type checker")
 
@@ -249,10 +286,19 @@ manual fn operator_method(op: BinOp) -> str:
 
 # A compound literal; arrays wrap their items in one more pair of braces.
 manual fn emit_aggregate(e: &mut Emitter, ty: &Type, items: &vector[ExprId], array: bool) -> str:
-    const c: str = c_type(&mut e.types, ty)
+    if needs_order(e, items):
+        const passed: Passed = pass_args(e, items, False)
+        const code: str = aggregate(e, ty, passed.values.copy(), array)
+        const result: str = c_type(&mut e.types, ty)
+        return around_call(e, &passed, &code, &result)
     mut values: vector[str] = []
     for item in items:
         values.push(emit_expr(e, item))
+    return aggregate(e, ty, values, array)
+
+manual fn aggregate(e: &mut Emitter, ty: &Type, owned items: vector[str], array: bool) -> str:
+    const c: str = c_type(&mut e.types, ty)
+    mut values: vector[str] = items
     if ty.kind == Kind.Struct and "drop" in e.types.table.structs[ty.id].operators:
         values.push("true")
     mut listed: str = "0"
@@ -267,6 +313,10 @@ manual fn emit_variant(e: &mut Emitter, ty: &Type, index: size, args: &vector[Ex
     if len(args) == 0:
         return f"(({c}){{.tag = {index}}})"
     const variant: str = c_ident(&variant_name(&e.types, ty.id, index))
+    if needs_order(e, args):
+        const passed: Passed = pass_args(e, args, False)
+        const code: str = f"(({c}){{.tag = {index}, .as.{variant} = {{{", ".join(&passed.values)}}}}})"
+        return around_call(e, &passed, &code, &c)
     mut values: vector[str] = []
     for a in args:
         values.push(emit_expr(e, a))
@@ -345,6 +395,13 @@ manual fn emit_binary(e: &mut Emitter, op: BinOp, left: ExprId, right: ExprId) -
         const hoisted: Optional[str] = emit_hoisted_logic(e, op, left, right)
         if hoisted is not None:
             return hoisted
+    else:
+        mut undo: vector[(ExprId, ExprKind)] = []
+        const setup: str = in_order(e, &[left, right], &mut undo)
+        if byte_len(setup) > 0:
+            const code: str = emit_binary(e, op, left, right)
+            put_back(e, &undo)
+            return f"({{ {setup}{code}; }})"
     const a: str = emit_expr(e, left)
     const b: str = emit_expr(e, right)
     const symbol: str = binop_text(op)
@@ -394,7 +451,7 @@ manual fn emit_binary(e: &mut Emitter, op: BinOp, left: ExprId, right: ExprId) -
 manual fn emit_simd_shift(e: &mut Emitter, ty: &Type, symbol: &str, value: &str, amount: &str) -> str:
     const n: str = temp(e, "amount")
     const width: u32 = bits(&ty.args[0].name)
-    return f"({{ __int128 {n} = (__int128)({amount}); if ({n} < 0 || {n} >= {width}) hsy_panic_says(\"shift amount out of range\"); ({value}) {symbol} (int){n}; }})"
+    return f"({{ __int128 {n} = (__int128)({amount}); if ({n} < 0 || {n} >= {width}) hsy_panic(\"shift amount out of range\"); ({value}) {symbol} (int){n}; }})"
 
 manual fn emit_shift(e: &mut Emitter, op: BinOp, t: &str, value: &str, amount: &str) -> str:
     # `<<` drops the bits that fall off the top in `manual`; in `managed` losing them is an
@@ -429,67 +486,19 @@ manual fn emit_conversion(e: &mut Emitter, value: ExprId, target: &Type) -> str:
         return f"(({c_type(&mut e.types, target)}){code})"
     return f"{helper}({code})"
 
-# Whether an argument moves a value out after one that computes something (a call, a copy):
-# one that is more than a place, a reference to one, or a literal.
-manual fn moves_after_effect(e: &Emitter, args: &vector[ExprId]) -> bool:
-    mut effect: bool = False
-    for arg in args:
-        match ex(e, arg):
-            case ExprKind.Move(_, _):
-                if effect:
-                    return True
-            case ExprKind.Int(_) | ExprKind.Float(_) | ExprKind.Bool(_) | ExprKind.Str(_):
-                pass
-            case ExprKind.AddrOf(_, inner):
-                if not is_place(e, inner):
-                    effect = True
-            case _:
-                if not is_place(e, arg):
-                    effect = True
-    return False
-
-# A call. A temporary that owns resources and is lent to the callee lives in a variable for the
-# call, and is released after it.
+# A call, its arguments taken in order (see `cg_lend`).
 manual fn emit_call(e: &mut Emitter, function: &str, args: &vector[ExprId], ty: &Type) -> str:
-    mut setup: str = ""
-    mut cleanup: str = ""
-    mut values: vector[str] = []
-    for arg in args:
-        mut lent: bool = False
-        match ex(e, arg):
-            case ExprKind.AddrOf(_, inner):
-                if not is_place(e, inner) and drop_fn(&mut e.types, &ety(e, inner)) is not None:
-                    lent = True
-                    const inner_ty: Type = ety(e, inner)
-                    const c: str = c_type(&mut e.types, &inner_ty)
-                    const drop: str = drop_of(&mut e.types, &inner_ty)
-                    const name: str = temp(e, "lent")
-                    setup += f"{c} {name} = {emit_expr(e, inner)}; "
-                    cleanup += f"{drop}(&{name}); "
-                    values.push(f"&{name}")
-            case _:
-                pass
-        if not lent:
-            values.push(emit_expr(e, arg))
-    # C evaluates arguments in any order: when one moves a value out and an argument before
-    # it may read that value (`d[t.name.copy()] = t`), each is computed in turn first.
-    if moves_after_effect(e, args):
-        for i in range(len(values)):
-            const name: str = temp(e, "arg")
-            setup += f"__typeof__({values[i]}) {name} = {values[i]}; "
-            values[i] = name
-    const code: str = f"{function}({", ".join(&values)})"
-    if byte_len(setup) == 0:
-        return code
+    const passed: Passed = pass_args(e, args, True)
+    const code: str = f"{function}({", ".join(&passed.values)})"
     mut fallible: bool = False
     const sig: Optional[Signature] = e.signatures.get(function)
     if sig is not None:
         fallible = len(sig.errors) > 0
-    if ty.kind == Kind.Void and not fallible:
-        return f"({{ {setup}{code}; {cleanup}}})"
     # `__typeof__`: a fallible callee gives its result struct, not `ty`.
-    const result: str = temp(e, "result")
-    return f"({{ {setup}__typeof__({code}) {result} = {code}; {cleanup}{result}; }})"
+    mut result: str = f"__typeof__({code})"
+    if ty.kind == Kind.Void and not fallible:
+        result = "void"
+    return around_call(e, &passed, &code, &result)
 
 # `T.checked(x)`, `T.truncate(x)`, `T.reinterpret(x)`.
 manual fn emit_cast(e: &mut Emitter, value: ExprId, kind: CastKind, ty: &Type) -> str:

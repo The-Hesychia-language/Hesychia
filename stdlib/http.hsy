@@ -17,6 +17,10 @@ import url
 from io import File, IoError
 from url import Url, Scheme, UrlError
 
+# What a request's body is unless `content_type=` says otherwise: a form, as
+# `"q=" + url.encode(term)` builds one.
+comptime FORM: str = "application/x-www-form-urlencoded"
+
 # A request that got no answer: why, and the address it was for.
 manual struct HttpError:
     url: str
@@ -489,22 +493,36 @@ priv manual fn read_cookie(text: &str, u: &Url, now: f64) -> Optional[Cookie]:
 # cookie ever reaches another site), on the paths they name, over HTTPS only when `Secure`,
 # until they expire; they live as long as the session and are never written anywhere.
 manual struct Session:
+    # Headers sent with every request of the session, `session.headers["Authorization"] =
+    # f"Bearer {key}"`; those given to one request take their place, name for name.
+    headers: dict[str, str] = {}
     # The open connection, at most one, kept in a vector so it can be taken out of the session.
     priv conns: vector[File]
     # "https://example.com:443": where it goes.
     priv conn_to: str
     priv cookies: vector[Cookie]
-    # `http.get` and `http.post` use a session for one request: it keeps no connection.
+    # `http.get` and the other functions use a session for one request: it keeps no connection.
     priv single: bool
 
     # The answer to a GET of `address`, as `http.get` gives one.
-    method get(&mut self, address: &str, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Response raises HttpError:
-        const empty: vector[u8] = []
-        return check request(self, "GET", address, &empty, "", timeout, redirects, limit, verify)
+    method get(&mut self, address: &str, headers: &dict[str, str] = {}, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Response raises HttpError:
+        return check request(self, &Ask(verb="GET", body=[], content_type="", headers=headers.copy(), timeout=timeout, redirects=redirects, limit=limit, verify=verify), address)
 
     # The answer to a POST of `body` to `address`, as `http.post` gives one.
-    method post(&mut self, address: &str, body: &vector[u8], content_type: &str = "application/x-www-form-urlencoded", timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Response raises HttpError:
-        return check request(self, "POST", address, body, content_type, timeout, redirects, limit, verify)
+    method post(&mut self, address: &str, body: &vector[u8], content_type: &str = FORM, headers: &dict[str, str] = {}, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Response raises HttpError:
+        return check request(self, &Ask(verb="POST", body=body.copy(), content_type=content_type.copy(), headers=headers.copy(), timeout=timeout, redirects=redirects, limit=limit, verify=verify), address)
+
+    # The answer to a PUT of `body` to `address`, as `http.put` gives one.
+    method put(&mut self, address: &str, body: &vector[u8], content_type: &str = FORM, headers: &dict[str, str] = {}, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Response raises HttpError:
+        return check request(self, &Ask(verb="PUT", body=body.copy(), content_type=content_type.copy(), headers=headers.copy(), timeout=timeout, redirects=redirects, limit=limit, verify=verify), address)
+
+    # The answer to a PATCH of `body` to `address`, as `http.patch` gives one.
+    method patch(&mut self, address: &str, body: &vector[u8], content_type: &str = FORM, headers: &dict[str, str] = {}, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Response raises HttpError:
+        return check request(self, &Ask(verb="PATCH", body=body.copy(), content_type=content_type.copy(), headers=headers.copy(), timeout=timeout, redirects=redirects, limit=limit, verify=verify), address)
+
+    # The answer to a DELETE of `address`, as `http.delete` gives one.
+    method delete(&mut self, address: &str, headers: &dict[str, str] = {}, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Response raises HttpError:
+        return check request(self, &Ask(verb="DELETE", body=[], content_type="", headers=headers.copy(), timeout=timeout, redirects=redirects, limit=limit, verify=verify), address)
 
     # Closes the connection kept open, now rather than when the session ends; cookies stay.
     method close(&mut self):
@@ -512,7 +530,9 @@ manual struct Session:
         self.conn_to = ""
 
     # Sets a cookie, sent to `host` on every path: one found elsewhere, to go on with its session.
-    method set_cookie(&mut self, host: &str, name: &str, value: &str):
+    method set_cookie(&mut self, host: &str, name: &str, value: &str) raises HttpError:
+        if not is_token(name) or breaks_header(value) or value.contains(";"):
+            raise HttpError(url=host.copy(), reason=f"`{name}` is not a cookie: a name is letters, digits and signs, a value holds neither `;` nor a line break")
         const kept: Cookie = Cookie(host=host.lower(), name=name.copy(), value=value.copy(), path="/", secure=False, expires=None)
         store(self, kept)
 
@@ -605,15 +625,105 @@ priv manual fn open(u: &Url, timeout: f64, verify: bool) -> File raises IoError:
         return check net.connect_tls(&u.host, port_of(u), timeout, verify)
     return check net.connect(&u.host, port_of(u), timeout)
 
+# One request, as a verb function gives it.
+priv manual struct Ask:
+    verb: str
+    body: vector[u8]
+    content_type: str
+    headers: dict[str, str]
+    timeout: f64
+    redirects: i64
+    limit: size
+    verify: bool
+
+# Headers `http` writes itself, which a request cannot give: each with what to use instead.
+priv manual fn managed_header(lower: &str) -> Optional[str]:
+    if lower == "host" or lower == "content-length" or lower == "transfer-encoding" or lower == "connection":
+        return "`http` writes it itself"
+    if lower == "content-type":
+        return "give it with `content_type=`"
+    if lower == "cookie":
+        return "cookies come from the session: see `Session.set_cookie`"
+    if lower == "accept-encoding":
+        return "`http` reads no compressed answer"
+    return None
+
+# The headers of a request: the session's, then the request's in their place, name for name
+# in any case. A name or a value that would break the request raises.
+priv manual fn chosen_headers(s: &Session, ask: &Ask, address: &str) -> vector[(str, str)] raises HttpError:
+    if breaks_header(&ask.content_type):
+        raise HttpError(url=address.copy(), reason="`content_type` holds a line break")
+    mut out: vector[(str, str)] = []
+    check add_headers(&mut out, &s.headers, address)
+    check add_headers(&mut out, &ask.headers, address)
+    return out
+
+priv manual fn add_headers(out: &mut vector[(str, str)], headers: &dict[str, str], address: &str) raises HttpError:
+    for name in headers.keys():
+        const value: str = headers[name].copy()
+        const lower: str = name.lower()
+        const refused: Optional[str] = managed_header(&lower)
+        if refused is not None:
+            raise HttpError(url=address.copy(), reason=f"the header `{name}` cannot be given: {refused}")
+        if not is_token(&name):
+            raise HttpError(url=address.copy(), reason=f"`{name}` is not a header name")
+        if breaks_header(&value):
+            raise HttpError(url=address.copy(), reason=f"the value of the header `{name}` holds a line break")
+        mut kept: vector[(str, str)] = []
+        for pair in out:
+            if pair[0].lower() != lower:
+                kept.push(pair.copy())
+        kept.push((name.copy(), value))
+        out = kept
+
+# Whether `value`, written in a header, would end it and start another.
+priv manual fn breaks_header(value: &str) -> bool:
+    return value.contains("\r") or value.contains("\n") or value.contains("\0")
+
+# Whether `name` is a header name: letters, digits and ``!#$%&'*+-.^_`|~``, at least one.
+priv manual fn is_token(name: &str) -> bool:
+    if byte_len(name) == 0:
+        return False
+    for i in range(byte_len(name)):
+        const b: u8 = name.byte(i)
+        const letter: bool = (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57)
+        if not letter and not is_token_sign(b):
+            return False
+    return True
+
+priv manual fn is_token_sign(b: u8) -> bool:
+    const signs: str = "!#$%&'*+-.^_`|~"
+    for i in range(byte_len(signs)):
+        if signs.byte(i) == b:
+            return True
+    return False
+
+# Leaves out the headers that carry credentials, when a redirect leaves the server they were
+# given for: another host, port or scheme.
+priv manual fn without_credentials(headers: &vector[(str, str)]) -> vector[(str, str)]:
+    mut kept: vector[(str, str)] = []
+    for pair in headers:
+        const lower: str = pair[0].lower()
+        if lower != "authorization" and lower != "proxy-authorization":
+            kept.push(pair.copy())
+    return kept
+
 # Writes one request to `conn`.
-priv manual fn send(conn: &File, s: &Session, verb: &str, u: &Url, body: &vector[u8], content_type: &str) raises IoError:
-    mut head: str = f"{verb} {target_of(u)} HTTP/1.1\r\nHost: {host_of(u)}\r\nUser-Agent: hesychia-http\r\nAccept: */*\r\nAccept-Encoding: identity\r\n"
+priv manual fn send(conn: &File, s: &Session, verb: &str, u: &Url, body: &vector[u8], content_type: &str, headers: &vector[(str, str)]) raises IoError:
+    const defaults: vector[(str, str)] = [("User-Agent", "hesychia-http"), ("Accept", "*/*")]
+    mut head: str = f"{verb} {target_of(u)} HTTP/1.1\r\nHost: {host_of(u)}\r\n"
+    for pair in &defaults:
+        if not has_header(headers, &pair[0]):
+            head += f"{pair[0]}: {pair[1]}\r\n"
+    head += "Accept-Encoding: identity\r\n"
+    for pair in headers:
+        head += f"{pair[0]}: {pair[1]}\r\n"
     if s.single:
         head += "Connection: close\r\n"
     const cookies: str = cookie_header(s, u)
     if byte_len(cookies) > 0:
         head += f"Cookie: {cookies}\r\n"
-    if verb == "POST":
+    if verb == "POST" or verb == "PUT" or verb == "PATCH" or len(body) > 0:
         head += f"Content-Type: {content_type}\r\nContent-Length: {len(body)}\r\n"
     head += "\r\n"
     const bytes: vector[u8] = head.bytes()
@@ -621,11 +731,19 @@ priv manual fn send(conn: &File, s: &Session, verb: &str, u: &Url, body: &vector
     if len(body) > 0:
         check io.sys_write(conn, body)
 
+# Whether `headers` has one named `name`, in any case.
+priv manual fn has_header(headers: &vector[(str, str)], name: &str) -> bool:
+    const lower: str = name.lower()
+    for pair in headers:
+        if pair[0].lower() == lower:
+            return True
+    return False
+
 # Sends one request to `u` and reads its answer: on the session's open connection when it goes
 # to the same place, sent again on a new one if the server had closed it; the connection is
 # kept for the next request when the answer allows it.
-priv manual fn exchange(s: &mut Session, verb: &str, u: &Url, body: &vector[u8], content_type: &str, timeout: f64, limit: size, verify: bool) -> Response raises IoError:
-    const to: str = f"{u.scheme.name()}://{u.host}:{port_of(u)}"
+priv manual fn exchange(s: &mut Session, ask: &Ask, verb: &str, u: &Url, body: &vector[u8], headers: &vector[(str, str)]) -> Response raises IoError:
+    const to: str = place_of(u)
     const address: str = url.to_text(u)
     mut conn: Optional[File] = None
     if s.conn_to == to and len(s.conns) > 0:
@@ -638,9 +756,9 @@ priv manual fn exchange(s: &mut Session, verb: &str, u: &Url, body: &vector[u8],
         # later in the answer is raised.
         mut written: bool = False
         try:
-            check send(&conn, s, verb, u, body, content_type)
+            check send(&conn, s, verb, u, body, &ask.content_type, headers)
             written = True
-            const (response, reusable): (Response, bool) = check read_response(&conn, verb, &address, limit)
+            const (response, reusable): (Response, bool) = check read_response(&conn, verb, &address, ask.limit)
             if reusable and not s.single:
                 s.conns.push(conn)
                 s.conn_to = to.copy()
@@ -648,25 +766,31 @@ priv manual fn exchange(s: &mut Session, verb: &str, u: &Url, body: &vector[u8],
         except IoError as e:
             if written and e.reason != no_answer():
                 raise e
-    const fresh: File = check open(u, timeout, verify)
-    check send(&fresh, s, verb, u, body, content_type)
-    const (response, reusable): (Response, bool) = check read_response(&fresh, verb, &address, limit)
+    const fresh: File = check open(u, ask.timeout, ask.verify)
+    check send(&fresh, s, verb, u, body, &ask.content_type, headers)
+    const (response, reusable): (Response, bool) = check read_response(&fresh, verb, &address, ask.limit)
     if reusable and not s.single:
         s.conns.push(fresh)
         s.conn_to = to
     return response
+
+# "https://example.com:443": the server a request goes to.
+priv manual fn place_of(u: &Url) -> str:
+    return f"{u.scheme.name()}://{u.host}:{port_of(u)}"
 
 priv manual fn is_redirect(n: i64) -> bool:
     return n == 301 or n == 302 or n == 303 or n == 307 or n == 308
 
 # Sends the request, and follows up to `redirects` redirects, the cookies set on the way kept.
 # A 303, and a 301 or a 302 after a POST, go on as a GET without the body, as browsers do; a
-# 307 or a 308 keep both.
-priv manual fn request(s: &mut Session, verb: &str, address: &str, body: &vector[u8], content_type: &str, timeout: f64, redirects: i64, limit: size, verify: bool) -> Response raises HttpError:
+# 307 or a 308 keep both. A redirect to another server drops the `Authorization` headers.
+priv manual fn request(s: &mut Session, ask: &Ask, address: &str) -> Response raises HttpError:
     mut current: str = address.copy()
-    mut current_verb: str = verb.copy()
-    mut sent: vector[u8] = body.copy()
-    mut left: i64 = redirects
+    mut current_verb: str = ask.verb.copy()
+    mut sent: vector[u8] = ask.body.copy()
+    mut headers: vector[(str, str)] = check chosen_headers(s, ask, address)
+    mut first_place: Optional[str] = None
+    mut left: i64 = ask.redirects
     while True:
         mut u: Url = Url(scheme=Scheme.Relative, user="", host="", port=None, path="", query=dict[str, vector[str]](), fragment="", raw_path="")
         try:
@@ -677,18 +801,25 @@ priv manual fn request(s: &mut Session, verb: &str, address: &str, body: &vector
             raise HttpError(url=current.copy(), reason="only http:// and https:// addresses are taken")
         if byte_len(u.host) == 0:
             raise HttpError(url=current.copy(), reason="the address has no host")
+        if breaks_header(&u.host) or u.host.contains(" ") or u.host.contains("/"):
+            raise HttpError(url=current.copy(), reason="the address has no valid host")
+        const place: str = place_of(&u)
+        if first_place is None:
+            first_place = place.copy()
+        elif first_place != place:
+            headers = without_credentials(&headers)
         mut response: Response = Response(status=Status.Ok, headers=dict[str, str](), final_url="", body=[])
         try:
-            response = check exchange(s, &current_verb, &u, &sent, content_type, timeout, limit, verify)
+            response = check exchange(s, ask, &current_verb, &u, &sent, &headers)
         except IoError as e:
             raise HttpError(url=current.copy(), reason=e.reason.copy())
         take_cookies(s, &response, &u)
         const n: i64 = code(&response.status)
         const location: Optional[str] = header(&response, "location")
-        if not is_redirect(n) or location is None or redirects <= 0:
+        if not is_redirect(n) or location is None or ask.redirects <= 0:
             return response
         if left == 0:
-            raise HttpError(url=current.copy(), reason=f"more than {redirects} redirects")
+            raise HttpError(url=current.copy(), reason=f"more than {ask.redirects} redirects")
         left -= 1
         try:
             const next: Url = check url.join(&u, &location)
@@ -705,17 +836,34 @@ priv manual fn single() -> Session:
     return s
 
 # The answer to a GET of `address`, after up to `redirects` redirects (0 gives the redirect
-# itself). `timeout` limits connecting and each wait for the server, in seconds; a body over
-# `limit` bytes raises, 50 MiB by default. `verify=False` takes any certificate for an
-# `https://` address (see `net.connect_tls`). Cookies set by redirects on the way are sent
-# along the rest of them; for more requests sharing cookies and a connection, see `Session`.
-manual fn get(address: &str, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Response raises HttpError:
+# itself). `headers=` adds headers to the request, `{"Authorization": f"Bearer {key}"}`; a
+# redirect to another server drops `Authorization`. `timeout` limits connecting and each wait
+# for the server, in seconds; a body over `limit` bytes raises, 50 MiB by default.
+# `verify=False` takes any certificate for an `https://` address (see `net.connect_tls`).
+# Cookies set by redirects on the way are sent along the rest of them; for more requests
+# sharing cookies, headers and a connection, see `Session`.
+manual fn get(address: &str, headers: &dict[str, str] = {}, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Response raises HttpError:
     mut s: Session = single()
-    const empty: vector[u8] = []
-    return check request(&mut s, "GET", address, &empty, "", timeout, redirects, limit, verify)
+    return check s.get(address, headers, timeout, redirects, limit, verify)
 
 # The answer to a POST of `body` to `address`, as `get` gives one. `content_type` says what
-# the body is: a form, by default, as `"q=" + url.encode(term)` builds one.
-manual fn post(address: &str, body: &vector[u8], content_type: &str = "application/x-www-form-urlencoded", timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Response raises HttpError:
+# the body is: a form, by default, as `"q=" + url.encode(term)` builds one;
+# `"application/json"` for `json.to_text(value).bytes()`.
+manual fn post(address: &str, body: &vector[u8], content_type: &str = FORM, headers: &dict[str, str] = {}, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Response raises HttpError:
     mut s: Session = single()
-    return check request(&mut s, "POST", address, body, content_type, timeout, redirects, limit, verify)
+    return check s.post(address, body, content_type, headers, timeout, redirects, limit, verify)
+
+# The answer to a PUT of `body` to `address`, as `post` gives one.
+manual fn put(address: &str, body: &vector[u8], content_type: &str = FORM, headers: &dict[str, str] = {}, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Response raises HttpError:
+    mut s: Session = single()
+    return check s.put(address, body, content_type, headers, timeout, redirects, limit, verify)
+
+# The answer to a PATCH of `body` to `address`, as `post` gives one.
+manual fn patch(address: &str, body: &vector[u8], content_type: &str = FORM, headers: &dict[str, str] = {}, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Response raises HttpError:
+    mut s: Session = single()
+    return check s.patch(address, body, content_type, headers, timeout, redirects, limit, verify)
+
+# The answer to a DELETE of `address`, as `get` gives one.
+manual fn delete(address: &str, headers: &dict[str, str] = {}, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Response raises HttpError:
+    mut s: Session = single()
+    return check s.delete(address, headers, timeout, redirects, limit, verify)

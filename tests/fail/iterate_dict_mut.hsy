@@ -1,0 +1,10 @@
+@derive(Equal, Hash)
+manual struct Point:
+    x: i32
+
+# A key changed in place would no longer be where its hash says.
+managed fn main():
+    s = {Point(x=1), Point(x=2)}
+    for p in s:
+        p.x = 3
+# error: what a `set` holds cannot be changed through a loop

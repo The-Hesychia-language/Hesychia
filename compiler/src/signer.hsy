@@ -3,6 +3,7 @@
 # from generic ones as signatures use them.
 
 from diag import Span, Diagnostic
+from ast import ExprKind
 from ast import Ast, Item, FnDecl, StructDecl, EnumDecl, TraitDecl, TraitMethod, FieldDecl, Param, GenericParam, TypeId, ExprId, Level, Receiver, ExternFn
 from types import Value, Type, Kind, FieldDef, StructDef, EnumDef, VariantDef, TypeTable, typed, simple, wrapping, named_type, scalar, shown, substitute, int_type
 from tables import Where, decl_where, source_of, Tables, Symbol, Export, Located, FnSig, ParamSig, TraitDef, TraitMethodSig, Made, Missing, MethodInstance, GenericMethod, TExpr, Run, error, located, tree, resolve_in, start, finish, reading, evaluate_in, check_fits, placeholder, display
@@ -699,6 +700,9 @@ manual fn field_default(tables: &Tables, module: size, field: &FieldDecl, ty: &T
     const given: Optional[ExprId] = field.default
     if given is None:
         return None
+    const empty: Optional[Value] = check empty_default(tables, module, given, ty)
+    if empty is not None:
+        return empty
     const value: Value = check evaluate_in(tables, module, module, given)
     try:
         check check_fits(&value, ty, tables.asts[module].exprs[given.at].span)
@@ -853,7 +857,12 @@ manual fn borrow_by_default(tables: &mut Tables, index: size, sig: &mut FnSig, f
         inferred.push((0, sig.params[0].ty.args[0].copy()))
     for i in range(len(f.params)):
         const ty: Type = sig.params[offset + i].ty.copy()
-        if f.params[i].is_owned or tables.types.is_copy(&ty) or ty.kind == Kind.Ref:
+        if f.params[i].is_owned or ty.kind == Kind.Ref:
+            continue
+        if tables.types.is_copy(&ty):
+            # Given by value, unless the body changes a part of it.
+            if ty.kind == Kind.Struct or ty.kind == Kind.Array:
+                inferred.push((offset + i, ty.copy()))
             continue
         inferred.push((offset + i, ty.copy()))
         sig.params[offset + i].ty = typed(Kind.Ref, [ty])
@@ -869,6 +878,10 @@ manual fn params_of(tables: &mut Tables, signer: &Signer, params: &vector[Param]
         mut default: Optional[Value] = None
         const given: Optional[ExprId] = p.default
         if given is not None:
+            const empty: Optional[Value] = check empty_default(tables, file, given, &ty)
+            if empty is not None:
+                out.push(ParamSig(name=p.name.copy(), ty=ty.copy(), default=empty))
+                continue
             const value: Value = check evaluate_in(tables, signer.module, file, given)
             mut global: bool = False
             match &value:
@@ -886,6 +899,29 @@ manual fn params_of(tables: &mut Tables, signer: &Signer, params: &vector[Param]
             default = value
         out.push(ParamSig(name=p.name.copy(), ty=ty, default=default))
     return out
+
+# `[]` or `{}` as the default of a parameter or a field: an empty `vector`, or an empty `dict` or `set`, made
+# anew at each call that leaves the parameter out. `None` for any other default.
+manual fn empty_default(tables: &Tables, file: size, given: ExprId, ty: &Type) -> Optional[Value] raises Located:
+    const span: Span = tables.asts[file].exprs[given.at].span
+    mut held: Type = ty.copy()
+    if ty.kind == Kind.Ref:
+        held = ty.args[0].copy()
+    match &tables.asts[file].exprs[given.at].kind:
+        case ExprKind.List(items):
+            if len(items) > 0:
+                return None
+            if held.kind != Kind.Vector:
+                raise error(file, span, f"`[]` is an empty `vector`, not a `{shown(&held)}`")
+            return Value.Empty(False)
+        case ExprKind.Collection(keys, _):
+            if len(keys) > 0:
+                return None
+            if held.kind != Kind.Struct or not (held.name.starts_with("dict[") or held.name.starts_with("set[")):
+                raise error(file, span, f"`{{}}` is an empty `dict` or `set`, not a `{shown(&held)}`")
+            return Value.Empty(True)
+        case _:
+            return None
 
 manual fn return_type(tables: &mut Tables, signer: &Signer, texpr: Optional[TypeId], file: size) -> Type raises Located:
     const given: Optional[TypeId] = texpr

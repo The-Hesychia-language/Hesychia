@@ -67,8 +67,15 @@ manual struct Socket(Drop):
 priv manual fn failure(address: &str) -> IoError:
     return IoError(path=f"{address}", reason=str.from_c(c_error()))
 
+# C ends a text at its first zero byte: `"good.com\0.evil.com"` would reach, and be checked as,
+# `good.com`.
+priv manual fn check_name(name: &str) raises IoError:
+    if name.contains("\0"):
+        raise IoError(path=name.copy(), reason="a name holds no zero byte")
+
 # A connection to `host` on `port`. `timeout` limits connecting, then each read and write.
 manual fn connect(host: &str, port: i32, timeout: f64 = 0.0) -> File raises IoError:
+    check check_name(host)
     const address: str = f"{host}:{port}"
     const socket: i64 = c_connect(host.to_c(), port, timeout)
     if socket < 0:
@@ -83,6 +90,7 @@ manual fn connect(host: &str, port: i32, timeout: f64 = 0.0) -> File raises IoEr
 # certificates it signed are taken, as for a lab or an internal service. A program that uses
 # TLS is linked with OpenSSL (`libssl`), which must be installed where it is built.
 manual fn connect_tls(host: &str, port: i32, timeout: f64 = 0.0, verify: bool = True, owned authority: Optional[Certificate] = None) -> File raises IoError:
+    check check_name(host)
     const address: str = f"{host}:{port}"
     const socket: i64 = c_connect(host.to_c(), port, timeout)
     if socket < 0:
@@ -103,6 +111,7 @@ manual fn connect_tls(host: &str, port: i32, timeout: f64 = 0.0, verify: bool = 
 # Waits for connections on `port`; `host` is the address to take them on, "0.0.0.0" for any.
 # `timeout` limits each `accept`, then each read and write on the connections it gives.
 manual fn listen(host: &str, port: i32, timeout: f64 = 0.0) -> Listener raises IoError:
+    check check_name(host)
     const address: str = f"{host}:{port}"
     const socket: i64 = c_listen(host.to_c(), port)
     if socket < 0:
@@ -114,6 +123,7 @@ manual fn listen(host: &str, port: i32, timeout: f64 = 0.0) -> Listener raises I
 # fails the handshake (one that does not trust the certificate, or does not speak TLS) makes
 # that `accept` raise; the listener stays open for the next.
 manual fn listen_tls(host: &str, port: i32, certificate: &Certificate, timeout: f64 = 0.0) -> Listener raises IoError:
+    check check_name(host)
     const address: str = f"{host}:{port}"
     const cert: str = pem_text(&certificate.cert)
     const key: str = pem_text(&certificate.key)
@@ -164,8 +174,11 @@ priv manual fn pem_text(bytes: &vector[u8]) -> str:
 # certificate. `authority=True` makes a certificate authority instead, which signs others:
 # give its `cert` to the clients (`SSL_CERT_FILE`), keep its `key`. Valid for `days`.
 manual fn certificate(name: &str, owned names: Optional[vector[str]] = None, owned signer: Optional[Certificate] = None, authority: bool = False, days: i32 = 30, key: Key = Key.Ecdsa) -> Certificate raises IoError:
+    check check_name(name)
     mut listed: str = ""
     if names is not None:
+        for each in &names:
+            check check_name(each)
         listed = "\n".join(&names)
     mut flags: (i32, i32) = (0, 0)
     if authority:
@@ -202,6 +215,7 @@ manual fn load_certificate(cert: &str, key: &str) -> Certificate raises IoError:
 
 # A UDP socket on `port`, 0 for any free one. `timeout` limits each `receive`.
 manual fn udp(host: &str, port: i32, timeout: f64 = 0.0) -> Socket raises IoError:
+    check check_name(host)
     const address: str = f"{host}:{port}"
     const socket: i64 = c_udp(host.to_c(), port, timeout)
     if socket < 0:
@@ -210,6 +224,7 @@ manual fn udp(host: &str, port: i32, timeout: f64 = 0.0) -> Socket raises IoErro
 
 # Sends `data` as one message to `host` on `port`; a text goes as `text.bytes()`.
 manual fn send(socket: &Socket, data: &vector[u8], host: &str, port: i32) raises IoError:
+    check check_name(host)
     mut sent: i32 = 0
     if len(data) == 0:
         sent = c_send(socket.socket, "".to_c(), 0, host.to_c(), port)

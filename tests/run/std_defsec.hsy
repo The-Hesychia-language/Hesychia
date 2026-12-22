@@ -1,0 +1,92 @@
+from io import print, IoError
+import fs
+import os
+import elf
+import defsec
+import binary
+import random
+from elf import ElfError
+
+comptime PROGRAM: str = "#include <stdio.h>\n#include <string.h>\nint main(int c, char** v) { char b[16]; strcpy(b, v[0]); printf(\"%s\\n\", b); return 0; }\n"
+
+# The protections of `PROGRAM` built by the C compiler with `flags`.
+manual fn built(dir: &str, name: &str, flags: &vector[str]) -> str raises IoError | ElfError:
+    const source: str = fs.join(dir, "p.c")
+    const out: str = fs.join(dir, name)
+    mut command: vector[str] = ["cc", "-o", out.copy(), source.copy()]
+    for f in flags:
+        command.push(f.copy())
+    if check os.run(&command) != 0:
+        return "cc failed"
+    const data: vector[u8] = check fs.read_bytes(&out)
+    const p: defsec.Protections = defsec.checksec(&check elf.parse(&data))
+    # The FORTIFY count depends on the C compiler's version: the call made checked is looked for.
+    return f"{p.relro} {p.canary} {p.nx} {p.pie} {p.fortified.contains(&"__strcpy_chk")} {p.rpath} {p.runpath} {p.stripped} {p.ibt} {p.shstk}"
+
+manual fn run() raises IoError | ElfError:
+    const dir: fs.Temp = check fs.temp_dir()
+    const path: str = dir.path()
+    check fs.write_bytes(&fs.join(&path, "p.c"), &PROGRAM.copy().bytes())
+    print(check built(&path, "hard", &["-O2", "-D_FORTIFY_SOURCE=2", "-fstack-protector-strong", "-fpie", "-pie", "-Wl,-z,relro,-z,now", "-fcf-protection=full", "-s"]))
+    print(check built(&path, "soft", &["-O0", "-fno-stack-protector", "-no-pie", "-Wl,-z,norelro", "-z", "execstack", "-Wl,-rpath,/tmp/lib", "-Wl,--disable-new-dtags", "-fcf-protection=none"]))
+    print(check built(&path, "lazy", &["-O0", "-fpie", "-pie", "-Wl,-z,relro,-z,lazy", "-Wl,--enable-new-dtags", "-Wl,-rpath,/opt/x", "-fno-stack-protector", "-fcf-protection=full"]))
+    print(check built(&path, "lib", &["-shared", "-fPIC", "-fstack-protector-all", "-fcf-protection=full"]))
+    print(check packing(&path, "plain", False))
+    print(check packing(&path, "packed", True))
+
+# The signs of packing of `PROGRAM`, alone or with a stub as packers add one: in a section named
+# as UPX names it, writable and executable, holding random bytes, where the program starts.
+manual fn packing(dir: &str, name: &str, stub: bool) -> str raises IoError | ElfError:
+    const out: str = fs.join(dir, name)
+    mut command: vector[str] = ["cc", "-o", out.copy(), fs.join(dir, "p.c")]
+    if stub:
+        const blob: vector[u8] = check random.sys_bytes(65536)
+        check fs.write_bytes(&fs.join(dir, "blob.bin"), &blob)
+        check fs.write_bytes(&fs.join(dir, "stub.s"), &STUB.copy().bytes())
+        command.push(fs.join(dir, "stub.s"))
+        command.push("-Wl,-e,stub")
+    const code: i32 = check os.run(&command, cwd=dir)
+    if code != 0:
+        return "cc failed"
+    const data: vector[u8] = check fs.read_bytes(&out)
+    return f"{defsec.packing(&check elf.parse(&data), &data)}"
+
+comptime STUB: str = ".section UPX1,\"awx\"\n.globl stub\nstub:\n  jmp main\n.incbin \"blob.bin\"\n.section .note.GNU-stack,\"\",@progbits\n"
+
+manual fn entropies():
+    const same: vector[u8] = binary.fill(7, 100)
+    const two: vector[u8] = [0, 1, 0, 1]
+    mut all: vector[u8] = []
+    for i in range(256):
+        all.push(u8(i))
+    print(f"{binary.entropy(&same)} {binary.entropy(&two)} {binary.entropy(&all)} {binary.entropy(&[])}")
+
+manual fn shown():
+    const p: defsec.Protections = defsec.Protections(relro=defsec.Relro.Full, canary=True, nx=True, pie=defsec.Pie.Yes, fortified=["__memcpy_chk", "__printf_chk"], rpath=None, runpath="$ORIGIN/lib", stripped=False, ibt=True, shstk=False)
+    print(f"{p}")
+
+# Built and read on Linux x86-64, where the C compiler makes ELF files with CET notes.
+manual fn main():
+    entropies()
+    shown()
+    comptime if target.os == "linux" and target.arch == "x86_64":
+        try:
+            check run()
+        except IoError as e:
+            print(e.reason)
+        except ElfError as e:
+            print(e.reason)
+    else:
+        print(EXPECTED)
+
+# What `run` prints, on Linux x86-64.
+comptime EXPECTED: str = "Relro.Full True True Pie.Yes True None None True True True\nRelro.No False False Pie.No False '/tmp/lib' None False False False\nRelro.Partial False True Pie.Yes False None '/opt/x' False True True\nRelro.Partial True True Pie.Library False None None False True True\npacked: no | UPX: no | RWX segments: 0 | entry: .text\npacked: yes | UPX: yes | RWX segments: 1 | entry: UPX1 (writable) | high entropy: UPX1 8.00"
+
+# expect: 0.0 1.0 8.0 0.0
+# expect: RELRO: full | canary: yes | NX: yes | PIE: yes | FORTIFY: 2 | RPATH: none | RUNPATH: $ORIGIN/lib | stripped: no | IBT: yes | SHSTK: no
+# expect: Relro.Full True True Pie.Yes True None None True True True
+# expect: Relro.No False False Pie.No False '/tmp/lib' None False False False
+# expect: Relro.Partial False True Pie.Yes False None '/opt/x' False True True
+# expect: Relro.Partial True True Pie.Library False None None False True True
+# expect: packed: no | UPX: no | RWX segments: 0 | entry: .text
+# expect: packed: yes | UPX: yes | RWX segments: 1 | entry: UPX1 (writable) | high entropy: UPX1 8.00

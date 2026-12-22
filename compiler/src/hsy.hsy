@@ -4,17 +4,18 @@ from io import print, stderr, IoError
 import lsp
 import packages
 import dotenv
+import cache
 import os
 import fs
 import time
 from project import Platform, ProjectError, MANIFEST, parse_platform, find_root
 from paths import join, parent
-from platform import Failure, host, status
-from driver import Input, BuildOptions, file_input, project_input, binaries, runnable, select, targets, build, tests_of, test_files, temp_path
+from platform import Failure, host, status, exe_suffix
+from driver import Input, BuildOptions, CJob, file_input, project_input, binaries, runnable, select, targets, build, prepare, tests_of, test_files, temp_path
 
 comptime VERSION: str = "0.2.0"
 
-comptime USAGE: str = "usage:\n  hsy new <name>\n  hsy add <git-url> [--tag <tag> | --branch <branch> | --rev <commit>] [--name <name>]\n  hsy remove <name>\n  hsy update [<name>]\n  hsy list\n  hsy build [<file.hsy>] [--bin <name>] [--release] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]\n  hsy run [<file.hsy>] [--bin <name>] [--release] [--warn-copies] [-- <words for the program>...]\n  hsy test [<file.hsy>] [<part of a test name>]\n  hsy lsp\n  hsy --version\n\n  Without a file, hsy builds the project whose hesychia.toml is in this folder or above,\n  for each target of its [settings] targets (the host by default), and each of its\n  [[bin]] binaries (src/main.hsy without any).\n\n  `hsy add`, `remove` and `update` change the project's dependencies, in hesychia.toml\n  and hesychia.lock; `hsy list` shows them. `hsy run` gives the program the variables of\n  the project's .env.\n\n  --bin          build or run only this [[bin]] of the project\n\n  `hsy lsp` is the language server editors start: errors as you type, hover, go to\n  definition and completion.\n\n  --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu\n  --warn-copies  show each copy that `managed` code inserts"
+comptime USAGE: str = "usage:\n  hsy new <name>\n  hsy add <git-url> [--tag <tag> | --branch <branch> | --rev <commit>] [--name <name>]\n  hsy remove <name>\n  hsy update [<name>]\n  hsy list\n  hsy build [<file.hsy>] [--bin <name>] [--release] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]\n  hsy run [<file.hsy>] [--bin <name>] [--release] [--warn-copies] [-- <words for the program>...]\n  hsy test [<file.hsy>] [<part of a test name>]\n  hsy cache clean [<days>]\n  hsy lsp\n  hsy --version\n\n  Without a file, hsy builds the project whose hesychia.toml is in this folder or above,\n  for each target of its [settings] targets (the host by default), and each of its\n  [[bin]] binaries (src/main.hsy without any).\n\n  `hsy add`, `remove` and `update` change the project's dependencies, in hesychia.toml\n  and hesychia.lock; `hsy list` shows them. `hsy run` gives the program the variables of\n  the project's .env.\n\n  `hsy run` keeps the programs it builds in a cache, and runs them again while their code\n  is unchanged; `hsy cache clean` removes those unused for <days> days (30 by default, 0\n  for all), which also happens on its own after 30 days.\n\n  --bin          build or run only this [[bin]] of the project\n\n  `hsy lsp` is the language server editors start: errors as you type, hover, go to\n  definition and completion.\n\n  --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu\n  --warn-copies  show each copy that `managed` code inserts"
 
 @symbol("_setmode")
 priv extern fn c_setmode(fd: i32, mode: i32) -> i32
@@ -66,6 +67,14 @@ manual fn run(args: &vector[str]) -> i32 raises Failure:
         return 0
     if command == "list":
         check packages.list(&rest)
+        return 0
+    if command == "cache":
+        if len(rest) == 0 or rest[0] != "clean":
+            raise Failure(message="usage: hsy cache clean [days]")
+        mut days: vector[str] = []
+        for i in range(1, len(rest)):
+            days.push(rest[i].copy())
+        check cache.clean(&days)
         return 0
     const parsed: Parsed = check parse_options(&rest)
     mut input: Input = check input_for(&parsed.source)
@@ -295,32 +304,43 @@ manual fn env_folder(source: &Optional[str]) -> str raises Failure:
     except IoError as e:
         raise Failure(message=e.reason.copy())
 
-# Builds into a temporary binary, runs it, and gives its exit code.
+# Builds the program, or takes it from the cache, runs it, and gives its exit code.
 manual fn build_and_run(input: &Input, options: &BuildOptions, name: &str, words: &vector[str]) -> i32 raises Failure:
-    const binary: str = temp_path("hsy-run")
-    mut own: BuildOptions = options.copy()
-    own.output = binary.copy()
     const start: time.Instant = time.now()
     status("Compiling", &input.label)
-    _ = check build(input, &own, &host(), True)
+    const job: CJob = check prepare(input, options, &host(), True)
+    # A binary with attached files is built each time: the cache knows only its C.
+    mut kept: Optional[str] = None
+    if len(input.attach) == 0:
+        kept = check cache.binary(&job, &host(), &exe_suffix(&host()))
+    mut binary: str = ""
+    mut temporary: bool = False
+    if kept is not None:
+        binary = kept
+    else:
+        mut own: BuildOptions = options.copy()
+        own.output = temp_path("hsy-run") + exe_suffix(&host())
+        binary = check build(input, &own, &host(), True)
+        temporary = True
     finished(&start, options.release)
     status("Running", &f"`{name}`")
+    mut command: vector[str] = [binary.copy()]
+    for word in words:
+        command.push(word.copy())
     mut code: i32 = 1
+    mut failed: Optional[str] = None
     try:
-        mut command: vector[str] = [binary.copy()]
-        for word in words:
-            command.push(word.copy())
         code = check os.run(&command)
     except IoError as e:
+        failed = e.reason.copy()
+    if temporary:
         try:
             check fs.remove(&binary)
         except IoError as _:
             pass
-        raise Failure(message=f"cannot run the program: {e.reason}")
-    try:
-        check fs.remove(&binary)
-    except IoError as _:
-        pass
+    const reason: Optional[str] = failed
+    if reason is not None:
+        raise Failure(message=f"cannot run the program: {reason}")
     return code
 
 # `hsy new <name>`: a project with a manifest, `src/main.hsy`, an empty `.env` and a
