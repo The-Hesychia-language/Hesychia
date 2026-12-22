@@ -1,0 +1,7 @@
+# In `manual`, a loop over a `dict` borrows it: the body cannot change it.
+manual fn main():
+    mut d: dict[i32, i32] = dict[i32, i32]()
+    d[1] = 2
+    for k in &d:
+        d[k + 1] = 3
+# error: this loop changes the dict it iterates

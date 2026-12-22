@@ -1,7 +1,7 @@
 # The order in which a call takes its arguments, and the places lent while other code runs.
 #
-# C evaluates arguments in any order. Here, what an argument computes comes first, in the order
-# written; then the addresses of the places it lends; then the values moved out of variables.
+# C evaluates arguments and operands in any order. Here, what an argument computes comes first, in
+# the order written, a named argument where its name is; then the addresses of the places it lends; then the values moved out of variables.
 # Nothing runs between taking an address and the call, so none is left pointing to memory that
 # another argument released, and a value is read before it is moved.
 #
@@ -9,11 +9,12 @@
 # Such a place is pinned while it is lent (`runtime/shared.h`): releasing it stops the program.
 
 from ast import ExprId, ExprKind, Builtin
+from diag import Span
 from types import Type, Kind
 from lowered import Lowered
 from cg import Emitter, line, temp, ex, ety, add_node, set_node, espan
 from cg_types import c_type, drop_fn, drop_of, is_pointer, contains_shared
-from cg_expr import emit_expr, is_place
+from cg_expr import emit_expr, is_place, keep
 from cg_stmt import evaluated
 
 # Whether the program has `shared` values: if not, the borrow checker sees every name a place
@@ -105,6 +106,80 @@ manual fn needs_order(e: &Emitter, args: &vector[ExprId]) -> bool:
             case _:
                 pass
     return False
+
+# The positions of `args` in the order they are written: arguments given by name may be written in
+# another order than the parameters.
+manual fn written_order(e: &Emitter, args: &vector[ExprId]) -> vector[size]:
+    mut order: vector[size] = []
+    for i in range(len(args)):
+        const at: Span = espan(e, args[i])
+        mut k: size = i
+        while k > 0:
+            const before: Span = espan(e, args[order[k - 1]])
+            if before.line < at.line or (before.line == at.line and before.col <= at.col):
+                break
+            k -= 1
+        order.insert(k, i)
+    return order
+
+# Computes operands that own nothing, `f() + g()`, in the order written, each in a variable of its
+# own that then stands for it; nothing when their order cannot be told. `put_back` gives the
+# nodes their expressions again.
+manual fn in_order(e: &mut Emitter, operands: &vector[ExprId], undo: &mut vector[(ExprId, ExprKind)]) -> str:
+    mut setup: str = ""
+    if not needs_order(e, operands):
+        return setup
+    for id in operands:
+        const ty: Type = ety(e, id)
+        if is_fixed(e, id) or e.types.table.needs_drop(&ty):
+            continue
+        e.temps += 1
+        const name: str = f"hsy_index{e.temps}"
+        setup += f"{c_type(&mut e.types, &ty)} {name} = {emit_expr(e, id)}; "
+        undo.push((id, ex(e, id)))
+        set_node(e, id, ExprKind.Name(name))
+    return setup
+
+# Whether reading the place `left` after running `right` could give another value than before: it
+# is changed there through `&mut`, or may be by another name of the `shared` value it is in.
+manual fn read_too_late(e: &Emitter, left: ExprId, right: ExprId) -> bool:
+    if not acts(e, right) or not is_place(e, left):
+        return False
+    if e.guarded and reach(e, left).shared:
+        return True
+    const root: Optional[str] = root_name(e, left)
+    return root is not None and may_change(e, right, &root)
+
+manual fn root_name(e: &Emitter, id: ExprId) -> Optional[str]:
+    match ex(e, id):
+        case ExprKind.Name(name):
+            return name.copy()
+        case ExprKind.Field(base, _) | ExprKind.Index(base, _) | ExprKind.Unwrap(base) | ExprKind.Deref(base) | ExprKind.AddrOf(_, base):
+            return root_name(e, base)
+        case _:
+            return None
+
+manual fn may_change(e: &Emitter, id: ExprId, name: &str) -> bool:
+    match ex(e, id):
+        case ExprKind.AddrOf(mutable, inner):
+            if mutable and mentions(e, inner, name):
+                return True
+            return may_change(e, inner, name)
+        case ExprKind.Name(n):
+            const ty: Type = ety(e, id)
+            return n == name and ty.kind == Kind.Ref and ty.flag
+        case ExprKind.LambdaOf(_, _, _, _, _):
+            return mentions(e, id, name)
+        case ExprKind.Binary(_, left, right):
+            return may_change(e, left, name) or may_change(e, right, name)
+        case ExprKind.TernaryOf(cond, yes, no, _):
+            return may_change(e, cond, name) or may_change(e, yes, name) or may_change(e, no, name)
+        case _:
+            const parts: vector[ExprId] = evaluated(e, id)
+            for part in &parts:
+                if may_change(e, part, name):
+                    return True
+            return False
 
 # --- how a place is reached ---
 
@@ -239,7 +314,13 @@ manual fn pass_args(e: &mut Emitter, args: &vector[ExprId], keeps: bool) -> Pass
                 pass
         turns.push(turn)
         out.values.push("")
-    for i in range(len(args)):
+    mut order: vector[size] = []
+    if ordered:
+        order = written_order(e, args)
+    else:
+        for i in range(len(args)):
+            order.push(i)
+    for i in &order:
         const arg: ExprId = args[i]
         match ex(e, arg):
             case ExprKind.AddrOf(_, inner):
@@ -329,7 +410,20 @@ manual fn settle(e: &mut Emitter, id: ExprId, undo: &mut vector[(ExprId, ExprKin
                 undo.push((index, ex(e, index)))
                 set_node(e, index, ExprKind.Name(name))
             return setup
-        case ExprKind.Field(base, _) | ExprKind.Unwrap(base) | ExprKind.Deref(base) | ExprKind.AddrOf(_, base):
+        case ExprKind.Deref(owner):
+            if is_place(e, owner):
+                return settle(e, owner, undo)
+            const ty: Type = ety(e, owner)
+            if ty.kind != Kind.Heap and ty.kind != Kind.Shared:
+                return ""
+            # `find(5).items[i]`: the call runs once, and what it gives is kept for the function.
+            e.temps += 1
+            const name: str = f"hsy_index{e.temps}"
+            const setup: str = f"{c_type(&mut e.types, &ty)} {name} = {keep(e, owner)}; "
+            undo.push((owner, ex(e, owner)))
+            set_node(e, owner, ExprKind.Name(name))
+            return setup
+        case ExprKind.Field(base, _) | ExprKind.Unwrap(base) | ExprKind.AddrOf(_, base):
             if not is_place(e, base):
                 return ""
             return settle(e, base, undo)

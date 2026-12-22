@@ -8,7 +8,7 @@ from cg_helpers import call, scalar_value, debug_float, ADD, SUB, MUL, DIV, MOD,
 from cg_parts import emit_format, emit_bytes, emit_check, emit_move, emit_builtin, emit_copy, emit_str_binary, read_operand, emit_closure, emit_lambda, emit_vector_literal, emit_vector_index
 from cg_stmt import emit_comprehension, emit_hoisted_logic, emit_ternary
 from cg_facts import sum_fits
-from cg_lend import Passed, pass_args, around_call, settle, put_back, emit_unwrap
+from cg_lend import Passed, pass_args, around_call, settle, put_back, emit_unwrap, needs_order, in_order
 
 # A C string literal holding the UTF-8 bytes of `text`.
 manual fn c_string(text: &str) -> str:
@@ -49,6 +49,17 @@ manual fn is_place(e: &Emitter, id: ExprId) -> bool:
             return is_place(e, base)
         case _:
             return False
+
+# A `shared` or `heap` value read through before any variable holds it, `find(5).name`: the function owns
+# it from there, until it ends or comes here again.
+manual fn keep(e: &mut Emitter, id: ExprId) -> str:
+    const ty: Type = ety(e, id)
+    const c: str = c_type(&mut e.types, &ty)
+    const drop: str = drop_of(&mut e.types, &ty)
+    const keeper: str = temp(e, "keeper")
+    const made: str = temp(e, "made")
+    e.keepers += f"    __attribute__((cleanup({drop}))) {c} {keeper} = NULL;\n"
+    return f"({{ {c} {made} = {emit_expr(e, id)}; {drop}(&{keeper}); {keeper} = {made}; {made}; }})"
 
 # `base.name`. The field of a temporary value, as in `make().age`, is taken out of it (copied,
 # when it owns memory) and the temporary is released.
@@ -152,7 +163,9 @@ manual fn emit_expr(e: &mut Emitter, id: ExprId) -> str:
             const base_ty: Type = ety(e, base)
             # Indexes that run code are computed before the place is looked up.
             mut undo: vector[(ExprId, ExprKind)] = []
-            const setup: str = settle(e, id, &mut undo)
+            mut setup: str = settle(e, id, &mut undo)
+            if base_ty.kind == Kind.Ptr or (byte_len(setup) == 0 and not is_place(e, base) and base_ty.kind != Kind.Vector):
+                setup += in_order(e, &[base, index], &mut undo)
             if byte_len(setup) > 0:
                 const place: str = emit_expr(e, id)
                 put_back(e, &undo)
@@ -188,7 +201,11 @@ manual fn emit_expr(e: &mut Emitter, id: ExprId) -> str:
             return f"(&(({c}[1]){{{emit_expr(e, inner)}}})[0])"
         case ExprKind.Deref(inner):
             if ety(e, inner).kind == Kind.Shared:
+                if not is_place(e, inner):
+                    return f"({keep(e, inner)}->value)"
                 return f"({emit_expr(e, inner)}->value)"
+            if ety(e, inner).kind == Kind.Heap and not is_place(e, inner):
+                return f"(*{keep(e, inner)})"
             return f"(*{emit_expr(e, inner)})"
         case ExprKind.CopyOf(inner):
             return emit_copy(e, inner)
@@ -269,10 +286,19 @@ manual fn operator_method(op: BinOp) -> str:
 
 # A compound literal; arrays wrap their items in one more pair of braces.
 manual fn emit_aggregate(e: &mut Emitter, ty: &Type, items: &vector[ExprId], array: bool) -> str:
-    const c: str = c_type(&mut e.types, ty)
+    if needs_order(e, items):
+        const passed: Passed = pass_args(e, items, False)
+        const code: str = aggregate(e, ty, passed.values.copy(), array)
+        const result: str = c_type(&mut e.types, ty)
+        return around_call(e, &passed, &code, &result)
     mut values: vector[str] = []
     for item in items:
         values.push(emit_expr(e, item))
+    return aggregate(e, ty, values, array)
+
+manual fn aggregate(e: &mut Emitter, ty: &Type, owned items: vector[str], array: bool) -> str:
+    const c: str = c_type(&mut e.types, ty)
+    mut values: vector[str] = items
     if ty.kind == Kind.Struct and "drop" in e.types.table.structs[ty.id].operators:
         values.push("true")
     mut listed: str = "0"
@@ -287,6 +313,10 @@ manual fn emit_variant(e: &mut Emitter, ty: &Type, index: size, args: &vector[Ex
     if len(args) == 0:
         return f"(({c}){{.tag = {index}}})"
     const variant: str = c_ident(&variant_name(&e.types, ty.id, index))
+    if needs_order(e, args):
+        const passed: Passed = pass_args(e, args, False)
+        const code: str = f"(({c}){{.tag = {index}, .as.{variant} = {{{", ".join(&passed.values)}}}}})"
+        return around_call(e, &passed, &code, &c)
     mut values: vector[str] = []
     for a in args:
         values.push(emit_expr(e, a))
@@ -365,6 +395,13 @@ manual fn emit_binary(e: &mut Emitter, op: BinOp, left: ExprId, right: ExprId) -
         const hoisted: Optional[str] = emit_hoisted_logic(e, op, left, right)
         if hoisted is not None:
             return hoisted
+    else:
+        mut undo: vector[(ExprId, ExprKind)] = []
+        const setup: str = in_order(e, &[left, right], &mut undo)
+        if byte_len(setup) > 0:
+            const code: str = emit_binary(e, op, left, right)
+            put_back(e, &undo)
+            return f"({{ {setup}{code}; }})"
     const a: str = emit_expr(e, left)
     const b: str = emit_expr(e, right)
     const symbol: str = binop_text(op)
@@ -414,7 +451,7 @@ manual fn emit_binary(e: &mut Emitter, op: BinOp, left: ExprId, right: ExprId) -
 manual fn emit_simd_shift(e: &mut Emitter, ty: &Type, symbol: &str, value: &str, amount: &str) -> str:
     const n: str = temp(e, "amount")
     const width: u32 = bits(&ty.args[0].name)
-    return f"({{ __int128 {n} = (__int128)({amount}); if ({n} < 0 || {n} >= {width}) hsy_panic_says(\"shift amount out of range\"); ({value}) {symbol} (int){n}; }})"
+    return f"({{ __int128 {n} = (__int128)({amount}); if ({n} < 0 || {n} >= {width}) hsy_panic(\"shift amount out of range\"); ({value}) {symbol} (int){n}; }})"
 
 manual fn emit_shift(e: &mut Emitter, op: BinOp, t: &str, value: &str, amount: &str) -> str:
     # `<<` drops the bits that fall off the top in `manual`; in `managed` losing them is an

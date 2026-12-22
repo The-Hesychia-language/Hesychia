@@ -8,7 +8,7 @@ from cg_facts import fact_of
 from cg_types import c_type, drop_fn, variant_fields, variant_name, is_pointer, c_ident, int_c_name
 from cg_helpers import call, RANGE_NEXT
 from cg_expr import emit_expr, emit_binary, has_value, is_place, c_string
-from cg_lend import Reach, reach, is_open, pin_in_block, acts, settle, put_back, has_cases
+from cg_lend import Reach, reach, is_open, pin_in_block, acts, settle, put_back, has_cases, read_too_late
 from cg_parts import vector_name, open_scope, close_scope, own, has_owned, drop_for_jump, drop_temporary, wrap_return, emit_raise, emit_nested_fn, emit_try, emit_with, emit_locked, emit_parallel_for, emit_select, emit_str_append
 
 manual fn emit_body(e: &mut Emitter, stmts: &vector[StmtId]):
@@ -201,7 +201,7 @@ manual fn emit_for(e: &mut Emitter, var: &str, iter: ExprId, body: &vector[StmtI
                 line(e, &f"const {c} {step_name} = {step_code};")
                 next = f"{call(&mut e.helpers, RANGE_NEXT, &t)}({v}, {step_name}, {end_name})"
             if not literal_step:
-                line(e, &f"if ({step_name} == 0) hsy_panic();")
+                line(e, &f"if ({step_name} == 0) hsy_panic(\"the step of the range is zero\");")
             const header: str = f"for ({c} {v} = {start_code}; {comparison}; {v} = {next}) {{"
             const known: Optional[str] = indexed_vector(e, var, start, end, step, &t, body)
             if known is not None:
@@ -429,7 +429,7 @@ manual fn emit_assign(e: &mut Emitter, target: ExprId, op: Optional[BinOp], valu
     const ty: Type = ety(e, target)
     mut appends: bool = False
     if op is not None:
-        appends = ty.kind == Kind.Str and op == BinOp.Add
+        appends = ty.kind == Kind.Str and op == BinOp.Add and not read_too_late(e, target, value)
     mut undo: vector[(ExprId, ExprKind)] = []
     if op is not None:
         # `v[f()] += x` calls `f` once, before `x`.

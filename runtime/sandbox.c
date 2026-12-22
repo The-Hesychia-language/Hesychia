@@ -162,7 +162,7 @@ static int hsy_sandbox_threads(pid_t** out) {
         pid_t id = (pid_t)atoi(entry->d_name);
         if (id <= 0 || id == self) continue;
         pid_t* grown = realloc(*out, (size_t)(count + 1) * sizeof **out);
-        if (!grown) hsy_panic();
+        if (!grown) hsy_panic("out of memory");
         *out = grown;
         grown[count++] = id;
     }
@@ -226,7 +226,7 @@ static int hsy_sandbox_others(int fd) {
             for (int k = 0; k < finished; k++) known |= done[k] == ids[i];
             if (known) continue;
             pid_t* grown = realloc(done, (size_t)(finished + 1) * sizeof *done);
-            if (!grown) hsy_panic();
+            if (!grown) hsy_panic("out of memory");
             done = grown;
             done[finished++] = ids[i];
             fresh = 1;
@@ -350,7 +350,7 @@ static _Thread_local hsy_spawn_hook hsy_sandbox_hook;
 static char* hsy_sandbox_copy(const char* text) {
     size_t n = strlen(text) + 1;
     char* out = malloc(n);
-    if (!out) hsy_panic();
+    if (!out) hsy_panic("out of memory");
     memcpy(out, text, n);
     return out;
 }
@@ -408,7 +408,7 @@ static void hsy_sandbox_append(char** out, size_t* len, size_t* cap, const char*
         size_t next = (*cap ? *cap : 256);
         while (*len + n + 1 > next) next *= 2;
         *out = realloc(*out, next);
-        if (!*out) hsy_panic();
+        if (!*out) hsy_panic("out of memory");
         *cap = next;
     }
     memcpy(*out + *len, text, n + 1);
@@ -664,7 +664,7 @@ int32_t hsy_sandbox_spawn(const char* read, const char* write, const char* exec,
        everything under `write`. */
     size_t total = strlen(read) + strlen(write) + strlen(exec) + 3;
     r->granted = malloc(total);
-    if (!r->granted) hsy_panic();
+    if (!r->granted) hsy_panic("out of memory");
     snprintf(r->granted, total, "%s%s%s%s%s", read, *read && (*write || *exec) ? "\n" : "", write, *write && *exec ? "\n" : "", exec);
     if (hsy_sandbox_grant(r->container, read, GENERIC_READ | GENERIC_EXECUTE, 0) != 0 ||
         hsy_sandbox_grant(r->container, exec, GENERIC_READ | GENERIC_EXECUTE, 0) != 0 ||

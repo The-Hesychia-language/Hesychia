@@ -18,8 +18,14 @@
 
 #define HSY_UNUSED __attribute__((unused))
 
-__attribute__((noreturn)) HSY_UNUSED static void hsy_panic(void);
-__attribute__((noreturn)) HSY_UNUSED static void hsy_panic_says(const char* text);
+__attribute__((noreturn, cold)) HSY_UNUSED static void hsy_panic(const char* text);
+
+/* An index past the end; a negative one comes here as a number above any length. */
+__attribute__((noreturn, cold, noinline)) HSY_UNUSED static void hsy_out_of_range(uint64_t i, size_t len) {
+    char text[96];
+    snprintf(text, sizeof text, "index %lld is out of range: the length is %llu", (long long)i, (unsigned long long)len);
+    hsy_panic(text);
+}
 
 /* Where the program is, in a debug build or under `hsy test`: the file and line of the
    statement of the program's own code that runs, which a panic or an uncaught error names. */

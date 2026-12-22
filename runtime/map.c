@@ -22,7 +22,7 @@ typedef struct { uint8_t* at; size_t length; int refs; int borrowed; } hsy_map;
 uint8_t* hsy_map_open(const char* path);
 uint8_t* hsy_map_open(const char* path) {
     hsy_map* m = (hsy_map*)calloc(1, sizeof(hsy_map));
-    if (!m) hsy_panic();
+    if (!m) hsy_panic("out of memory");
     m->refs = 1;
 #ifdef _WIN32
     HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -92,7 +92,7 @@ uint8_t* hsy_map_self(void) {
     unsigned long length = 0;
     uint8_t* at = getsectiondata(&_mh_execute_header, "__HSY", "__attached", &length);
     hsy_map* m = (hsy_map*)calloc(1, sizeof(hsy_map));
-    if (!m) hsy_panic();
+    if (!m) hsy_panic("out of memory");
     m->refs = 1;
     m->borrowed = 1;
     m->at = at;

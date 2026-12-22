@@ -403,6 +403,15 @@ for c in "a1b2":
         print(f"digit {c}")
 ```
 
+### Keys of a `dict`, items of a `set`
+Go over them in the order they were added. `manual` writes `for name in &ages:`.
+```python
+for name in ages:
+    print(f"{name} {ages[name]}")
+for tag in tags:
+    print(tag)
+```
+
 ### Unpacking in loops
 Take each item apart in the loop header.
 ```python

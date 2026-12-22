@@ -1575,6 +1575,9 @@ manual fn check_for(tables: &mut Tables, c: &mut Checker, var: &str, iter: ExprI
         mut what: str = "vector"
         if vector.kind == Kind.Str:
             what = "text"
+        const keyed: Optional[str] = iterated_keys(tables, c, iter)
+        if keyed is not None:
+            what = keyed
         if not c.is_managed:
             raise error(c.file, expr_span(tables, c, iter), f"this loop changes the {what} it iterates", "copy it into a variable first, or use a `range` loop")
         # `managed` iterates on a copy taken first.
@@ -1621,8 +1624,34 @@ manual fn check_iterable(tables: &mut Tables, c: &mut Checker, iter: ExprId, at:
             mutable = m
             borrowed = True
             root = inner
+            const keyed: Optional[Type] = check iterate_keys(tables, c, iter, inner, &vector, m, span)
+            if keyed is not None:
+                vector = keyed
         case _:
+            const saved: Snapshot = snapshot(tables, c)
             vector = check check_expr(tables, c, iter, None)
+            const name: Optional[str] = keyed_name(tables, &vector)
+            if name is not None and c.is_managed and place_of(tables, c, iter) is None:
+                # A temporary, `for x in a.union(b)`: `managed` goes over its keys.
+                restore(tables, c, &saved)
+                const made: ExprId = add_expr(tables, c, expr_kind(tables, c, iter), span)
+                mut listed: str = "keys"
+                if name == "set":
+                    listed = "values"
+                set_expr(tables, c, iter.at, ExprKind.Method(made, listed, [], []))
+                const keys: Type = check check_expr(tables, c, iter, None)
+                return check iterate_owned(tables, c, iter, &keys)
+            const mutated: bool = f"{at.line}:{at.col}" in c.mut_loops
+            const keyed: Optional[Type] = check iterate_keys(tables, c, iter, iter, &vector, mutated, span)
+            if keyed is not None:
+                const item: Type = keyed.args[0].copy()
+                const source: Optional[Place] = place_of(tables, c, root)
+                mut var: Optional[size] = None
+                if source is not None:
+                    var = source.var
+                if tables.types.is_copy(&item):
+                    return (item, var)
+                return (typed(Kind.Ref, [item], "", 0, 0, False), var)
             const mark: Optional[Mark] = c.marks[c.file].get(&iter.at)
             mut through_ref: bool = False
             match expr_kind(tables, c, iter):
@@ -1659,7 +1688,7 @@ manual fn check_iterable(tables: &mut Tables, c: &mut Checker, iter: ExprId, at:
         const text_var: Optional[size] = text_place.var
         return (simple(Kind.Char), text_var)
     if vector.kind != Kind.Vector:
-        raise error(c.file, span, "only `range(...)` can be iterated for now", "iterate a vector, a text, or a `range`")
+        raise error(c.file, span, f"a `{shown(&vector)}` cannot be iterated", "iterate a vector, a text, a `dict`, a `set` or a `range`")
     const place: Optional[Place] = place_of(tables, c, root)
     if place is None:
         raise error(c.file, span, "only a vector in a variable, field or item can be iterated")
@@ -1675,6 +1704,75 @@ manual fn check_iterable(tables: &mut Tables, c: &mut Checker, iter: ExprId, at:
         return (item, var)
     return (typed(Kind.Ref, [item], "", 0, 0, False), var)
 
+# `for k in d` and `for x in s`, on a `dict` and a `set`: `iter` becomes a borrow of the vector
+# that holds the keys, in the order they were added. Returns the type of that vector; None when
+# `base`, what is iterated, is neither.
+manual fn iterate_keys(tables: &mut Tables, c: &mut Checker, iter: ExprId, base: ExprId, ty: &Type, mutable: bool, span: Span) -> Optional[Type] raises Located | Unsupported:
+    const name: Optional[str] = keyed_name(tables, ty)
+    if name is None:
+        return None
+    if mutable:
+        raise error(c.file, span, f"what a `{name}` holds cannot be changed through a loop", "go over a copy, `list = d.keys()` or `s.values()`")
+    const at: Span = expr_span(tables, c, base)
+    if place_of(tables, c, base) is None:
+        raise error(c.file, span, f"only a `{name}` in a variable, field or item can be iterated", "store it in a variable, or go over a copy of its keys: `.keys()` on a `dict`, `.values()` on a `set`")
+    const mark: Optional[Mark] = c.marks[c.file].get(&base.at)
+    const through_ref: bool = mark is not None and mark == Mark.Deref
+    if base == iter and not c.is_managed and not through_ref:
+        raise error(c.file, span, f"a `{name}` is iterated through a borrow", "write `for x in &d`")
+    mut held: ExprId = base
+    if base == iter:
+        held = hold(tables, c, iter, ty)
+    mut owner: Type = ty.copy()
+    if name == "set":
+        const table: Type = field_type(tables, &owner, "table")
+        held = new_node(tables, c, ExprKind.Field(held, "table"), at, &table)
+        owner = table
+    const keys: Type = field_type(tables, &owner, "names")
+    const field: ExprId = new_node(tables, c, ExprKind.Field(held, "names"), at, &keys)
+    rewrite(c, iter, ExprKind.AddrOf(False, field))
+    set_type(c, iter, &typed(Kind.Ref, [keys.copy()], "", 0, 0, False))
+    return keys
+
+# `dict` or `set` when `iterate_keys` made `iter` a borrow of its keys.
+manual fn iterated_keys(tables: &Tables, c: &Checker, iter: ExprId) -> Optional[str]:
+    mut keys: ExprId = iter
+    match rewritten(tables, c, iter):
+        case ExprKind.AddrOf(_, inner):
+            keys = inner
+        case _:
+            return None
+    mut found: Optional[str] = None
+    for _ in range(2):
+        match expr_kind(tables, c, keys):
+            case ExprKind.Field(base, _):
+                const name: Optional[str] = keyed_name(tables, &type_of(c, base))
+                if name is not None:
+                    found = name
+                keys = base
+            case _:
+                break
+    return found
+
+# `dict` or `set`, for the prelude's own.
+manual fn keyed_name(tables: &Tables, ty: &Type) -> Optional[str]:
+    if ty.kind != Kind.Struct:
+        return None
+    const origin: Optional[(size, vector[Type])] = tables.origin(False, ty.id)
+    if origin is None:
+        return None
+    const template: size = origin[0]
+    const name: str = tables.struct_templates[template].decl.name.copy()
+    if tables.module_paths[tables.struct_templates[template].module] == "prelude" and (name == "dict" or name == "set"):
+        return name
+    return None
+
+manual fn field_type(tables: &Tables, ty: &Type, name: &str) -> Type:
+    for f in &tables.types.structs[ty.id].fields:
+        if f.name == name:
+            return f.ty.copy()
+    panic("the prelude's `dict` and `set` have this field")
+
 # `for x in v` in `manual`: `v` is moved into the loop, and each item into `x`.
 manual fn iterate_owned(tables: &mut Tables, c: &mut Checker, iter: ExprId, found: &Type) -> (Type, Optional[size]) raises Located | Unsupported:
     if found.kind == Kind.Str:
@@ -1686,7 +1784,7 @@ manual fn iterate_owned(tables: &mut Tables, c: &mut Checker, iter: ExprId, foun
         const none: Optional[size] = None
         return (simple(Kind.Char), none)
     if found.kind != Kind.Vector:
-        raise error(c.file, expr_span(tables, c, iter), "only `range(...)` can be iterated for now", "iterate a vector, a text, or a `range`")
+        raise error(c.file, expr_span(tables, c, iter), f"a `{shown(found)}` cannot be iterated", "iterate a vector, a text, a `dict`, a `set` or a `range`")
     check consume(tables, c, iter)
     const none: Optional[size] = None
     return (found.args[0].copy(), none)
@@ -2648,6 +2746,11 @@ manual fn consume(tables: &mut Tables, c: &mut Checker, id: ExprId) raises Locat
         return
     const place: Optional[Place] = place_of(tables, c, id)
     if place is None:
+        if behind_temporary(tables, c, id):
+            # `find(5).name`: the value it is in goes on without it, so what is kept is a copy.
+            if tables.types.has_drop_impl(&ty):
+                raise error(c.file, expr_span(tables, c, id), f"`{shown(&ty)}` implements `Drop` and cannot be taken out of the value that holds it", "store that value in a variable first, and borrow it from there")
+            rewrite(c, id, ExprKind.CopyOf(hold(tables, c, id, &ty)))
         return
     const span: Span = expr_span(tables, c, id)
     if place.var == GLOBAL:
@@ -2696,6 +2799,16 @@ manual fn consume(tables: &mut Tables, c: &mut Checker, id: ExprId) raises Locat
     if tables.types.needs_drop(&ty):
         set_mark(c, id.at, Mark.Moved)
         rewrite(c, id, ExprKind.Move(hold(tables, c, id, &ty), place.text.copy()))
+
+# Whether `id` is a part reached through a `heap` or a `shared` value that no variable holds.
+manual fn behind_temporary(tables: &Tables, c: &Checker, id: ExprId) -> bool:
+    if f"{c.file}:{id.at}" in c.heaped and f"{c.file}:{id.at}" not in c.allocated:
+        return True
+    match expr_kind(tables, c, id):
+        case ExprKind.Field(base, _) | ExprKind.Index(base, _):
+            return behind_temporary(tables, c, base)
+        case _:
+            return False
 
 # Fails if a variable read here was moved before.
 manual fn check_not_moved(tables: &Tables, c: &mut Checker, id: size, name: &str, span: Span) raises Located:
@@ -3336,9 +3449,7 @@ manual fn check_len_arg(tables: &mut Tables, c: &mut Checker, call: ExprId, arg:
         rewrite(c, call, ExprKind.Builtin(Builtin.StrLen, [read_only(tables, c, arg)]))
         return int_type("size")
     if ty.kind == Kind.Vector:
-        if place_of(tables, c, arg) is None:
-            raise error(c.file, expr_span(tables, c, arg), "`len` borrows its value; store it in a variable first")
-        rewrite(c, call, ExprKind.Builtin(Builtin.VecLen, [borrowed(tables, c, arg, False)]))
+        rewrite(c, call, ExprKind.Builtin(Builtin.VecLen, [read_only(tables, c, arg)]))
         return int_type("size")
     raise error(c.file, expr_span(tables, c, arg), f"a `{shown(&ty)}` value has no length")
 
@@ -4086,6 +4197,8 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
     const ty: Type = deref_heap(tables, c, receiver, check check_expr(tables, c, receiver, None))
     if ty.kind == Kind.Param:
         return check check_param_method(tables, c, receiver, &ty.name, &name, &args, span)
+    if name == "hash" and c.fn_name != "hash" and len(c.type_params) == 0 and gives_hash(tables, &ty):
+        raise error(c.file, span, "`hash` only places the keys of a `dict` or a `set`, and changes at each run", "for a digest, use `crypto.hash`; `hash` can be called in a `hash` method and in generic code")
     if ty.kind == Kind.Struct:
         if name == "put" and is_arena(tables, ty.id):
             return check check_arena_put(tables, c, id, receiver, &args, &expected, span)
@@ -4100,6 +4213,12 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
     if tables.recording:
         note_ref(tables, span, &name, RefTarget.Builtin(f"{base_name(&shown(&ty))}.{name}"))
     return check check_builtin_method(tables, c, id, receiver, &ty, &name, &args, span)
+
+# The type implements `Hash`: its `hash` is the one `dict` and `set` call.
+manual fn gives_hash(tables: &Tables, ty: &Type) -> bool:
+    if ty.kind == Kind.Struct or ty.kind == Kind.Enum:
+        return has_operator(tables, ty, "hash")
+    return ty.kind == Kind.Int or ty.kind == Kind.Bool or ty.kind == Kind.Char or ty.kind == Kind.Str
 
 # `T.checked(x)`, `T.truncate(x)` and `T.reinterpret(x)`.
 manual fn check_cast(tables: &mut Tables, c: &mut Checker, owned target: Type, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:

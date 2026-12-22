@@ -1,0 +1,12 @@
+from io import print
+
+# `hash` changes at each run: only `dict`, `set` and types used as their keys call it.
+manual struct Point(Hash):
+    x: i32
+
+    method hash(&self) -> u64:
+        return self.x.hash()
+
+managed fn main():
+    print(f"{"abc".hash()}")
+# error: `hash` only places the keys of a `dict` or a `set`, and changes at each run

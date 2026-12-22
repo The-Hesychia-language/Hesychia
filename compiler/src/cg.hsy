@@ -86,10 +86,13 @@ manual struct Emitter:
     # again in the body. `facts` holds what conditions have shown about them where they hold.
     steady: vector[str]
     facts: vector[Fact]
+    # The variables of the function being written that own the `shared` values read through before
+    # any variable holds them, `find(5).name`: declared first in it, released when it ends.
+    keepers: str
 
 manual fn generate(owned modules: vector[Lowered], owned table: TypeTable, owned signatures: dict[str, Signature], owned panic_handler: Optional[str], owned options: Options) -> str:
     const guarded: bool = has_shared(&modules)
-    mut e: Emitter = Emitter(out="", indent=0, temps=0, helpers=no_helpers(), types=new_registry(table, panic_handler), tracks_where=False, scopes=[], borrowed_match=[], pinned_match=[], guarded=guarded, signatures=signatures, fn_ret=simple(Kind.Void), fn_raises=[], fn_level=Level.Manual, tries=[], lambdas="", options=options, modules=modules, m=0, file=0, unchecked=[], unchecked_at=[], steady=[], facts=[])
+    mut e: Emitter = Emitter(out="", indent=0, temps=0, helpers=no_helpers(), types=new_registry(table, panic_handler), tracks_where=False, scopes=[], borrowed_match=[], pinned_match=[], guarded=guarded, signatures=signatures, fn_ret=simple(Kind.Void), fn_raises=[], fn_level=Level.Manual, tries=[], lambdas="", options=options, modules=modules, m=0, file=0, unchecked=[], unchecked_at=[], steady=[], facts=[], keepers="")
     return emit_program(&mut e)
 
 # --- reading the checked program ---
@@ -370,6 +373,8 @@ manual fn emit_fn(e: &mut Emitter, body: &Body):
     const f: FnDecl = body.decl.copy()
     const header: str = fn_header(e, &c_name, &f)
     line(e, &f"{header} {{")
+    const outer_keepers: str = e.keepers.take()
+    const start: size = byte_len(e.out)
     mut in_test: bool = False
     const test: Optional[str] = e.options.test.copy()
     if test is not None:
@@ -411,8 +416,15 @@ manual fn emit_fn(e: &mut Emitter, body: &Body):
         line(e, "__builtin_unreachable();")
     e.indent -= 1
     line(e, "}\n")
+    put_keepers(e, start)
+    e.keepers = outer_keepers
     e.steady = outer_steady
     e.facts = outer_facts
+
+# Writes the keepers of the function whose body starts at `start`.
+manual fn put_keepers(e: &mut Emitter, start: size):
+    if byte_len(e.keepers) > 0:
+        e.out = e.out.byte_slice(0, start) + e.keepers + e.out.byte_slice(start, byte_len(e.out))
 
 manual fn fn_header(e: &mut Emitter, c_name: &str, f: &FnDecl) -> str:
     const sig: Signature = e.signatures[c_name].copy()
@@ -446,16 +458,13 @@ manual fn c_params(e: &mut Emitter, types: &vector[Type], names: &vector[str], v
         return "void"
     return ", ".join(&parts)
 
-# What a fault does: call the `@panic_handler` with a message, if there is one, then stop.
+# What a fault does: write why, or give it to the `@panic_handler` if there is one, then stop.
 manual fn panic_definition(e: &Emitter) -> str:
-    mut call: str = "fflush(stdout);\n    fputs(\"panic: the program stopped on a fault, such as an index out of range\\n\", stderr);\n    hsy_where();\n    "
     mut says: str = "fflush(stdout);\n    fprintf(stderr, \"panic: %s\\n\", text);\n    hsy_where();\n    "
     const handler: Optional[str] = e.types.panic_handler.copy()
     if handler is not None:
-        const text: str = "the program stopped on a fault"
-        call = f"hsy_str message = {{(char*)\"{text}\", {byte_len(text)}, 0}};\n    {handler}(&message);\n    fflush(stdout);\n    "
         says = f"hsy_str message = {{(char*)text, strlen(text), 0}};\n    {handler}(&message);\n    fflush(stdout);\n    "
-    return f"\nstatic void hsy_panic(void) {{\n    {call}__builtin_trap();\n}}\n\nstatic void hsy_panic_says(const char* text) {{\n    {says}__builtin_trap();\n}}\n"
+    return f"\nstatic void hsy_panic(const char* text) {{\n    {says}__builtin_trap();\n}}\n"
 
 # The C entry point calls the Hesychia `main` of the first module. An error escaping a `managed`
 # `main` stops the program, written with its fields.

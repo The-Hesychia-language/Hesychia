@@ -31,7 +31,7 @@ HSY_UNUSED static void hsy_pin_end(hsy_pin* p) { hsy_pins = p->up; }
 HSY_UNUSED static void hsy_check_pins(const void* from, size_t size, bool replaced) {
     for (hsy_pin* p = hsy_pins; p; p = p->up) {
         if ((uintptr_t)p->at - (uintptr_t)from < size && (p->inside || !replaced))
-            hsy_panic_says("a value reached through `shared` was changed while in use: use a `.copy()` of it");
+            hsy_panic("a value reached through `shared` was changed while in use: use a `.copy()` of it");
     }
 }
 /* Before `size` bytes at `from` are released, or their items moved. */
@@ -39,6 +39,6 @@ HSY_UNUSED static void hsy_check_pins(const void* from, size_t size, bool replac
 /* Before the value there is given another one in place. */
 #define HSY_REPLACED(from, size) do { if (hsy_pins) hsy_check_pins((from), (size), true); } while (0)
 HSY_UNUSED __attribute__((noreturn)) static void hsy_absent(void) {
-    hsy_panic_says("a value reached through `shared` became `None` after its test");
+    hsy_panic("a value reached through `shared` became `None` after its test");
 }
 

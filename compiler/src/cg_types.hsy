@@ -16,6 +16,9 @@ manual struct TypeRegistry:
     defining: size
     # Vectors whose functions wait for every type being defined to be complete.
     waiting_vectors: vector[(str, Type)]
+    # The blocks of `shared` values, whose value is defined once the type being defined is: it may
+    # hold that type, as a node holds a vector of `shared` nodes.
+    waiting_blocks: vector[(str, Type)]
     forwards: str
     definitions: str
     # Prototypes and bodies of the drop, copy and vector functions.
@@ -48,7 +51,7 @@ manual struct TypeRegistry:
     panic_handler: Optional[str]
 
 manual fn new_registry(owned table: TypeTable, owned panic_handler: Optional[str]) -> TypeRegistry:
-    return TypeRegistry(table=table, names=dict[str, str](), defined=dict[str, bool](), defining=0, waiting_vectors=[], forwards="", definitions="", prototypes="", functions="", made=dict[str, str](), uses_alloc=False, uses_str=False, uses_shared=False, uses_threads=False, uses_channels=False, uses_scope=False, uses_parallel=False, uses_select=False, uses_net=False, uses_arena=False, uses_map=False, uses_process=False, uses_term=False, uses_gpu=False, uses_pairs=False, uses_tls=False, uses_crypto=False, uses_access=False, uses_sandbox=False, uses_case=False, blocks="", panic_handler=panic_handler)
+    return TypeRegistry(table=table, names=dict[str, str](), defined=dict[str, bool](), defining=0, waiting_vectors=[], waiting_blocks=[], forwards="", definitions="", prototypes="", functions="", made=dict[str, str](), uses_alloc=False, uses_str=False, uses_shared=False, uses_threads=False, uses_channels=False, uses_scope=False, uses_parallel=False, uses_select=False, uses_net=False, uses_arena=False, uses_map=False, uses_process=False, uses_term=False, uses_gpu=False, uses_pairs=False, uses_tls=False, uses_crypto=False, uses_access=False, uses_sandbox=False, uses_case=False, blocks="", panic_handler=panic_handler)
 
 # --- integer types ---
 
@@ -164,6 +167,7 @@ manual fn c_type(r: &mut TypeRegistry, ty: &Type) -> str:
             define(r, ty, &name)
             r.defining -= 1
             if r.defining == 0:
+                define_blocks(r)
                 while len(r.waiting_vectors) > 0:
                     const waiting: Optional[(str, Type)] = r.waiting_vectors.pop()
                     if waiting is not None:
@@ -848,9 +852,17 @@ manual fn shared_block(r: &mut TypeRegistry, inner: &Type) -> str:
     const name: str = f"hsy_shared_{len(r.made)}"
     r.made[key] = name.copy()
     r.forwards += f"typedef struct {name} {name};\n"
-    const value: str = c_type(r, inner)
-    r.blocks += f"struct {name} {{\n    hsy_rc rc;\n    {value} value;\n}};\n\n"
+    r.waiting_blocks.push((name.copy(), inner.copy()))
+    if r.defining == 0:
+        define_blocks(r)
     return name
+
+manual fn define_blocks(r: &mut TypeRegistry):
+    while len(r.waiting_blocks) > 0:
+        const waiting: Optional[(str, Type)] = r.waiting_blocks.pop()
+        if waiting is not None:
+            const value: str = c_type(r, &waiting[1])
+            r.blocks += f"struct {waiting[0]} {{\n    hsy_rc rc;\n    {value} value;\n}};\n\n"
 
 # The functions a new block of `shared[T]` points to: visit its `shared` children, and release
 # what its value owns.

@@ -1,0 +1,81 @@
+from io import print
+
+manual struct Box:
+    ages: dict[str, i32]
+    seen: set[i32]
+
+manual fn total(ages: &dict[str, i32]) -> i32:
+    mut sum: i32 = 0
+    for name in ages:
+        sum += ages[name]
+    return sum
+
+manual fn names() -> vector[str]:
+    return ["a", "b", "c"]
+
+manual fn above[K: Hash + Equal](d: &dict[K, i32], limit: i32) -> size:
+    mut found: size = 0
+    for k in d:
+        if d[k] > limit:
+            found += 1
+    return found
+
+manual fn boxes():
+    mut b: Box = Box(ages=dict[str, i32](), seen=set[i32]())
+    b.ages["ana"] = 31
+    b.ages["bo"] = 4
+    b.seen.add(7)
+    b.seen.add(5)
+    for name in &b.ages:
+        print(f"{name} {b.ages[name]}")
+    for n in &b.seen:
+        print(f"{n}")
+    print(f"{total(&b.ages)} {above(&b.ages, 5)}")
+
+manual fn count(calls: &mut i32) -> vector[i32]:
+    calls += 1
+    return [1, 2, 3]
+
+managed fn main():
+    d = {"x": 1, "y": 2, "z": 3}
+    for k in d:
+        print(f"{k}={d[k]}")
+    # The loop goes over the keys there were when it began.
+    for k in d:
+        d[k + k] = 0
+        k = k.upper()
+        print(k)
+    print(f"{len(d)}")
+    s = {3, 1, 2}
+    for x in s:
+        print(f"{x}")
+    print(f"{[k.upper() for k in d if len(k) == 1]} {[x * 2 for x in s]}")
+    for x in s.union({9}):
+        print(f"{x}")
+    boxes()
+    # `len` of a value no variable holds.
+    print(f"{len(names())} {len("a,b".split(","))} {len(names()[0])} {len(d.keys())}")
+    if len(names()) > 2:
+        print("more than two")
+# expect: x=1
+# expect: y=2
+# expect: z=3
+# expect: X
+# expect: Y
+# expect: Z
+# expect: 6
+# expect: 3
+# expect: 1
+# expect: 2
+# expect: ['X', 'Y', 'Z'] [6, 2, 4]
+# expect: 3
+# expect: 1
+# expect: 2
+# expect: 9
+# expect: ana 31
+# expect: bo 4
+# expect: 7
+# expect: 5
+# expect: 35 1
+# expect: 3 2 1 6
+# expect: more than two

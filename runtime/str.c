@@ -69,7 +69,7 @@ HSY_UNUSED static int hsy_str_cmp(const hsy_str* a, const hsy_str* b) {
 }
 
 HSY_UNUSED static uint8_t hsy_str_byte(const hsy_str* s, size_t i) {
-    if (i >= s->len) hsy_panic();
+    if (i >= s->len) hsy_out_of_range(i, s->len);
     return (uint8_t)s->data[i];
 }
 

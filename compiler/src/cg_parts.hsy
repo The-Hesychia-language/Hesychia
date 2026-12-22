@@ -4,12 +4,12 @@
 from diag import Span
 from ast import ExprId, StmtId, ExprKind, StmtKind, FnDecl, Param, Capture, Handler, Catch, Pattern, SelectCase, Builtin, Level
 from types import Type, Kind, typed, simple, int_type, signed, is_numeric
-from cg import Emitter, Scope, TryFrame, Signature, line, temp, ex, ety, espan, st, c_params
+from cg import Emitter, Scope, TryFrame, Signature, line, temp, ex, ety, espan, st, c_params, put_keepers
 from cg_types import drop_of, type_key, int_c_name, c_type, drop_fn, copy_fn, show_fn, result_type, release_fn, closure, thread_block, shared_block, shared_hooks, is_pointer, c_ident, fn_params, fn_ret, fn_type_of, int_contains
 from cg_expr import emit_expr, emit_none, is_place, c_string, bounds_of, IntBounds
 from cg_stmt import emit_stmt, emit_body, emit_block, ends_with_jump, pattern_test, emit_bindings, take_part
 from cg_helpers import call, checked_index
-from cg_lend import Passed, needs_order, pass_args, around_call
+from cg_lend import Passed, needs_order, pass_args, around_call, read_too_late
 
 # --- owned values ---
 
@@ -165,7 +165,18 @@ manual fn read_operand(e: &mut Emitter, value: ExprId) -> (str, str, str):
 
 # `a + b` and `a == b` on `str` values, and operator calls on two read-only operands.
 manual fn emit_str_binary(e: &mut Emitter, function: &str, left: ExprId, right: ExprId, result: &str) -> str:
-    const a: (str, str, str) = read_operand(e, left)
+    mut a: (str, str, str) = ("", "", "")
+    if read_too_late(e, left, right):
+        # The left operand is read before the right one changes it.
+        const ty: Type = ety(e, left)
+        const before: str = temp(e, "operand")
+        a[0] = f"{c_type(&mut e.types, &ty)} {before} = {emit_copy(e, left)}; "
+        a[1] = f"(&{before})"
+        const d: Optional[str] = drop_fn(&mut e.types, &ty)
+        if d is not None:
+            a[2] = f"{d}(&{before}); "
+    else:
+        a = read_operand(e, left)
     const b: (str, str, str) = read_operand(e, right)
     const name: str = temp(e, "result")
     return f"({{ {a[0]}{b[0]}{result} {name} = {function}({a[1]}, {b[1]}); {a[2]}{b[2]}{name}; }})"
@@ -254,7 +265,7 @@ manual fn emit_builtin(e: &mut Emitter, op: Builtin, args: &vector[ExprId], ty: 
 # Operations that take the address of a value and other arguments.
 manual fn takes_in_order(op: Builtin) -> bool:
     match op:
-        case Builtin.VecPush | Builtin.VecInsert | Builtin.VecRemove | Builtin.VecSwap | Builtin.StrByte | Builtin.WrappingAdd | Builtin.WrappingSub | Builtin.WrappingMul:
+        case Builtin.VecPush | Builtin.VecInsert | Builtin.VecRemove | Builtin.VecSwap | Builtin.StrByte | Builtin.WrappingAdd | Builtin.WrappingSub | Builtin.WrappingMul | Builtin.VolatileWrite | Builtin.ChanSend | Builtin.AtomicStore | Builtin.AtomicAdd | Builtin.AtomicSub | Builtin.AtomicExchange | Builtin.AtomicCompareExchange | Builtin.SimdNew | Builtin.MultiplyPairs:
             return True
         case _:
             return False
@@ -327,6 +338,15 @@ manual fn emit_builtin_with(e: &mut Emitter, op: Builtin, args: &vector[ExprId],
         case Builtin.VecNew:
             return f"(({c_type(&mut e.types, ty)}){{0}})"
         case Builtin.VecLen:
+            const measured: Type = ety(e, args[0])
+            if measured.kind == Kind.Vector and is_place(e, args[0]):
+                return f"({values[0]}.len)"
+            if measured.kind == Kind.Vector:
+                # A temporary, `len(names())`: released once measured.
+                const made: str = temp(e, "made")
+                const count: str = temp(e, "count")
+                const release: str = drop_of(&mut e.types, &measured)
+                return f"({{ {c_type(&mut e.types, &measured)} {made} = {values[0]}; size_t {count} = {made}.len; {release}(&{made}); {count}; }})"
             return f"({values[0]}->len)"
         case Builtin.Take:
             return emit_take(e, ty, &values[0])
@@ -454,12 +474,12 @@ manual fn emit_low_level_builtin(e: &mut Emitter, op: Builtin, args: &vector[Exp
             if source.args[0].kind == Kind.Float and ty.args[0].kind == Kind.Int:
                 const b: IntBounds = bounds_of(&ty.args[0].name)
                 const v: str = temp(e, "lanes")
-                return f"({{ {c_type(&mut e.types, &source)} {v} = {values[0]}; for (int i = 0; i < {ty.n}; i++) if (!({v}[i] > {b.low} - 1.0 && {v}[i] < {b.high})) hsy_panic_says(\"a lane does not fit in `{ty.args[0].name}`\"); __builtin_convertvector({v}, {target}); }})"
+                return f"({{ {c_type(&mut e.types, &source)} {v} = {values[0]}; for (int i = 0; i < {ty.n}; i++) if (!({v}[i] > {b.low} - 1.0 && {v}[i] < {b.high})) hsy_panic(\"a lane does not fit in `{ty.args[0].name}`\"); __builtin_convertvector({v}, {target}); }})"
             if source.args[0].kind == Kind.Int and ty.args[0].kind == Kind.Int and not int_contains(&ty.args[0].name, &source.args[0].name):
                 # Integers to a type that may not hold them: each lane checked, as `T(x)` does.
                 const v: str = temp(e, "lanes")
                 const lane: str = int_c_name(&ty.args[0].name)
-                return f"({{ {c_type(&mut e.types, &source)} {v} = {values[0]}; for (int i = 0; i < {ty.n}; i++) {{ {lane} r; if (__builtin_add_overflow({v}[i], 0, &r)) hsy_panic_says(\"a lane does not fit in `{ty.args[0].name}`\"); }} __builtin_convertvector({v}, {target}); }})"
+                return f"({{ {c_type(&mut e.types, &source)} {v} = {values[0]}; for (int i = 0; i < {ty.n}; i++) {{ {lane} r; if (__builtin_add_overflow({v}[i], 0, &r)) hsy_panic(\"a lane does not fit in `{ty.args[0].name}`\"); }} __builtin_convertvector({v}, {target}); }})"
             return f"__builtin_convertvector({values[0]}, {target})"
         case _:
             return None
@@ -787,6 +807,7 @@ manual struct Outer:
     fn_ret: Type
     fn_raises: vector[Type]
     tries: vector[TryFrame]
+    keepers: str
 
 # A nested function becomes a C function of its own; its name is a local variable holding it,
 # as a function pointer or, when it captures, as a borrowed function.
@@ -802,7 +823,7 @@ manual fn emit_nested_fn(e: &mut Emitter, decl: &FnDecl, c_name: &str):
     mut prologue: Optional[str] = None
     if captures:
         prologue = environment(e, &decl.captures, c_name)
-    const outer: Outer = Outer(out=e.out.take(), indent=e.indent, scopes=e.scopes.take(), fn_ret=e.fn_ret.copy(), fn_raises=e.fn_raises.take(), tries=e.tries.take())
+    const outer: Outer = Outer(out=e.out.take(), indent=e.indent, scopes=e.scopes.take(), fn_ret=e.fn_ret.copy(), fn_raises=e.fn_raises.take(), tries=e.tries.take(), keepers=e.keepers.take())
     e.indent = 0
     e.fn_ret = sig.ret.copy()
     mut names: vector[str] = []
@@ -819,6 +840,7 @@ manual fn emit_nested_fn(e: &mut Emitter, decl: &FnDecl, c_name: &str):
             params_c = "void* hsy_env, " + params_c
     const ret_c: str = c_type(&mut e.types, &sig.ret)
     line(e, &f"HSY_UNUSED static {ret_c} {c_name}({params_c}) {{")
+    const start: size = byte_len(e.out)
     e.indent += 1
     if env is not None:
         line(e, &env.strip(side=Side.End))
@@ -842,6 +864,8 @@ manual fn emit_nested_fn(e: &mut Emitter, decl: &FnDecl, c_name: &str):
         line(e, "__builtin_unreachable();")
     e.indent -= 1
     line(e, "}\n")
+    put_keepers(e, start)
+    e.keepers = outer.keepers.copy()
     const function_c: str = e.out.take()
     e.lambdas += function_c
     e.out = outer.out.copy()
@@ -868,6 +892,7 @@ manual fn emit_lambda_with(e: &mut Emitter, params: &vector[Param], body: ExprId
     const saved_ret: Type = e.fn_ret.copy()
     const saved_raises: vector[Type] = e.fn_raises.take()
     const saved_tries: vector[TryFrame] = e.tries.take()
+    const saved_keepers: str = e.keepers.take()
     e.fn_ret = ret.copy()
     open_scope(e, False)
     for i in range(len(params)):
@@ -885,6 +910,8 @@ manual fn emit_lambda_with(e: &mut Emitter, params: &vector[Param], body: ExprId
         inner = f"{statement} {drops}"
     else:
         inner = f"{ret_c} hsy_result = {code}; {drops}return hsy_result;"
+    inner = e.keepers + inner
+    e.keepers = saved_keepers
     mut names: vector[str] = []
     for p in params:
         names.push(p.name.copy())
@@ -929,7 +956,7 @@ manual fn emit_spawn(e: &mut Emitter, args: &vector[ExprId], values: &vector[str
     mut moves: str = ""
     for i in range(1, len(values)):
         moves += f"{f}->a{i - 1} = {values[i]}; "
-    return f"({{ {block}* {t} = hsy_alloc(sizeof *{t}); {t}->scoped = false; {t}->joined = false; {frame}* {f} = hsy_alloc(sizeof *{f}); {f}->thread = {t}; {f}->function = {values[0]}; {moves}if (pthread_create(&{t}->id, NULL, {run}, {f})) hsy_panic(); {t}; }})"
+    return f"({{ {block}* {t} = hsy_alloc(sizeof *{t}); {t}->scoped = false; {t}->joined = false; {frame}* {f} = hsy_alloc(sizeof *{f}); {f}->thread = {t}; {f}->function = {values[0]}; {moves}if (pthread_create(&{t}->id, NULL, {run}, {f})) hsy_panic(\"a thread could not be started\"); {t}; }})"
 
 # Threads, channels, atomics and scopes.
 manual fn emit_thread_builtin(e: &mut Emitter, op: Builtin, args: &vector[ExprId], values: &vector[str], ty: &Type) -> Optional[str]:
@@ -1093,7 +1120,7 @@ manual fn emit_scoped_spawn(e: &mut Emitter, args: &vector[ExprId], values: &vec
     e.lambdas += f"struct {frame} {{\n    {block}* thread;\n    {function} function;\n{fields}}};\n\nstatic void* {run}(void* p) {{\n    {frame}* f = p;\n    {store}\n    free(f);\n    HSY_THREAD_END();\n    return NULL;\n}}\n\n"
     if kept_env is not None:
         moves += f"{f}->env = *({kept_env}*){f}->function.env; {f}->function.env = &{f}->env; "
-    return f"({{ {block}* {t} = hsy_alloc(sizeof *{t}); {t}->scoped = true; {t}->joined = false; {frame}* {f} = hsy_alloc(sizeof *{f}); {f}->thread = {t}; {f}->function = {values[1]}; {moves}if (pthread_create(&{t}->id, NULL, {run}, {f})) hsy_panic(); hsy_scope_add(&{values[0]}, {t}, {finish}); {t}; }})"
+    return f"({{ {block}* {t} = hsy_alloc(sizeof *{t}); {t}->scoped = true; {t}->joined = false; {frame}* {f} = hsy_alloc(sizeof *{f}); {f}->thread = {t}; {f}->function = {values[1]}; {moves}if (pthread_create(&{t}->id, NULL, {run}, {f})) hsy_panic(\"a thread could not be started\"); hsy_scope_add(&{values[0]}, {t}, {finish}); {t}; }})"
 
 # What the end of a scope does with one of its threads: wait for it unless joined, release a
 # result nobody took, free the block.
@@ -1157,7 +1184,7 @@ manual fn emit_parallel_for(e: &mut Emitter, iter: ExprId, worker: &FnDecl, c_na
                 by = emit_expr(e, step)
             fields = f"{t} start; {t} step;"
             item_of = f"({t})((__int128)c->start + (__int128)k * c->step)"
-            setup = f"const {t} hsy_start = {source}; const {t} hsy_end = {to}; const {t} hsy_step = {by}; if (hsy_step == 0) hsy_panic(); {frame} hsy_frame = {{{f}, hsy_start, hsy_step}};"
+            setup = f"const {t} hsy_start = {source}; const {t} hsy_end = {to}; const {t} hsy_step = {by}; if (hsy_step == 0) hsy_panic(\"the step of the range is zero\"); {frame} hsy_frame = {{{f}, hsy_start, hsy_step}};"
             count = "hsy_range_count((__int128)hsy_start, (__int128)hsy_end, (__int128)hsy_step)"
         case _:
             const vector: str = c_type(&mut e.types, &ety(e, iter))

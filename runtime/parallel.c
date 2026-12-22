@@ -103,7 +103,7 @@ static void hsy_pool_start(void) {
 static void hsy_parallel_spawn(hsy_slice* slices, size_t k) {
     pthread_t* ids = hsy_alloc(k * sizeof *ids);
     for (size_t i = 1; i < k; i++) {
-        if (pthread_create(&ids[i], NULL, hsy_slice_run, &slices[i])) hsy_panic();
+        if (pthread_create(&ids[i], NULL, hsy_slice_run, &slices[i])) hsy_panic("a thread could not be started");
     }
     hsy_slice_run(&slices[0]);
     for (size_t i = 1; i < k; i++) pthread_join(ids[i], NULL);

@@ -193,7 +193,7 @@ void hsy_gpu_close(uint8_t* handle);
 uint8_t* hsy_gpu_open(void);
 uint8_t* hsy_gpu_open(void) {
     hsy_gpu* g = (hsy_gpu*)calloc(1, sizeof(hsy_gpu));
-    if (!g) hsy_panic();
+    if (!g) hsy_panic("out of memory");
     g->library = hsy_gpu_library();
     if (!g->library) {
         snprintf(hsy_gpu_failure, sizeof hsy_gpu_failure, "Vulkan is not installed");
@@ -363,7 +363,7 @@ size_t hsy_gpu_buffer(uint8_t* handle, uint64_t bytes, int32_t host) {
     if (g->buffer_count == g->buffer_cap) {
         size_t cap = g->buffer_cap ? g->buffer_cap * 2 : 64;
         hsy_gpu_buffer_t* grown = (hsy_gpu_buffer_t*)realloc(g->buffers, cap * sizeof *grown);
-        if (!grown) hsy_panic();
+        if (!grown) hsy_panic("out of memory");
         g->buffers = grown;
         g->buffer_cap = cap;
     }
@@ -403,7 +403,7 @@ int32_t hsy_gpu_write(uint8_t* handle, size_t id, uint64_t offset, const uint8_t
 int32_t hsy_gpu_write(uint8_t* handle, size_t id, uint64_t offset, const uint8_t* src, uint64_t bytes) {
     hsy_gpu* g = (hsy_gpu*)handle;
     hsy_gpu_buffer_t* b = &g->buffers[id - 1];
-    if (offset > b->size || bytes > b->size - offset) hsy_panic_says("gpu: a write past the end of a buffer");
+    if (offset > b->size || bytes > b->size - offset) hsy_panic("gpu: a write past the end of a buffer");
     if (b->mapped) {
         memcpy(b->mapped + offset, src, bytes);
         return 0;
@@ -425,7 +425,7 @@ int32_t hsy_gpu_read(uint8_t* handle, size_t id, uint64_t offset, uint8_t* dst, 
 int32_t hsy_gpu_read(uint8_t* handle, size_t id, uint64_t offset, uint8_t* dst, uint64_t bytes) {
     hsy_gpu* g = (hsy_gpu*)handle;
     hsy_gpu_buffer_t* b = &g->buffers[id - 1];
-    if (offset > b->size || bytes > b->size - offset) hsy_panic_says("gpu: a read past the end of a buffer");
+    if (offset > b->size || bytes > b->size - offset) hsy_panic("gpu: a read past the end of a buffer");
     if (b->mapped) {
         memcpy(dst, b->mapped + offset, bytes);
         return 0;
@@ -450,7 +450,7 @@ size_t hsy_gpu_pipeline(uint8_t* handle, const uint32_t* code, size_t words, uin
     hsy_gpu_pipeline_t p = {0, 0, 0, 0, bindings};
     VkShaderModuleCreateInfo module = {16, NULL, 0, words * 4, code};
     VkDescriptorSetLayoutBinding binding[8];
-    if (bindings > 8) hsy_panic_says("gpu: more than 8 buffers for one shader");
+    if (bindings > 8) hsy_panic("gpu: more than 8 buffers for one shader");
     for (uint32_t i = 0; i < bindings; i++) {
         binding[i] = (VkDescriptorSetLayoutBinding){i, 7 /* STORAGE_BUFFER */, 1, 0x20 /* COMPUTE */, NULL};
     }
@@ -469,7 +469,7 @@ size_t hsy_gpu_pipeline(uint8_t* handle, const uint32_t* code, size_t words, uin
     if (g->pipeline_count == g->pipeline_cap) {
         size_t cap = g->pipeline_cap ? g->pipeline_cap * 2 : 32;
         hsy_gpu_pipeline_t* grown = (hsy_gpu_pipeline_t*)realloc(g->pipelines, cap * sizeof *grown);
-        if (!grown) hsy_panic();
+        if (!grown) hsy_panic("out of memory");
         g->pipelines = grown;
         g->pipeline_cap = cap;
     }
@@ -494,7 +494,7 @@ int32_t hsy_gpu_dispatch(uint8_t* handle, size_t pipeline, const size_t* buffers
 int32_t hsy_gpu_dispatch(uint8_t* handle, size_t pipeline, const size_t* buffers, uint32_t count, const uint32_t* push, uint32_t x, uint32_t y) {
     hsy_gpu* g = (hsy_gpu*)handle;
     hsy_gpu_pipeline_t* p = &g->pipelines[pipeline - 1];
-    if (!g->recording || count != p->bindings) hsy_panic_says("gpu: a dispatch outside begin/run, or with the wrong buffers");
+    if (!g->recording || count != p->bindings) hsy_panic("gpu: a dispatch outside begin/run, or with the wrong buffers");
     VkDescriptorSet set;
     VkDescriptorSetAllocateInfo allocate = {34, NULL, g->descriptors, 1, &p->set_layout};
     VkResult r = g->vkAllocateDescriptorSets(g->device, &allocate, &set);

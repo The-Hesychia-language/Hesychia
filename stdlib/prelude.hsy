@@ -240,8 +240,8 @@ priv manual fn sip_round(v: &mut array[u64, 4]):
 
 extend str:
     # SipHash-1-3 of the bytes, with the secret words of this run, as Python and Rust do: the same
-    # text gives the same number during a run, and another in the next. `crypto.hash` gives one
-    # that lasts.
+    # text gives the same number during a run, and another in the next. It only places keys in
+    # a `dict` or a `set`; `crypto.hash` is the one for digests.
     method hash(&self) -> u64:
         const a: u64 = hash_key(0)
         const b: u64 = hash_key(1)
@@ -660,23 +660,42 @@ extend vector[T]:
             i += 1
         return out
 
-# Sorting: a stable bottom-up merge sort. Runs of `SORT_RUN` items are first sorted in place by
-# insertion; merges then double the runs' length, from one buffer to the other, and copy a pair
-# of runs already in order as it is. Items copied implicitly (numbers, `char`, `bool`) are
-# merged as values; others through their positions, which are then applied to the items.
+# Sorting. Integers go by their bytes, the lowest first (a radix sort): no comparison, so no
+# branch to guess wrong. Others go through a stable bottom-up merge sort: runs of `SORT_RUN` items
+# are first sorted in place by insertion; merges then double the runs' length, from one buffer to
+# the other, and copy a pair of runs already in order as it is. Items copied implicitly (numbers,
+# `char`) are merged as values; others through their positions, then applied to the items.
 comptime SORT_RUN: size = 16
 
-# Each run of `run` items of `v` sorted in place, by insertion; equal items keep their order.
-priv manual fn sort_runs[T: Order](v: &mut vector[T], run: size):
+# From this many integers on, sorting by bytes is faster than merging.
+comptime RADIX_FROM: size = 512
+
+# Each run of `SORT_RUN` items of `v` sorted in place, by insertion; equal items keep their order.
+priv manual fn sort_runs[T: Order](v: &mut vector[T]):
     const n: size = len(v)
     mut start: size = 0
     while start < n:
-        const end: size = min(&(start + run), n)
+        const end: size = min(&(start + SORT_RUN), n)
         for i in range(start + 1, end):
             mut j: size = i
             while j > start and v[j] < v[j - 1]:
                 v.swap(j, j - 1)
                 j -= 1
+        start = end
+
+# `sort_runs` on items copied implicitly: those above the item move up once, without swaps.
+priv manual fn sort_value_runs[T: Order](v: &mut vector[T]):
+    const n: size = len(v)
+    mut start: size = 0
+    while start < n:
+        const end: size = min(&(start + SORT_RUN), n)
+        for i in range(start + 1, end):
+            const item: T = v[i].copy()
+            mut j: size = i
+            while j > start and item < v[j - 1]:
+                v[j] = v[j - 1].copy()
+                j -= 1
+            v[j] = item.copy()
         start = end
 
 # The sorted runs of `width` items of `src` merged two by two into `dst`, which has as many items.
@@ -687,30 +706,72 @@ priv manual fn merge_values[T: Order](src: &vector[T], dst: &mut vector[T], widt
         const middle: size = min(&(start + width), n)
         const end: size = min(&(middle + width), n)
         mut k: size = start
-        if middle == end or not (src[middle] < src[middle - 1]):
-            while k < end:
-                dst[k] = src[k].copy()
-                k += 1
-        else:
-            mut left: size = start
-            mut right: size = middle
+        mut left: size = start
+        mut right: size = middle
+        if middle < end and src[middle] < src[middle - 1]:
             while left < middle and right < end:
-                if src[right] < src[left]:
-                    dst[k] = src[right].copy()
-                    right += 1
-                else:
-                    dst[k] = src[left].copy()
-                    left += 1
+                # Computed rather than branched on: which side comes next cannot be guessed.
+                const second: size = 1 if src[right] < src[left] else 0
+                dst[k] = src[left + (right - left) * second].copy()
+                right += second
+                left += 1 - second
                 k += 1
-            while left < middle:
-                dst[k] = src[left].copy()
-                left += 1
-                k += 1
-            while right < end:
-                dst[k] = src[right].copy()
-                right += 1
-                k += 1
+        while left < middle:
+            dst[k] = src[left].copy()
+            left += 1
+            k += 1
+        while right < end:
+            dst[k] = src[right].copy()
+            right += 1
+            k += 1
         start = end
+
+# `src` copied into `dst` in the order of one byte, the one at `shift`, equal bytes keeping their
+# order. False, and nothing copied, when that byte is the same everywhere.
+priv manual fn sort_byte[T](src: &vector[T], dst: &mut vector[T], shift: u32, places: &mut vector[size]) -> bool:
+    # In the highest byte of a signed number, the sign turned over puts negative numbers first.
+    mut flip: u8 = 0
+    comptime if T == i8 or T == i16 or T == i32 or T == i64 or T == i128 or T == offset:
+        if size(shift) + 8 == size_of[T]() * 8:
+            flip = 128
+    for b in range(size(256)):
+        places[b] = 0
+    for x in src:
+        places[size(u8.truncate(x >> shift) ^ flip)] += 1
+    if places[size(u8.truncate(src[0] >> shift) ^ flip)] == len(src):
+        return False
+    # From how many items have each byte, to where the first of them goes.
+    mut total: size = 0
+    for b in range(size(256)):
+        const count: size = places[b]
+        places[b] = total
+        total += count
+    for x in src:
+        const b: size = size(u8.truncate(x >> shift) ^ flip)
+        dst[places[b]] = x
+        places[b] += 1
+    return True
+
+priv manual fn sort_integers[T](v: &mut vector[T]):
+    mut spare: vector[T] = v.copy()
+    mut places: vector[size] = []
+    for _ in range(size(256)):
+        places.push(0)
+    mut in_spare: bool = False
+    mut bits: u32 = 0
+    comptime if is_int(T):
+        bits = u32(size_of[T]()) * 8
+    for shift in range(u32(0), bits, 8):
+        mut moved: bool = False
+        if in_spare:
+            moved = sort_byte(&spare, v, shift, &mut places)
+        else:
+            moved = sort_byte(v, &mut spare, shift, &mut places)
+        if moved:
+            in_spare = not in_spare
+    if in_spare:
+        for k in range(len(v)):
+            v[k] = spare[k]
 
 # `merge_values` on positions of `values`: `src` and `dst` hold positions, compared by their items.
 priv manual fn merge_positions[T: Order](values: &vector[T], src: &vector[size], dst: &mut vector[size], width: size):
@@ -748,9 +809,10 @@ priv manual fn merge_positions[T: Order](values: &vector[T], src: &vector[size],
 # Items copied implicitly, sorted as values: each pass merges `v` into `spare` or back.
 priv manual fn sort_values[T: Order](v: &mut vector[T]):
     const n: size = len(v)
-    mut spare: vector[T] = []
-    for x in v:
-        spare.push(x.copy())
+    sort_value_runs(v)
+    if n <= SORT_RUN:
+        return
+    mut spare: vector[T] = v.copy()
     mut width: size = SORT_RUN
     mut in_spare: bool = False
     while width < n:
@@ -768,6 +830,9 @@ priv manual fn sort_values[T: Order](v: &mut vector[T]):
 # the permutation: each item is swapped once.
 priv manual fn sort_through_positions[T: Order](v: &mut vector[T]):
     const n: size = len(v)
+    sort_runs(v)
+    if n <= SORT_RUN:
+        return
     mut order: vector[size] = []
     mut spare: vector[size] = []
     for i in range(n):
@@ -799,10 +864,18 @@ priv manual fn sort_through_positions[T: Order](v: &mut vector[T]):
 extend vector[T: Order]:
     # Smallest first; equal items keep their order.
     method sort(&mut self):
-        sort_runs(self, SORT_RUN)
-        if len(self) <= SORT_RUN:
+        # Nothing to do when they are in order already.
+        mut ordered: size = 1
+        while ordered < len(self) and not (self[ordered] < self[ordered - 1]):
+            ordered += 1
+        if ordered >= len(self):
             return
-        comptime if is_int(T) or is_float(T) or T == char or T == bool:
+        comptime if is_int(T):
+            if len(self) >= RADIX_FROM:
+                sort_integers(self)
+            else:
+                sort_values(self)
+        elif is_float(T) or T == char:
             sort_values(self)
         else:
             sort_through_positions(self)

@@ -16,7 +16,7 @@ static void hsy_process_push(hsy_process_buffer* b, const uint8_t* data, size_t 
         size_t capacity = b->capacity ? b->capacity * 2 : 4096;
         while (capacity < b->length + count) capacity *= 2;
         uint8_t* grown = (uint8_t*)realloc(b->data, capacity);
-        if (!grown) hsy_panic();
+        if (!grown) hsy_panic("out of memory");
         b->data = grown;
         b->capacity = capacity;
     }
@@ -81,7 +81,7 @@ static DWORD WINAPI hsy_process_write_thread(LPVOID given) {
 uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const uint8_t* input, size_t input_length, int32_t has_input);
 uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const uint8_t* input, size_t input_length, int32_t has_input) {
     hsy_process* p = (hsy_process*)calloc(1, sizeof(hsy_process));
-    if (!p) hsy_panic();
+    if (!p) hsy_panic("out of memory");
     hsy_process_buffer line = {0};
     for (char** a = argv; *a; a++) hsy_process_quote(&line, *a);
     hsy_process_push(&line, (const uint8_t*)"", 1);
@@ -95,14 +95,14 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
     start.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
     start.hStdError = GetStdHandle(STD_ERROR_HANDLE);
     if (capture) {
-        if (!CreatePipe(&out_read, &out_write, &inherit, 0) || !CreatePipe(&err_read, &err_write, &inherit, 0)) hsy_panic();
+        if (!CreatePipe(&out_read, &out_write, &inherit, 0) || !CreatePipe(&err_read, &err_write, &inherit, 0)) hsy_panic("a pipe to the program could not be made");
         SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
         SetHandleInformation(err_read, HANDLE_FLAG_INHERIT, 0);
         start.hStdOutput = out_write;
         start.hStdError = err_write;
     }
     if (has_input) {
-        if (!CreatePipe(&in_read, &in_write, &inherit, 0)) hsy_panic();
+        if (!CreatePipe(&in_read, &in_write, &inherit, 0)) hsy_panic("a pipe to the program could not be made");
         SetHandleInformation(in_write, HANDLE_FLAG_INHERIT, 0);
         start.hStdInput = in_read;
     }
@@ -152,12 +152,12 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
     HANDLE writing = NULL;
     if (has_input) {
         writing = CreateThread(NULL, 0, hsy_process_write_thread, &writer, 0, NULL);
-        if (!writing) hsy_panic();
+        if (!writing) hsy_panic("a thread could not be started");
     }
     if (capture) {
         hsy_process_reader errors = { err_read, &p->err };
         HANDLE thread = CreateThread(NULL, 0, hsy_process_read_thread, &errors, 0, NULL);
-        if (!thread) hsy_panic();
+        if (!thread) hsy_panic("a thread could not be started");
         hsy_process_drain(out_read, &p->out);
         WaitForSingleObject(thread, INFINITE);
         CloseHandle(thread);
@@ -218,7 +218,7 @@ static void hsy_process_drain(int in, const uint8_t* input, size_t length, int o
     while (open > 0) {
         if (poll(ends, 3, -1) < 0) {
             if (errno == EINTR) continue;
-            hsy_panic();
+            hsy_panic("the process could not be followed to its end");
         }
         if (ends[2].fd >= 0 && ends[2].revents) {
             ssize_t put = write(ends[2].fd, input + done, length - done > 65536 ? 65536 : length - done);
@@ -246,16 +246,16 @@ static void hsy_process_drain(int in, const uint8_t* input, size_t length, int o
 uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const uint8_t* input, size_t input_length, int32_t has_input);
 uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const uint8_t* input, size_t input_length, int32_t has_input) {
     hsy_process* p = (hsy_process*)calloc(1, sizeof(hsy_process));
-    if (!p) hsy_panic();
+    if (!p) hsy_panic("out of memory");
     int report[2], out[2] = { -1, -1 }, err[2] = { -1, -1 }, in[2] = { -1, -1 };
-    if (hsy_process_pipe(report) != 0) hsy_panic();
-    if (capture && (hsy_process_pipe(out) != 0 || hsy_process_pipe(err) != 0)) hsy_panic();
-    if (has_input && hsy_process_pipe(in) != 0) hsy_panic();
+    if (hsy_process_pipe(report) != 0) hsy_panic("a pipe to the program could not be made");
+    if (capture && (hsy_process_pipe(out) != 0 || hsy_process_pipe(err) != 0)) hsy_panic("a pipe to the program could not be made");
+    if (has_input && hsy_process_pipe(in) != 0) hsy_panic("a pipe to the program could not be made");
     hsy_spawn_hook* hook = hsy_next_spawn;
     hsy_next_spawn = NULL;
     fflush(NULL);
     pid_t pid = fork();
-    if (pid < 0) hsy_panic();
+    if (pid < 0) hsy_panic("the process could not be started");
     if (pid == 0) {
         /* The child: on a failure it writes which step failed and `errno` to `report`, which
            closes by itself once the program starts. */
@@ -301,7 +301,7 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
     }
     int status = 0;
     while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) hsy_panic();
+        if (errno != EINTR) hsy_panic("the process could not be followed to its end");
     }
     p->code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
     if (hook) hook->finished(hook->arg);

@@ -1,0 +1,40 @@
+from io import print
+
+# A `shared` value read through before any variable holds it is released all the same.
+managed struct Node:
+    value: i32
+    name: str
+    kids: vector[shared[Node]]
+
+    method label(&self) -> str:
+        return self.name + "!"
+
+managed fn one(value: i32) -> shared[Node]:
+    return shared(Node(value=value, name=f"n{value}", kids=[]))
+
+managed fn many(value: i32) -> vector[shared[Node]]:
+    return [one(value), one(value + 1)]
+
+managed fn pick(all: vector[shared[Node]], i: i32) -> shared[Node]:
+    return all[i]
+
+managed fn main():
+    print(f"{one(1).value} {one(2).name} {one(3).label()} {many(4)[1].name} {len(one(5).kids)}")
+    all = many(6)
+    all[0].kids.push(one(9))
+    for kid in pick(all, 0).kids:
+        print(kid.name)
+    i = 0
+    while pick(all, i).value != 7:
+        i += 1
+    print(f"{i} {one(1).name == one(1).name} {many(7)[0].value + one(9).value}")
+    double = lambda (n: i32) -> i32: one(n).value * 2
+    print(f"{double(4)}")
+    manual fn nested(n: i32) -> str:
+        return one(n).label()
+    print(nested(5))
+# expect: 1 n2 n3! n5 0
+# expect: n9
+# expect: 1 True 16
+# expect: 8
+# expect: n5!
