@@ -88,6 +88,15 @@ managed fn main():
     refused({"Host": "evil"})
     refused({"Content-Type": "text/plain"})
     refused({"X-Bad": "a\r\nInjected: 1"})
+    # Nothing given to a request can add a header of its own.
+    try:
+        http.post("http://127.0.0.1:47243/echo", "x".bytes(), content_type="text/plain\r\nInjected: 1")
+    except HttpError as e:
+        print(e.reason)
+    try:
+        session.set_cookie("127.0.0.1", "a", "1\r\nInjected: 1")
+    except HttpError as e:
+        print(e.reason)
     refused({"Bad Name": "a"})
     t.join()
 # expect: GET /echo HTTP/1.1
@@ -136,4 +145,6 @@ managed fn main():
 # expect: the header `Host` cannot be given: `http` writes it itself
 # expect: the header `Content-Type` cannot be given: give it with `content_type=`
 # expect: the value of the header `X-Bad` holds a line break
+# expect: `content_type` holds a line break
+# expect: `a` is not a cookie: a name is letters, digits and signs, a value holds neither `;` nor a line break
 # expect: `Bad Name` is not a header name

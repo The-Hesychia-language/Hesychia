@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <time.h>
 
 #define HSY_STR2(x) #x
 #define HSY_STR(x) HSY_STR2(x)
@@ -78,6 +79,17 @@ FILE* hsy_open(const char* path, const char* mode) {
     FILE* f = fopen(path, mode);
     if (f) hsy_keep_to_self(f);
     return f;
+}
+
+/* Removes a file. Windows refuses for one marked read-only, as Git marks its own, where other
+   systems look at the folder's permissions alone: the mark is taken off first. */
+int hsy_remove(const char* path);
+int hsy_remove(const char* path) {
+#ifdef _WIN32
+    if (remove(path) == 0) return 0;
+    if (errno != EACCES || _chmod(path, 0600) != 0) return -1;
+#endif
+    return remove(path);
 }
 
 /* What a path is, for `fs.kind`: 1 a file, 2 a folder, 3 a link, 0 nothing; links are not followed. */
@@ -379,8 +391,21 @@ bool hsy_same_bytes(const uint8_t* a, const uint8_t* b, size_t n) {
     return diff == 0;
 }
 
-/* splitmix64: spreads the bits of a value, for `hash()`; the prelude's `str.hash` calls it too. */
+/* Two secret words drawn when the program starts: without them, someone who chooses the keys of
+   a `dict` could make them all fall in the same slots, and each look-up go through them all. */
+static uint64_t hsy_hash_keys[2];
+uint64_t hsy_hash_key(size_t i);
+uint64_t hsy_hash_key(size_t i) { return hsy_hash_keys[i & 1]; }
+HSY_UNUSED static void hsy_hash_start(void) {
+    if (!hsy_system_bytes((uint8_t*)hsy_hash_keys, sizeof hsy_hash_keys)) {
+        hsy_hash_keys[0] = (uint64_t)(uintptr_t)&hsy_hash_keys;
+        hsy_hash_keys[1] = (uint64_t)time(NULL);
+    }
+}
+
+/* splitmix64 of a value and a secret word: spreads the bits of a number, for `hash()`. */
 uint64_t hsy_hash64(uint64_t x) {
+    x ^= hsy_hash_keys[0];
     x += 0x9e3779b97f4a7c15u;
     x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9u;
     x = (x ^ (x >> 27)) * 0x94d049bb133111ebu;

@@ -517,6 +517,12 @@ manual fn fetch(name: &str, url: &str, reference: &GitRef, cache: &str, lock: &m
     if url.starts_with("-"):
         raise failure(f"dependency `{name}`: `{url}` is not the address of a repository")
     const folder: str = join(cache, name)
+    if fs.kind(&join(&folder, ".git"), fs.Kind.Dir) and not is_clone_of(&folder, url):
+        # The dependency comes from another address than when it was fetched.
+        try:
+            check fs.remove(&folder, recursive=True)
+        except fs.IoError as e:
+            raise failure(f"cannot remove {folder}: {e.reason}")
     if not fs.kind(&join(&folder, ".git"), fs.Kind.Dir):
         try:
             check fs.make_dir(cache, parents=True)
@@ -556,6 +562,14 @@ manual fn fetch(name: &str, url: &str, reference: &GitRef, cache: &str, lock: &m
             raise failure(f"dependency `{name}`: cannot check out {commit}")
     lock.record(name, url, reference, &commit)
     return folder
+
+# Whether the repository at `folder` was cloned from `url`.
+manual fn is_clone_of(folder: &str, url: &str) -> bool:
+    try:
+        const said: os.Output = check os.output(&["git", "-C", folder.copy(), "config", "--local", "--get", "remote.origin.url"])
+        return str.from_any_bytes(&said.out).strip() == url
+    except os.IoError as _unstarted:
+        return True
 
 # Whether `text` is the full name of a commit: hexadecimal digits, 40 (SHA-1) or 64 (SHA-256).
 manual fn is_commit(text: &str) -> bool:

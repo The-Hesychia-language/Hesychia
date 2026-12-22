@@ -1,0 +1,15 @@
+from io import print
+
+manual enum Value:
+    Text(s: str)
+    Number(n: u64)
+
+manual fn main():
+    mut v: Value = Value.Text("some " + "text")
+    match &v:
+        case Value.Text(s):
+            v = Value.Number(5)
+            print(s)
+        case _:
+            pass
+# error: `s` is a part of `v`, which was changed on line 11

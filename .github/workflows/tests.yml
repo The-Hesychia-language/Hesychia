@@ -54,8 +54,8 @@ jobs:
           echo "AR=riscv64-linux-gnu-ar" >> "$GITHUB_ENV"
           echo "QEMU_LD_PREFIX=$ROOT" >> "$GITHUB_ENV"
           # QEMU starts a program that does not exist without telling the parent: std_system
-          # expects the system's error.
-          echo "HSY_SKIP_PROGRAMS=std_system" >> "$GITHUB_ENV"
+          # expects the system's error. QEMU has no Landlock, which the sandbox needs.
+          echo "HSY_SKIP_PROGRAMS=std_system,std_sandbox,std_sandbox_run,std_sandbox_threads" >> "$GITHUB_ENV"
 
       - name: cc (Windows x86_64)
         if: matrix.name == 'x86_64-windows-gnu'

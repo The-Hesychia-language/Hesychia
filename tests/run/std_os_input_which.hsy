@@ -5,7 +5,7 @@ from os import Output
 # A filter given three lines, a count of the lines of `big`, and a program that reads none of it.
 managed fn outputs(big: str) -> (Output, Output, Output):
     comptime if target.os == "windows":
-        return (os.output(["findstr", "b"], input="a\nb\nc\n"), os.output(["find", "/c", "/v", "\"\""], input=big), os.output(["cmd", "/c", "exit 0"], input=big))
+        return (os.output(["findstr", "b"], input="a\nb\nc\n"), os.output(["findstr", "0"], input=big), os.output(["cmd", "/c", "exit 0"], input=big))
     else:
         return (os.output(["grep", "b"], input="a\nb\nc\n"), os.output(["wc", "-l"], input=big), os.output(["true"], input=big))
 
@@ -20,7 +20,15 @@ managed fn main():
         big += "0123456789\n"
     const (filtered, counted, ignored): (Output, Output, Output) = outputs(big)
     print(str.from_any_bytes(filtered.out).strip())
-    print(str.from_any_bytes(counted.out).strip())
+    comptime if target.os == "windows":
+        # `find` may be Git's: the lines are counted here.
+        count = 0
+        for line in str.from_any_bytes(counted.out).split("\n"):
+            if line.strip() != "":
+                count += 1
+        print(f"{count}")
+    else:
+        print(str.from_any_bytes(counted.out).strip())
     print(f"{ignored.code}")
     print(f"{os.which("hsy-no-such-program")}")
 # expect: True

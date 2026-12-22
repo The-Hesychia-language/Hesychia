@@ -6,7 +6,7 @@
 #elif defined(__ARM_NEON) && defined(__aarch64__)
 #include <arm_neon.h>
 #endif
-static inline void hsy_multiply_pairs(const int16_t* a, const int16_t* b, int32_t* out, size_t pairs) {
+HSY_UNUSED static inline void hsy_multiply_pairs(const int16_t* a, const int16_t* b, int32_t* out, size_t pairs) {
     size_t i = 0;
 #if defined(__SSE2__)
     for (; i + 4 <= pairs; i += 4) {

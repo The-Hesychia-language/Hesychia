@@ -48,6 +48,8 @@ manual fn args() -> vector[str]:
 
 # The value of an environment variable.
 manual fn env(name: &str) -> Optional[str]:
+    if name.contains("\0"):
+        return None
     const value: Optional[ptr[u8]] = c_getenv(name.to_c())
     if value is None:
         return None
@@ -59,6 +61,8 @@ manual fn env(name: &str) -> Optional[str]:
 # removed, so the programs started with `run` and `output` do not inherit it, and a second
 # `secret(name)` gives `None`. `keep=True` leaves it where it was.
 manual fn secret(name: &str, keep: bool = False) -> Optional[Secret[str]]:
+    if name.contains("\0"):
+        return None
     const value: Optional[ptr[u8]] = c_getenv(name.to_c())
     if value is None:
         return None
@@ -72,6 +76,9 @@ manual fn secret(name: &str, keep: bool = False) -> Optional[Secret[str]]:
 manual fn set_env(name: &str, value: &str) raises IoError:
     if byte_len(name) == 0 or name.contains("="):
         raise IoError(path=name.copy(), reason="an environment variable's name is not empty and has no `=`")
+    # C ends a text at its first zero byte.
+    if name.contains("\0") or value.contains("\0"):
+        raise IoError(path=name.copy(), reason="an environment variable holds no zero byte")
     if c_set_env(name.to_c(), value.to_c()) != 0:
         raise IoError(path=name.copy(), reason=str.from_c(error_text()))
 
@@ -116,6 +123,11 @@ priv manual fn start(command: &vector[str], cwd: &str, capture: bool, input: &st
     if len(command) == 0:
         raise IoError(path="", reason="a program to run needs its name")
     mut argv: vector[Optional[ptr[u8]]] = []
+    for word in command:
+        if word.contains("\0"):
+            raise IoError(path=command[0].copy(), reason="an argument of a program holds no zero byte")
+    if cwd.contains("\0"):
+        raise IoError(path=cwd.copy(), reason="no such folder")
     for i in range(len(command)):
         argv.push(command[i].to_c())
     argv.push(None)
@@ -190,12 +202,12 @@ priv manual fn path_folders(separator: &str) -> vector[str]:
 
 # `path` when it is a file this program may run.
 priv manual fn runnable(path: &str) -> Optional[str]:
-    if c_access(path.to_c(), 1) == 0 and is_file(path.to_c()) == 1:
+    if not path.contains("\0") and c_access(path.to_c(), 1) == 0 and is_file(path.to_c()) == 1:
         return path.copy()
     return None
 
 priv manual fn found_file(path: &str) -> Optional[str]:
-    if is_file(path.to_c()) == 1:
+    if not path.contains("\0") and is_file(path.to_c()) == 1:
         return path.copy()
     return None
 

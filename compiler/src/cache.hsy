@@ -61,7 +61,7 @@ manual fn binary(job: &CJob, platform: &Platform, exe: &str) -> Optional[str] ra
         return None
     sweep(&base)
     const key: str = key_of(job, platform)
-    const dir: str = join(&entries_dir(&base), &f"{key.hash():016x}-{byte_len(key):x}")
+    const dir: str = join(&entries_dir(&base), &f"{lasting_hash(&key):016x}-{byte_len(key):x}")
     const program: str = join(&dir, &f"program{exe}")
     if fs.exists(&program) and same_key(&dir, &key):
         mark_used(&dir)
@@ -178,3 +178,10 @@ manual fn clean(args: &vector[str]) raises Failure:
         plural = "y"
     status("Removed", &f"{removed} cache entr{plural}")
 
+
+# FNV-1a: `str.hash` changes at each run, and an entry is found again by later ones.
+priv manual fn lasting_hash(text: &str) -> u64:
+    mut h: u64 = 14695981039346656037
+    for i in range(byte_len(text)):
+        h = (h ^ u64(text.byte(i))).wrapping_mul(1099511628211)
+    return h

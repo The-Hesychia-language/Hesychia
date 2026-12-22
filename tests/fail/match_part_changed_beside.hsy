@@ -1,0 +1,21 @@
+from io import print
+
+manual enum Value:
+    Text(s: str)
+    Number(n: u64)
+
+manual fn clear(v: &mut Value) -> i32:
+    v = Value.Number(1)
+    return 1
+
+manual fn show(s: &str, n: i32):
+    print(f"{s} {n}")
+
+manual fn main():
+    mut v: Value = Value.Text("some " + "text")
+    match &v:
+        case Value.Text(s):
+            show(s, clear(&mut v))
+        case _:
+            pass
+# error: `s`, another argument, is a part of `v`

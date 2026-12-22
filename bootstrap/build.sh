@@ -10,7 +10,7 @@ if [ -n "$HSY_TRIPLE" ]; then
         *-windows-*) out=hsy.exe; flags="-static -Wl,--stack,8388608" ;;
         *) out=hsy; flags="" ;;
     esac
-    ${CC:-cc} -std=c11 -O2 -o "$out" "$HSY_TRIPLE.c" $flags -lm
+    ${CC:-cc} -std=c11 -O2 -fno-strict-aliasing -o "$out" "$HSY_TRIPLE.c" $flags -lm
     echo "built $(pwd)/$out"
     exit 0
 fi
@@ -26,5 +26,5 @@ case "$(uname -s)" in
     MINGW* | MSYS* | CYGWIN*) triple=$arch-windows-gnu; out=hsy.exe; flags="-static -Wl,--stack,8388608" ;;
     *) echo "no bootstrap C for the system $(uname -s)" >&2; exit 1 ;;
 esac
-${CC:-cc} -std=c11 -O2 -o "$out" "$triple.c" $flags -lm
+${CC:-cc} -std=c11 -O2 -fno-strict-aliasing -o "$out" "$triple.c" $flags -lm
 echo "built $(pwd)/$out"

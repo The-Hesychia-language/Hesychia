@@ -112,7 +112,10 @@ priv manual fn read_number(s: &mut Scanner) -> f64 raises JsonError:
             raise error(s, s.mark(), "expected digits in the exponent")
     const digits_text: str = s.since(start)
     try:
-        return check f64(digits_text)
+        const number: f64 = check f64(digits_text)
+        if number - number != 0.0:
+            raise error(s, s.mark(), "a number too large")
+        return number
     except ParseError as _e:
         raise error(s, start, "not a number")
 
@@ -222,8 +225,12 @@ priv manual fn dump_into(out: &mut str, value: &Value, indent: size, depth: size
             else:
                 out += "false"
         case Value.Number(number):
-            # Integers are written without a point, as JSON writers usually do.
-            if number == f64(i64(number)) and number < 9007199254740992.0 and number > -9007199254740992.0:
+            # JSON has no infinity nor NaN: `null`, as JavaScript writes them. Integers are written
+            # without a point, as JSON writers usually do.
+            if number - number != 0.0:
+                out += "null"
+                return
+            if number < 9007199254740992.0 and number > -9007199254740992.0 and number == f64(i64(number)):
                 out += f"{i64(number)}"
             else:
                 out += f"{number}"

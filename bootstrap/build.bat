@@ -6,5 +6,5 @@ cd /d "%~dp0"
 set arch=x86_64
 if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set arch=aarch64
 if "%CC%"=="" set CC=gcc
-%CC% -std=c11 -O2 -o hsy.exe %arch%-windows-gnu.c -static -Wl,--stack,8388608 -lm || exit /b 1
+%CC% -std=c11 -O2 -fno-strict-aliasing -o hsy.exe %arch%-windows-gnu.c -static -Wl,--stack,8388608 -lm || exit /b 1
 echo built %cd%\hsy.exe

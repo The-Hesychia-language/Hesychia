@@ -432,7 +432,11 @@ manual fn render(r: &TypeRegistry) -> str:
         threads = runtime_scope_header()
     elif r.uses_threads:
         threads = "#include <pthread.h>\n\n"
-    mut header: str = threads
+    mut header: str = ""
+    if r.uses_net:
+        # Before `windows.h`, which the threads and other parts of the runtime include.
+        header = "#ifdef _WIN32\n#include <winsock2.h>\n#endif\n"
+    header += threads
     if r.uses_shared:
         header += runtime_shared_header()
     else:

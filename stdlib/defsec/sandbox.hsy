@@ -40,7 +40,7 @@ priv extern fn reason() -> ptr[u8]
 
 priv manual fn joined(paths: &vector[str]) -> str raises SandboxError:
     for p in paths:
-        if p.contains("\n") or byte_len(p) == 0:
+        if p.contains("\n") or p.contains("\0") or byte_len(p) == 0:
             raise SandboxError(reason=f"not a path: {p.quoted()}")
     return "\n".join(paths)
 

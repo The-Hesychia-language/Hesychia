@@ -614,6 +614,21 @@ manual fn c_flags(platform: &Platform, release: bool) -> vector[str]:
     mut flags: vector[str] = ["-O0", "-g", "-fopenmp-simd"]
     if release:
         flags = ["-O2", "-fopenmp-simd", "-ffunction-sections", "-fdata-sections"]
+    # A `ptr[T]` may read the bytes of a value of another type, which C lets a compiler assume
+    # never happens.
+    flags.push("-fno-strict-aliasing")
+    if platform.os == "linux":
+        # What `defsec.checksec` looks for, asked for rather than left to the distribution: a
+        # stack overwritten is noticed, addresses change at each run, and the tables the loader
+        # fills are read-only afterwards.
+        flags.push("-fstack-protector-strong")
+        flags.push("-Wl,-z,relro,-z,now,-z,noexecstack")
+        if platform.env != "musl":
+            flags.push("-fPIE")
+            flags.push("-pie")
+        if release:
+            flags.push("-U_FORTIFY_SOURCE")
+            flags.push("-D_FORTIFY_SOURCE=2")
     if platform.os == "windows":
         flags.push("-static")
         flags.push("-Wl,--stack,8388608")

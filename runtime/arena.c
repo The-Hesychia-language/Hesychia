@@ -71,6 +71,7 @@ uint8_t* hsy_arena_bytes(uint8_t* arena, size_t count, size_t align) {
     if (align == 0 || (align & (align - 1)) != 0) {
         hsy_panic_says("mem: an alignment is a power of two");
     }
+    if (count > (size_t)-1 / 4 || align > (size_t)-1 / 4) hsy_panic_says("mem: more bytes asked for than there can be");
     hsy_page* page = a->pages;
     size_t at = (page->used + align - 1) & ~(align - 1);
     if (at + count > page->size || at < page->used) {

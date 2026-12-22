@@ -530,7 +530,9 @@ manual struct Session:
         self.conn_to = ""
 
     # Sets a cookie, sent to `host` on every path: one found elsewhere, to go on with its session.
-    method set_cookie(&mut self, host: &str, name: &str, value: &str):
+    method set_cookie(&mut self, host: &str, name: &str, value: &str) raises HttpError:
+        if not is_token(name) or breaks_header(value) or value.contains(";"):
+            raise HttpError(url=host.copy(), reason=f"`{name}` is not a cookie: a name is letters, digits and signs, a value holds neither `;` nor a line break")
         const kept: Cookie = Cookie(host=host.lower(), name=name.copy(), value=value.copy(), path="/", secure=False, expires=None)
         store(self, kept)
 
@@ -649,6 +651,8 @@ priv manual fn managed_header(lower: &str) -> Optional[str]:
 # The headers of a request: the session's, then the request's in their place, name for name
 # in any case. A name or a value that would break the request raises.
 priv manual fn chosen_headers(s: &Session, ask: &Ask, address: &str) -> vector[(str, str)] raises HttpError:
+    if breaks_header(&ask.content_type):
+        raise HttpError(url=address.copy(), reason="`content_type` holds a line break")
     mut out: vector[(str, str)] = []
     check add_headers(&mut out, &s.headers, address)
     check add_headers(&mut out, &ask.headers, address)
@@ -663,7 +667,7 @@ priv manual fn add_headers(out: &mut vector[(str, str)], headers: &dict[str, str
             raise HttpError(url=address.copy(), reason=f"the header `{name}` cannot be given: {refused}")
         if not is_token(&name):
             raise HttpError(url=address.copy(), reason=f"`{name}` is not a header name")
-        if value.contains("\r") or value.contains("\n") or value.contains("\0"):
+        if breaks_header(&value):
             raise HttpError(url=address.copy(), reason=f"the value of the header `{name}` holds a line break")
         mut kept: vector[(str, str)] = []
         for pair in out:
@@ -671,6 +675,10 @@ priv manual fn add_headers(out: &mut vector[(str, str)], headers: &dict[str, str
                 kept.push(pair.copy())
         kept.push((name.copy(), value))
         out = kept
+
+# Whether `value`, written in a header, would end it and start another.
+priv manual fn breaks_header(value: &str) -> bool:
+    return value.contains("\r") or value.contains("\n") or value.contains("\0")
 
 # Whether `name` is a header name: letters, digits and ``!#$%&'*+-.^_`|~``, at least one.
 priv manual fn is_token(name: &str) -> bool:
@@ -793,6 +801,8 @@ priv manual fn request(s: &mut Session, ask: &Ask, address: &str) -> Response ra
             raise HttpError(url=current.copy(), reason="only http:// and https:// addresses are taken")
         if byte_len(u.host) == 0:
             raise HttpError(url=current.copy(), reason="the address has no host")
+        if breaks_header(&u.host) or u.host.contains(" ") or u.host.contains("/"):
+            raise HttpError(url=current.copy(), reason="the address has no valid host")
         const place: str = place_of(&u)
         if first_place is None:
             first_place = place.copy()

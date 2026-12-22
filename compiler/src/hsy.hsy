@@ -319,7 +319,7 @@ manual fn build_and_run(input: &Input, options: &BuildOptions, name: &str, words
         binary = kept
     else:
         mut own: BuildOptions = options.copy()
-        own.output = temp_path("hsy-run")
+        own.output = temp_path("hsy-run") + exe_suffix(&host())
         binary = check build(input, &own, &host(), True)
         temporary = True
     finished(&start, options.release)

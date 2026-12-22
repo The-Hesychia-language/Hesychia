@@ -1,0 +1,12 @@
+from io import print
+
+manual fn poke(a: ptr[i32], b: ptr[f32]) -> i32:
+    a[0] = 1
+    b[0] = 2.0
+    return a[0]
+
+# Two pointers of different types to one value: the second write is seen, in release too.
+manual fn main():
+    mut x: vector[i32] = [0, 0]
+    print(f"{poke(ptr(&mut x[0]), ptr[f32](ptr(&mut x[0])))}")
+# expect: 1073741824

@@ -1,0 +1,46 @@
+from io import print
+
+manual enum State:
+    Start
+    Reading(text: str)
+    Done(text: str)
+
+manual struct Machine:
+    state: State
+    log: vector[str]
+
+    # A case may give the place it matched another value, once it has read what it binds; the
+    # other fields stay free.
+    method step(&mut self) -> bool:
+        match &self.state:
+            case State.Start:
+                self.state = State.Reading("a")
+            case State.Reading(text):
+                self.log.push(text.copy())
+                if byte_len(text) > 2:
+                    self.state = State.Done(text + "!")
+                else:
+                    self.state = State.Reading(text + "a")
+            case State.Done(text):
+                self.log.push(text.copy())
+                return False
+        return True
+
+manual fn main():
+    mut m: Machine = Machine(state=State.Start, log=[])
+    while m.step():
+        pass
+    print(f"{m.log}")
+    mut last: Optional[str] = "x"
+    for i in range(3):
+        match &last:
+            case None:
+                print("none")
+            case s:
+                print(f"{s}")
+                if i == 1:
+                    last = None
+                    break
+# expect: ['a', 'aa', 'aaa', 'aaa!']
+# expect: 'x'
+# expect: 'x'

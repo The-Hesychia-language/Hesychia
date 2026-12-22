@@ -627,6 +627,7 @@ match &shape:
     case _:
         pass
 ```
+The parts are read before `x` is given another value; `.copy()` keeps one for after.
 
 ### Changing through a match
 `match &mut x:` binds each part as a `&mut` reference: changing it changes `x`.

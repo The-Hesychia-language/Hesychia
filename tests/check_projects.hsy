@@ -306,10 +306,27 @@ manual fn dependencies_are_not_options(c: &mut Check):
     refused(c, &app, &["build"], "not a name")
     c.expect(not fs.exists(&fs.join(&app, "ran.txt")), "a dependency ran a command")
 
+# A dependency given another address is fetched from there, not kept from the first.
+manual fn a_dependency_changes_address(c: &mut Check):
+    const dir: str = workspace(c, "address")
+    const app: str = fs.join(&dir, "app")
+    for name in ["one", "two"]:
+        const repo: str = fs.join(&dir, &name)
+        write(&fs.join(&repo, "hesychia.toml"), "[project]\nname = \"dep\"\n")
+        write(&fs.join(&repo, "src/who.hsy"), &f"managed fn who() -> str:\n    return \"{name}\"\n")
+        git(c, &repo, &["init", "-q"])
+        git(c, &repo, &["add", "."])
+        git(c, &repo, &["commit", "-qm", "one"])
+    write(&fs.join(&app, "src/main.hsy"), "from io import print\nimport dep.who\n\nmanaged fn main():\n    print(who.who())\n")
+    for name in ["one", "two"]:
+        write(&fs.join(&app, "hesychia.toml"), &f"[project]\nname = \"app\"\n\n[dependencies]\ndep = {{ git = \"{file_url(&fs.join(&dir, &name))}\" }}\n")
+        c.expect(printed(c, &hsy(c, &app, &["run"])) == name + "\n", &f"the dependency does not come from `{name}`")
+
 manual fn check_projects(c: &mut Check):
     new_project_runs(c)
     dependencies_by_path_and_git(c)
     dependencies_are_not_options(c)
+    a_dependency_changes_address(c)
     dependencies_added_and_removed(c)
     dependencies_updated(c)
     run_reads_the_env_file(c)

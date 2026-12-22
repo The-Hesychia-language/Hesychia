@@ -152,6 +152,8 @@ manual fn emit_condition(e: &mut Emitter, cond: ExprId) -> str:
                     pass
         case ExprKind.Unary(op, _):
             parenthesized = op == UnOp.Not
+        case ExprKind.Field(_, name):
+            parenthesized = name.starts_with("is.")
         case _:
             pass
     # `({ ... })` is a statement expression: its parentheses belong to it.

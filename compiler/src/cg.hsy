@@ -161,7 +161,7 @@ manual struct Body:
     decl: FnDecl
 
 # Keeps the arguments for `os.args()`, and makes the module constants.
-comptime ARGS: str = "hsy_argc = argc;\n    hsy_argv = argv;\n    hsy_init_globals();\n    "
+comptime ARGS: str = "hsy_argc = argc;\n    hsy_argv = argv;\n    hsy_hash_start();\n    hsy_init_globals();\n    "
 
 manual fn emit_program(e: &mut Emitter) -> str:
     # Operators the generated code calls by itself; `c[k]`, `x in c` and the like are calls in
