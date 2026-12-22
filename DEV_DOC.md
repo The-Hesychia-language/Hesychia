@@ -33,8 +33,6 @@ bootstrap/hsy run examples/milestone.hsy
 
 ### What the language holds
 
-Milestones 1 to 6: the `manual` level with structs, enums, ownership, strings, vectors, errors, traits, generic functions and lambdas, across several modules. Milestone 7: the `managed` level.
-
 - `manual fn`, parameters with defaults (compile-time values, including a variant without fields such as `Speed.Slow`, and `[]` or `{}` for an empty `vector`, `dict` or `set`, made anew at each call), named arguments; fields take the same defaults, and `S()` builds a struct with private fields when its public ones all have a default
 - `mut` / `const` variables with explicit types, tuple destructuring (`a, b = pair` in `managed`)
 - Integers (`i8`…`i128`, `u8`…`u128`, `size`, `offset`), `f32`, `f64`, `bool`, `char`; conversions `T(x)` (stops if it does not fit), `T.checked(x)` (`Optional[T]`), `T.truncate(x)` (low bits; floats toward zero, saturated), `T.reinterpret(x)` (same bits, same size); `char(n)` stops unless `n` is a Unicode scalar value (from 0 to 0x10FFFF, surrogates excluded), `char.checked(n)` gives `None` for the others, and `u32(c)` gives a `char`'s code point
