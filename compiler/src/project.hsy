@@ -55,6 +55,8 @@ manual struct Manifest:
     targets: vector[Platform]
     # `[settings] links`: C libraries the binary is linked with.
     links: vector[str]
+    # `[settings] release`: optimized builds unless `--debug` asks otherwise.
+    release: bool
     # `[[bin]]`: empty for one binary named after the project, from `src/main.hsy`.
     bins: vector[Bin]
 
@@ -196,11 +198,22 @@ manual fn read_manifest(dir: &str) -> Manifest raises ProjectError:
                 raise failure(f"{path}: `heap_threshold` is a size in bytes")
     mut targets: vector[Platform] = []
     mut links: vector[str] = []
+    mut release: bool = False
     if settings is not None:
+        release = check read_release(&settings, &path)
         targets = check read_targets(&settings, &path)
         links = check read_links(&settings, &path)
     const bins: vector[Bin] = check read_bins(&table, dir, &path)
-    return Manifest(name=name, version=version, dependencies=dependencies, heap_threshold=heap_threshold, targets=targets, links=links, bins=bins)
+    return Manifest(name=name, version=version, dependencies=dependencies, heap_threshold=heap_threshold, targets=targets, links=links, release=release, bins=bins)
+
+manual fn read_release(settings: &Value, shown: &str) -> bool raises ProjectError:
+    match field(settings, "release"):
+        case None:
+            return False
+        case Value.Bool(wanted):
+            return wanted
+        case _:
+            raise failure(f"{shown}: `release` is `true` or `false`")
 
 manual fn read_targets(settings: &Value, shown: &str) -> vector[Platform] raises ProjectError:
     mut targets: vector[Platform] = []

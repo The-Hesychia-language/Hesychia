@@ -174,6 +174,28 @@ manual fn settings_name_the_targets(c: &mut Check):
     const one: Ran = hsy(c, &app, &["build", "-o", "app"])
     c.expect(one.err.contains("several targets"), &f"-o with several targets:\n{one.err}")
 
+manual fn settings_make_release_the_default(c: &mut Check):
+    const dir: str = workspace(c, "projects/release")
+    _ = printed(c, &hsy(c, &dir, &["new", "app"]))
+    const app: str = fs.join(&dir, "app")
+    const manifest: str = read(&fs.join(&app, "hesychia.toml"))
+    write(&fs.join(&app, "hesychia.toml"), &f"{manifest}\n[settings]\nrelease = \"yes\"\n")
+    const refused: Ran = hsy(c, &app, &["build"])
+    c.expect(refused.err.contains("`release` is `true` or `false`"), &f"a text for `release`:\n{refused.err}")
+    write(&fs.join(&app, "hesychia.toml"), &f"{manifest}\n[settings]\nrelease = true\n")
+    const suffix: str = ".exe" if windows() else ""
+    const built: Ran = hsy(c, &app, &["build"])
+    c.expect(built.err.contains("`release` profile"), &f"the profile of `hsy build`:\n{built.err}")
+    c.expect(fs.exists(&fs.join(&app, &("target/release/app" + suffix))), "no release binary")
+    c.expect(not fs.exists(&fs.join(&app, "target/debug")), "a debug binary nobody asked for")
+    const ran: Ran = hsy(c, &app, &["run"])
+    c.expect(ran.ok() and ran.err.contains("`release` profile"), &f"the profile of `hsy run`:\n{ran.err}")
+    const debug: Ran = hsy(c, &app, &["build", "--debug"])
+    c.expect(debug.err.contains("`debug` profile"), &f"the profile of `--debug`:\n{debug.err}")
+    c.expect(fs.exists(&fs.join(&app, &("target/debug/app" + suffix))), "no debug binary")
+    const both: Ran = hsy(c, &app, &["build", "--debug", "--release"])
+    c.expect(both.err.contains("name two profiles"), &f"both profiles:\n{both.err}")
+
 manual fn env_or(name: &str, otherwise: &str) -> str:
     const found: Optional[str] = os.env(name)
     if found is None:
@@ -334,6 +356,7 @@ manual fn check_projects(c: &mut Check):
     a_name_in_two_places_is_refused(c)
     large_locals_go_to_the_heap(c)
     settings_name_the_targets(c)
+    settings_make_release_the_default(c)
     settings_link_c_libraries(c)
     a_quine_copies_the_project(c)
     several_binaries(c)

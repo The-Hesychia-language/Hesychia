@@ -140,6 +140,12 @@ manual fn bin_names(input: &Input) -> str:
         names_listed.push(f"`{bin[0]}`")
     return ", ".join(&names_listed)
 
+# Whether the project asks for optimized builds, `[settings] release`.
+manual fn wants_release(input: &Input) -> bool:
+    if input.project.manifest is None:
+        return False
+    return input.project.manifest.release
+
 # The targets of `[settings] targets`, or the host.
 manual fn targets(input: &Input) -> vector[Platform]:
     const manifest: Optional[Manifest] = input.project.manifest.copy()
