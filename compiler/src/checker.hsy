@@ -36,6 +36,8 @@ manual struct Var:
     constant: Optional[Value] = None
     # A `managed` value too large for the stack, kept on the heap and read through it.
     boxed: bool = False
+    # The variables a nested function captures with `&mut`: using it may change them.
+    changes: vector[(size, str)] = []
 
 # A rewrite of a node, recorded beside the node it applies to: a
 # reference read as its target, an `Optional` known to hold a value read as that value.
@@ -82,6 +84,14 @@ manual struct Checker:
     moved: dict[size, Span]
     # `Optional` places known to hold a value here: the variable and the place's text.
     narrowed: vector[(size, str)]
+    # Every place that stopped being narrowed since the body started, in order.
+    emptied: vector[(size, str)]
+    # For each open loop, innermost last: what is still narrowed wherever its turns end, and
+    # wherever a `break` leaves it.
+    turns: vector[(vector[(size, str)], vector[(size, str)])]
+    # The places a loop may empty, by where its body starts: `file:line:col place`. They are not
+    # narrowed when a turn starts, whatever they were before the loop.
+    loop_empties: dict[str, bool]
     ret: Type
     errors: vector[Type]
     fn_name: str
@@ -214,7 +224,7 @@ manual struct Checked:
 
 # Checks every body of the program. `items` are the modules' items after resolution.
 manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdlib: &vector[bool]) -> Checked raises Located | Unsupported:
-    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), reassigned=dict[size, Span](), param_conflicts=dict[size, Located](), spawned=dict[size, bool](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), lambda_bounds=[], comprehensions=0, heaped=dict[str, bool](), allocated=dict[str, bool](), lending=[], lend_error=None, locked=[], parallel_reads=[], workers=0, modes_forced=False, values=[], tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), matched=dict[size, Inside](), changes=[], mut_loops=dict[str, bool](), loop_names=dict[size, str](), own_loops=dict[str, bool](), loop_copies=dict[size, (str, Span)](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[], rewrites=[], out=[], methods_open=False, operator_call=ExprId(at=0), caught=Catch.All(""), lambdas=0, journal=[])
+    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], emptied=[], turns=[], loop_empties=dict[str, bool](), ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), reassigned=dict[size, Span](), param_conflicts=dict[size, Located](), spawned=dict[size, bool](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), lambda_bounds=[], comprehensions=0, heaped=dict[str, bool](), allocated=dict[str, bool](), lending=[], lend_error=None, locked=[], parallel_reads=[], workers=0, modes_forced=False, values=[], tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), matched=dict[size, Inside](), changes=[], mut_loops=dict[str, bool](), loop_names=dict[size, str](), own_loops=dict[str, bool](), loop_copies=dict[size, (str, Span)](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[], rewrites=[], out=[], methods_open=False, operator_call=ExprId(at=0), caught=Catch.All(""), lambdas=0, journal=[])
     for _ in range(len(items)):
         c.types.push(dict[size, Type]())
         c.marks.push(dict[size, Mark]())
@@ -525,7 +535,8 @@ manual fn set_stmt_rewrite(c: &mut Checker, at: size, owned kind: StmtKind):
     c.journal.push(Undo.StmtRewrite(c.file, at, c.rewrites[c.file].stmts.get(&at)))
     c.rewrites[c.file].stmts[at] = kind
 
-# Checks a body; a `managed` body is checked again while its variables get wider.
+# Checks a body; it is checked again when a loop empties what was narrowed before it, and a
+# `managed` body while its variables get wider.
 manual fn check_body(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: size) raises Located | Unsupported:
     c.is_managed = f.level == Level.Managed
     read_body(tables, c, f)
@@ -533,6 +544,7 @@ manual fn check_body(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: si
     c.copies = dict[str, bool]()
     c.mut_loops = dict[str, bool]()
     c.own_loops = dict[str, bool]()
+    c.loop_empties = dict[str, bool]()
     c.infer_raises = c.is_managed
     const original: Snapshot = snapshot(tables, c)
     const warnings: size = len(c.warnings)
@@ -541,7 +553,7 @@ manual fn check_body(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: si
     while True:
         c.recheck = False
         attempts += 1
-        const again: bool = c.is_managed and attempts < 64
+        const again: bool = attempts < 64
         try:
             check check_body_once(tables, c, f, index)
         except Located as e:
@@ -564,6 +576,8 @@ manual fn check_body_once(tables: &mut Tables, c: &mut Checker, f: &FnDecl, inde
     c.fn_name = f.name.copy()
     c.moved = dict[size, Span]()
     c.narrowed = []
+    c.emptied = []
+    c.turns = []
     c.copied = dict[size, Span]()
     c.moved_into = dict[size, (str, Span)]()
     c.matched = dict[size, Inside]()
@@ -817,6 +831,14 @@ manual fn mark_used(c: &mut Checker, name: &str):
     if at is not None:
         c.scopes[at[0]][at[1]][1].used = True
 
+# Records that a nested function is called, or lent to a call: what it captures with `&mut` may
+# have changed after it.
+manual fn note_run(c: &mut Checker, name: &str):
+    const var: Optional[Var] = local(c, name)
+    if var is not None:
+        for each in &var.changes:
+            forget_value(c, each[0], &each[1], False)
+
 # --- names bound inside a matched place ---
 
 # Whether one of two places holds the other, or they are the same: `a.b` and `a.b.c`.
@@ -871,7 +893,25 @@ manual fn check_block(tables: &mut Tables, c: &mut Checker, body: &vector[StmtId
     push_scope(c)
     check check_stmts(tables, c, body)
     pop_scope(c)
-    c.narrowed = narrowed
+    c.narrowed = in_both(&narrowed, &c.narrowed)
+
+# What is narrowed whichever of two ways the program took.
+manual fn in_both(a: &vector[(size, str)], b: &vector[(size, str)]) -> vector[(size, str)]:
+    mut both: vector[(size, str)] = []
+    for each in a:
+        for other in b:
+            if each[0] == other[0] and each[1] == other[1]:
+                both.push(each.copy())
+                break
+    return both
+
+# As `in_both`, for one more way that reaches the same point; `None` when none did yet.
+manual fn join_ways(ways: &mut Optional[vector[(size, str)]], one: &vector[(size, str)]):
+    const others: Optional[vector[(size, str)]] = ways.copy()
+    if others is None:
+        ways = one.copy()
+    else:
+        ways = in_both(&others, one)
 
 manual fn check_stmts(tables: &mut Tables, c: &mut Checker, body: &vector[StmtId]) raises Located | Unsupported:
     for i in range(len(body)):
@@ -959,6 +999,13 @@ manual fn check_stmt(tables: &mut Tables, c: &mut Checker, id: StmtId) raises Lo
         case StmtKind.Break | StmtKind.Continue:
             if c.loop_depth == 0:
                 raise error(c.file, span, "`break` and `continue` can only be used inside a loop")
+            if len(c.turns) > 0:
+                const last: size = len(c.turns) - 1
+                match stmt_kind(tables, c, id):
+                    case StmtKind.Break:
+                        c.turns[last][1] = in_both(&c.turns[last][1], &c.narrowed)
+                    case _:
+                        c.turns[last][0] = in_both(&c.turns[last][0], &c.narrowed)
         case StmtKind.Match(subject, cases):
             check check_match(tables, c, id, subject, &cases, span)
         case StmtKind.Raise(value):
@@ -1233,48 +1280,62 @@ manual fn widening_hint(tables: &Tables, c: &Checker, value: ExprId, current: &T
 
 # Each branch starts from the moves made before it; a move in a branch that falls through counts
 # afterwards. `x is not None` narrows `x` in its branch, `x is None` in the following ones, and
-# after the `if` when every branch leaves.
+# after the `if` when every branch leaves. What a branch that falls through empties is no longer
+# narrowed after the `if`.
 manual fn check_if(tables: &mut Tables, c: &mut Checker, branches: &vector[Branch], otherwise: &Optional[vector[StmtId]]) raises Located | Unsupported:
     const outer: vector[(size, str)] = c.narrowed.copy()
     mut merged: dict[size, Span] = c.moved.copy()
-    mut carried: vector[(size, str)] = []
-    mut exits: bool = True
-    const has_else: bool = otherwise is not None
+    mut ways: Optional[vector[(size, str)]] = None
     for branch in branches:
         const proven: vector[(size, str)] = narrowing(tables, c, branch.cond, True)
         const refuted: vector[(size, str)] = narrowing(tables, c, branch.cond, False)
+        const emptied: size = len(c.emptied)
         check check_condition(tables, c, branch.cond)
         const before: dict[size, Span] = c.moved.copy()
         const narrowed_here: vector[(size, str)] = c.narrowed.copy()
-        check branch_body(tables, c, &branch.body, &before, &proven, &mut merged, &mut exits)
+        add_proven(c, &proven, emptied)
+        check branch_body(tables, c, &branch.body, &before, &mut merged, &mut ways)
         c.moved = before
         c.narrowed = narrowed_here
-        for r in &refuted:
-            add_narrowed(c, r)
-            carried.push(r.copy())
+        add_proven(c, &refuted, emptied)
     const conditions: dict[size, Span] = c.moved.copy()
     const rest: Optional[vector[StmtId]] = otherwise.copy()
     if rest is not None:
-        check branch_body(tables, c, &rest, &conditions, &[], &mut merged, &mut exits)
+        check branch_body(tables, c, &rest, &conditions, &mut merged, &mut ways)
     else:
         for key in conditions.keys():
             merged[key] = conditions[key]
+        join_ways(&mut ways, &c.narrowed)
     c.moved = merged
-    c.narrowed = outer
-    if exits and not has_else:
-        for r in &carried:
-            add_narrowed(c, r)
+    const after: Optional[vector[(size, str)]] = ways
+    if after is None:
+        c.narrowed = outer
+    elif rest is not None:
+        c.narrowed = in_both(&outer, &after)
+    else:
+        c.narrowed = after
 
-manual fn branch_body(tables: &mut Tables, c: &mut Checker, body: &vector[StmtId], start: &dict[size, Span], extra: &vector[(size, str)], merged: &mut dict[size, Span], exits: &mut bool) raises Located | Unsupported:
+manual fn branch_body(tables: &mut Tables, c: &mut Checker, body: &vector[StmtId], start: &dict[size, Span], merged: &mut dict[size, Span], ways: &mut Optional[vector[(size, str)]]) raises Located | Unsupported:
     c.moved = start.copy()
-    for e in extra:
-        add_narrowed(c, e)
     check check_block(tables, c, body)
     if not leaves_block(tables, c, body):
-        exits = False
+        join_ways(ways, &c.narrowed)
     if not always_returns(tables, c, body):
         for key in c.moved.keys():
             merged[key] = c.moved[key]
+
+# Narrows what a condition proved, but what the condition itself emptied after that: `emptied`
+# is the length of `c.emptied` before it.
+manual fn add_proven(c: &mut Checker, proven: &vector[(size, str)], emptied: size):
+    for p in proven:
+        if not was_emptied(c, p, emptied):
+            add_narrowed(c, p)
+
+manual fn was_emptied(c: &Checker, entry: &(size, str), since: size) -> bool:
+    for i in range(since, len(c.emptied)):
+        if c.emptied[i][0] == entry[0] and c.emptied[i][1] == entry[1]:
+            return True
+    return False
 
 manual fn add_narrowed(c: &mut Checker, entry: &(size, str)):
     for each in &c.narrowed:
@@ -1282,20 +1343,26 @@ manual fn add_narrowed(c: &mut Checker, entry: &(size, str)):
             return
     c.narrowed.push(entry.copy())
 
-# Records that what a variable holds is changed.
+# Records that what a variable holds is changed, at `text`. A narrowed place changed as the value
+# it holds, `x.name = ...` or `x.push(...)`, still holds one.
 manual fn forget_narrowing(c: &mut Checker, var: size, text: &str, at: Span):
     note_use(c, var, 1, None)
     c.changes.push((var, text.copy(), at, c.loop_depth))
     const copied: Optional[(str, Span)] = c.loop_copies.get(&var)
     if copied is not None and c.lend_error is None:
         c.lend_error = error(c.file, copied[1], f"this loop gives `{copied[0]}` another value, and also changes what it holds", "keep the new value in a variable of its own")
-    forget_value(c, var)
+    forget_value(c, var, text, True)
 
-# Records that a variable is changed: what it was narrowed to no longer holds.
-manual fn forget_value(c: &mut Checker, var: size):
+# Records that a place is changed: what it and its parts were narrowed to no longer holds.
+# `inside`: the change was to the value a narrowed place holds, which it still does.
+manual fn forget_value(c: &mut Checker, var: size, text: &str, inside: bool):
+    const before: vector[(size, str)] = c.narrowed.copy()
     mut kept: vector[(size, str)] = []
-    for each in &c.narrowed:
-        if each[0] != var:
+    for each in &before:
+        const same: bool = each[1] == text
+        if each[0] == var and ((same and not inside) or each[1].starts_with(&f"{text}.")):
+            c.emptied.push(each.copy())
+        else:
             kept.push(each.copy())
     c.narrowed = kept
     for i in range(len(c.iterating)):
@@ -1378,6 +1445,16 @@ manual fn check_assign(tables: &mut Tables, c: &mut Checker, target: ExprId, op:
                 inferred = c.scopes[found[0]][found[1]][1].inferred.copy()
         case _:
             pass
+    # `x = next(x)`: the value is read before `x` changes, while it is still narrowed. The place
+    # itself takes an `Optional`, narrowed or not.
+    const written: Optional[str] = written_place(tables, c, target)
+    const before: vector[(size, str)] = c.narrowed.copy()
+    if op is None and written is not None:
+        mut others: vector[(size, str)] = []
+        for each in &before:
+            if each[1] != written:
+                others.push(each.copy())
+        c.narrowed = others
     match expr_kind(tables, c, target):
         case ExprKind.Name(name):
             ty = check assign_to_variable(tables, c, target, &name, op is not None)
@@ -1387,6 +1464,9 @@ manual fn check_assign(tables: &mut Tables, c: &mut Checker, target: ExprId, op:
                     refilled = var.id
         case _:
             ty = check assign_to_part(tables, c, target)
+    const changed: vector[(size, str)] = c.narrowed.copy()
+    if op is None and written is not None:
+        c.narrowed = before.copy()
     const outer: Optional[size] = c.refilled
     c.refilled = refilled
     try:
@@ -1399,6 +1479,11 @@ manual fn check_assign(tables: &mut Tables, c: &mut Checker, target: ExprId, op:
         c.refilled = outer
         raise u
     c.refilled = outer
+    if op is None and written is not None:
+        for each in &before:
+            if len(in_both(&[each.copy()], &changed)) == 0:
+                c.emptied.push(each.copy())
+        c.narrowed = in_both(&changed, &c.narrowed)
     if refilled is not None:
         _ = c.moved.remove(&refilled)
 
@@ -1413,7 +1498,7 @@ manual fn check_assigned(tables: &mut Tables, c: &mut Checker, op: Optional[BinO
         check expect_type(c, &found, ty, expr_span(tables, c, value))
         return
     const key: Optional[str] = inferred.copy()
-    if key is None:
+    if key is None or ty.kind == Kind.Optional:
         check check_value(tables, c, value, ty)
         return
     # A wider value widens an inferred variable instead of being converted.
@@ -1452,13 +1537,14 @@ manual fn assign_to_variable(tables: &mut Tables, c: &mut Checker, target: ExprI
         mark_used(c, name)
         note_reassigned(c, var.id, span)
         c.changes.push((var.id, name.copy(), span, c.loop_depth))
-        forget_value(c, var.id)
+        forget_value(c, var.id, name, False)
         return deref_heap(tables, c, target, var.ty.copy())
     if var.ty.kind == Kind.Ref:
         if not var.ty.flag and not loop_needs_mut(c, var.id):
             check outside_write(c, name, span)
             raise error(c.file, span, f"cannot write through `{name}`, a `&` reference", "take the parameter as `&mut`")
         mark_used(c, name)
+        forget_value(c, var.id, name, False)
         set_mark(c, target.at, Mark.Deref)
         rewrite(c, target, ExprKind.Deref(hold(tables, c, target, &var.ty)))
         const inner: Type = var.ty.args[0].copy()
@@ -1471,7 +1557,7 @@ manual fn assign_to_variable(tables: &mut Tables, c: &mut Checker, target: ExprI
     _ = c.copied.remove(&var.id)
     note_reassigned(c, var.id, span)
     c.changes.push((var.id, name.copy(), span, c.loop_depth))
-    forget_value(c, var.id)
+    forget_value(c, var.id, name, False)
     set_type(c, target, &var.ty)
     return var.ty.copy()
 
@@ -1845,26 +1931,110 @@ manual fn check_range(tables: &mut Tables, c: &mut Checker, iter: ExprId) -> Typ
         rewrite(c, iter, ExprKind.Range(args[0], args[1], step))
     return element
 
-# A `while` condition runs on every turn, as the body does.
+# A `while` condition runs on every turn, as the body does: what it proves is narrowed in the
+# body. What a turn may empty is not narrowed when the next one starts; that is learned at the
+# end of the body, and the function is then checked again.
 manual fn check_loop_body(tables: &mut Tables, c: &mut Checker, cond: Optional[ExprId], body: &vector[StmtId]) raises Located | Unsupported:
     c.loop_depth += 1
     const leaves: Optional[size] = c.leaves_to
     c.leaves_to = None
+    const first: Span = stmt_span(tables, c, body[0])
+    const key: str = f"{c.file}:{first.line}:{first.col}"
+    mut start: vector[(size, str)] = []
+    const before: vector[(size, str)] = c.narrowed.copy()
+    for each in &before:
+        if f"{key} {each[1]}" in c.loop_empties:
+            c.emptied.push(each.copy())
+        else:
+            start.push(each.copy())
+    c.narrowed = start.copy()
+    const open: size = len(c.turns)
     try:
         const given: Optional[ExprId] = cond
         if given is not None:
+            const proven: vector[(size, str)] = narrowing(tables, c, given, True)
+            const emptied: size = len(c.emptied)
             check check_condition(tables, c, given)
+            c.turns.push((start.copy(), c.narrowed.copy()))
+            add_proven(c, &proven, emptied)
+        else:
+            c.turns.push((start.copy(), start.copy()))
         check check_block(tables, c, body)
     except Located as e:
-        c.leaves_to = leaves
-        c.loop_depth -= 1
+        # A test such as `x is None` fails while `x` is thought to be narrowed; the loop may
+        # give `x` another value further on.
+        for each in &start:
+            if gives_value(tables, c, body, &each[1]):
+                c.loop_empties[f"{key} {each[1]}"] = True
+                c.recheck = True
+        close_loop(c, leaves, open)
         raise e
     except Unsupported as u:
-        c.leaves_to = leaves
-        c.loop_depth -= 1
+        close_loop(c, leaves, open)
         raise u
+    if not leaves_block(tables, c, body):
+        c.turns[open][0] = in_both(&c.turns[open][0], &c.narrowed)
+    const kept: vector[(size, str)] = c.turns[open][0].copy()
+    const left: vector[(size, str)] = c.turns[open][1].copy()
+    for each in &start:
+        mut held: bool = False
+        for other in &kept:
+            held = held or (other[0] == each[0] and other[1] == each[1])
+        if not held:
+            c.loop_empties[f"{key} {each[1]}"] = True
+            c.recheck = True
+    close_loop(c, leaves, open)
+    c.narrowed = left
+
+manual fn close_loop(c: &mut Checker, leaves: Optional[size], open: size):
+    while len(c.turns) > open:
+        _ = c.turns.pop()
     c.leaves_to = leaves
     c.loop_depth -= 1
+
+# Whether the statements give the place written `text`, or one it is in, another value.
+manual fn gives_value(tables: &Tables, c: &Checker, stmts: &vector[StmtId], text: &str) -> bool:
+    for id in stmts:
+        mut inner: vector[vector[StmtId]] = []
+        match stmt_kind(tables, c, id):
+            case StmtKind.Assign(target, op, _):
+                const written: Optional[str] = written_place(tables, c, target)
+                if op is None and written is not None and (written == text or text.starts_with(&(written + "."))):
+                    return True
+            case StmtKind.If(branches, otherwise):
+                for b in &branches:
+                    inner.push(b.body.copy())
+                const rest: Optional[vector[StmtId]] = otherwise.copy()
+                if rest is not None:
+                    inner.push(rest)
+            case StmtKind.While(_, body) | StmtKind.For(_, _, body) | StmtKind.With(_, _, body):
+                inner.push(body.copy())
+            case StmtKind.Match(_, cases):
+                for case_ in &cases:
+                    inner.push(case_.body.copy())
+            case StmtKind.Try(body, handlers):
+                inner.push(body.copy())
+                for h in &handlers:
+                    inner.push(h.body.copy())
+            case _:
+                pass
+        for body in &inner:
+            if gives_value(tables, c, body, text):
+                return True
+    return False
+
+# `x` or `x.a.b` as written; `None` for any other expression.
+manual fn written_place(tables: &Tables, c: &Checker, id: ExprId) -> Optional[str]:
+    match expr_kind(tables, c, id):
+        case ExprKind.Name(name):
+            return name
+        case ExprKind.Field(base, name):
+            const owner: Optional[str] = written_place(tables, c, base)
+            if owner is None:
+                return None
+            return f"{owner}.{name}"
+        case _:
+            return None
 
 manual fn check_condition(tables: &mut Tables, c: &mut Checker, cond: ExprId) raises Located | Unsupported:
     const found: Type = check check_expr(tables, c, cond, simple(Kind.Bool))
@@ -2458,7 +2628,8 @@ manual fn check_binary(tables: &mut Tables, c: &mut Checker, op: BinOp, left: Ex
         except Unsupported as u:
             c.narrowed = outer
             raise u
-        c.narrowed = outer
+        # What the right side empties is not narrowed after it.
+        c.narrowed = in_both(&outer, &c.narrowed)
         check expect_type(c, &rt, &simple(Kind.Bool), expr_span(tables, c, right))
         return simple(Kind.Bool)
     if op == BinOp.Shl or op == BinOp.Shr:
@@ -3815,8 +3986,10 @@ manual fn check_arg_as_written(tables: &mut Tables, c: &mut Checker, arg: ExprId
                     # Passed as it is, even when an earlier look read it through `Deref`.
                     _ = remove_rewrite(c, arg.at)
                     set_type(c, arg, &var.ty)
+                    note_run(c, &name)
                     if mutable:
                         forget_narrowing(c, var.id, &name, expr_span(tables, c, arg))
+                        forget_value(c, var.id, &name, False)
                     return
         case _:
             pass
@@ -4571,8 +4744,11 @@ manual fn check_match(tables: &mut Tables, c: &mut Checker, stmt: StmtId, subjec
     check settle_changes(c)
     mut start: dict[size, Span] = c.moved.copy()
     mut merged: dict[size, Span] = start.copy()
+    mut entry: vector[(size, str)] = c.narrowed.copy()
+    mut ways: Optional[vector[(size, str)]] = None
     for i in range(len(cases)):
         c.moved = start.copy()
+        c.narrowed = entry.copy()
         const guard: Optional[ExprId] = cases[i].guard
         if guard is not None:
             # The guard runs before the case is taken: it reads what the pattern binds, through
@@ -4595,6 +4771,7 @@ manual fn check_match(tables: &mut Tables, c: &mut Checker, stmt: StmtId, subjec
                 raise u
             _ = c.scopes.pop()
             start = c.moved.copy()
+            entry = c.narrowed.copy()
             for key in start.keys():
                 merged[key] = start[key]
         push_scope(c)
@@ -4606,10 +4783,16 @@ manual fn check_match(tables: &mut Tables, c: &mut Checker, stmt: StmtId, subjec
             check declare(tables, c, &b[0], var)
         check check_block(tables, c, &cases[i].body)
         pop_scope(c)
+        if not leaves_block(tables, c, &cases[i].body):
+            join_ways(&mut ways, &c.narrowed)
         if not always_returns(tables, c, &cases[i].body):
             for key in c.moved.keys():
                 merged[key] = c.moved[key]
     c.moved = merged
+    const after: Optional[vector[(size, str)]] = ways
+    c.narrowed = entry
+    if after is not None:
+        c.narrowed = after
     # As code generation reads it: the place matched, how its cases reach it, and patterns
     # that know their variants.
     mut how: MatchBy = MatchBy.Value
@@ -5099,6 +5282,8 @@ manual fn cover(c: &mut Checker, coverage: &mut Coverage, index: size, span: Spa
 manual fn check_try(tables: &mut Tables, c: &mut Checker, stmt: StmtId, body: &vector[StmtId], handlers: &vector[Handler], span: Span) raises Located | Unsupported:
     c.tries.push([])
     mut failed: Optional[Located] = None
+    const narrowed: vector[(size, str)] = c.narrowed.copy()
+    const emptied: size = len(c.emptied)
     try:
         check check_block(tables, c, body)
     except Located as e:
@@ -5115,6 +5300,14 @@ manual fn check_try(tables: &mut Tables, c: &mut Checker, stmt: StmtId, body: &v
         reached = popped
     if len(reached) == 0:
         raise error(c.file, span, "nothing in this `try` can raise")
+    mut ways: Optional[vector[(size, str)]] = None
+    if not leaves_block(tables, c, body):
+        join_ways(&mut ways, &c.narrowed)
+    # The body may have failed anywhere: a clause knows only what no part of it emptied.
+    mut caught: vector[(size, str)] = []
+    for each in &narrowed:
+        if not was_emptied(c, each, emptied):
+            caught.push(each.copy())
     const after_body: dict[size, Span] = c.moved.copy()
     mut merged: dict[size, Span] = after_body.copy()
     mut coverage: Coverage = Coverage(whole=[], variants=[])
@@ -5124,6 +5317,7 @@ manual fn check_try(tables: &mut Tables, c: &mut Checker, stmt: StmtId, body: &v
     mut lowered: vector[Handler] = []
     for handler in handlers:
         c.moved = after_body.copy()
+        c.narrowed = caught.copy()
         push_scope(c)
         const bindings: vector[(str, Type, Span)] = check check_catch(tables, c, &handler.catch, &reached, &mut coverage, handler.span)
         lowered.push(Handler(catch=c.caught.copy(), body=handler.body.copy(), span=handler.span))
@@ -5132,10 +5326,16 @@ manual fn check_try(tables: &mut Tables, c: &mut Checker, stmt: StmtId, body: &v
             check declare(tables, c, &b[0], var)
         check check_block(tables, c, &handler.body)
         pop_scope(c)
+        if not leaves_block(tables, c, &handler.body):
+            join_ways(&mut ways, &c.narrowed)
         if not always_returns(tables, c, &handler.body):
             for key in c.moved.keys():
                 merged[key] = c.moved[key]
     c.moved = merged
+    const after: Optional[vector[(size, str)]] = ways
+    c.narrowed = caught
+    if after is not None:
+        c.narrowed = after
     mut uncaught: vector[Type] = []
     for i in range(len(reached)):
         if not coverage.whole[i]:
@@ -6091,6 +6291,7 @@ manual fn check_value_call(tables: &mut Tables, c: &mut Checker, call: ExprId, c
         check check_arg(tables, c, args[i], &function.args[i])
         ordered.push(args[i])
     check check_call_conflicts(tables, c, &None, &ordered, before)
+    note_run(c, callee)
     rewrite(c, call, ExprKind.CallValue(function_node(tables, c, callee, span), args.copy()))
     return function.args[count].copy()
 
@@ -6247,6 +6448,7 @@ manual fn check_captures(tables: &Tables, c: &mut Checker, captures: &vector[Cap
             raise error(c.file, capture.span, f"cannot capture `{capture.name}` with `&mut`", "its variable must be `mut`, or reached through `&mut`")
         if capture.mutable:
             forget_narrowing(c, var.id, &capture.name, capture.span)
+            forget_value(c, var.id, &capture.name, False)
         seen.push((capture.name.copy(), typed(Kind.Ref, [target], "", 0, 0, capture.mutable)))
     return seen
 
@@ -6299,6 +6501,11 @@ manual fn check_nested_with(tables: &mut Tables, c: &mut Checker, name: &str, ca
     if len(captures) > 0:
         value_ty = typed(Kind.Ref, [value_ty], "", 0, 0, False)
     const captured: vector[(str, Type)] = check check_captures(tables, c, captures)
+    mut changes: vector[(size, str)] = []
+    for capture in captures:
+        const taken: Optional[Var] = local(c, &capture.name)
+        if capture.mutable and taken is not None:
+            changes.push((taken.id, capture.name.copy()))
     const lowered: vector[Capture] = lowered_captures(c, captures)
     c.lambdas += 1
     const c_name: str = f"hsy_m{c.module}_{name}_nested_{c.lambdas}"
@@ -6325,7 +6532,8 @@ manual fn check_nested_with(tables: &mut Tables, c: &mut Checker, name: &str, ca
     if ret.kind != Kind.Void and not always_returns(tables, c, body):
         raise error(c.file, span, f"function `{name}` can end without returning a value")
     tables.fns.push(FnSig(params=params, ret=ret, errors=[], generics=[], values=[], variadic=False, c_name=c_name.copy(), receiver=None))
-    const var: Var = new_var(c, value_ty, False, span)
+    mut var: Var = new_var(c, value_ty, False, span)
+    var.changes = changes
     check declare(tables, c, name, var)
     return (c_name, lowered)
 
@@ -7179,8 +7387,11 @@ manual fn check_select(tables: &mut Tables, c: &mut Checker, cases: &vector[Sele
     # As the branches of an `if`: each starts from the same moves.
     const start: dict[size, Span] = c.moved.copy()
     mut merged: dict[size, Span] = start.copy()
+    const entry: vector[(size, str)] = c.narrowed.copy()
+    mut after: vector[(size, str)] = entry.copy()
     for i in range(len(cases)):
         c.moved = start.copy()
+        c.narrowed = entry.copy()
         const depth: size = len(c.scopes)
         push_scope(c)
         try:
@@ -7195,6 +7406,7 @@ manual fn check_select(tables: &mut Tables, c: &mut Checker, cases: &vector[Sele
                 _ = c.scopes.pop()
             raise e
         pop_scope(c)
+        after = in_both(&after, &c.narrowed)
         if not always_returns(tables, c, &cases[i].body):
             for key in c.moved.keys():
                 const at: Optional[Span] = c.moved.get(&key)
@@ -7203,13 +7415,16 @@ manual fn check_select(tables: &mut Tables, c: &mut Checker, cases: &vector[Sele
     const rest: Optional[vector[StmtId]] = otherwise.copy()
     if rest is not None:
         c.moved = start.copy()
+        c.narrowed = entry.copy()
         check check_block(tables, c, &rest)
+        after = in_both(&after, &c.narrowed)
         if not always_returns(tables, c, &rest):
             for key in c.moved.keys():
                 const at: Optional[Span] = c.moved.get(&key)
                 if at is not None:
                     merged[key] = at
     c.moved = merged
+    c.narrowed = after
 
 # Whether `wait` is a call to `time.sleep`.
 manual fn is_sleep(tables: &Tables, c: &Checker, wait: ExprId) -> bool:

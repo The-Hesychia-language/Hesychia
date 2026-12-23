@@ -1,0 +1,117 @@
+from io import print
+
+# `x is not None` holds until `x` itself takes another value: changing what it holds keeps it,
+# and a loop on it may give it the next one.
+
+managed struct Step:
+    name: str
+    tags: vector[str]
+    next: Optional[str] = None
+
+managed struct Box:
+    step: Optional[Step] = None
+    other: Optional[str] = None
+
+manual struct Count:
+    left: Optional[i32]
+
+manual fn after(n: i32) -> Optional[i32]:
+    if n > 2:
+        return None
+    return n + 1
+
+managed fn grow(text: str) -> Optional[str]:
+    if len(text) > 2:
+        return None
+    return text + "a"
+
+managed fn step(n: i64) -> Optional[Step]:
+    if n > 2:
+        return None
+    return Step(name=f"s{n}", tags=[f"t{n}"])
+
+manual fn countdown(count: &mut Count):
+    while count.left is not None:
+        print(f"left {count.left}")
+        count.left = None if count.left == 1 else count.left - 1
+
+manual fn total(values: &vector[Optional[i32]]) -> i32:
+    mut last: Optional[i32] = values[0].copy()
+    if last is None:
+        return 0
+    mut sum: i32 = 0
+    # What each turn finds is tested before the next one reads it.
+    for value in values:
+        sum += last
+        last = value
+        if last is None:
+            break
+    return sum
+
+manual fn numbers():
+    mut n: Optional[i32] = after(0)
+    while n is not None:
+        print(f"{n * 10}")
+        n = after(n)
+    mut count: Count = Count(left=2)
+    countdown(&mut count)
+    mut values: vector[Optional[i32]] = []
+    values.push(4)
+    values.push(5)
+    values.push(None)
+    print(f"{total(&values)}")
+
+managed fn texts():
+    text = grow("")
+    while text is not None:
+        print(text.upper())
+        text = grow(text)
+    found = grow("a")
+    found = "plain"
+    print(f"{found}")
+    if found is not None:
+        found = "k" + found
+    print(f"{found}")
+
+managed fn parts():
+    x = step(1)
+    if x is not None:
+        x.name = "new"
+        x.tags.push("more")
+        for tag in x.tags:
+            print(f"{x.name} {tag}")
+        x.name += "er"
+        print(x.name)
+    box = Box(step=step(2))
+    if box.step is not None:
+        box.other = "o"
+        box.step.name = "in"
+        print(box.step.name)
+        box.step.next = "n"
+        if box.step.next is not None:
+            box.step.tags.push(box.step.next)
+            print(f"{box.step.tags} {box.other}")
+        box.step = None
+    print(f"{box.step is None}")
+
+managed fn main():
+    numbers()
+    texts()
+    parts()
+# expect: 10
+# expect: 20
+# expect: 30
+# expect: left 2
+# expect: left 1
+# expect: 13
+# expect: A
+# expect: AA
+# expect: AAA
+# expect: 'plain'
+# expect: 'kplain'
+# expect: new t1
+# expect: new more
+# expect: newer
+# expect: in
+# expect: ['t2', 'n'] 'o'
+# expect: True

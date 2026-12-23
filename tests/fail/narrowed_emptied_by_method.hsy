@@ -1,0 +1,12 @@
+manual struct Box:
+    held: Optional[i32]
+
+    method clear(&mut self) -> bool:
+        self.held = None
+        return True
+
+manual fn main():
+    mut box: Box = Box(held=1)
+    if box.held is not None and box.clear():
+        const total: i32 = box.held
+# error: expected `i32`, found `Optional[i32]`

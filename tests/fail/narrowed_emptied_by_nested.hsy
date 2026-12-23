@@ -1,0 +1,13 @@
+manual fn some() -> Optional[i32]:
+    return 1
+
+manual fn main():
+    mut x: Optional[i32] = some()
+
+    manual fn clear[&mut x]():
+        x = None
+
+    if x is not None:
+        clear()
+        const total: i32 = x
+# error: expected `i32`, found `Optional[i32]`
