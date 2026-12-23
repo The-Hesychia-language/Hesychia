@@ -81,9 +81,13 @@ manual fn emit_stmt_kind(e: &mut Emitter, id: StmtId):
             mut statement: str = code + ";"
             if code.starts_with("({") and ty.kind != Kind.Void:
                 statement = f"(void){code};"
-            const dropped: Optional[str] = drop_temporary(e, &ty, &code)
-            if dropped is not None:
-                statement = dropped
+            # `_ = name` only reads it: its owner releases it.
+            if is_place(e, value):
+                statement = f"(void)({code});"
+            else:
+                const dropped: Optional[str] = drop_temporary(e, &ty, &code)
+                if dropped is not None:
+                    statement = dropped
             line(e, &statement)
         case StmtKind.If(branches, otherwise):
             emit_if(e, &branches, &otherwise)
@@ -947,6 +951,7 @@ manual fn hoist_expr(e: &mut Emitter, root: ExprId) -> bool:
         return False
     mut walk: Walk = Walk(total=total, seen=0, next=e.temps, dry=False, hoisted=[], count=0)
     walk_children(e, &mut walk, root)
+    own_part(e, root)
     e.temps = walk.next
     const any: bool = len(walk.hoisted) > 0
     for taken in &walk.hoisted:
@@ -1159,6 +1164,8 @@ manual fn walk_children(e: &mut Emitter, walk: &mut Walk, id: ExprId):
 # borrowed value stays where it is, in its variable.
 manual fn visit(e: &mut Emitter, walk: &mut Walk, id: ExprId, borrowed: bool):
     walk_children(e, walk, id)
+    if not walk.dry and not borrowed:
+        own_part(e, id)
     const failing: bool = fails_here(e, id)
     if failing:
         walk.seen += 1
@@ -1179,6 +1186,39 @@ manual fn visit(e: &mut Emitter, walk: &mut Walk, id: ExprId, borrowed: bool):
     else:
         set_node(e, id, ExprKind.Name(name.copy()))
     walk.hoisted.push((name, taken))
+
+# A part of a value taken out into a variable is copied where it is kept: the variable is
+# released too.
+manual fn own_part(e: &mut Emitter, id: ExprId):
+    const ty: Type = ety(e, id)
+    if part_of_early(e, id) and e.types.table.needs_drop(&ty):
+        const part: ExprId = add_node(e, ex(e, id), espan(e, id), &ty)
+        set_node(e, id, ExprKind.CopyOf(part))
+
+# Whether `id` is a part of a value taken out into a variable that keeps it.
+manual fn part_of_early(e: &Emitter, id: ExprId) -> bool:
+    match ex(e, id):
+        case ExprKind.Field(base, _) | ExprKind.Index(base, _):
+            return is_early(e, base) or part_of_early(e, base)
+        case ExprKind.CallTo(_, _, args, _):
+            if len(args) == 0 or ety(e, id).kind != Kind.Ptr:
+                return False
+            match ex(e, args[0]):
+                case ExprKind.AddrOf(_, inner):
+                    return is_early(e, inner) or part_of_early(e, inner)
+                case _:
+                    return False
+        case _:
+            return False
+
+manual fn is_early(e: &Emitter, id: ExprId) -> bool:
+    match ex(e, id):
+        case ExprKind.Name(name):
+            return name.starts_with("hsy_early")
+        case ExprKind.CallTo(_, _, _, _):
+            return part_of_early(e, id)
+        case _:
+            return False
 
 # A value computed by a call, or owning what it builds.
 manual fn produces(e: &Emitter, id: ExprId, ty: &Type) -> bool:

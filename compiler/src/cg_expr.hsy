@@ -43,12 +43,46 @@ manual fn is_place(e: &Emitter, id: ExprId) -> bool:
         case ExprKind.Index(base, _):
             # What a pointer points to, such as the item `c[k]` finds through `Index`.
             if ety(e, base).kind == Kind.Ptr:
-                return True
+                return not finds_in_temporary(e, base)
             return is_place(e, base)
         case ExprKind.Field(base, _) | ExprKind.Unwrap(base):
             return is_place(e, base)
         case _:
             return False
+
+# Whether a pointer is what a call finds in a value made for that call, `make()["key"]`.
+manual fn finds_in_temporary(e: &Emitter, id: ExprId) -> bool:
+    match ex(e, id):
+        case ExprKind.CallTo(_, _, args, _):
+            if len(args) == 0:
+                return False
+            match ex(e, args[0]):
+                case ExprKind.AddrOf(_, inner):
+                    return not is_place(e, inner)
+                case _:
+                    return False
+        case _:
+            return False
+
+# The item found in a temporary: copied before the temporary is released.
+manual fn emit_found(e: &mut Emitter, id: ExprId, base: ExprId, index: ExprId) -> str:
+    match ex(e, base):
+        case ExprKind.CallTo(_, _, args, target):
+            const function: Optional[str] = target.copy()
+            if function is None:
+                panic("calls are resolved")
+            const passed: Passed = pass_args(e, &args, True)
+            const ty: Type = ety(e, id)
+            const c: str = c_type(&mut e.types, &ty)
+            const found: str = temp(e, "found")
+            const item: str = temp(e, "item")
+            const code: str = f"{function}({", ".join(&passed.values)})"
+            mut taken: str = f"{found}[{emit_expr(e, index)}]"
+            if e.types.table.needs_drop(&ty):
+                taken = f"{copy_fn(&mut e.types, &ty)}(&{taken})"
+            return f"({{ {passed.setup}{c}* {found} = {code}; {c} {item} = {taken}; {passed.cleanup}{item}; }})"
+        case _:
+            panic("found by a call")
 
 # A `shared` or `heap` value read through before any variable holds it, `find(5).name`: the function owns
 # it from there, until it ends or comes here again.
@@ -161,6 +195,8 @@ manual fn emit_expr(e: &mut Emitter, id: ExprId) -> str:
             return emit_field(e, id, base, &name)
         case ExprKind.Index(base, index):
             const base_ty: Type = ety(e, base)
+            if base_ty.kind == Kind.Ptr and finds_in_temporary(e, base):
+                return emit_found(e, id, base, index)
             # Indexes that run code are computed before the place is looked up.
             mut undo: vector[(ExprId, ExprKind)] = []
             mut setup: str = settle(e, id, &mut undo)

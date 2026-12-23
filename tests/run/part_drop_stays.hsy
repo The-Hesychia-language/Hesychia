@@ -1,0 +1,56 @@
+# What still reads out of a value no variable holds, when that value also holds one with a `Drop`.
+from io import print
+from thread import channel
+
+manual struct File(Drop):
+    name: str
+
+    method drop(&mut self):
+        print(f"closing {self.name}")
+
+manual enum Slot:
+    Empty
+    Full(file: File)
+
+manual struct Archive:
+    file: File
+    title: str
+
+manual struct Shelf(Index):
+    files: vector[File]
+
+    method index(&self, at: &i32) -> ptr[File]:
+        return ptr(&self.files[size(at)])
+
+manual fn open_archive(name: &str) -> Archive:
+    return Archive(File(name.copy()), "letters")
+
+managed fn shared_archive() -> shared[Archive]:
+    return shared(open_archive("shared"))
+
+managed fn main():
+    print(open_archive("one").title)
+    archive = open_archive("two")
+    print(archive.file.name)
+    print(shared_archive().file.name)
+    slot = Slot.Empty
+    slot = Slot.Full(File("three"))
+    match slot:
+        case Slot.Full(file):
+            print(file.name)
+        case Slot.Empty:
+            print("empty")
+    shelf = Shelf([File("four")])
+    print(shelf[0].name)
+    sender = channel[i32]()[0]
+    _ = sender
+# expect: closing one
+# expect: letters
+# expect: two
+# expect: shared
+# expect: three
+# expect: closing three
+# expect: four
+# expect: closing four
+# expect: closing two
+# expect: closing shared

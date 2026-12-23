@@ -495,6 +495,14 @@ for item in items:
         continue
     print(f"{item}")
 ```
+A `while` narrows too, and the value may then be replaced for the next turn:
+```python
+line = next_line(f)
+while line is not None:
+    print(line)
+    line = next_line(f)
+```
+Changing what the value holds, `x.name = "new"`, keeps it narrowed. Giving `x` itself another value ends it, for everything that may run afterwards: test `x` again.
 
 ---
 
@@ -516,6 +524,7 @@ A field that may be left out.
 ```python
 managed struct Options:
     path: str
+    mode: str = "fast"
     retries: i64 = 3
 
 o = Options(path="a")
@@ -823,6 +832,11 @@ manual struct File(Drop):
 
     method drop(&mut self):
         print(f"closing {self.name}")
+```
+A value that implements `Drop` is never copied, so it stays in the value that holds it. Keep that value in a variable to use it: `open_archive().file` is refused.
+```python
+const archive: Archive = open_archive()
+print(archive.file.name)
 ```
 
 ---
@@ -1306,6 +1320,12 @@ start = time.now()
 time.sleep(10, unit=time.Unit.Ms)
 print(f"{time.elapsed(start, unit=time.Unit.Ms)}")
 ```
+Dates are read as timestamps, in seconds:
+```python
+t = time.parse("2026-12-23T09:53:00+02:00")
+u = time.parse("23/12/2026", format="dd/mm/yyyy")
+print(f"{time.date(t)} {(t - u) / 3600.0}")
+```
 
 ### `os`
 Command line, environment and processes.
@@ -1397,6 +1417,7 @@ user = json.parse[User](text)
 value = json.parse(text)          # a json.Value, without a type
 print(json.to_text(user, indent=2))
 ```
+A field that the text leaves out takes its default, or `None` for an `Optional`; without either, `JsonError` says which one is missing. `toml` does the same.
 
 ### `csv`
 Load and write tables.
@@ -1412,6 +1433,21 @@ A struct reads each row, its fields from the columns of their names:
 ```python
 users = csv.load[User](f)         # vector[User]
 csv.dump(users)                   # the field names, then a row each
+```
+A file from a spreadsheet, whatever its encoding, separator and decimal comma:
+```python
+table = csv.tidy(fs.read_bytes("sales.csv"))    # the column names, then the rows
+```
+
+### `sql`
+The rows of an SQL export, without a database.
+```python
+import sql
+
+tables = sql.parse(text)          # each table's name to its rows
+for name, rows in tables.items():
+    print(f"{name}: {rows[0]}")   # the column names come first
+print(csv.to_text(tables["users"]))
 ```
 
 ### `re`
@@ -1459,6 +1495,18 @@ if r.status == http.Status.Ok and http.media_type(r) == "text/html":
     tags = html.tags(r.body)
 print(f"{http.code(r.status)} {r.final_url}")
 sent = http.post("https://example.com/search", "q=tea".bytes())
+```
+Answer a browser on this machine, for a program whose window is a page:
+```python
+listener = net.listen("127.0.0.1", 8080, timeout=5.0)
+while True:
+    try:
+        conn = net.accept(listener)
+        request = http.receive(conn)
+        if request is not None and http.is_local(request):
+            http.respond(conn, page.bytes())
+    except IoError as _:
+        pass                                      # nobody came, or a client left
 ```
 
 ### `http.Session`
@@ -1626,6 +1674,12 @@ import ai.llm
 
 model = llm.load("models/mistral-7b-instruct.Q4_K_M.gguf")
 text = llm.generate(model, "Il était une fois", max_tokens=200)
+```
+Make it choose, to sort texts: the answer is always one of the options.
+```python
+kinds = ["invoice", "letter", "other"]
+messages = [llm.Message(role=llm.Role.System, text=rules), llm.Message(role=llm.Role.User, text=letter)]
+kind = kinds[llm.chat_choose(model, messages, kinds, cache="read")]   # the rules are read once, then kept
 ```
 
 ### Streaming

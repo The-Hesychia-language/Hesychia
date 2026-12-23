@@ -33,7 +33,7 @@ bootstrap/hsy run examples/milestone.hsy
 
 ### What the language holds
 
-- `manual fn`, parameters with defaults (compile-time values, including a variant without fields such as `Speed.Slow`, and `[]` or `{}` for an empty `vector`, `dict` or `set`, made anew at each call), named arguments; fields take the same defaults, and `S()` builds a struct with private fields when its public ones all have a default
+- `manual fn`, parameters with defaults (compile-time values, including texts and a variant without fields such as `Speed.Slow`, and `[]` or `{}` for an empty `vector`, `dict` or `set`, made anew at each call), named arguments; fields take the same defaults, and `S()` builds a struct with private fields when its public ones all have a default
 - `mut` / `const` variables with explicit types, tuple destructuring (`a, b = pair` in `managed`)
 - Integers (`i8`…`i128`, `u8`…`u128`, `size`, `offset`), `f32`, `f64`, `bool`, `char`; conversions `T(x)` (stops if it does not fit), `T.checked(x)` (`Optional[T]`), `T.truncate(x)` (low bits; floats toward zero, saturated), `T.reinterpret(x)` (same bits, same size); `char(n)` stops unless `n` is a Unicode scalar value (from 0 to 0x10FFFF, surrogates excluded), `char.checked(n)` gives `None` for the others, and `u32(c)` gives a `char`'s code point
 - `struct` with fields, `priv` fields, methods (`&self`, `&mut self`, `owned self`) and static methods
@@ -149,7 +149,7 @@ parallel for i in range(1000):
         n += i
 ```
 
-`parallel for` runs its body on every core, over `range(...)`, `&v` or `&mut v` (in `managed`, `v`, lent with `&mut` when the body changes a part of its item; `&mut v` to give the items other values). The body reads what is outside it, and changes only its item or an `atomic`; it cannot `break`, `return` or let an error out, and `continue` ends its item's turn. The items are cut into one slice per core, and the loop ends when every slice is done. The slices run on threads started at the first `parallel for` and kept for the rest of the program, one per core; a `parallel for` that starts while another runs, inside it or in another thread, starts threads of its own.
+`parallel for` runs its body on every core, over `range(...)`, `&v` or `&mut v` (in `managed`, `v`, lent with `&mut` when the body changes a part of its item; `&mut v` to give the items other values). The body reads what is outside it, and changes only its item or an `atomic`; it cannot `break`, `return` or let an error out, and `continue` ends its item's turn. The items are cut into four slices per core, taken one after the other by the threads that are free, so that a slow core does fewer of them, and the loop ends when every slice is done. The slices run on threads started at the first `parallel for` and kept for the rest of the program, one per core; a `parallel for` that starts while another runs, inside it or in another thread, starts threads of its own.
 
 ```python
 parallel for x in &mut values:
@@ -380,7 +380,9 @@ For names and paths taken from outside (a URL, an HTTP header, an archive), wher
 
 ### `time`
 
-`now()` gives an `Instant`; `elapsed(start)`, `sleep(x)` and `timestamp()` count in seconds unless `unit=` is another `time.Unit`: `H`, `M`, `S`, `Ms`, `Us`, `Ns` (`unit.nanoseconds()` gives its length); `date(t)` gives a `Date` written `2026/11/16 00:06:00`, in UTC
+`now()` gives an `Instant`; `elapsed(start)`, `sleep(x)` and `timestamp()` count in seconds unless `unit=` is another `time.Unit`: `H`, `M`, `S`, `Ms`, `Us`, `Ns` (`unit.nanoseconds()` gives its length); `date(t)` gives a `Date` written `2026/11/16 00:06:00`, in UTC.
+
+`parse(text)` gives the timestamp of a date as files write them: `2026-12-23`, `2026/12/23 09:53`, `2026-12-23T09:53:07.250+02:00` (UTC when it says no offset); `parse(text, format="dd/mm/yyyy")` reads `23/12/2026`, as `format` says it is written (`yyyy` or `yy`, `mm` or `m`, `dd` or `d`), a time after it still read; anything else, or a day that does not exist, raises `TimeError` with a `reason`. `days_to(year, month, day)` counts the days from 1 January 1970
 
 ### `mem`
 
@@ -408,15 +410,21 @@ Reads a text piece by piece, for parsers written by hand: `s = scan.over(text)` 
 
 ### `csv`
 
-`load[vector](f, sep=",")` to rows of fields, `load[dict](f)` to a `dict` per row keyed by the header; `load[User](f)` to a `User` per row, each field from the column of its name (a text, a number, a `bool` written `true`/`false`, a `managed enum` by the word of its case, or an `Optional` of them, an empty cell being `None`; other columns are passed over); `parse[vector](text)`, `parse[dict](text)` and `parse[User](text)` read a text the same way; `dump(rows, to=stdout)` writes any of them, structs with their field names as the header, and `to_text(rows, sep=",")` gives the text; `CsvError` has the `line`, the `column` at fault (or `""`) and a `reason`
+`load[vector](f, sep=",")` to rows of fields, `load[dict](f)` to a `dict` per row keyed by the header; `load[User](f)` to a `User` per row, each field from the column of its name (a text, a number, a `bool` written `true`/`false`, a `managed enum` by the word of its case, or an `Optional` of them, an empty cell being `None`; other columns are passed over); `parse[vector](text)`, `parse[dict](text)` and `parse[User](text)` read a text the same way; `dump(rows, to=stdout)` writes any of them, structs with their field names as the header, and `to_text(rows, sep=",")` gives the text; `CsvError` has the `line`, the `column` at fault (or `""`) and a `reason`.
+
+`tidy(bytes)` reads a file as spreadsheets export it, into rows of fields, the column names first: it finds the encoding (`decode`: UTF-8, UTF-16, or Windows-1252 as Excel writes) and the separator (`guess_sep`: `,`, `;`, a tab or `|`), takes off the spaces around cells, names the columns that have no name or share one, and, unless the separator is a comma, writes `12,5` as `12.5`
+
+### `sql`
+
+Reads the rows of an SQL export (`pg_dump`, `mysqldump`, SQLite's `.dump`), without a database: `parse(text, null="")` gives a `dict` from each table's name to a `vector[vector[str]]`, its column names then its rows, as `csv.parse[vector]` gives a CSV file. It reads `CREATE TABLE`, `INSERT ... VALUES` and `COPY ... FROM stdin`; a cell is the text of its value, `null` for NULL. Keys, types and links are left out, and the other statements passed over (`UPDATE`, `DELETE`, `ALTER TABLE`). What it cannot read raises `SqlError`, with the `line` and a `reason`, rather than lose rows
 
 ### `json`
 
-`parse[User](text)` reads a text as a struct, as `csv.parse` does, and `to_text(user, indent=0)` writes one: each field from the key of its name. A field is a text, a number, a `bool`, a struct, a `vector`, a `dict` from texts, an `Optional` (absent or `null` is `None`) or a `Value`, and a `managed enum` is the text of its case (`Mode.DryRun` is `"dry-run"`); keys that name no field are passed over; `parse[vector[User]](text)` reads a list. `load[User](f)` and `dump(user, to=stdout, indent=0)` do the same with a file. Without a type, `parse(text)` and `load(f)` give a `json.Value` (`Null`, `Bool`, `Number`, `Text`, `List`, `Object`). `JsonError` says what is wrong, and where: `line` and `column` in the text (from 1), or, for a value that does not fit, `0` and a `reason` that starts with where: `users[2].age: expected a number`
+`parse[User](text)` reads a text as a struct, as `csv.parse` does, and `to_text(user, indent=0)` writes one: each field from the key of its name. A field is a text, a number, a `bool`, a struct, a `vector`, a `dict` from texts, an `Optional` (absent or `null` is `None`) or a `Value`, and a `managed enum` is the text of its case (`Mode.DryRun` is `"dry-run"`); an absent key gives the field's default, and is refused when it has none; keys that name no field are passed over; `parse[vector[User]](text)` reads a list. `load[User](f)` and `dump(user, to=stdout, indent=0)` do the same with a file. Without a type, `parse(text)` and `load(f)` give a `json.Value` (`Null`, `Bool`, `Number`, `Text`, `List`, `Object`). `JsonError` says what is wrong, and where: `line` and `column` in the text (from 1), or, for a value that does not fit, `0` and a `reason` that starts with where: `users[2].age: expected a number`
 
 ### `toml`
 
-`parse[Config](text)` reads a TOML 1.0 document as a struct, as `json.parse` does: each field from the key of its name, a table for a struct or a `dict`, an array for a `vector`, an absent key for `None`, a `managed enum` from the text of its case; keys that name no field are passed over. `parse(text)` alone gives a `toml.Value` (`Text`, `Int`, `Float`, `Bool`, `Date`, `List`, `Table`, keys in their order), `load[T](f)` reads a file. Every form of TOML 1.0: the four kinds of strings, integers in decimal, hex, octal and binary, `inf` and `nan`, dates and times (as RFC 3339 text), arrays, inline tables, `[table]`, `[[array of tables]]` and dotted keys, and a key or table defined twice is refused. `TomlError` holds `line`, `column` and `reason` (`bin[1].path: missing` for a value that does not fit)
+`parse[Config](text)` reads a TOML 1.0 document as a struct, as `json.parse` does: each field from the key of its name, a table for a struct or a `dict`, an array for a `vector`, an absent key for the field's default, or `None` for an `Optional`, a `managed enum` from the text of its case; keys that name no field are passed over. `parse(text)` alone gives a `toml.Value` (`Text`, `Int`, `Float`, `Bool`, `Date`, `List`, `Table`, keys in their order), `load[T](f)` reads a file. Every form of TOML 1.0: the four kinds of strings, integers in decimal, hex, octal and binary, `inf` and `nan`, dates and times (as RFC 3339 text), arrays, inline tables, `[table]`, `[[array of tables]]` and dotted keys, and a key or table defined twice is refused. `TomlError` holds `line`, `column` and `reason` (`bin[1].path: missing` for a value that does not fit)
 
 ### `thread`
 
@@ -462,7 +470,9 @@ A request that gets no answer (no connection, a rejected certificate, a timeout,
 
 Cookies a server sets go back to that host only (one whose `Domain` does not contain the host is refused), on the paths under their `Path`, over HTTPS only when `Secure` (which a cookie set over `http://` cannot be), until their `Max-Age` or `Expires` (in any of the date formats servers send), and live as long as the session, written nowhere; `session.set_cookie(host, name, value)` adds one found elsewhere, `session.cookie(host, name)` gives one or `None`. `get` and `post` alone keep the cookies set along their own redirects.
 
-A program that uses `http` is linked with OpenSSL, as `net.connect_tls`
+A program that uses `http` is linked with OpenSSL, as `net.connect_tls`.
+
+The other side, for a program whose window is a page in the browser: `receive(conn, limit=52428800)` gives the `Request` that comes on a connection from `net.accept` (`verb`, `path` decoded, `query`, `headers`, `body`), or `None` if the client says nothing, and `respond(conn, body, content_type="text/html; charset=utf-8", status=Status.Ok, headers={})` answers it, one request a connection; a request that is broken or too large is refused with its status, and raises `IoError`. `is_local(request)` tells the program's own page from another site open in the same browser: refuse the requests it does not know. It is made for one machine, not to face the Internet
 
 ### `args`
 
@@ -560,11 +570,13 @@ Tools: `chat_tools[T](model, messages, max_tokens=256, temperature=..., top_k=..
 
 Token by token: `encode(model, text)` (the start token first when the model has one; special tokens written in the text, such as `<|eot_id|>`, are read as themselves), `state(model)` for a new text, `step(model, state, tokens, temperature=..., top_k=..., top_p=..., repeat_penalty=...)` reads tokens and picks the next one (temperature 0 takes the likeliest); tokens are read in blocks of 32, each weight read once for the block (on the processor and on the graphics card), `logits(state)` the scores of the whole vocabulary, `is_end(model, token)`, `decode(model, tokens)`, `piece(model, token)` the bytes of one token; `len(state)` counts the tokens read, and a state holds `model.context()` at most; its key-value cache keeps 16-bit floats, half the memory of 32-bit ones (on the graphics card too). `save_state(model, state, path)` writes a state to a file (its keys and values at every layer, little-endian), and `load_state(model, path)` reads it back, so that a long prompt is read once; a file saved for another model, of another version, or cut, raises `LlmError`.
 
-`Device.Gpu` runs on the graphics card through Vulkan, opened when the program starts (`libvulkan.so.1`, `vulkan-1.dll`, `libvulkan.1.dylib` with MoltenVK): nothing is needed to build, the weights are copied to the card once and every block of tokens runs as one list of compute shaders; there, one `State` at a time keeps its tokens (the newest one started). `Device.Auto`, the default, takes a graphics card when there is one and the processor otherwise; `Device.Cpu` stays on the processor, where the rows of each matrix are spread over the cores. `model.device()` and `model.device_name()` say where it runs. `count_tokens(model, text)` counts the tokens of a text, the start token included, to check that a prompt fits `model.context()`.
+`Device.Gpu` runs on the graphics card through Vulkan, opened when the program starts (`libvulkan.so.1`, `vulkan-1.dll`, `libvulkan.1.dylib` or `libMoltenVK.dylib` on a Mac, Homebrew's folder included: `brew install molten-vk`): nothing is needed to build, the weights are copied to the card once and every block of tokens runs as one list of compute shaders; there, one `State` at a time keeps its tokens (the newest one started). `Device.Auto`, the default, takes a graphics card when there is one and the processor otherwise; `Device.Cpu` stays on the processor, where the rows of each matrix are spread over the cores; the common quantized types (Q4_K, Q6_K, Q8_0, Q4_0) and the 16-bit cache use AVX2 on x86-64 or the dot products of ARMv8.2 (every Mac with Apple's chips), found when the program runs, and narrower instructions elsewhere. `model.device()` and `model.device_name()` say where it runs. `count_tokens(model, text)` counts the tokens of a text, the start token included, to check that a prompt fits `model.context()`.
 
 A distant model: `connect(base, name, key=None, timeout=300.0)` gives a `Model` served behind the chat API of OpenAI (`POST <base>/chat/completions`, which OpenAI, Mistral, Ollama, vLLM and llama-server answer), `key` a `Secret[str]` (`os.secret("OPENAI_API_KEY")`) sent as a bearer token; `chat`, `chat[T]` (asked as a `json_schema`), `chat_tools[T]` (the tools sent as functions) and `generate` (`<base>/completions`) work as for a model on this machine, so that a program changes one line to go from one to the other; `top_k` and `repeat_penalty` are not sent, `stream` writes the text once it is whole, an answer other than 200 raises `LlmError` with the server's message, and `device()` is `Device.Remote`. What needs the model's weights raises `LlmError` there (`step`, `save_state`, `load_state`, `chat_text`, `generate[T]`), or stops the program (`state`, `encode`, `decode`, `piece`, `is_end`, `count_tokens`).
 
-`LlmError` has a `reason`. A static Linux binary (musl) cannot open libraries, so it runs on the processor
+`LlmError` has a `reason`. A static Linux binary (musl) cannot open libraries, so it runs on the processor.
+
+`chat_choose(model, messages, options)` gives the place, among the texts of `options`, of the one the model answers with, by its scores alone: to sort texts or route requests; with `cache="folder"`, what comes before the last message (long instructions) is read once and kept there for the next runs. `choose(model, prompt, options, start="", cache="")` does the same on plain text, `start` being the part that is kept
 
 ### `ai.embed`
 
@@ -715,7 +727,7 @@ A comment written right above a declaration is what hover shows: document a func
 | `compiler/` | The compiler, `hsy`, written in Hesychia: lexer, parser, loader and projects, resolver, type checker, code generator, driver and language server (see `compiler/README.md`) |
 | `bootstrap/` | The compiler as C, one file per target of `targets.txt` (`x86_64-linux-gnu.c`...); `build.sh` and `build.bat` build the one of this machine with a C compiler, `update.sh` writes them all again from `compiler/` (see [Bootstrap](#bootstrap)) |
 | `stdlib/` | The standard library, in Hesychia, built into the compiler; `stdlib/ai/` holds `ai.llm`, `ai.embed` and their parts (weights, tokenizers, the transformer on the processor and on the graphics card, the GLSL of its shaders in `stdlib/ai/shaders/`); `stdlib/offsec/` holds OffSec, its modules for security work |
-| `runtime/` | The C runtime that programs carry, in plain C: allocation, `str`, `vector` (a template the compiler fills in per item type), `shared`, channels, threads, `net`, TLS, arenas, file maps, Vulkan compute for `ai.llm`, Unicode case tables. The compiler writes out only the pieces a program uses |
+| `runtime/` | The C runtime that programs carry, in plain C: allocation, `str`, `vector` (a template the compiler fills in per item type), `shared`, channels, threads, `net`, TLS, arenas, file maps, Vulkan compute and wide products for `ai.llm`, Unicode case tables. The compiler writes out only the pieces a program uses |
 | `bench/` | Benchmarks against C, C++, Rust and Python, with their results (see `bench/README.md`) |
 | `tests/` | The tests (`check.hsy`, see [Tests](#tests)), and the programs they build: `run/`, `fail/` and `panic/` must run, be rejected, or stop at runtime |
 | `tools/unicode_case.py` | Writes `runtime/case.c`, the Unicode case tables, from Python's Unicode data |

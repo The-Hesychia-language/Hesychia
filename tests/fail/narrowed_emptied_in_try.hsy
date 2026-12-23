@@ -1,0 +1,12 @@
+manual fn some() -> Optional[i32]:
+    return 1
+
+manual fn main():
+    mut x: Optional[i32] = some()
+    if x is not None:
+        try:
+            x = None
+            _ = check i32("k")
+        except ParseError as _e:
+            const total: i32 = x
+# error: expected `i32`, found `Optional[i32]`

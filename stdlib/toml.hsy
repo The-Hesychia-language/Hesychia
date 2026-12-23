@@ -647,7 +647,8 @@ priv manual fn read_radix(s: &mut Scanner, start: size) -> Value raises TomlErro
 # A struct is read from a table: each field from the key of its name. A field can be a text,
 # an integer, a float, a `bool`, a struct, a `vector`, a `dict` from texts, an `Optional` of
 # them (absent is `None`), or a `Value`; a text field also takes a date. A `managed enum` is
-# the text of its case: `Mode.DryRun` is "dry-run". Keys that name no field are passed over.
+# the text of its case: `Mode.DryRun` is "dry-run". A key left out gives the field's
+# default, and is refused when it has none. Keys that name no field are passed over.
 
 priv manual fn refused(reason: &str) -> TomlError:
     return TomlError(line=0, column=0, reason=f": {reason}")
@@ -758,7 +759,7 @@ priv manual fn fill[T](out: &mut T, value: &Value) raises TomlError:
                             check fill(&mut field(out, f), &entries[f.name])
                         except TomlError as e:
                             raise within(&e, f".{f.name}")
-                    elif not holds_optional(&field(out, f)):
+                    elif not f.has_default and not holds_optional(&field(out, f)):
                         raise TomlError(line=0, column=0, reason=f".{f.name}: missing")
             case _:
                 raise refused("expected a table")

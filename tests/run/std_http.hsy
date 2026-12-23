@@ -79,9 +79,9 @@ managed fn show(address: str):
         print(f"error: {e.reason}")
 
 managed fn main():
-    listener = net.listen("127.0.0.1", 47240, timeout=10.0)
+    listener = net.listen("127.0.0.1", 27240, timeout=10.0)
     t = spawn(serve, listener, 21)
-    base = "http://127.0.0.1:47240"
+    base = "http://127.0.0.1:27240"
 
     page = http.get(f"{base}/page")
     if page.status == http.Status.Ok:
@@ -120,31 +120,31 @@ managed fn main():
 # expect: ok
 # expect: a, b
 # expect: no server header
-# expect: 200 Status.Ok [] http://127.0.0.1:47240/chunked
+# expect: 200 Status.Ok [] http://127.0.0.1:27240/chunked
 # expect: [Wikipedia in
 # expect: chunks.]
-# expect: 200 Status.Ok [] http://127.0.0.1:47240/closed
+# expect: 200 Status.Ok [] http://127.0.0.1:27240/closed
 # expect: [until the end]
-# expect: 404 Status.NotFound [] http://127.0.0.1:47240/missing
+# expect: 404 Status.NotFound [] http://127.0.0.1:27240/missing
 # expect: []
-# expect: 418 Status.Other(code=418) [] http://127.0.0.1:47240/teapot
+# expect: 418 Status.Other(code=418) [] http://127.0.0.1:27240/teapot
 # expect: []
-# expect: 200 Status.Ok [text/html] http://127.0.0.1:47240/page
+# expect: 200 Status.Ok [text/html] http://127.0.0.1:27240/page
 # expect: [<p>hello</p>]
-# expect: 200 Status.Ok [] http://127.0.0.1:47240/echo/a%20b?q=1#frag
+# expect: 200 Status.Ok [] http://127.0.0.1:27240/echo/a%20b?q=1#frag
 # expect: [GET /echo/a%20b?q=1 HTTP/1.1
-# expect: Host: 127.0.0.1:47240
+# expect: Host: 127.0.0.1:27240
 # expect: User-Agent: hesychia-http
 # expect: Accept: */*
 # expect: Accept-Encoding: identity
 # expect: Connection: close]
 # expect: error: more than 5 redirects
-# expect: error: the answer ended before its body
+# expect: error: the connection closed before the end of the body
 # expect: error: not an HTTP answer: SSH-2.0-OpenSSH_9.6
 # expect: 10
 # expect: error: the body is larger than 5 bytes
 # expect: POST /echo HTTP/1.1
-# expect: Host: 127.0.0.1:47240
+# expect: Host: 127.0.0.1:27240
 # expect: User-Agent: hesychia-http
 # expect: Accept: */*
 # expect: Accept-Encoding: identity
@@ -152,7 +152,7 @@ managed fn main():
 # expect: Content-Type: application/x-www-form-urlencoded
 # expect: Content-Length: 19
 # expect: q=tea%20%26%20cakes
-# expect: http://127.0.0.1:47240/echo?after=post GET /echo?after=post HTTP/1.1
+# expect: http://127.0.0.1:27240/echo?after=post GET /echo?after=post HTTP/1.1
 # expect: error: only http:// and https:// addresses are taken
 # expect: error: the address has no host
 # expect: error: the port is not a number up to 65535

@@ -63,9 +63,9 @@ manual fn serve(owned listener: Listener, count: i64):
         print("server: bad length")
 
 managed fn main():
-    listener = net.listen("127.0.0.1", 47290, timeout=10.0)
+    listener = net.listen("127.0.0.1", 27290, timeout=10.0)
     t = spawn(serve, listener, 6)
-    model = llm.connect("http://127.0.0.1:47290/v1/", "tiny", key=Secret("k1"))
+    model = llm.connect("http://127.0.0.1:27290/v1/", "tiny", key=Secret("k1"))
     print(f"{model.device() == llm.Device.Remote} {model.device_name()}")
     messages = [llm.Message(role=llm.Role.System, text="be brief"), llm.Message(role=llm.Role.User, text="Salut")]
     print(llm.chat(model, messages, max_tokens=16, temperature=0.0, seed=7))
@@ -82,12 +82,12 @@ managed fn main():
     print(llm.chat(model, messages, stop=["\n"]))
     print(llm.generate(model, "Il était une fois", max_tokens=4))
     try:
-        broken = llm.connect("http://127.0.0.1:47290/v1", "broken")
+        broken = llm.connect("http://127.0.0.1:27290/v1", "broken")
         llm.chat(broken, messages)
     except llm.LlmError as e:
         print(e.reason)
     t.join()
-# expect: True http://127.0.0.1:47290/v1
+# expect: True http://127.0.0.1:27290/v1
 # expect: /v1/chat/completions [Bearer k1] {"model": "tiny", "messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "Salut"}], "max_tokens": 16, "temperature": 0.0, "top_p": 0.95, "seed": 7}
 # expect: Bonjour
 # expect: /v1/chat/completions [Bearer k1] {"model": "tiny", "messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "Salut"}], "max_tokens": 16, "temperature": 0.8, "top_p": 0.95, "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "schema": {"type": "object", "properties": {"ok": {"type": "boolean"}, "mood": {"type": "string", "enum": ["calm", "angry"]}}, "required": ["ok", "mood"]}}}}
@@ -99,4 +99,4 @@ managed fn main():
 # expect: /v1/completions [Bearer k1] {"model": "tiny", "prompt": "Il était une fois", "max_tokens": 4, "temperature": 0.8, "top_p": 0.95}
 # expect:  la suite
 # expect: /v1/chat/completions [] {"model": "broken", "messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "Salut"}, {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "weather", "arguments": "{\"city\":\"Lyon\"}"}}]}, {"role": "tool", "tool_call_id": "call_1", "content": "12 °C"}], "max_tokens": 256, "temperature": 0.8, "top_p": 0.95}
-# expect: http://127.0.0.1:47290/v1/chat/completions answered 401: bad key
+# expect: http://127.0.0.1:27290/v1/chat/completions answered 401: bad key

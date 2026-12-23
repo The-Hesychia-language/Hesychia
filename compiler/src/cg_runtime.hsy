@@ -28,7 +28,7 @@ manual fn runtime_scope_header() -> str:
 manual fn runtime_scope() -> str:
     return embed("../../runtime/scope.c")
 
-# `parallel for`: the items split into one slice per core.
+# `parallel for`: the items split into four slices per core.
 manual fn runtime_parallel() -> str:
     return embed("../../runtime/parallel.c")
 
@@ -71,6 +71,10 @@ manual fn runtime_pairs() -> str:
 # `ai.gpu`: Vulkan compute, opened when the program runs.
 manual fn runtime_gpu() -> str:
     return embed("../../runtime/gpu.c")
+
+# `ai.kernels`: quantized products with the widest instructions of the processor.
+manual fn runtime_dots() -> str:
+    return embed("../../runtime/dots.c")
 
 # `fs.map`: a file mapped into memory.
 manual fn runtime_map() -> str:

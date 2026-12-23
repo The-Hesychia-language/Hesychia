@@ -1008,7 +1008,7 @@ manual fn check_fits(value: &Value, ty: &Type, span: Span) raises Diagnostic:
         case Value.NoneValue:
             ok = ty.kind == Kind.Optional
         case Value.Str(_):
-            ok = ty.kind == Kind.Ref and not ty.flag and ty.args[0].kind == Kind.Str
+            ok = ty.kind == Kind.Str or (ty.kind == Kind.Ref and not ty.flag and ty.args[0].kind == Kind.Str)
         case _:
             ok = False
     if not ok:

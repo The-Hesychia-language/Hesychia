@@ -169,8 +169,10 @@ static void* hsy_gpu_library(void) {
 #if defined(_WIN32)
     return (void*)LoadLibraryA("vulkan-1.dll");
 #elif defined(__APPLE__)
-    void* lib = dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
-    if (!lib) lib = dlopen("libMoltenVK.dylib", RTLD_NOW | RTLD_LOCAL);
+    /* Homebrew's folder on Apple's chips is not among those macOS looks in. */
+    const char* names[] = {"libvulkan.1.dylib", "libMoltenVK.dylib", "/opt/homebrew/lib/libvulkan.1.dylib", "/opt/homebrew/lib/libMoltenVK.dylib"};
+    void* lib = NULL;
+    for (size_t i = 0; i < 4 && !lib; i++) lib = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
     return lib;
 #else
     void* lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
@@ -217,6 +219,13 @@ uint8_t* hsy_gpu_open(void) {
     info.ppEnabledExtensionNames = portability;
 #endif
     VkResult r = g->vkCreateInstance ? g->vkCreateInstance(&info, NULL, &g->instance) : -1;
+#ifdef __APPLE__
+    if (r == -7) { /* MoltenVK without a Vulkan loader may not know the extension, nor need it */
+        info.flags = 0;
+        info.enabledExtensionCount = 0;
+        r = g->vkCreateInstance(&info, NULL, &g->instance);
+    }
+#endif
     if (r != 0) {
         hsy_gpu_fail("vkCreateInstance", r);
         hsy_gpu_close((uint8_t*)g);

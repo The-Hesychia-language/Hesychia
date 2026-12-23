@@ -515,14 +515,7 @@ priv manual fn through_layer(c: &Config, layer: &Layer, s: &mut State, l: size, 
         kernels.rope(key, c.kv_heads, c.head_dim, s.pos + k, &c.speeds, c.neox)
         s.keys[l].store(s.pos + k, key)
         s.values[l].store(s.pos + k, s.v.row(k))
-    for k in range(count):
-        # Token `k` sees the positions up to its own, or its window of them.
-        mut first: size = 0
-        mut seen: size = s.pos + k + 1
-        if c.window > 0 and seen > c.window:
-            first = seen - c.window
-            seen = c.window
-        kernels.attend(s.xb2.row(k), s.q.row(k), s.keys[l].row(0), s.values[l].row(0), s.scores.row(0), c.heads, c.heads // c.kv_heads, c.head_dim, kv_dim, first, seen, s.context)
+    kernels.attend(&s.xb2, &s.q, s.keys[l].row(0), s.values[l].row(0), &s.scores, c.heads, c.heads // c.kv_heads, c.head_dim, kv_dim, s.pos, count, c.window)
     kernels.matmul(&[layer.o.copy()], &[s.xb.row(0)], &[wide], &s.xb2, count)
     for k in range(count):
         kernels.add(s.x.row(k), s.xb.row(k), c.dim)
