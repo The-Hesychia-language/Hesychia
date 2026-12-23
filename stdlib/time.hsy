@@ -1,5 +1,8 @@
-# time: measuring durations, waiting, and the date. Durations are in seconds unless `unit=`
+# time: measuring durations, waiting, and dates, written and read. Durations are in seconds unless `unit=`
 # says otherwise: `time.elapsed(start, unit=time.Unit.Ms)`.
+
+import scan
+from scan import Scanner
 
 # A unit of time, for `unit=`.
 manual enum Unit:
@@ -112,13 +115,19 @@ priv manual fn two(n: i64) -> str:
         return f"0{n}"
     return f"{n}"
 
-# The date of a timestamp in seconds, by default now.
-manual fn date(t: f64 = -1.0) -> Date:
-    mut seconds: i64 = i64(t)
-    if t < 0.0:
-        seconds = i64(timestamp())
+# The date of a timestamp in seconds, before 1970 when it is negative; by default now.
+manual fn date(t: Optional[f64] = None) -> Date:
+    const at: f64 = timestamp() if t is None else t
+    mut seconds: i64 = i64(at)
+    # The second a moment is in started before it, before 1970 too.
+    if f64(seconds) > at:
+        seconds -= 1
     mut days: i64 = seconds // 86400
-    const rest: i64 = seconds % 86400
+    mut rest: i64 = seconds % 86400
+    # The division is towards zero: before 1970, back to the start of the day.
+    if rest < 0:
+        rest += 86400
+        days -= 1
     # Days to a civil date, after Howard Hinnant's algorithm.
     days += 719468
     const era: i64 = days // 146097
@@ -134,3 +143,127 @@ manual fn date(t: f64 = -1.0) -> Date:
     if month <= 2:
         year += 1
     return Date(year=year, month=month, day=day, hour=rest // 3600, minute=rest % 3600 // 60, second=rest % 60)
+
+# --- reading dates -----------------------------------------------------------------------
+
+# Text that is not a date `parse` reads.
+manual struct TimeError:
+    reason: str
+
+# Where the year, the month and the day are in a date: `2026-12-23`, `23/12/2026`,
+# `12/23/2026`.
+manual enum Order:
+    YearFirst
+    DayFirst
+    MonthFirst
+
+# The timestamp, in seconds, of the date written in `text`: `date(parse(text))` gives its parts.
+#
+# The date is written in digits, `2026-12-23`, `2026/12/23` or `2026.12.23`. One that starts
+# with its year is always read; `03/04/2026` is the 3rd of April or the 4th of March, so
+# `order` must say which: `Order.DayFirst` or `Order.MonthFirst`. A time may follow, after a
+# space or a `T`: `09:53`, `09:53:07`, `09:53:07.250`, then where it is, `Z`, `+02:00`, `+0200`
+# or `+02`. Without that it is taken as UTC, as `date` gives it. The spaces around `text` are
+# passed over; a day that does not exist, such as the 30th of February, raises `TimeError`.
+manual fn parse(text: &str, order: Order = Order.YearFirst) -> f64 raises TimeError:
+    mut s: Scanner = scan.over(&text.strip())
+    const first: str = s.take_while(scan.Class.Digit)
+    const mark: str = s.next()
+    if mark != "-" and mark != "/" and mark != ".":
+        raise refused(text, "a date is written as 2026-12-23")
+    const second: str = s.take_while(scan.Class.Digit)
+    if not s.eat(&mark):
+        raise refused(text, "a date is written as 2026-12-23")
+    const third: str = s.take_while(scan.Class.Digit)
+    mut parts: (str, str, str) = (first, second, third)
+    if byte_len(parts[0]) != 4:
+        match order:
+            case Order.DayFirst:
+                parts = (parts[2].copy(), parts[1].copy(), parts[0].copy())
+            case Order.MonthFirst:
+                parts = (parts[2].copy(), parts[0].copy(), parts[1].copy())
+            case Order.YearFirst:
+                raise refused(text, "it does not start with a year of 4 digits: give `order=`")
+    const year: i64 = check part(text, &parts[0], 4, 4, "year")
+    const month: i64 = check part(text, &parts[1], 1, 2, "month")
+    const day: i64 = check part(text, &parts[2], 1, 2, "day")
+    if year < 1 or month < 1 or month > 12 or day < 1 or day > days_in(year, month):
+        raise refused(text, "there is no such day")
+    mut seconds: f64 = f64(days_to(year, month, day) * 86400)
+    if not s.at_end():
+        if not s.eat("T") and not s.eat("t") and not s.eat(" "):
+            raise refused(text, "a time follows a date after a space or a `T`")
+        seconds += check time_of_day(text, &mut s)
+    if not s.at_end():
+        raise refused(text, f"`{s.rest()}` follows the date")
+    return seconds
+
+# The days from 1 January 1970 to a date of the Gregorian calendar, below 0 before it.
+# The date must exist, from the year 1: `parse` checks one that is read.
+manual fn days_to(year: i64, month: i64, day: i64) -> i64:
+    # Years that start in March, so that the day a leap year adds is the last.
+    const y: i64 = year - 1 if month <= 2 else year
+    const m: i64 = month + 9 if month <= 2 else month - 3
+    const era: i64 = y // 400
+    const of_era: i64 = y - era * 400
+    const of_year: i64 = (153 * m + 2) // 5 + day - 1
+    return era * 146097 + of_era * 365 + of_era // 4 - of_era // 100 + of_year - 719468
+
+priv manual fn days_in(year: i64, month: i64) -> i64:
+    if month == 2:
+        return 29 if (year % 4 == 0 and year % 100 != 0) or year % 400 == 0 else 28
+    return 30 if month == 4 or month == 6 or month == 9 or month == 11 else 31
+
+priv manual fn refused(text: &str, reason: &str) -> TimeError:
+    return TimeError(reason=f"`{text}` is not a date: {reason}")
+
+# The number `digits`, of `least` to `most` digits.
+priv manual fn part(text: &str, digits: &str, least: size, most: size, name: &str) -> i64 raises TimeError:
+    if byte_len(digits) < least or byte_len(digits) > most:
+        raise refused(text, f"its {name} is not written in {most} digits")
+    mut n: i64 = 0
+    for i in range(byte_len(digits)):
+        n = n * 10 + i64(digits.byte(i)) - 48
+    return n
+
+# The seconds from the start of the day, in UTC, of the time that comes next.
+priv manual fn time_of_day(text: &str, s: &mut Scanner) -> f64 raises TimeError:
+    const hour: i64 = check part(text, &s.take_while(scan.Class.Digit), 1, 2, "hour")
+    if not s.eat(":"):
+        raise refused(text, "a time is written as 09:53")
+    const minute: i64 = check part(text, &s.take_while(scan.Class.Digit), 2, 2, "minute")
+    mut second: i64 = 0
+    mut fraction: f64 = 0.0
+    if s.eat(":"):
+        second = check part(text, &s.take_while(scan.Class.Digit), 2, 2, "second")
+        if s.eat(".") or s.eat(","):
+            const digits: str = s.take_while(scan.Class.Digit)
+            if byte_len(digits) == 0:
+                raise refused(text, "no digit follows its seconds")
+            mut unit: f64 = 0.1
+            for i in range(byte_len(digits)):
+                fraction += f64(digits.byte(i) - 48) * unit
+                unit /= 10.0
+    # 24:00 ends a day.
+    const ends: bool = hour == 24 and minute == 0 and second == 0 and fraction == 0.0
+    if (hour > 23 and not ends) or minute > 59 or second > 59:
+        raise refused(text, "there is no such time")
+    s.eat(" ")
+    const away: i64 = check offset_of(text, s)
+    return f64(hour * 3600 + minute * 60 + second - away) + fraction
+
+# How far ahead of UTC the time is, in seconds, as `Z` or `+02:00` says it; 0 at the end.
+priv manual fn offset_of(text: &str, s: &mut Scanner) -> i64 raises TimeError:
+    if s.at_end() or s.eat("Z") or s.eat("z"):
+        return 0
+    const sign: str = s.next()
+    if sign != "+" and sign != "-":
+        raise refused(text, f"`{sign}{s.rest()}` follows its time")
+    mut digits: str = s.take_while(scan.Class.Digit)
+    if byte_len(digits) == 2:
+        digits += s.take_while(scan.Class.Digit) if s.eat(":") else "00"
+    const n: i64 = check part(text, &digits, 4, 4, "offset")
+    if n // 100 > 23 or n % 100 > 59:
+        raise refused(text, "there is no such offset")
+    const seconds: i64 = (n // 100) * 3600 + (n % 100) * 60
+    return -seconds if sign == "-" else seconds

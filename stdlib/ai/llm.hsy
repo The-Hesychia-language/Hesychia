@@ -17,6 +17,8 @@
 # writes as JSON, held to the JSON of `T` token by token. Underneath, `manual` code can go
 # token by token: `encode` the prompt, `step` the model through it, and `decode` the result.
 #
+# `choose` and `chat_choose` make the model answer with one of a list of texts, and nothing else.
+#
 # `chat_tools[T]` lets the model call tools, the cases of an enum `T`, the comment above each
 # case telling the model what it does:
 #
@@ -829,6 +831,130 @@ manual fn chat[T = str](model: &Model, messages: &vector[Message], max_tokens: s
         return check remote_chat[T](&model.remote[0], messages, max_tokens, temperature, top_p, &stop, seed)
     const text: str = check chat_text(model, messages)
     return check generate[T](model, &text, max_tokens, temperature, top_k, top_p, repeat_penalty, stop, seed)
+
+# Which of `options` the model finds the likeliest to follow a text, by its place among them:
+# to sort texts (`["invoice", "letter", "other"]`), or to route requests. The model writes
+# nothing: it only gives its scores, so the answer is always one of `options`, and the same
+# one each time. Options known when compiling can be an enum too, with `generate[T]`.
+#
+# The text is `start` then `prompt`. `cache` names a folder where what the model has read of
+# `start` is kept, in a file for each: long instructions, written in `start`, are then read
+# once for all runs of the program, and only `prompt` each time. These files are as large as
+# those of `save_state`, and are left there: remove them when the instructions change.
+#
+# An option is read as it is written: after a prompt that ends with `answer =`, most models
+# expect a word with its space, `" invoice"`.
+manual fn choose(model: &Model, prompt: &str, options: &vector[str], start: &str = "", cache: &str = "") -> size raises LlmError | IoError:
+    check refuse_remote(model, "choose")
+    if len(options) == 0 or "" in options:
+        raise LlmError(reason="`choose` needs options, each with a text")
+    if start == "":
+        mut whole: State = state(model)
+        check read(model, &mut whole, &encode(model, prompt))
+        return check pick_option(model, &mut whole, options)
+    mut after: State = check state_after(model, start, cache)
+    if prompt != "":
+        check read(model, &mut after, &go_on(model, prompt))
+    return check pick_option(model, &mut after, options)
+
+# As `choose`, for the answer to a conversation written in the model's format (`chat_text`):
+# say in a `Role.System` message what each option stands for, and give the text to sort in the
+# last message. What comes before the text of that message is what `cache` keeps. A model that
+# may think before it answers, as Qwen 3, is told that it has.
+manual fn chat_choose(model: &Model, messages: &vector[Message], options: &vector[str], cache: &str = "") -> size raises LlmError | IoError:
+    check refuse_remote(model, "chat_choose")
+    if len(messages) == 0:
+        raise LlmError(reason="no message to answer")
+    const (before, after): (str, str) = check around_last(model, messages)
+    return check choose(model, &(messages[len(messages) - 1].text + after), options, start=&before, cache=cache)
+
+# The tokens of a text that goes on another.
+priv manual fn go_on(model: &Model, text: &str) -> vector[u32]:
+    const t: ptr[tokenizer.Tokenizer] = ptr(&model.inner[0].tokenizer)
+    # SentencePiece starts what it reads with a space of its own.
+    if t[0].family != tokenizer.Family.ByteBpe and text.starts_with(" "):
+        return tokenizer.encode(&t[0], &text.byte_slice(1, byte_len(text)), start=False)
+    return tokenizer.encode(&t[0], text, start=False)
+
+# The option of `options` likeliest after what `state` has read.
+priv manual fn pick_option(model: &Model, state: &mut State, options: &vector[str]) -> size raises LlmError:
+    mut words: vector[vector[u32]] = []
+    mut left: vector[size] = []
+    for i in range(len(options)):
+        words.push(go_on(model, &options[i]))
+        left.push(i)
+    # Token by token, the options that go on with the likeliest one stay.
+    mut depth: size = 0
+    while len(left) > 1:
+        mut best: Optional[u32] = None
+        mut most: f32 = 0.0
+        mut ended: Optional[size] = None
+        for i in &left:
+            # An option that is the start of another is chosen by the end of the answer.
+            const token: u32 = words[i][depth] if depth < len(words[i]) else likeliest_end(model, state)
+            const score: f32 = state.inner.logits[size(token)]
+            if best is None or score > most:
+                best = token
+                most = score
+                ended = i if depth >= len(words[i]) else None
+        if ended is not None:
+            return ended
+        mut kept: vector[size] = []
+        for i in &left:
+            if depth < len(words[i]) and best is not None and words[i][depth] == best:
+                kept.push(i)
+        left = kept
+        if len(left) > 1 and best is not None:
+            check read(model, state, &[best])
+        depth += 1
+    return left[0]
+
+# The likeliest of the tokens that end a text.
+priv manual fn likeliest_end(model: &Model, state: &State) -> u32:
+    mut best: Optional[u32] = None
+    for i in range(len(state.inner.logits)):
+        if model.inner[0].tokenizer.is_end(u32(i)) and (best is None or state.inner.logits[i] > state.inner.logits[size(best)]):
+            best = u32(i)
+    return 0 if best is None else best
+
+# What the model's format writes before and after the text of the last message, up to where
+# the answer starts.
+priv manual fn around_last(model: &Model, messages: &vector[Message]) -> (str, str) raises LlmError:
+    const mark: str = "\u{1}"
+    mut marked: vector[Message] = messages.copy()
+    marked[len(marked) - 1].text = mark.copy()
+    const pieces: vector[str] = (check chat_text(model, &marked)).split(&mark)
+    mut before: str = pieces[0].copy()
+    mut after: str = pieces[len(pieces) - 1].copy()
+    const t: tokenizer.Family = model.inner[0].tokenizer.family
+    # SentencePiece starts what it reads with a space of its own.
+    if t != tokenizer.Family.ByteBpe and before.ends_with(" "):
+        before = before.byte_slice(0, byte_len(before) - 1)
+    if model.inner[0].tokenizer.chat == tokenizer.Chat.ChatMl and "<think>" in model.inner[0].tokenizer.ids:
+        after += "<think>\n\n</think>\n\n"
+    return (before, after)
+
+# A state that has read `text`, from the folder `cache` when it is kept there; kept there
+# otherwise, unless `cache` is "".
+priv manual fn state_after(model: &Model, text: &str, cache: &str) -> State raises LlmError | IoError:
+    const tokens: vector[u32] = encode(model, text)
+    mut mark: u64 = 14695981039346656037
+    for token in &tokens:
+        mark = (mark ^ u64(token)).wrapping_mul(1099511628211)
+    const path: str = fs.join(cache, f"{fingerprint(model):x}-{mark:x}.state")
+    if cache != "" and fs.exists(&path):
+        try:
+            const kept: State = check load_state(model, &path)
+            if len(kept) == len(tokens):
+                return kept
+        except LlmError as _:
+            pass    # Of another version, or damaged: written again.
+    mut fresh: State = state(model)
+    check read(model, &mut fresh, &tokens)
+    if cache != "":
+        check fs.make_dir(cache, parents=True)
+        check save_state(model, &fresh, &path)
+    return fresh
 
 # The model's answer to a conversation, where it may call one of the tools of `T`, an enum whose
 # cases are the tools and their fields the arguments (the comment above a case is its

@@ -1306,6 +1306,12 @@ start = time.now()
 time.sleep(10, unit=time.Unit.Ms)
 print(f"{time.elapsed(start, unit=time.Unit.Ms)}")
 ```
+Dates are read as timestamps, in seconds:
+```python
+t = time.parse("2026-12-23T09:53:00+02:00")
+u = time.parse("23/12/2026", order=time.Order.DayFirst)
+print(f"{time.date(t)} {(t - u) / 3600.0}")
+```
 
 ### `os`
 Command line, environment and processes.
@@ -1413,6 +1419,21 @@ A struct reads each row, its fields from the columns of their names:
 users = csv.load[User](f)         # vector[User]
 csv.dump(users)                   # the field names, then a row each
 ```
+A file from a spreadsheet, whatever its encoding, separator and decimal comma:
+```python
+table = csv.tidy(fs.read_bytes("sales.csv"))    # the column names, then the rows
+```
+
+### `sql`
+The rows of an SQL export, without a database.
+```python
+import sql
+
+tables = sql.parse(text)          # each table's name to its rows
+for name, rows in tables.items():
+    print(f"{name}: {rows[0]}")   # the column names come first
+print(csv.to_text(tables["users"]))
+```
 
 ### `re`
 Regular expressions in Python's syntax.
@@ -1459,6 +1480,18 @@ if r.status == http.Status.Ok and http.media_type(r) == "text/html":
     tags = html.tags(r.body)
 print(f"{http.code(r.status)} {r.final_url}")
 sent = http.post("https://example.com/search", "q=tea".bytes())
+```
+Answer a browser on this machine, for a program whose window is a page:
+```python
+listener = net.listen("127.0.0.1", 8080, timeout=5.0)
+while True:
+    try:
+        conn = net.accept(listener)
+        request = http.receive(conn)
+        if request is not None and http.is_local(request):
+            http.respond(conn, page.bytes())
+    except IoError as _:
+        pass                                      # nobody came, or a client left
 ```
 
 ### `http.Session`
@@ -1626,6 +1659,12 @@ import ai.llm
 
 model = llm.load("models/mistral-7b-instruct.Q4_K_M.gguf")
 text = llm.generate(model, "Il était une fois", max_tokens=200)
+```
+Make it choose, to sort texts: the answer is always one of the options.
+```python
+kinds = ["invoice", "letter", "other"]
+messages = [llm.Message(role=llm.Role.System, text=rules), llm.Message(role=llm.Role.User, text=letter)]
+kind = kinds[llm.chat_choose(model, messages, kinds, cache="read")]   # the rules are read once, then kept
 ```
 
 ### Streaming

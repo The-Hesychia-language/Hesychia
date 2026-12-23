@@ -1,0 +1,65 @@
+import time
+from io import print
+from time import Order
+
+managed fn show(text: str, order: Order):
+    try:
+        t = time.parse(text, order=order)
+        print(f"{t:.3f} {time.date(t)}")
+    except TimeError as e:
+        print(e.reason)
+
+managed fn main():
+    for text in ["1970-01-01", "2024-02-29T09:53:07.250+02:00", " 2026/11/16 00:06:00 ", "2026-12-23 09:53", "2026-12-23 09:53:07 -0530", "2000.3.1", "2026-12-23t10:00z", "2026-12-23 24:00", "1969-12-31 23:59:58.500", "1600-02-29", "0001-01-01", "2026-12-23 10:00:00+02"]:
+        show(text, Order.YearFirst)
+    show("03/04/2026", Order.DayFirst)
+    show("03/04/2026", Order.MonthFirst)
+    show("2026-04-03", Order.DayFirst)
+    for text in ["03/04/2026", "2023-02-29", "0000-00-00", "2026-13-01", "2026-12-00", "2026-12-23 24:01", "2026-12-23 10:60", "2026-12-23 10", "2026-12-23x", "2026-12-23T", "2026-12-23 10:00 CET", "2026-12-23 10:00+2", "2026-12-23 10:00:00.", "2026-12-23 10:00Z!", "2026-12/23", "20261223", "", "12"]:
+        show(text, Order.YearFirst)
+    show("3/4/26", Order.DayFirst)
+    # `date` and `days_to` agree, before 1970 too, and years follow each other.
+    wrong = 0
+    for day in range(-140000, 60000):
+        d = time.date(f64(day) * 86400.0 + 86399.5)
+        if d.hour != 23 or d.second != 59 or time.days_to(d.year, d.month, d.day) != day:
+            wrong += 1
+    for year in range(1600, 2400):
+        if time.days_to(year + 1, 1, 1) - time.days_to(year, 12, 31) != 1:
+            wrong += 1
+    print(f"{wrong}")
+# expect: 0.000 1970/01/01 00:00:00
+# expect: 1709193187.250 2024/02/29 07:53:07
+# expect: 1794787560.000 2026/11/16 00:06:00
+# expect: 1798019580.000 2026/12/23 09:53:00
+# expect: 1798039387.000 2026/12/23 15:23:07
+# expect: 951868800.000 2000/03/01 00:00:00
+# expect: 1798020000.000 2026/12/23 10:00:00
+# expect: 1798070400.000 2026/12/24 00:00:00
+# expect: -1.500 1969/12/31 23:59:58
+# expect: -11670998400.000 1600/02/29 00:00:00
+# expect: -62135596800.000 1/01/01 00:00:00
+# expect: 1798012800.000 2026/12/23 08:00:00
+# expect: 1775174400.000 2026/04/03 00:00:00
+# expect: 1772582400.000 2026/03/04 00:00:00
+# expect: 1775174400.000 2026/04/03 00:00:00
+# expect: `03/04/2026` is not a date: it does not start with a year of 4 digits: give `order=`
+# expect: `2023-02-29` is not a date: there is no such day
+# expect: `0000-00-00` is not a date: there is no such day
+# expect: `2026-13-01` is not a date: there is no such day
+# expect: `2026-12-00` is not a date: there is no such day
+# expect: `2026-12-23 24:01` is not a date: there is no such time
+# expect: `2026-12-23 10:60` is not a date: there is no such time
+# expect: `2026-12-23 10` is not a date: a time is written as 09:53
+# expect: `2026-12-23x` is not a date: a time follows a date after a space or a `T`
+# expect: `2026-12-23T` is not a date: its hour is not written in 2 digits
+# expect: `2026-12-23 10:00 CET` is not a date: `CET` follows its time
+# expect: `2026-12-23 10:00+2` is not a date: its offset is not written in 4 digits
+# expect: `2026-12-23 10:00:00.` is not a date: no digit follows its seconds
+# expect: `2026-12-23 10:00Z!` is not a date: `!` follows the date
+# expect: `2026-12/23` is not a date: a date is written as 2026-12-23
+# expect: `20261223` is not a date: a date is written as 2026-12-23
+# expect: `` is not a date: a date is written as 2026-12-23
+# expect: `12` is not a date: a date is written as 2026-12-23
+# expect: `3/4/26` is not a date: its year is not written in 4 digits
+# expect: 0

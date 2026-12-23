@@ -1,0 +1,49 @@
+import csv
+import sql
+from io import print
+
+managed fn show(text: str):
+    try:
+        for name, rows in sql.parse(text, null="-").items():
+            print(f"{name} {rows}")
+    except SqlError as e:
+        print(f"line {e.line}: {e.reason}")
+
+managed fn main():
+    # PostgreSQL.
+    show("CREATE TABLE public.users (\n  id integer NOT NULL, -- the key, or so\n  name character varying(20) DEFAULT 'a,b'::text,\n  price numeric(10, 2),\n  CONSTRAINT users_pkey PRIMARY KEY (id)\n);\nCOPY public.users (id, price, name) FROM stdin;\n1\t2.50\tAnn\\tB\n2\t\\N\t\n3\t0\tC:\\\\d; e\n\\.\nCREATE FUNCTION f() RETURNS trigger AS $body$ BEGIN INSERT INTO users VALUES (9); END; $body$ LANGUAGE plpgsql;\nALTER TABLE ONLY public.users OWNER TO me;\nINSERT INTO users OVERRIDING SYSTEM VALUE VALUES (4, E'it\\'s\\n', '-1'::integer), (5, 'a\\', -2) ON CONFLICT DO NOTHING;")
+    # MySQL.
+    show("/*!40101 SET NAMES utf8 */;\nCREATE TABLE `Log` (`id` int NOT NULL, `key` varchar(5), `t` text, PRIMARY KEY (`id`), KEY `by_t` (`t`(10))) ENGINE=InnoDB;\nLOCK TABLES `Log` WRITE;\nINSERT IGNORE INTO `log` VALUES (1,'a','it\\'s; \"ok\"'),(2,NULL,\"two\");")
+    # SQLite, with a trigger whose body fills a table.
+    show("BEGIN TRANSACTION;\nCREATE TABLE IF NOT EXISTS \"my table\"(id INTEGER, key varchar(20), index_ TEXT, CHECK (id > 0));\nINSERT INTO \"my table\" VALUES(1,'','x''y');\nCREATE TRIGGER t AFTER INSERT ON a BEGIN INSERT INTO log VALUES(CASE WHEN 1 THEN 2 END); END;\nCOMMIT;")
+    # Values that are not plain, data without its table, schemas, a view, and a repeated `CREATE`.
+    show("insert into Sales.a (ID, at) values (1, NOW()), (2, DATE '2026-12-23'), (- 3, 1 + (2 * 3)), (0x1F, 1e-5); create table b (key text, x int); create view v as select 1; create table if not exists b (z int)")
+    show("")
+    tables = sql.parse("CREATE TABLE t (a int, b text); INSERT INTO t VALUES (1, 'x,y')")
+    print(csv.to_text(tables["t"]), end="")
+    for text in ["CREATE TABLE a (b int);\nINSERT INTO a VALUES (1, 2);", "INSERT INTO a VALUES (1)", "CREATE TABLE a (b int); INSERT INTO a (c) VALUES (1)", "CREATE TABLE a (b int); INSERT INTO a SELECT 1", "\n'abc", "/* a", "CREATE TABLE a (b int", "CREATE TABLE a (b int); INSERT INTO a VALUES (1", "INSERT INTO a (b) VALUES (,)", "INSERT INTO a (b) VALUES (1) INSERT INTO a (b) VALUES (2)", "COPY a (b) FROM stdin;\n1\n", "COPY a (b) FROM '/tmp/a.csv';", "COPY a (b) FROM stdin WITH (FORMAT csv);\n", "CREATE TABLE a (b int); CREATE TABLE A (b int)", "INSERT INTO a (b, b) VALUES (1, 2)", "INSERT INTO a (b) VALUES ('it\\'s'), ('x')"]:
+        show(text)
+# expect: users [['id', 'name', 'price'], ['1', 'Ann	B', '2.50'], ['2', '', '-'], ['3', 'C:\d; e', '0'], ['4', 'it's
+# expect: ', '-1'], ['5', 'a\', '-2']]
+# expect: Log [['id', 'key', 't'], ['1', 'a', 'it's; "ok"'], ['2', '-', 'two']]
+# expect: my table [['id', 'key', 'index_'], ['1', '', 'x'y']]
+# expect: Sales.a [['ID', 'at'], ['1', 'NOW()'], ['2', '2026-12-23'], ['- 3', '1 + (2 * 3)'], ['0x1F', '1e-5']]
+# expect: b [['key', 'x']]
+# expect: a,b
+# expect: 1,"x,y"
+# expect: line 2: 2 values for 1 columns
+# expect: line 1: the columns of `a` are not known: the text does not create it
+# expect: line 1: the table `a` has no column `c`
+# expect: line 1: expected `VALUES`, not `SELECT`
+# expect: line 2: a quote is not closed
+# expect: line 1: a comment is not closed
+# expect: line 1: a parenthesis is not closed
+# expect: line 1: a parenthesis is not closed
+# expect: line 1: expected a value, not `,`
+# expect: line 1: expected `;`, not `INSERT`
+# expect: line 1: the rows of this COPY do not end with `\.`
+# expect: line 1: expected `stdin`, not `'/tmp/a.csv'`
+# expect: line 1: a COPY with options is not read, only the text format of pg_dump
+# expect: line 1: the table `A` is created twice
+# expect: line 1: the column `b` is given twice
+# expect: line 1: a quoted text is followed by a letter: it holds a quote that is not doubled
