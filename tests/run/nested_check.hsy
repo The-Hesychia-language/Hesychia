@@ -1,0 +1,48 @@
+from io import print
+
+# A call that can raise, among the arguments of another: each has its own `check`.
+
+manual struct TooBig:
+    n: i32
+
+manual struct Unread:
+    text: str
+
+manual struct Adder:
+    by: i32
+
+    method add(&self, n: i32) -> i32 raises TooBig:
+        return check next(n) + self.by
+
+manual fn next(n: i32) -> i32 raises TooBig:
+    if n > 5:
+        raise TooBig(n=n)
+    return n + 1
+
+manual fn label(n: i32) -> str raises TooBig:
+    return f"n{check next(n)}"
+
+manual fn length(text: &str) -> i32 raises Unread:
+    if text == "n3":
+        raise Unread(text=text.copy())
+    return i32(len(text))
+
+manual fn show(n: i32):
+    const adder: Adder = Adder(by=10)
+    try:
+        print(f"{check next(check next(n))} {check next(1 + check next(n))} {check adder.add(check next(n))}")
+        print(f"{check length(&check label(n))}")
+    except TooBig as e:
+        print(f"{e.n} is too big")
+    except Unread as e:
+        print(f"{e.text} is not read")
+
+manual fn main():
+    show(1)
+    show(2)
+    show(5)
+# expect: 3 4 13
+# expect: 2
+# expect: 4 5 14
+# expect: n3 is not read
+# expect: 6 is too big

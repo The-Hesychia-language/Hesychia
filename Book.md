@@ -516,6 +516,7 @@ A field that may be left out.
 ```python
 managed struct Options:
     path: str
+    mode: str = "fast"
     retries: i64 = 3
 
 o = Options(path="a")
@@ -1403,6 +1404,7 @@ user = json.parse[User](text)
 value = json.parse(text)          # a json.Value, without a type
 print(json.to_text(user, indent=2))
 ```
+A field that the text leaves out takes its default, or `None` for an `Optional`; without either, `JsonError` says which one is missing. `toml` does the same.
 
 ### `csv`
 Load and write tables.

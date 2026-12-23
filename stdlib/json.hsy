@@ -267,8 +267,8 @@ priv manual fn dump_into(out: &mut str, value: &Value, indent: size, depth: size
 # A struct is read from an object, and written as one: each field from the key of its name.
 # A field can be a text, a number, a `bool`, a struct, a `vector`, a `dict` from texts, an
 # `Optional` of them (absent or `null` is `None`), or a `Value`. A `managed enum` is the text
-# of its case: `Mode.DryRun` is "dry-run". Keys that name no field are
-# passed over.
+# of its case: `Mode.DryRun` is "dry-run". A key left out gives the field's
+# default, and is refused when it has none. Keys that name no field are passed over.
 
 # What a value of the wrong kind raises. Its reason starts with where it is, which each
 # level adds in front as the error goes up: ".address.zip: expected a text".
@@ -386,7 +386,7 @@ priv manual fn fill[T](out: &mut T, value: &Value) raises JsonError:
                             check fill(&mut field(out, f), &entries[f.name])
                         except JsonError as e:
                             raise within(&e, f".{f.name}")
-                    elif not holds_optional(&field(out, f)):
+                    elif not f.has_default and not holds_optional(&field(out, f)):
                         raise JsonError(line=0, column=0, reason=f".{f.name}: missing")
             case _:
                 raise refused("expected an object")
