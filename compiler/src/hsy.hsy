@@ -11,11 +11,11 @@ import time
 from project import Platform, ProjectError, MANIFEST, parse_platform, find_root
 from paths import join, parent
 from platform import Failure, host, status, exe_suffix
-from driver import Input, BuildOptions, CJob, file_input, project_input, binaries, runnable, select, targets, build, prepare, tests_of, test_files, temp_path
+from driver import Input, BuildOptions, CJob, file_input, project_input, binaries, runnable, select, targets, wants_release, build, prepare, tests_of, test_files, temp_path
 
 comptime VERSION: str = "0.2.0"
 
-comptime USAGE: str = "usage:\n  hsy new <name>\n  hsy add <git-url> [--tag <tag> | --branch <branch> | --rev <commit>] [--name <name>]\n  hsy remove <name>\n  hsy update [<name>]\n  hsy list\n  hsy build [<file.hsy>] [--bin <name>] [--release] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]\n  hsy run [<file.hsy>] [--bin <name>] [--release] [--warn-copies] [-- <words for the program>...]\n  hsy test [<file.hsy>] [<part of a test name>]\n  hsy cache clean [<days>]\n  hsy lsp\n  hsy --version\n\n  Without a file, hsy builds the project whose hesychia.toml is in this folder or above,\n  for each target of its [settings] targets (the host by default), and each of its\n  [[bin]] binaries (src/main.hsy without any).\n\n  `hsy add`, `remove` and `update` change the project's dependencies, in hesychia.toml\n  and hesychia.lock; `hsy list` shows them. `hsy run` gives the program the variables of\n  the project's .env.\n\n  `hsy run` keeps the programs it builds in a cache, and runs them again while their code\n  is unchanged; `hsy cache clean` removes those unused for <days> days (30 by default, 0\n  for all), which also happens on its own after 30 days.\n\n  --bin          build or run only this [[bin]] of the project\n\n  `hsy lsp` is the language server editors start: errors as you type, hover, go to\n  definition and completion.\n\n  --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu\n  --warn-copies  show each copy that `managed` code inserts"
+comptime USAGE: str = "usage:\n  hsy new <name>\n  hsy add <git-url> [--tag <tag> | --branch <branch> | --rev <commit>] [--name <name>]\n  hsy remove <name>\n  hsy update [<name>]\n  hsy list\n  hsy build [<file.hsy>] [--bin <name>] [--release | --debug] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]\n  hsy run [<file.hsy>] [--bin <name>] [--release | --debug] [--warn-copies] [-- <words for the program>...]\n  hsy test [<file.hsy>] [<part of a test name>]\n  hsy cache clean [<days>]\n  hsy lsp\n  hsy --version\n\n  Without a file, hsy builds the project whose hesychia.toml is in this folder or above,\n  for each target of its [settings] targets (the host by default), and each of its\n  [[bin]] binaries (src/main.hsy without any).\n\n  `hsy add`, `remove` and `update` change the project's dependencies, in hesychia.toml\n  and hesychia.lock; `hsy list` shows them. `hsy run` gives the program the variables of\n  the project's .env.\n\n  `hsy run` keeps the programs it builds in a cache, and runs them again while their code\n  is unchanged; `hsy cache clean` removes those unused for <days> days (30 by default, 0\n  for all), which also happens on its own after 30 days.\n\n  --bin          build or run only this [[bin]] of the project\n\n  `hsy lsp` is the language server editors start: errors as you type, hover, go to\n  definition and completion.\n\n  --release      build for speed; `release = true` in [settings] makes it the default of\n                 the project, and --debug builds without optimization all the same\n  --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu\n  --warn-copies  show each copy that `managed` code inserts"
 
 @symbol("_setmode")
 priv extern fn c_setmode(fd: i32, mode: i32) -> i32
@@ -76,8 +76,10 @@ manual fn run(args: &vector[str]) -> i32 raises Failure:
             days.push(rest[i].copy())
         check cache.clean(&days)
         return 0
-    const parsed: Parsed = check parse_options(&rest)
+    mut parsed: Parsed = check parse_options(&rest)
     mut input: Input = check input_for(&parsed.source)
+    if wants_release(&input) and not parsed.debug:
+        parsed.options.release = True
     if command == "build":
         if len(parsed.words) > 0:
             raise Failure(message="`--` gives words to the program `hsy run` starts")
@@ -138,11 +140,13 @@ manual struct Parsed:
     target: Optional[Platform]
     bin: Optional[str]
     options: BuildOptions
+    # `--debug`, against the project's `[settings] release`.
+    debug: bool
     # The words after `--`, for the program `hsy run` starts.
     words: vector[str]
 
 manual fn parse_options(args: &vector[str]) -> Parsed raises Failure:
-    mut parsed: Parsed = Parsed(source=None, target=None, bin=None, options=BuildOptions(release=False, output=None, emit_c=False, warn_copies=False, test=None, quiet=False), words=[])
+    mut parsed: Parsed = Parsed(source=None, target=None, bin=None, options=BuildOptions(release=False, output=None, emit_c=False, warn_copies=False, test=None, quiet=False), debug=False, words=[])
     mut i: size = 0
     while i < len(args):
         const arg: str = args[i].copy()
@@ -153,6 +157,8 @@ manual fn parse_options(args: &vector[str]) -> Parsed raises Failure:
                 i += 1
         elif arg == "--release":
             parsed.options.release = True
+        elif arg == "--debug":
+            parsed.debug = True
         elif arg == "--emit-c":
             parsed.options.emit_c = True
         elif arg == "--warn-copies":
@@ -179,6 +185,8 @@ manual fn parse_options(args: &vector[str]) -> Parsed raises Failure:
             parsed.source = arg
         else:
             raise Failure(message=f"unexpected argument `{arg}`\n{USAGE}")
+    if parsed.debug and parsed.options.release:
+        raise Failure(message="`--debug` and `--release` name two profiles: give one")
     return parsed
 
 # `hsy test [file.hsy] [part of a name]`: builds and runs each `@test` function on its own, and
