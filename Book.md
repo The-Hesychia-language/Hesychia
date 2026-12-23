@@ -495,6 +495,14 @@ for item in items:
         continue
     print(f"{item}")
 ```
+A `while` narrows too, and the value may then be replaced for the next turn:
+```python
+line = next_line(f)
+while line is not None:
+    print(line)
+    line = next_line(f)
+```
+Changing what the value holds, `x.name = "new"`, keeps it narrowed. Giving `x` itself another value ends it, for everything that may run afterwards: test `x` again.
 
 ---
 

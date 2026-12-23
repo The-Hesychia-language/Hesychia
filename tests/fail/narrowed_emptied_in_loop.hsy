@@ -1,0 +1,11 @@
+manual fn some() -> Optional[i32]:
+    return 1
+
+manual fn main():
+    mut x: Optional[i32] = some()
+    mut total: i32 = 0
+    if x is not None:
+        for _i in range(3):
+            total = x
+            x = None
+# error: expected `i32`, found `Optional[i32]`
