@@ -437,6 +437,8 @@ manual struct TypeTable:
                     if each[0] and each[1] == ty.id:
                         return True
                 seen.push((True, ty.id))
+                if "show" in self.enums[ty.id].operators:
+                    return True
                 for v in &self.enums[ty.id].variants:
                     for f in &v.fields:
                         if not self.writable_seen(&f.ty, seen):

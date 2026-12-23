@@ -3,7 +3,7 @@
 from ast import ExprId, StmtId, ExprKind, UnOp, BinOp, CastKind, Level, Capture, Param, binop_text
 from types import Type, Kind, typed, simple, int_type, bits, signed
 from cg import Emitter, Signature, line, temp, ex, ety, global_c_name
-from cg_types import drop_of, c_type, drop_fn, copy_fn, eq_fn, closure, variant_name, is_pointer, is_aggregate, c_ident, int_c_name, unsigned_of, int_contains
+from cg_types import drop_of, c_type, drop_fn, copy_fn, eq_fn, closure, own_method, variant_name, is_pointer, is_aggregate, c_ident, int_c_name, unsigned_of, int_contains
 from cg_helpers import call, scalar_value, debug_float, ADD, SUB, MUL, DIV, MOD, NEG, POW, SHL, SHL_WRAP, SHR, INT_TO_INT, FLOAT_TO_INT, INT_TO_CHAR, checked_index
 from cg_parts import emit_format, emit_bytes, emit_check, emit_move, emit_builtin, emit_copy, emit_str_binary, read_operand, emit_closure, emit_lambda, emit_vector_literal, emit_vector_index
 from cg_stmt import emit_comprehension, emit_hoisted_logic, emit_ternary
@@ -279,7 +279,9 @@ manual fn emit_composite_binary(e: &mut Emitter, op: BinOp, left: ExprId, right:
     const ty: Type = ety(e, left)
     mut composite: bool = is_aggregate(&ty) or ty.kind == Kind.Heap
     if ty.kind == Kind.Enum:
-        composite = not ty.flag
+        # Without fields, its cases are compared as numbers, unless it says how itself.
+        const method_name: str = "equal" if op == BinOp.Eq or op == BinOp.Ne else "compare"
+        composite = not ty.flag or own_method(&e.types, &ty, &method_name) is not None
     if not composite:
         return None
     const negate: bool = op == BinOp.Ne
@@ -289,11 +291,9 @@ manual fn emit_composite_binary(e: &mut Emitter, op: BinOp, left: ExprId, right:
         function = eq_fn(&mut e.types, &ty)
     elif op == BinOp.Lt or op == BinOp.Le or op == BinOp.Gt or op == BinOp.Ge:
         # `<` and the like on a struct or enum with `Order`: the sign of `compare`.
-        mut compare: str = ""
-        if ty.kind == Kind.Struct:
-            compare = e.types.table.structs[ty.id].operators["compare"].copy()
-        else:
-            compare = e.types.table.enums[ty.id].operators["compare"].copy()
+        const compare: Optional[str] = own_method(&e.types, &ty, "compare")
+        if compare is None:
+            panic("the type checker asks for `Order`")
         const code: str = emit_str_binary(e, &compare, left, right, "int32_t")
         return f"({code} {binop_text(op)} 0)"
     else:
