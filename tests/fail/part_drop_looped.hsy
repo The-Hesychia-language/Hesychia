@@ -1,0 +1,18 @@
+from io import print
+
+manual struct File(Drop):
+    name: str
+
+    method drop(&mut self):
+        print(f"closing {self.name}")
+
+manual struct Archive:
+    files: vector[File]
+
+manual fn open_archive() -> Archive:
+    return Archive([File("a.txt")])
+
+managed fn main():
+    for file in open_archive().files:
+        print(file.name)
+# error: `vector[File]` implements `Drop` and cannot be taken out of a value that no variable holds

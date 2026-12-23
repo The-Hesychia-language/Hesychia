@@ -2293,6 +2293,7 @@ manual fn check_expr(tables: &mut Tables, c: &mut Checker, id: ExprId, owned exp
     _ = remove_rewrite(c, id.at)
     fold_negative_literal(tables, c, id)
     const ty: Type = check infer(tables, c, id, expected)
+    check check_part_stays(tables, c, id, &ty)
     set_type(c, id, &ty)
     return ty
 
@@ -2980,6 +2981,20 @@ manual fn behind_temporary(tables: &Tables, c: &Checker, id: ExprId) -> bool:
             return behind_temporary(tables, c, base)
         case _:
             return False
+
+# Fails on `make().file` when its `drop` must run once: a part of a value that no variable holds
+# is copied out of it, and a value that implements `Drop` is never copied.
+manual fn check_part_stays(tables: &Tables, c: &Checker, id: ExprId, ty: &Type) raises Located:
+    if not tables.types.needs_drop(ty) or ty.kind == Kind.Sender or not tables.types.has_drop_impl(ty):
+        return
+    match expr_kind(tables, c, id):
+        case ExprKind.Field(base, _) | ExprKind.Index(base, _):
+            # The name of an enum or of a module, as in `Shape.Empty`, is no value: it has no type.
+            if type_of(c, base).kind == Kind.Void or place_of(tables, c, id) is not None or behind_temporary(tables, c, id):
+                return
+            raise error(c.file, expr_span(tables, c, id), f"`{shown(ty)}` implements `Drop` and cannot be taken out of a value that no variable holds", "store that value in a variable first, and use it from there")
+        case _:
+            return
 
 # Fails if a variable read here was moved before.
 manual fn check_not_moved(tables: &Tables, c: &mut Checker, id: size, name: &str, span: Span) raises Located:

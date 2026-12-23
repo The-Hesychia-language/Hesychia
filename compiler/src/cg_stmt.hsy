@@ -81,9 +81,13 @@ manual fn emit_stmt_kind(e: &mut Emitter, id: StmtId):
             mut statement: str = code + ";"
             if code.starts_with("({") and ty.kind != Kind.Void:
                 statement = f"(void){code};"
-            const dropped: Optional[str] = drop_temporary(e, &ty, &code)
-            if dropped is not None:
-                statement = dropped
+            # `_ = name` only reads it: its owner releases it.
+            if is_place(e, value):
+                statement = f"(void)({code});"
+            else:
+                const dropped: Optional[str] = drop_temporary(e, &ty, &code)
+                if dropped is not None:
+                    statement = dropped
             line(e, &statement)
         case StmtKind.If(branches, otherwise):
             emit_if(e, &branches, &otherwise)

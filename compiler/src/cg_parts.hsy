@@ -904,9 +904,13 @@ manual fn emit_lambda_with(e: &mut Emitter, params: &vector[Param], body: ExprId
     mut inner: str = ""
     if ret.kind == Kind.Void:
         mut statement: str = code + ";"
-        const dropped: Optional[str] = drop_temporary(e, &ety(e, body), &code)
-        if dropped is not None:
-            statement = dropped
+        # A name alone, `lambda (n: i32): name`, is only read: its owner releases it.
+        if is_place(e, body):
+            statement = f"(void)({code});"
+        else:
+            const dropped: Optional[str] = drop_temporary(e, &ety(e, body), &code)
+            if dropped is not None:
+                statement = dropped
         inner = f"{statement} {drops}"
     else:
         inner = f"{ret_c} hsy_result = {code}; {drops}return hsy_result;"

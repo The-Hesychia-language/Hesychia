@@ -1,0 +1,46 @@
+# `_ = name` reads a value its owner still holds: it is released once, by its owner.
+from io import print
+
+manual struct File(Drop):
+    name: str
+
+    method drop(&mut self):
+        print(f"closing {self.name}")
+
+manual struct Shelf:
+    files: vector[File]
+    title: str
+
+manual fn open_file(name: &str) -> File:
+    return File(name.copy())
+
+manual fn twice(act: &fn()):
+    act()
+    act()
+
+manual fn by_hand():
+    const file: File = open_file("a")
+    const text: str = f"text {1}"
+    const shelf: Shelf = Shelf([open_file("b")], f"title {2}")
+    _ = file
+    _ = text
+    _ = shelf.files[0]
+    _ = shelf.title
+    _ = open_file("c")
+    twice(lambda [&text] (): text)
+    print(f"{file.name} {text} {shelf.files[0].name} {shelf.title}")
+
+managed fn main():
+    by_hand()
+    names = [f"d{1}", f"e{2}"]
+    file = open_file("f")
+    _ = names
+    _ = names[1]
+    _ = file
+    print(f"{names} {file.name}")
+# expect: closing c
+# expect: a text 1 b title 2
+# expect: closing b
+# expect: closing a
+# expect: ['d1', 'e2'] f
+# expect: closing f

@@ -1,0 +1,17 @@
+from io import print
+
+manual struct File(Drop):
+    name: str
+
+    method drop(&mut self):
+        print(f"closing {self.name}")
+
+manual struct Archive:
+    file: File
+
+manual fn open_archive() -> Archive:
+    return Archive(File("a.txt"))
+
+manual fn main():
+    print(open_archive().file.name)
+# error: `File` implements `Drop` and cannot be taken out of a value that no variable holds
