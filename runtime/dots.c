@@ -93,8 +93,8 @@ HSY_DOTS static inline __m256i hsy_dots_round(__m256 x) {
     __m256 sign = _mm256_set1_ps(-0.0f);
     __m256 rest = _mm256_andnot_ps(sign, _mm256_sub_ps(x, whole));
     __m256 one = _mm256_or_ps(_mm256_and_ps(sign, x), _mm256_set1_ps(1.0f));
-    __m256 far = _mm256_cmp_ps(rest, _mm256_set1_ps(0.5f), _CMP_GE_OQ);
-    return _mm256_cvttps_epi32(_mm256_add_ps(whole, _mm256_and_ps(far, one)));
+    __m256 above = _mm256_cmp_ps(rest, _mm256_set1_ps(0.5f), _CMP_GE_OQ);
+    return _mm256_cvttps_epi32(_mm256_add_ps(whole, _mm256_and_ps(above, one)));
 }
 
 HSY_DOTS static inline float hsy_dots_total(__m256 v) {
