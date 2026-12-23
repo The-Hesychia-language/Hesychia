@@ -7,6 +7,19 @@ import math
 from ai.weights import Tensor, DType, block
 from ai.matrix import Matrix, from_half
 
+# Products of quantized rows with the widest instructions of this processor (`runtime/dots.c`),
+# when it has them: AVX2, or the dot products of ARM.
+@symbol("hsy_dots_ready")
+priv extern fn dots_ready() -> i32
+@symbol("hsy_dots_lay")
+priv extern fn dots_lay(x: ptr[f32], n: size, values: ptr[i16], scales: ptr[f32], sums: ptr[f32])
+@symbol("hsy_dots_row")
+priv extern fn dots_row(kind: i32, row: ptr[u8], values: ptr[i16], scales: ptr[f32], sums: ptr[f32], n: size, count: size, out: ptr[f32])
+@symbol("hsy_dots_half")
+priv extern fn dots_half(a: ptr[f32], b: ptr[u16], n: size) -> f32
+@symbol("hsy_dots_add_half")
+priv extern fn dots_add_half(out: ptr[f32], x: ptr[u16], w: f32, n: size)
+
 # A 16-bit IEEE float, as its bits, in 32 bits.
 manual fn half(bits: u16) -> f32:
     const h: u32 = u32(bits)
@@ -209,11 +222,14 @@ comptime CHUNK: size = 256
 
 # Row `row` of `t` times the first `count` rows of `x`, into `out[0 .. count]`: the row is
 # read once for all of them. The common quantized types are multiplied in integers, against
-# the rows of `x` quantized in `laid`; the others are turned into floats a chunk at a time in
-# `scratch` (`CHUNK` floats, 16-byte aligned).
-manual fn row_dots(t: &Tensor, row: size, x: &Matrix, count: size, laid: &vector[Quantized], scratch: ptr[f32], out: ptr[f32]):
+# the rows of `x` quantized in `wide`, or in `laid` when it is empty; the others are turned into
+# floats a chunk at a time in `scratch` (`CHUNK` floats, 16-byte aligned).
+manual fn row_dots(t: &Tensor, row: size, x: &Matrix, count: size, laid: &vector[Quantized], wide: &Quantized, scratch: ptr[f32], out: ptr[f32]):
     const n: size = t.row_length()
     const src: ptr[u8] = t.data + row * t.row_bytes()
+    if interleaved(t.dtype) and len(wide.values) > 0:
+        dots_row(dots_kind(t.dtype), src, ptr(&wide.values[0]), ptr(&wide.scales[0]), ptr(&wide.sums[0]), n, count, out)
+        return
     if interleaved(t.dtype):
         for k in range(count):
             match t.dtype:
@@ -237,7 +253,8 @@ manual fn row_dots(t: &Tensor, row: size, x: &Matrix, count: size, laid: &vector
         i += chunk
 
 # The common quantized types are multiplied in integers: the input is turned into 16-bit
-# integers, 32 numbers to a scale, and weights and inputs meet in `multiply_pairs`, which adds
+# integers, 32 numbers to a scale. Where the processor has wide instructions for it, `dots_row`
+# does the rest; elsewhere, weights and inputs meet in `multiply_pairs`, which adds
 # the products of two lanes into one 32-bit lane. Weights are read 16 bytes at a time as eight
 # 16-bit lanes: a shift by 0 or 8 (and 4 or 12 for the high halves of bytes) brings down the
 # even or the odd bytes, so the input is laid out to match: in each run of 16 numbers, the 8 at
@@ -295,6 +312,30 @@ priv manual fn spread(x: f32) -> SIMD[f32, 4]:
 # Whether a type is read by the integer kernels.
 manual fn interleaved(dtype: DType) -> bool:
     return dtype == DType.Q4_K or dtype == DType.Q6_K or dtype == DType.Q8_0 or dtype == DType.Q4_0
+
+# The number `dots_row` gives such a type.
+priv manual fn dots_kind(dtype: DType) -> i32:
+    match dtype:
+        case DType.Q4_K:
+            return 0
+        case DType.Q6_K:
+            return 1
+        case DType.Q8_0:
+            return 2
+        case _:
+            return 3
+
+# The first `count` rows of `x`, `n` numbers each, as `dots_row` reads them, one after the other.
+priv manual fn quantize_wide(x: &Matrix, count: size, n: size) -> Quantized:
+    mut out: Quantized = Quantized(values=[], scales=[], sums=[])
+    for _ in range(count * n):
+        out.values.push(0)
+    for _ in range(count * n // 32):
+        out.scales.push(0.0)
+        out.sums.push(0.0)
+    for k in range(count):
+        dots_lay(x.row(k), n, ptr(&mut out.values[k * n]), ptr(&mut out.scales[k * n // 32]), ptr(&mut out.sums[k * n // 32]))
+    return out
 
 # `d * q - m` summed against `x` is `d * Σ q·x - m * Σ x`: each part of 32 adds up its quants
 # times the inputs in integers, and the scales come in once.
@@ -418,7 +459,10 @@ manual fn matmul(mats: &vector[Tensor], outs: &vector[ptr[f32]], strides: &vecto
         if interleaved(m.dtype):
             wants_laid = True
     mut laid: vector[Quantized] = []
-    if wants_laid:
+    mut wide: Quantized = Quantized(values=[], scales=[], sums=[])
+    if wants_laid and count > 0 and dots_ready() != 0:
+        wide = quantize_wide(x, count, mats[0].row_length())
+    elif wants_laid:
         for k in range(count):
             laid.push(quantize(x.row(k), mats[0].row_length()))
     # Enough rows per item that the buffers of an item cost little.
@@ -440,7 +484,7 @@ manual fn matmul(mats: &vector[Tensor], outs: &vector[ptr[f32]], strides: &vecto
             while m + 1 < len(starts) and r >= starts[m + 1]:
                 m += 1
             const local: size = r - starts[m]
-            row_dots(&mats[m], local, x, count, &laid, s, r_out)
+            row_dots(&mats[m], local, x, count, &laid, &wide, s, r_out)
             for k in range(count):
                 outs[m][k * strides[m] + local] = results[k]
             r += 1
@@ -503,31 +547,50 @@ manual fn add(x: ptr[f32], y: ptr[f32], n: size):
     for i in range(n):
         x[i] += y[i]
 
-# Attention for one token: each of the `heads` query heads of `q` reads the `count` cached
-# positions from `first` on, in the key and value caches (16-bit floats, `stride` numbers per
-# position, a key-value head of `dim` numbers shared by `group` query heads). The result goes to
-# `out`; `scores` holds `heads` rows of `count` numbers.
-manual fn attend(out: ptr[f32], q: ptr[f32], keys: ptr[u16], values: ptr[u16], scores: ptr[f32], heads: size, group: size, dim: size, stride: size, first: size, count: size, row: size):
-    const scale: f32 = 1.0 / f32(math.sqrt(f64(dim)))
+# Attention for a block of `tokens` tokens, one row of `q` and of `out` each, the first at
+# position `pos`: each of the `heads` query heads of a token reads the cached positions up to its
+# own, or the last `window` of them (0 for all), in the key and value caches (16-bit floats,
+# `stride` numbers per position, a key-value head of `dim` numbers shared by `group` query heads).
+# `scores` holds a row of numbers per head, one per position. One `parallel for` for the whole
+# block costs less than one per token.
+manual fn attend(out: &Matrix, q: &Matrix, keys: ptr[u16], values: ptr[u16], scores: &Matrix, heads: size, group: size, dim: size, stride: size, pos: size, tokens: size, window: size):
+    const fast: bool = dots_ready() != 0
     parallel for h in range(heads):
-        const qh: ptr[f32] = q + h * dim
-        const kv: size = (h // group) * dim
-        const s: ptr[f32] = scores + h * row
-        for t in range(count):
-            const kt: ptr[u16] = keys + (first + t) * stride + kv
-            mut total: f32 = 0.0
+        for k in range(tokens):
+            mut first: size = 0
+            mut count: size = pos + k + 1
+            if window > 0 and count > window:
+                first = count - window
+                count = window
+            const at: size = first * stride + (h // group) * dim
+            attend_head(out.row(k) + h * dim, q.row(k) + h * dim, keys + at, values + at, scores.row(h), dim, stride, count, fast)
+
+# One head of one token: `count` keys and values, `stride` numbers apart.
+priv manual fn attend_head(o: ptr[f32], q: ptr[f32], keys: ptr[u16], values: ptr[u16], s: ptr[f32], dim: size, stride: size, count: size, fast: bool):
+    const scale: f32 = 1.0 / f32(math.sqrt(f64(dim)))
+    for t in range(count):
+        if fast:
+            s[t] = dots_half(q, keys + t * stride, dim) * scale
+        else:
+            s[t] = half_product(q, keys + t * stride, dim) * scale
+    softmax(s, count)
+    for i in range(dim):
+        o[i] = 0.0
+    for t in range(count):
+        const v: ptr[u16] = values + t * stride
+        const w: f32 = s[t]
+        if fast:
+            dots_add_half(o, v, w, dim)
+        else:
             for i in range(dim):
-                total += qh[i] * from_half(kt[i])
-            s[t] = total * scale
-        softmax(s, count)
-        const o: ptr[f32] = out + h * dim
-        for i in range(dim):
-            o[i] = 0.0
-        for t in range(count):
-            const vt: ptr[u16] = values + (first + t) * stride + kv
-            const w: f32 = s[t]
-            for i in range(dim):
-                o[i] += w * from_half(vt[i])
+                o[i] += w * from_half(v[i])
+
+# The sum of `a[i] * b[i]` over `n` numbers, those of `b` 16-bit floats.
+priv manual fn half_product(a: ptr[f32], b: ptr[u16], n: size) -> f32:
+    mut total: f32 = 0.0
+    for i in range(n):
+        total += a[i] * from_half(b[i])
+    return total
 
 # The sum of `a[i] * b[i]`, without alignment.
 manual fn dot_any(a: ptr[f32], b: ptr[f32], n: size) -> f32:
