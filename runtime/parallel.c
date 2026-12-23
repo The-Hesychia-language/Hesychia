@@ -33,7 +33,8 @@ HSY_UNUSED static size_t hsy_range_count(__int128 start, __int128 end, __int128 
 }
 
 /* The threads that run `parallel for`, one per core but the caller's, started at the first
-   loop and kept for the rest of the program. A loop cuts its items into one slice per core;
+   loop and kept for the rest of the program. A loop cuts its items into four slices per
+   core, so that a slow core (Apple's chips have both kinds) or a busy one takes fewer of them;
    the caller and the threads take slices until none is left, then the caller waits for the
    last ones to end. A loop started while another runs (in a slice, or in another thread)
    starts threads of its own, as before the pool. */
@@ -117,9 +118,11 @@ static void hsy_parallel(size_t n, void (*run)(void*, size_t, size_t), void* fra
         if (n) run(frame, 0, n);
         return;
     }
+    bool busy = pthread_mutex_trylock(&hsy_pool_busy) != 0;
+    if (!busy) k = k * 4 < n ? k * 4 : n;
     hsy_slice* slices = hsy_alloc(k * sizeof *slices);
     for (size_t i = 0; i < k; i++) slices[i] = (hsy_slice){run, frame, n * i / k, n * (i + 1) / k};
-    if (pthread_mutex_trylock(&hsy_pool_busy) != 0) {
+    if (busy) {
         hsy_parallel_spawn(slices, k);
         free(slices);
         return;

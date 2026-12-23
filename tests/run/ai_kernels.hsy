@@ -1,0 +1,103 @@
+import math
+import ai.kernels
+import ai.matrix
+from ai.matrix import Matrix, Halves
+from ai.weights import DType, Tensor, row_size
+from io import print
+
+# The kernels of the quantized types against the same weights turned into floats, whatever the
+# instructions this processor has: the inputs become 16-bit integers, so they agree closely.
+manual fn next(seed: &mut u64) -> u64:
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return seed >> 8
+
+manual fn number(seed: &mut u64) -> f32:
+    return f32(i64(next(seed) % 2001) - 1000) / 500.0
+
+# Whether every product of a small random matrix of this type is right.
+manual fn agrees(dtype: DType, numbers: size, scales: &vector[size]) -> bool:
+    const rows: size = 21
+    const count: size = 3
+    mut seed: u64 = 7
+    const bytes: size = row_size(dtype, numbers)
+    mut data: vector[u8] = []
+    for _ in range(rows * bytes):
+        data.push(u8(next(&mut seed) % 256))
+    # The 16-bit scales are kept small and finite: 0x2C.. is about 0.3.
+    const each: size = row_size(dtype, 256) if dtype == DType.Q4_K or dtype == DType.Q6_K else row_size(dtype, 32)
+    for b in range(len(data) // each):
+        for at in scales:
+            data[b * each + at + 1] = 44
+    const t: Tensor = Tensor(name="t", dtype=dtype, shape=[u64(numbers), u64(rows)], data=ptr(&mut data[0]), bytes=u64(len(data)))
+    mut x: Matrix = matrix.zeros(count, numbers)
+    for k in range(count):
+        const line: ptr[f32] = x.row(k)
+        for i in range(numbers):
+            line[i] = number(&mut seed)
+    mut out: Matrix = matrix.zeros(count, rows)
+    kernels.matmul(&[t.copy()], &[out.row(0)], &[rows], &x, count)
+    mut plain: Matrix = matrix.zeros(1, numbers)
+    for r in range(rows):
+        kernels.unpack_row(&t, r, plain.row(0))
+        for k in range(count):
+            mut total: f64 = 0.0
+            mut size_of_terms: f64 = 0.0
+            for i in range(numbers):
+                const term: f64 = f64(plain.at(0, i)) * f64(x.at(k, i))
+                total += term
+                size_of_terms += math.abs(term)
+            if math.abs(f64(out.at(k, r)) - total) > size_of_terms * 0.0002:
+                print(f"{r} {k}: {out.at(k, r)} instead of {total}")
+                return False
+    return True
+
+# Attention of one head over three positions, of a size no register divides, by hand.
+manual fn attends() -> bool:
+    const dim: size = 21
+    mut seed: u64 = 3
+    mut keys: Halves = matrix.halves(3, dim)
+    mut values: Halves = matrix.halves(3, dim)
+    mut row: Matrix = matrix.zeros(1, dim)
+    const line: ptr[f32] = row.row(0)
+    for p in range(size(3)):
+        for i in range(dim):
+            line[i] = number(&mut seed)
+        keys.store(p, line)
+        for i in range(dim):
+            line[i] = f32(p) + 1.0
+        values.store(p, line)
+    mut q: Matrix = matrix.zeros(2, dim)
+    mut out: Matrix = matrix.zeros(2, dim)
+    const query: ptr[f32] = q.row(0)
+    mut scores: Matrix = matrix.zeros(1, 3)
+    # Equal scores: the mean of the values seen, of positions 1 and 2, then 1 to 3.
+    kernels.attend(&out, &q, keys.row(0), values.row(0), &scores, 1, 1, dim, dim, 1, 2, 0)
+    mut right: bool = math.abs(out.at(0, 20) - 1.5) < 0.001 and math.abs(out.at(1, 0) - 2.0) < 0.001
+    # A window of two positions.
+    kernels.attend(&out, &q, keys.row(0), values.row(0), &scores, 1, 1, dim, dim, 1, 2, 2)
+    right = right and math.abs(out.at(1, 20) - 2.5) < 0.001
+    # The scores of a query, before the softmax: read back from their ratio.
+    for i in range(dim):
+        query[i] = f32(i) / 10.0
+    kernels.attend(&out, &q, keys.row(0), values.row(0), &scores, 1, 1, dim, dim, 1, 1, 0)
+    const first: ptr[u16] = keys.row(0)
+    const second: ptr[u16] = keys.row(1)
+    mut gap: f64 = 0.0
+    for i in range(dim):
+        gap += f64(q.at(0, i)) * f64(matrix.from_half(second[i]) - matrix.from_half(first[i]))
+    const share: f64 = 1.0 / (1.0 + 2.718281828459045 ** (-gap / f64(dim) ** 0.5))
+    return right and math.abs(f64(out.at(0, 3)) - 1.0 - share) < 0.001
+
+manual fn main():
+    print(f"Q4_K {agrees(DType.Q4_K, 512, &[0, 2])}")
+    print(f"Q4_K {agrees(DType.Q4_K, 4608, &[0, 2])}")
+    print(f"Q6_K {agrees(DType.Q6_K, 512, &[208])}")
+    print(f"Q8_0 {agrees(DType.Q8_0, 96, &[0])}")
+    print(f"Q4_0 {agrees(DType.Q4_0, 96, &[0])}")
+    print(f"attention {attends()}")
+# expect: Q4_K True
+# expect: Q4_K True
+# expect: Q6_K True
+# expect: Q8_0 True
+# expect: Q4_0 True
+# expect: attention True
