@@ -378,6 +378,10 @@ For names and paths taken from outside (a URL, an HTTP header, an archive), wher
 
 `sqrt`, `floor`, `ceil`, `round`, `abs` (integers and reals), `sin`, `cos`, `tan`, `atan2`, `log(x, base=e)`, `exp`, `is_nan`; `pi`, `e`, `inf`, `nan`; powers are `x ** y`
 
+### `u256`
+
+`U256`, a whole number from 0 to 2^256 - 1, for amounts, identifiers and keys wider than `u128`. `U256.of(n)` makes one from a `u128`, `U256.parse(text, base=10)` from a text as `u128(text, base)` does (raising `ParseError`), `U256.from_bytes(data, order)` from 32 bytes at most in a `binary.Order` (raising `BinaryError`), and `U256.max()` is the largest. `+`, `-`, `*`, `/` (rounded down) and `%` stop the program when the result does not fit or the divisor is zero, as on `u128`. It is copied like a number, compared with `==` and `<`, can be the key of a `dict`, and f-strings write it in decimal. `x.to_bytes(order)` gives its 32 bytes, `x.to_u128()` the same number, or `None` when it is too large
+
 ### `time`
 
 `now()` gives an `Instant`; `elapsed(start)`, `sleep(x)` and `timestamp()` count in seconds unless `unit=` is another `time.Unit`: `H`, `M`, `S`, `Ms`, `Us`, `Ns` (`unit.nanoseconds()` gives its length); `date(t)` gives a `Date` written `2026/11/16 00:06:00`, in UTC.
@@ -402,7 +406,7 @@ For programs that answer each key: `key()` gives the next key as soon as it is p
 
 ### `crypto`
 
-Through OpenSSL's libcrypto, tried by many eyes against timing and other side channels, rather than written again. `hash(data, Algo.Sha256)` gives the digest of bytes (`Algo.Sha256`, 32 bytes; `Sha384`, 48; `Sha512` and `Blake2b`, BLAKE2b-512, 64), `hash_file(path, algo)` that of a file read a mebibyte at a time, so a model or a dataset of several gigabytes is hashed without being held in memory (raising `IoError`); `binary.to_hex` writes a digest as checksums are published. `hmac(key, data, algo)` gives the tag only the key's holders can make, to sign and check webhooks and API calls. `equal(a, b)` compares bytes in a time that does not depend on where they differ (lengths first, which are not secret): compare tags and tokens with it, never with `==`, which lets an attacker guess them byte after byte from the time an answer takes. A program that imports `crypto` is linked with `-lcrypto`, whose development files must be installed, as for TLS in `net`
+Through OpenSSL's libcrypto, tried by many eyes against timing and other side channels, rather than written again; `Keccak256` alone is written in Hesychia, OpenSSL having it only since 3.2. `hash(data, Algo.Sha256)` gives the digest of bytes (`Algo.Sha256`, 32 bytes; `Sha384`, 48; `Sha512` and `Blake2b`, BLAKE2b-512, 64; `Keccak256`, 32, the hash of Ethereum and the chains built like it, which is not the later SHA3-256), `hash_file(path, algo)` that of a file read a mebibyte at a time, so a model or a dataset of several gigabytes is hashed without being held in memory (raising `IoError`); `binary.to_hex` writes a digest as checksums are published. `hmac(key, data, algo)` gives the tag only the key's holders can make, to sign and check webhooks and API calls. `equal(a, b)` compares bytes in a time that does not depend on where they differ (lengths first, which are not secret): compare tags and tokens with it, never with `==`, which lets an attacker guess them byte after byte from the time an answer takes. A program that imports `crypto` is linked with `-lcrypto`, whose development files must be installed, as for TLS in `net`
 
 ### `scan`
 

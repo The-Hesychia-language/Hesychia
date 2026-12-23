@@ -15,6 +15,12 @@ manual fn run() raises IoError | BinaryError:
     print(hex_hash("abc", Algo.Sha384))
     print(hex_hash("abc", Algo.Sha512))
     print(hex_hash("abc", Algo.Blake2b))
+    # The original Keccak's own vector, an Ethereum function's selector, and blocks filled to
+    # their last bytes.
+    print(hex_hash("", Algo.Keccak256))
+    print(hex_hash("transfer(address,uint256)", Algo.Keccak256).byte_slice(0, 8))
+    for count in [135, 136, 137]:
+        print(binary.to_hex(&crypto.hash(&binary.fill(97, size(count)), Algo.Keccak256)))
     # RFC 4231, test case 2.
     const key: vector[u8] = "Jefe".bytes()
     const message: vector[u8] = "what do ya want for nothing?".bytes()
@@ -22,12 +28,16 @@ manual fn run() raises IoError | BinaryError:
     print(binary.to_hex(&tag))
     const no_key: vector[u8] = crypto.hmac(&[], &[], Algo.Sha512)
     print(f"{len(no_key)}")
+    print(binary.to_hex(&crypto.hmac(&key, &message, Algo.Keccak256)))
     # A file read in parts gives the digest of its whole content.
     const temp: fs.Temp = check fs.temp_file()
     const path: str = temp.path()
     check fs.write_bytes(&path, &message)
     const whole: vector[u8] = check crypto.hash_file(&path, Algo.Sha256)
     print(f"{crypto.equal(&whole, &crypto.hash(&message, Algo.Sha256))}")
+    const large: vector[u8] = binary.fill(7, 1100000)
+    check fs.write_bytes(&path, &large)
+    print(f"{check crypto.hash_file(&path, Algo.Keccak256) == crypto.hash(&large, Algo.Keccak256)}")
     try:
         check crypto.hash_file("/no/such/file", Algo.Sha256)
     except IoError as _:
@@ -73,8 +83,15 @@ manual fn main():
 # expect: cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7
 # expect: ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f
 # expect: ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923
+# expect: c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470
+# expect: a9059cbb
+# expect: 34367dc248bbd832f4e3e69dfaac2f92638bd0bbd18f2912ba4ef454919cf446
+# expect: a6c4d403279fe3e0af03729caada8374b5ca54d8065329a3ebcaeb4b60aa386e
+# expect: d869f639c7046b4929fc92a4d988a8b22c55fbadb802c0c66ebcd484f1915f39
 # expect: 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843
 # expect: 64
+# expect: aa9aed448c7abc8b5e326ffa6a01cdedf7b4b831881468c044ba8dd4566369a1
+# expect: True
 # expect: True
 # expect: missing file refused
 # expect: True False True
