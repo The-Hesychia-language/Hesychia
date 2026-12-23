@@ -5026,15 +5026,18 @@ manual fn implicit_check(tables: &mut Tables, c: &mut Checker, call: ExprId, ty:
 
 # `check f(...)`: the call must be to a function that can raise.
 manual fn check_check(tables: &mut Tables, c: &mut Checker, id: ExprId, call: ExprId, span: Span) -> Type raises Located | Unsupported:
+    const around: Optional[size] = c.checking
+    const raised_around: Optional[vector[Type]] = c.checked_raises.take()
     c.checking = call.at
     mut ty: Type = simple(Kind.Void)
     try:
         ty = check check_expr(tables, c, call, None)
     except Located as e:
-        c.checking = None
+        c.checking = around
         raise e
-    c.checking = None
+    c.checking = around
     const raised: Optional[vector[Type]] = c.checked_raises.take()
+    c.checked_raises = raised_around
     if raised is None:
         raise error(c.file, span, "`check` applies to a call of a function that can raise")
     check reach(c, &raised, span)

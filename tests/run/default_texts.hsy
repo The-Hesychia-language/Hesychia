@@ -1,0 +1,60 @@
+from io import print
+import json
+import toml
+
+comptime GUEST: str = "guest"
+
+managed struct Options:
+    path: str = "é\"a.csv"
+    end: str = ""
+    user: str = GUEST
+    retries: i64 = 3
+    tags: vector[str] = []
+
+managed struct Note:
+    text: str = "none"
+
+    method put(self, text: str = "new"):
+        self.text = text
+
+    method add(self, text: str = "+"):
+        self.text += text
+
+managed fn greet(name: str = "you", end: str = "!") -> str:
+    return f"hi {name}{end}"
+
+managed fn longer(name: str = "a") -> str:
+    name += "b"
+    return name
+
+managed fn note(text: str = "kept") -> Note:
+    return Note(text=text)
+
+manual fn finish(owned text: str = "finish") -> str:
+    return text + "ed"
+
+managed fn main():
+    options = Options()
+    options.path += "!"
+    print(f"{options.path} {Options().path} [{options.end}] {options.user} {options.retries}")
+    print(f"{greet()} {greet("Ann")} {greet(end="?")} {longer()} {longer("c")}")
+    print(f"{note().text} {note("x").text} {finish()} {finish("end")}")
+    n = Note()
+    n.put()
+    n.add()
+    n.add("-")
+    print(n.text)
+
+    read = json.parse[Options]("{\"end\": \"x\", \"tags\": [\"t\"]}")
+    print(f"{read.path} {read.end} {read.retries} {read.tags}")
+    read = json.parse[Options]("{\"path\": \"b\", \"retries\": 9}")
+    print(f"{read.path} [{read.end}] {read.retries} {read.tags}")
+    set_up = toml.parse[Options]("path = \"c\"")
+    print(f"{set_up.path} {set_up.user} {set_up.retries}")
+# expect: é"a.csv! é"a.csv [] guest 3
+# expect: hi you! hi Ann! hi you? ab cb
+# expect: kept x finished ended
+# expect: new+-
+# expect: é"a.csv x 3 ['t']
+# expect: b [] 9 []
+# expect: c guest 3

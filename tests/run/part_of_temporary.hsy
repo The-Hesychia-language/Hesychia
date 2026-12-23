@@ -1,0 +1,92 @@
+from io import print
+
+# A part taken out of a value that no variable holds, `make(1)["t"]`: the part is copied before
+# the value is released, whether the call can raise, and whether the item is found through
+# `Index` or not.
+
+managed struct TooBig:
+    n: i64
+
+managed struct Person:
+    name: str
+    tags: vector[str]
+
+manual struct Row(Index):
+    cells: vector[str]
+
+    method index(&self, at: &i32) -> ptr[str]:
+        return ptr(&self.cells[size(at)])
+
+manual fn row(n: i32) -> Row:
+    return Row(cells=[f"c{n}"])
+
+managed fn table(n: i64) -> dict[str, vector[str]]:
+    made = dict[str, vector[str]]()
+    made["t"] = [f"a{n}", "b"]
+    return made
+
+managed fn nested(n: i64) -> dict[str, dict[str, str]]:
+    made = dict[str, dict[str, str]]()
+    made["t"] = {"k": f"z{n}"}
+    return made
+
+managed fn limited(n: i64) -> i64:
+    if n > 2:
+        raise TooBig(n=n)
+    return n
+
+managed fn person(n: i64) -> Person:
+    return Person(name=f"p{limited(n)}", tags=[f"g{n}"])
+
+managed fn pair(n: i64) -> (str, Person):
+    return (f"s{limited(n)}", person(n))
+
+managed fn checked(n: i64) -> dict[str, vector[str]]:
+    return table(limited(n))
+
+managed fn first_name(n: i64) -> str:
+    return person(n).name
+
+managed fn joined(tags: vector[str], end: str) -> str:
+    return tags[0] + end
+
+managed fn main():
+    rows = table(1)["t"]
+    rows.push("new")
+    print(f"{len(rows)} {rows[0]} {table(2)["t"][0]} {nested(3)["t"]["k"]}")
+    print(f"{len(nested(1)["t"])} {row(4)[0]}")
+    for cell in table(5)["t"]:
+        print(cell)
+    if nested(6)["t"]["k"] == "z6":
+        print("same")
+
+    name = person(1).name
+    tags = person(2).tags
+    text = pair(1)[0]
+    other = pair(2)[1]
+    other.name += "!"
+    print(f"{name} {tags[0]} {text} {other.name} {first_name(1)}")
+    for tag in pair(1)[1].tags:
+        print(tag)
+    found = checked(1)["t"]
+    print(f"{found[0]} {checked(2)["t"][1]} {[person(1).name, pair(2)[0]]}")
+    try:
+        print(joined(checked(1)["t"], person(2).name))
+        print(joined(checked(1)["t"], person(3).name))
+    except TooBig as e:
+        print(f"{e.n} is too big")
+    turn = 0
+    while checked(turn)["t"][0] != "a2" and person(turn).name != "p9":
+        turn += 1
+    print(f"{turn}")
+# expect: 3 a1 a2 z3
+# expect: 1 c4
+# expect: a5
+# expect: b
+# expect: same
+# expect: p1 g2 s1 p2! p1
+# expect: g1
+# expect: a1 b ['p1', 's2']
+# expect: a1p2
+# expect: 3 is too big
+# expect: 2

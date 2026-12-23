@@ -1,0 +1,17 @@
+manual struct Bad:
+    n: i32
+
+manual fn inner(n: i32) -> i32 raises Bad:
+    if n > 1:
+        raise Bad(n=n)
+    return n
+
+manual fn outer(n: i32) -> i32:
+    return n
+
+manual fn main():
+    try:
+        _ = check outer(check inner(1))
+    except Bad as _e:
+        pass
+# error: `outer` cannot raise; remove `check`
