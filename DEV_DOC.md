@@ -199,7 +199,7 @@ Six more give a struct the syntax of a collection, each by a call of its method:
 
 A generic body only uses what its bounds allow; each set of types it is called with becomes its own C function.
 
-A generic struct, `struct Pair[T]`, becomes one struct per set of types used; `Pair(1, 2)` takes its type arguments from its fields or from the expected type, and its methods are checked once called. It can be bounded and implement traits: `struct Pair[T: Add](Add, Equal)`; its static methods take their types from their arguments, `Pair.make(1, 2)`. Methods can have type parameters of their own: `method map[U](&self, f: &fn(&T) -> U) -> Pair[U]`.
+A generic struct, `struct Pair[T]`, becomes one struct per set of types used; `Pair(1, 2)` takes its type arguments from its fields or from the expected type, and its methods are checked once called. It can be bounded and implement traits: `struct Pair[T: Add](Add, Equal)`; its static methods take their types from their arguments, `Pair.make(1, 2)`. Methods can have type parameters of their own: `method map[U](&self, f: &fn(&T) -> U) -> Pair[U]`, inferred or written in the call, `reader.read[Point]()`.
 
 A parameter can also be a compile-time integer: `fn total[N: size](values: &array[i64, N])` takes `N` from the array, or from `total[4](...)`; `array[T, N]` also accepts a `comptime` constant as its size.
 
@@ -267,7 +267,7 @@ manual fn main():
     print(shout(words.remove(1)))     # tree!
 ```
 
-Within one call, what is lent with `&mut` cannot be used by another argument. A method's receiver leaves one more freedom, as in Rust: numbers and other copied values of it can be given to a method that changes it, `self.place(self.filled)`, as they are read before it runs; lending a part of it, `self.look(&self.names)`, stays refused.
+Within one call, what is lent with `&mut` cannot be used by another argument; separate fields are separate values, `self.log.add(&self.url)`, while two items of one vector are not told apart. A method's receiver leaves one more freedom, as in Rust: numbers and other copied values of it can be given to a method that changes it, `self.place(self.filled)`, as they are read before it runs; lending a part of it, `self.look(&self.names)`, stays refused.
 
 ### Text formatting
 
@@ -291,7 +291,11 @@ A local variable may take a prelude name (`sum = 0`). `for a, b in pairs:` takes
 
 ### Modules and imports
 
-Only the parts of the standard library a program uses end up in its binary. A file is a module and a folder is a package, relative to the folder of the main file: `import shop.cart` reads `shop/cart.hsy` and makes its items available as `cart.name`, its types too, wherever a type is written (`cart.Item`, `fs.Stat`, `raises io.IoError`). As in Python, `from a import b` takes the module `a.b` when the module `a` has no item `b`, or when there is no module `a`, only a folder of modules (`from offsec import cyclic`). Imports may be circular. Everything is public unless marked `priv`, which limits it to its file.
+Only the parts of the standard library a program uses end up in its binary. A file is a module and a folder is a package, relative to the folder of the main file: `import shop.cart` reads `shop/cart.hsy` and makes its items available as `cart.name`, its types too, wherever a type is written (`cart.Item`, `fs.Stat`, `raises io.IoError`). As in Python, `from a import b` takes the module `a.b` when the module `a` has no item `b`, or when there is no module `a`, only a folder of modules (`from offsec import cyclic`). Imports may be circular.
+
+What a module of a package takes with `from` from another module of the same package is reachable through it too, under the name it gives it: with `from parts import Square` in its `src/lib.hsy`, the package `shapes` offers `shapes.Square` beside what `lib.hsy` defines. Names from the standard library or from another package stay in the module that imports them.
+
+Everything is public unless marked `priv`, which limits it to its file.
 
 ### comptime
 
@@ -695,7 +699,7 @@ A lone file can also be run as a script: `#` starts a comment, so a first line `
 
 ## Testing Hesychia programs
 
-A test is a function marked `@test`, with no parameters and no result, in `managed` or `manual` code. It goes beside the code it checks, or in a project's `tests/` folder. The `testing` module checks with `expect(condition)` and `equal(a, b)`, which writes both values when they differ. A failure says which line of the test it was on. A test fails when a check fails, when an error leaves it, or when the program stops on a fault.
+A test is a function marked `@test`, with no parameters and no result, in `managed` or `manual` code. It goes beside the code it checks, or in a project's `tests/` folder, where imports start from `src/`. A library needs no `src/main.hsy` for `hsy test`; its tests in `tests/` reach it with `import lib`. The `testing` module checks with `expect(condition)` and `equal(a, b)`, which writes both values when they differ. A failure says which line of the test it was on. A test fails when a check fails, when an error leaves it, or when the program stops on a fault.
 
 ```python
 from testing import expect, equal

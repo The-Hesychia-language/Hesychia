@@ -46,6 +46,7 @@ manual struct ModuleInfo:
     # `import a.b as c` gives `c` → `a.b`; `from a import x as y` gives `y` → (`a`, `x`).
     aliases: vector[(str, str)]
     names: vector[(str, str, str)]
+    package: Optional[size]
 
 # An error or a warning, in a source.
 manual struct Found:
@@ -179,7 +180,7 @@ manual fn check_loaded(program: &mut Program, project: &Project, a: &mut Analysi
 
 manual fn index(program: &Program, a: &mut Analysis):
     for module in range(len(program.modules)):
-        mut info: ModuleInfo = ModuleInfo(name=program.modules[module].name.copy(), file=program.module_files[module], aliases=[], names=[])
+        mut info: ModuleInfo = ModuleInfo(name=program.modules[module].name.copy(), file=program.module_files[module], aliases=[], names=[], package=program.modules[module].package)
         for imported in &program.modules[module].file.imports:
             const target: str = ".".join(&imported.module)
             const names: Optional[vector[(str, Optional[str])]] = imported.names.copy()

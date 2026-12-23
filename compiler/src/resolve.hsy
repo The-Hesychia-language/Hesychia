@@ -24,7 +24,7 @@ manual fn names(modules: &mut vector[Module]) -> Named raises Located:
 # `names`, recording for the editor what each name leads to, with `sources` the source of each
 # module; what was recorded before an error is left in `kept_refs`.
 manual fn names_with(modules: &mut vector[Module], recording: bool, sources: &vector[size], kept_refs: &mut vector[Ref]) -> Named raises Located:
-    mut tables: Tables = Tables(asts=[], files=[], module_files=[], module_keys=[], fns=[], globals=[], extensions=dict[str, (size, str)](), consts=[], types=TypeTable(structs=[], enums=[]), traits=[], struct_templates=[], enum_templates=[], made=[], unused=dict[size, MethodInstance](), pending=[], generic_methods=dict[size, GenericMethod](), managed_fns=set[size](), inferred=dict[size, vector[(size, Type)]](), panic_handler=None, impls=dict[size, vector[size]](), enum_impls=dict[size, vector[size]](), methods=dict[str, size](), enum_methods=dict[str, size](), exports=[], namespaces=[], module_paths=[], comptime_fns=[], computed=[], fields_known=False, os=target.os, arch=target.arch, env=target.env, refs=[], fn_spans=dict[size, Where](), module_sources=sources.copy(), recording=recording)
+    mut tables: Tables = Tables(asts=[], files=[], module_files=[], module_keys=[], fns=[], globals=[], extensions=dict[str, (size, str)](), consts=[], types=TypeTable(structs=[], enums=[]), traits=[], struct_templates=[], enum_templates=[], made=[], unused=dict[size, MethodInstance](), pending=[], generic_methods=dict[size, GenericMethod](), managed_fns=set[size](), inferred=dict[size, vector[(size, Type)]](), panic_handler=None, impls=dict[size, vector[size]](), enum_impls=dict[size, vector[size]](), methods=dict[str, size](), enum_methods=dict[str, size](), exports=[], passed_on=[], namespaces=[], module_paths=[], comptime_fns=[], computed=[], fields_known=False, os=target.os, arch=target.arch, env=target.env, refs=[], fn_spans=dict[size, Where](), module_sources=sources.copy(), recording=recording)
     tables.traits = builtin_traits()
     for m in modules:
         tables.asts.push(Ast(exprs=m.file.ast.exprs.take(), stmts=m.file.ast.stmts.take(), types=m.file.ast.types.take()))
@@ -44,6 +44,8 @@ manual fn names_with(modules: &mut vector[Module], recording: bool, sources: &ve
     mut indices: dict[str, size] = dict[str, size]()
     for index in range(len(modules)):
         indices[modules[index].name.copy()] = index
+    for index in range(len(modules)):
+        tables.passed_on.push(names_passed_on(modules, index, &indices))
     for index in range(len(modules)):
         mut namespace: dict[str, Symbol] = dict[str, Symbol]()
         try:
@@ -424,6 +426,27 @@ manual fn refusal(module: size, kind: &str, span: Span) -> Located:
     return error(module, span, f"a `managed` {kind} cannot have type parameters: write it in `manual`, and `managed` code can use it")
 
 # --- phase 2: namespaces ---
+
+# What a module of a package takes with `from` from others of the same package: found through it
+# too, so that a package can offer from one module what it defines in several.
+manual fn names_passed_on(modules: &vector[Module], module: size, indices: &dict[str, size]) -> dict[str, (size, str)]:
+    mut out: dict[str, (size, str)] = dict()
+    const package: Optional[size] = modules[module].package
+    if package is None:
+        return out
+    for each in &modules[module].file.imports:
+        const origin: size = indices[".".join(&each.module)]
+        const names: Optional[vector[(str, Optional[str])]] = each.names.copy()
+        const theirs: Optional[size] = modules[origin].package
+        if names is None or theirs is None:
+            continue
+        if theirs != package:
+            continue
+        for pair in &names:
+            const alias: Optional[str] = pair[1].copy()
+            const name: str = pair[0].copy() if alias is None else alias
+            out[name] = (origin, pair[0].copy())
+    return out
 
 manual fn build_namespace(tables: &Tables, module: size, imports: &vector[Import], indices: &dict[str, size]) -> dict[str, Symbol] raises Located:
     mut namespace: dict[str, Symbol] = dict[str, Symbol]()

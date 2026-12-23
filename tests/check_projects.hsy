@@ -338,3 +338,32 @@ manual fn check_projects(c: &mut Check):
     a_quine_copies_the_project(c)
     several_binaries(c)
     attached_files(c)
+    a_library_is_tested(c)
+    a_package_offers_names_of_its_modules(c)
+
+# `hsy test` runs the tests of a package without a program, those of `src/` and of `tests/`.
+manual fn a_library_is_tested(c: &mut Check):
+    const dir: str = workspace(c, "projects/library_tests")
+    library(&dir, "twices", "from testing import equal\n\nmanaged fn twice(n: i64) -> i64:\n    return n * 2\n\n@test\nmanaged fn doubles():\n    equal(twice(2), 4)\n")
+    write(&fs.join(&dir, "tests/outside.hsy"), "import lib\nfrom testing import equal\n\n@test\nmanaged fn doubles_zero():\n    equal(lib.twice(0), 0)\n")
+    const ran: Ran = hsy(c, &dir, &["test"])
+    c.expect(ran.ok() and unix(&ran.out) == "ok    doubles\nok    doubles_zero\n2 tests, 0 failed\n", &f"hsy test in a library printed:\n{ran.out}{ran.err}")
+
+# What a module of a package takes with `from` from another of the same package is reachable
+# through it, under the name it gives it; what is `priv`, or comes from elsewhere, is not.
+manual fn a_package_offers_names_of_its_modules(c: &mut Check):
+    const dir: str = workspace(c, "projects/names_passed_on")
+    const shapes: str = fs.join(&dir, "shapes")
+    library(&shapes, "shapes", "from io import print\nfrom parts import Square, Unit, area as surface\n\nmanaged fn unit() -> Square:\n    return Square(side=1)\n")
+    write(&fs.join(&shapes, "src/parts.hsy"), "from deep import Unit\nimport lib\n\nmanual struct Square:\n    side: i64\n\npriv manual fn hidden():\n    pass\n\nmanual fn area(s: &Square) -> i64:\n    return s.side * s.side\n")
+    write(&fs.join(&shapes, "src/deep.hsy"), "managed enum Unit:\n    Metre\n    Foot\n")
+    write(&fs.join(&dir, "app/hesychia.toml"), "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nshapes = { path = \"../shapes\" }\n")
+    const app: str = fs.join(&dir, "app")
+    const main: str = fs.join(&app, "src/main.hsy")
+    write(&main, "import shapes\nfrom shapes import Square\nfrom io import print\n\nmanaged fn side(s: shapes.Square) -> i64:\n    return s.side\n\nmanaged fn main():\n    s = shapes.Square(side=3)\n    print(f\"{shapes.surface(s)} {side(shapes.unit())} {shapes.Unit.Foot} {Square(side=2)}\")\n")
+    const ran: Ran = hsy(c, &app, &["run"])
+    c.expect(unix(&ran.out) == "9 1 Unit.Foot Square(side=2)\n", &f"names passed on printed:\n{ran.out}{ran.err}")
+    for name in ["hidden()", "area(shapes.unit())", "print(\"x\")"]:
+        write(&main, &f"import shapes\n\nmanaged fn main():\n    shapes.{name}\n")
+        const refused: Ran = hsy(c, &app, &["run"])
+        c.expect(refused.err.contains("module `shapes` has no item"), &f"shapes.{name} gave:\n{refused.out}{refused.err}")

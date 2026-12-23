@@ -1,0 +1,49 @@
+import json
+from io import print
+
+# A method takes its type arguments written, when nothing else tells them.
+manual struct Box[T]:
+    value: T
+
+    method make(owned value: T) -> Box[T]:
+        return Box(value=value)
+
+    method pair[U](&self, owned other: U) -> (T, U):
+        return (self.value.copy(), other)
+
+manual struct Reader:
+    text: str
+    reads: i32
+
+    method read[T](&mut self) -> T raises json.JsonError:
+        self.reads += 1
+        return check json.parse[T](&self.text)
+
+    method empty[T]() -> vector[T]:
+        return []
+
+manual struct Point:
+    x: i64
+    y: i64
+
+manual enum Shape:
+    Dot
+    Line(length: i32)
+
+    method as_vector[T](&self, owned item: T) -> vector[T]:
+        return [item]
+
+manual fn sum(r: &mut Reader) -> i64 raises json.JsonError:
+    const p: Point = check r.read[Point]()
+    return p.x + p.y
+
+managed fn main():
+    r = Reader(text="{\"x\": 3, \"y\": 4}", reads=0)
+    print(f"{r.read[Point]()} {r.read[dict[str, i64]]()["y"]} {sum(r)} {r.reads}")
+    b = Box.make(5)
+    print(f"{b.pair[str]("a")} {b.pair("b")}")
+    print(f"{len(Reader.empty[str]())} {Shape.Dot.as_vector[i64](7)}")
+
+# expect: Point(x=3, y=4) 4 7 3
+# expect: (5, 'a') (5, 'b')
+# expect: 0 [7]

@@ -257,6 +257,9 @@ manual struct Tables:
     methods: dict[str, size]
     enum_methods: dict[str, size]
     exports: vector[dict[str, Export]]
+    # The names each module takes from others of its package with `from`, reachable through it
+    # too: the module and the name each comes from.
+    passed_on: vector[dict[str, (size, str)]]
     # What each module sees: built once every module's names are known.
     namespaces: vector[dict[str, Symbol]]
     module_paths: vector[str]
@@ -294,10 +297,24 @@ manual struct Tables:
                 return export.symbol.copy()
         return None
 
+    # The module that defines what `module` calls `name`, and the name there: `module` itself, or
+    # one it takes the name from. Modules may take a name from each other in a circle.
+    method source_of_name(&self, module: size, name: &str) -> (size, str):
+        mut at: (size, str) = (module, name.copy())
+        for _ in range(len(self.passed_on)):
+            if at[1] in self.exports[at[0]]:
+                break
+            const next: Optional[(size, str)] = self.passed_on[at[0]].get(&at[1])
+            if next is None:
+                break
+            at = next
+        return at
+
     # A name reached through another module, which must not be private.
     method export(&self, module: size, name: &str, span: Span) -> Symbol raises Diagnostic:
         const path: str = self.module_paths[module].copy()
-        const export: Optional[Export] = self.exports[module].get(name)
+        const source: (size, str) = self.source_of_name(module, name)
+        const export: Optional[Export] = self.exports[source[0]].get(&source[1])
         if export is None:
             raise Diagnostic(span=span, message=f"module `{path}` has no item `{name}`")
         if export.private:

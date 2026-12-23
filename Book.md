@@ -751,7 +751,7 @@ Lend a value with `&` to read or `&mut` to change.
 bump(&mut counter)
 print(f"{length(&segment)}")
 ```
-A method that changes `self` can be given numbers and other copied values of it, read before it runs: `self.place(self.filled)`.
+A method that changes `self` can be given numbers and other copied values of it, read before it runs: `self.place(self.filled)`. Separate fields are separate values: `self.log.add(&self.url)`.
 
 A value made on the spot is lent too, then released after the call: `length(&f"{a}{b}")`, `count(&s.rest())`.
 
@@ -941,6 +941,7 @@ import fs                     # its types too: fs.Stat
 from io import print
 from lib.util import twice as double
 ```
+In a package, a name taken with `from` from another of its modules is offered too: `from parts import Square` in `lib.hsy` makes `shapes.Square` available to those who `import shapes`.
 
 ### Projects
 `hesychia.toml` names the project, its dependencies and settings.
