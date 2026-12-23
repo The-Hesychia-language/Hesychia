@@ -191,7 +191,7 @@ manual fn total[T: Add](values: &vector[T], owned start: T) -> T:
 
 A struct or `manual` enum names the traits it implements and defines their methods; a missing or mismatched method is an error. A `manual enum E(Hash):` carries methods in its body the same way a struct does, so an enum can be a `dict`/`set` key or be ordered once it implements `Hash`/`Order`.
 
-`Add`, `Sub`, `Mul`, `Div` and `Mod` enable the operators through `add`, `sub`, `mul`, `div` and `mod`; `Equal` replaces the generated `==` with `equal`; `Drop` runs `drop(&mut self)` before release.
+`Add`, `Sub`, `Mul`, `Div` and `Mod` enable the operators through `add`, `sub`, `mul`, `div` (for `/` and `//`) and `mod`; `Equal` replaces the generated `==` with `equal`; `Drop` runs `drop(&mut self)` before release.
 
 Six more give a struct the syntax of a collection, each by a call of its method: `Index` makes `c[k]` the place `index(&self, key: &K) -> ptr[V]` points to, so `c[k] += 1` and `c[k].push(x)` work, and the place cannot be kept past the statement; `IndexSet` makes `c[k] = v` call `set_index(&mut self, owned key: K, owned value: V)`; `Contains` gives `x in c` and `x not in c` through `contains(&self, item: &T) -> bool`; `Slice` gives `c[a:b]`, `c[a:]`, `c[:b]` through `slice(&self, start: size, end: size) -> Self`, an end left out being the largest `size`; `Len` gives `len(c)` through `len(&self) -> size`; `Hash` asks for `hash(&self) -> u64`, which integers, `bool`, `char` and `str` already have, and which only places keys in a `dict` or a `set`: it is called in another `hash` method or in generic code, nowhere else, and that of a text changes at each run, so that nobody can choose keys that slow a `dict` down (`crypto.hash` is the one for digests); `Order` asks for `compare(&self, other: &Self) -> i32` and gives `<`, `<=`, `>`, `>=`, which numbers, `char` and `str` (byte order) already have; `Show` asks for `show(&self) -> str`, which f-strings then use to write the struct.
 
@@ -266,6 +266,8 @@ manual fn main():
     words.push(f"{len(words)} words")
     print(shout(words.remove(1)))     # tree!
 ```
+
+Within one call, what is lent with `&mut` cannot be used by another argument. A method's receiver leaves one more freedom, as in Rust: numbers and other copied values of it can be given to a method that changes it, `self.place(self.filled)`, as they are read before it runs; lending a part of it, `self.look(&self.names)`, stays refused.
 
 ### Text formatting
 
@@ -380,7 +382,7 @@ For names and paths taken from outside (a URL, an HTTP header, an archive), wher
 
 ### `u256`
 
-`U256`, a whole number from 0 to 2^256 - 1, for amounts, identifiers and keys wider than `u128`. `U256.of(n)` makes one from a `u128`, `U256.parse(text, base=10)` from a text as `u128(text, base)` does (raising `ParseError`), `U256.from_bytes(data, order)` from 32 bytes at most in a `binary.Order` (raising `BinaryError`), and `U256.max()` is the largest. `+`, `-`, `*`, `/` (rounded down) and `%` stop the program when the result does not fit or the divisor is zero, as on `u128`. It is copied like a number, compared with `==` and `<`, can be the key of a `dict`, and f-strings write it in decimal. `x.to_bytes(order)` gives its 32 bytes, `x.to_u128()` the same number, or `None` when it is too large
+`U256`, a whole number from 0 to 2^256 - 1, for amounts, identifiers and keys wider than `u128`. `U256.of(n)` makes one from a `u128`, `U256.parse(text, base=10)` from a text as `u128(text, base)` does (raising `ParseError`), `U256.from_bytes(data, order)` from 32 bytes at most in a `binary.Order` (raising `BinaryError`), and `U256.max()` is the largest. `+`, `-`, `*`, `//` (or `/`, the same) and `%` stop the program when the result does not fit or the divisor is zero, as on `u128`. It is copied like a number, compared with `==` and `<`, can be the key of a `dict`, and f-strings write it in decimal. `x.to_bytes(order)` gives its 32 bytes, `x.to_u128()` the same number, or `None` when it is too large
 
 ### `time`
 
@@ -406,7 +408,11 @@ For programs that answer each key: `key()` gives the next key as soon as it is p
 
 ### `crypto`
 
-Through OpenSSL's libcrypto, tried by many eyes against timing and other side channels, rather than written again; `Keccak256` alone is written in Hesychia, OpenSSL having it only since 3.2. `hash(data, Algo.Sha256)` gives the digest of bytes (`Algo.Sha256`, 32 bytes; `Sha384`, 48; `Sha512` and `Blake2b`, BLAKE2b-512, 64; `Keccak256`, 32, the hash of Ethereum and the chains built like it, which is not the later SHA3-256), `hash_file(path, algo)` that of a file read a mebibyte at a time, so a model or a dataset of several gigabytes is hashed without being held in memory (raising `IoError`); `binary.to_hex` writes a digest as checksums are published. `hmac(key, data, algo)` gives the tag only the key's holders can make, to sign and check webhooks and API calls. `equal(a, b)` compares bytes in a time that does not depend on where they differ (lengths first, which are not secret): compare tags and tokens with it, never with `==`, which lets an attacker guess them byte after byte from the time an answer takes. A program that imports `crypto` is linked with `-lcrypto`, whose development files must be installed, as for TLS in `net`
+Through OpenSSL's libcrypto, tried by many eyes against timing and other side channels, rather than written again; `Keccak256` alone is written in Hesychia, OpenSSL having it only since 3.2. `hash(data, Algo.Sha256)` gives the digest of bytes (`Algo.Sha256`, 32 bytes; `Sha384`, 48; `Sha512` and `Blake2b`, BLAKE2b-512, 64; `Keccak256`, 32, the hash of Ethereum and the chains built like it, which is not the later SHA3-256), `hash_file(path, algo)` that of a file read a mebibyte at a time, so a model or a dataset of several gigabytes is hashed without being held in memory (raising `IoError`); `binary.to_hex` writes a digest as checksums are published. `hmac(key, data, algo)` gives the tag only the key's holders can make, to sign and check webhooks and API calls.
+
+`new_key(Curve.Secp256k1)` makes a private key, a `Secret[vector[u8]]` of 32 bytes, on the curve of Bitcoin, Ethereum and the chains built like them; `public_key(key, curve)` gives its public key, 65 bytes (4, then the two coordinates of a point); `sign(digest, key, curve)` signs a digest of 32 bytes, and `verify(digest, signed, public, curve)` says whether a signature holds. A `Signature` is two `U256`, `r` and `s` (the lower of the two that would hold, as the chains ask), and `recovery`, from 0 to 3, which lets a reader find the public key from the signature. A key that is not one, or a digest of another length, raises `CryptoError` (`reason`); `verify` answers `False`.
+
+`equal(a, b)` compares bytes in a time that does not depend on where they differ (lengths first, which are not secret): compare tags and tokens with it, never with `==`, which lets an attacker guess them byte after byte from the time an answer takes. A program that imports `crypto` is linked with `-lcrypto`, whose development files must be installed, as for TLS in `net`
 
 ### `scan`
 

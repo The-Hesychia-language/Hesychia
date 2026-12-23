@@ -2783,7 +2783,7 @@ manual fn operator_trait(op: BinOp) -> Optional[(str, str)]:
         return ("Sub", "sub")
     if op == BinOp.Mul:
         return ("Mul", "mul")
-    if op == BinOp.Div:
+    if op == BinOp.Div or op == BinOp.FloorDiv:
         return ("Div", "div")
     if op == BinOp.Mod:
         return ("Mod", "mod")
@@ -4066,11 +4066,14 @@ manual fn conflicts(a: i32, b: i32) -> bool:
     return a == 2 or b == 2 or (a == 3 and b == 1) or (a == 1 and b == 3)
 
 # Within one call, a value borrowed with `&mut` cannot be used by any other argument, and a
-# moved value cannot also be borrowed.
+# moved value cannot also be borrowed. A method that changes its receiver may still be given
+# numbers and other copied values of it, `self.place(self.filled)`: they are read before it runs.
 # `before` is how many changes there were before the arguments.
 manual fn check_call_conflicts(tables: &Tables, c: &Checker, pre: &Optional[Pre], ordered: &vector[Optional[ExprId]], before: size) raises Located:
     # Each argument: the expression naming its place, how it uses it, and where it is.
     mut taken: vector[(ExprId, i32, ExprId)] = []
+    # Whether the first use is that of a receiver the method changes.
+    mut changed_first: bool = False
     const receiver: Optional[Pre] = pre.copy()
     if receiver is not None:
         if receiver.borrowed is None:
@@ -4080,6 +4083,7 @@ manual fn check_call_conflicts(tables: &Tables, c: &Checker, pre: &Optional[Pre]
                 taken.push((receiver.id, 3, receiver.id))
         elif receiver.borrowed:
             taken.push((receiver.id, 2, receiver.id))
+            changed_first = place_of(tables, c, receiver.id) is not None
         else:
             taken.push((receiver.id, 1, receiver.id))
     for slot in ordered:
@@ -4130,8 +4134,11 @@ manual fn check_call_conflicts(tables: &Tables, c: &Checker, pre: &Optional[Pre]
         const place: Optional[Place] = place_of(tables, c, entry[0])
         if place is None:
             continue
-        for used in &uses:
-            if used[0] == place.var and conflicts(entry[1], used[1]):
+        const read_before: bool = changed_first and entry[1] == 0 and type_of(c, entry[0]).kind != Kind.Ref
+        for i in range(len(uses)):
+            if i == 0 and read_before:
+                continue
+            if uses[i][0] == place.var and conflicts(entry[1], uses[i][1]):
                 raise error(c.file, expr_span(tables, c, entry[2]), f"`{place.text}` is already used by another argument", "a value borrowed with `&mut` cannot be used elsewhere in the same call")
         uses.push((place.var, entry[1]))
         if entry[1] == 2 or entry[1] == 3:
@@ -5668,6 +5675,9 @@ manual fn check_param_operator(tables: &Tables, c: &Checker, op: BinOp, name: &s
         trait_name = "Equal"
     elif op == BinOp.Lt or op == BinOp.Le or op == BinOp.Gt or op == BinOp.Ge:
         trait_name = "Order"
+    elif op == BinOp.FloorDiv:
+        # A type with `Div` may be a float, which `//` does not take.
+        raise error(c.file, span, f"`//` does not apply to `{name}`, which may be a float", "write `/`: it truncates integers")
     else:
         const pair: Optional[(str, str)] = operator_trait(op)
         if pair is None:

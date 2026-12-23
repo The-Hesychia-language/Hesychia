@@ -1,0 +1,20 @@
+from io import print
+
+managed struct Score:
+    points: i64
+    names: vector[str]
+
+    method add(self, more: i64):
+        self.points += more
+
+    method rename(self, name: str):
+        self.names[0] = "?"
+        self.names.push(name)
+
+managed fn main():
+    s = Score(points=4, names=["Ann"])
+    s.add(s.points)
+    s.rename(s.names[0])
+    print(f"{s}")
+
+# expect: Score(points=8, names=['?', 'Ann'])

@@ -1,0 +1,65 @@
+import binary
+import crypto
+from binary import BinaryError
+from crypto import Algo, CryptoError, Curve, Signature
+from io import print
+from u256 import U256
+
+manual fn refused(digest: &vector[u8], owned key: vector[u8]):
+    try:
+        check crypto.sign(digest, &Secret(key), Curve.Secp256k1)
+        print("signed")
+    except CryptoError as e:
+        print(e.reason)
+
+manual fn run() raises BinaryError | CryptoError | ParseError:
+    const digest: vector[u8] = crypto.hash(&"hello".bytes(), Algo.Keccak256)
+    const key: Secret[vector[u8]] = Secret(binary.fill(0x46, 32))
+    const public: vector[u8] = check crypto.public_key(&key, Curve.Secp256k1)
+    print(binary.to_hex(&public))
+    # The public key of 1 is the point the curve starts from.
+    const one: Secret[vector[u8]] = Secret(check binary.from_hex("0000000000000000000000000000000000000000000000000000000000000001"))
+    print(f"{binary.to_hex(&check crypto.public_key(&one, Curve.Secp256k1)) == "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8"}")
+    # Another program's signature holds, with the public key in its long or its short form.
+    mut known: Signature = Signature(
+        r=check U256.parse("84831348059245575728480158102668255450059016531670052237566366487970004200178"),
+        s=check U256.parse("5684493282076620716430671638904115696543434400530901494893739038101986659764"),
+        recovery=0,
+    )
+    const short: vector[u8] = check binary.from_hex("024bc2a31265153f07e70e0bab08724e6b85e217f8cd628ceb62974247bb493382")
+    print(f"{crypto.verify(&digest, &known, &public, Curve.Secp256k1)} {crypto.verify(&digest, &known, &short, Curve.Secp256k1)}")
+    known.s = known.s + U256.of(1)
+    print(f"{crypto.verify(&digest, &known, &public, Curve.Secp256k1)}")
+    # Signed here: held for this digest and this key alone, with the lower `s`.
+    const signed: Signature = check crypto.sign(&digest, &key, Curve.Secp256k1)
+    const other: vector[u8] = crypto.hash(&"hello!".bytes(), Algo.Keccak256)
+    const made: Secret[vector[u8]] = crypto.new_key(Curve.Secp256k1)
+    const stranger: vector[u8] = check crypto.public_key(&made, Curve.Secp256k1)
+    print(f"{crypto.verify(&digest, &signed, &public, Curve.Secp256k1)} {crypto.verify(&other, &signed, &public, Curve.Secp256k1)} {crypto.verify(&digest, &signed, &stranger, Curve.Secp256k1)}")
+    const half: U256 = check U256.parse("57896044618658097711785492504343953926418782139537452191302581570759080747168")
+    print(f"{signed.s <= half} {signed.recovery <= 3}")
+    # What is no public key, no digest or no private key.
+    print(f"{crypto.verify(&digest, &signed, &[], Curve.Secp256k1)} {crypto.verify(&digest, &signed, &binary.fill(4, 65), Curve.Secp256k1)} {crypto.verify(&[1], &signed, &public, Curve.Secp256k1)}")
+    refused(&[1, 2], binary.fill(1, 32))
+    refused(&digest, binary.fill(1, 31))
+    refused(&digest, binary.fill(0, 32))
+    refused(&digest, binary.fill(255, 32))
+    refused(&digest, check binary.from_hex("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"))
+    refused(&digest, check binary.from_hex("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140"))
+
+managed fn main():
+    run()
+
+# expect: 044bc2a31265153f07e70e0bab08724e6b85e217f8cd628ceb62974247bb493382ce28cab79ad7119ee1ad3ebcdb98a16805211530ecc6cfefa1b88e6dff99232a
+# expect: True
+# expect: True True
+# expect: False
+# expect: True False False
+# expect: True True
+# expect: False False False
+# expect: a digest to sign has 32 bytes, not 2
+# expect: a private key has 32 bytes, not 31
+# expect: not a private key of this curve: zero, or too large
+# expect: not a private key of this curve: zero, or too large
+# expect: not a private key of this curve: zero, or too large
+# expect: signed

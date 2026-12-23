@@ -1,4 +1,4 @@
-# crypto: hashes, keyed hashes (HMAC) and comparison in constant time, through OpenSSL's
+# crypto: hashes, keyed hashes (HMAC), signatures and comparison in constant time, through OpenSSL's
 # libcrypto, a library tried by many eyes: written again by hand, these lose to its checks
 # against timing and other side channels. `Keccak256` is the exception, written here, as OpenSSL
 # has it only since its version 3.2.
@@ -14,6 +14,11 @@
 #     if not crypto.equal(&tag, &received):
 #         ...                                                        # refused
 #
+#     const key: Secret[vector[u8]] = crypto.new_key(Curve.Secp256k1)
+#     const public: vector[u8] = check crypto.public_key(&key, Curve.Secp256k1)
+#     const signed: crypto.Signature = check crypto.sign(&digest, &key, Curve.Secp256k1)
+#     crypto.verify(&digest, &signed, &public, Curve.Secp256k1)      # True
+#
 # Building a program that imports `crypto` links libcrypto: OpenSSL's development files are
 # needed, as for TLS in `net`.
 
@@ -21,6 +26,7 @@ from io import IoError
 import binary
 import io
 import fs
+from u256 import U256
 
 # A hash function. `Sha256` is the common choice, and what checksums are most often published
 # with; `Blake2b` (BLAKE2b-512) is faster on large files. `Keccak256` is the hash of Ethereum and
@@ -33,6 +39,21 @@ manual enum Algo:
     Blake2b
     Keccak256
 
+# A curve to sign on. `Secp256k1` is that of Bitcoin, Ethereum and the chains built like them.
+manual enum Curve:
+    Secp256k1
+
+# A signature: two numbers, and `recovery`, from 0 to 3, which lets a reader find the public key
+# again from the signature and the digest, as Ethereum does to know who sent a transaction.
+manual struct Signature:
+    r: U256
+    s: U256
+    recovery: u8
+
+# A key that is not one, or a digest of the wrong length.
+manual struct CryptoError:
+    reason: str
+
 @symbol("hsy_crypto_hash_new")
 priv extern fn digest_new(algo: i32) -> Optional[ptr[u8]]
 @symbol("hsy_crypto_hash_update")
@@ -43,6 +64,14 @@ priv extern fn digest_finish(state: ptr[u8], out: ptr[u8]) -> size
 priv extern fn digest_free(state: ptr[u8])
 @symbol("hsy_crypto_hmac")
 priv extern fn c_hmac(algo: i32, key: ptr[u8], key_count: size, data: ptr[u8], count: size, out: ptr[u8]) -> size
+@symbol("hsy_crypto_new_key")
+priv extern fn c_new_key(curve: i32, out: ptr[u8]) -> i32
+@symbol("hsy_crypto_public_key")
+priv extern fn c_public_key(curve: i32, key: ptr[u8], out: ptr[u8]) -> i32
+@symbol("hsy_crypto_sign")
+priv extern fn c_sign(curve: i32, key: ptr[u8], digest: ptr[u8], out: ptr[u8], recovery: ptr[u8]) -> i32
+@symbol("hsy_crypto_verify")
+priv extern fn c_verify(curve: i32, public: ptr[u8], public_count: size, digest: ptr[u8], signature: ptr[u8]) -> i32
 @symbol("hsy_same_bytes")
 priv extern fn same_bytes(a: ptr[u8], b: ptr[u8], count: size) -> bool
 
@@ -127,19 +156,16 @@ priv manual struct Keccak:
         self.words[at // 8] ^= u64(byte) << u64(at % 8 * 8)
 
     method feed(&mut self, data: &vector[u8]):
-        mut at: size = self.filled
         for i in range(len(data)):
-            self.place(at, data[i])
-            at += 1
-            if at == BLOCK:
+            self.place(self.filled, data[i])
+            self.filled += 1
+            if self.filled == BLOCK:
                 mix(&mut self.words)
-                at = 0
-        self.filled = at
+                self.filled = 0
 
     # The digest, the end of the data being marked by a bit after it and one at the block's end.
     method finish(&mut self) -> vector[u8]:
-        const at: size = self.filled
-        self.place(at, 0x01)
+        self.place(self.filled, 0x01)
         self.place(BLOCK - 1, 0x80)
         mix(&mut self.words)
         mut out: vector[u8] = []
@@ -247,6 +273,74 @@ priv manual fn masked(data: &vector[u8], mask: u8) -> vector[u8]:
     for byte in data:
         out.push(byte ^ mask)
     return out
+
+# --- signatures ---
+
+# The bytes of a private key, of a digest to sign and of each part of a signature, and those of a
+# public key: 4, then the two coordinates of a point.
+comptime NUMBER: size = 32
+comptime POINT: size = 65
+
+# The number `curve` has in `runtime/crypto.c`.
+priv manual fn curve_code(curve: Curve) -> i32:
+    match curve:
+        case Curve.Secp256k1:
+            return 0
+
+# The address of a private key's bytes, once their count is right.
+priv manual fn key_address(key: &Secret[vector[u8]]) -> ptr[u8] raises CryptoError:
+    const count: size = len(key.revealed)
+    if count != NUMBER:
+        raise CryptoError(reason=f"a private key has {NUMBER} bytes, not {count}")
+    return ptr(&key.revealed[0])
+
+priv manual fn confirm(result: i32) raises CryptoError:
+    if result == 0:
+        raise CryptoError(reason="not a private key of this curve: zero, or too large")
+    if result < 0:
+        panic("crypto: OpenSSL has no such curve")
+
+# A new private key, from the system's unpredictable bytes.
+manual fn new_key(curve: Curve) -> Secret[vector[u8]]:
+    mut key: Secret[vector[u8]] = Secret(zeros(NUMBER))
+    if c_new_key(curve_code(curve), ptr(&mut key.revealed[0])) != 1:
+        panic("crypto: OpenSSL could not make a key")
+    return key
+
+# The public key of the private `key`: 65 bytes, 4 then its two coordinates.
+manual fn public_key(key: &Secret[vector[u8]], curve: Curve) -> vector[u8] raises CryptoError:
+    mut out: vector[u8] = zeros(POINT)
+    check confirm(c_public_key(curve_code(curve), check key_address(key), ptr(&mut out[0])))
+    return out
+
+# The signature of `digest`, 32 bytes such as `hash` gives, by the holder of `key`. Its `s` is the
+# lower of the two that would hold, as the chains ask.
+manual fn sign(digest: &vector[u8], key: &Secret[vector[u8]], curve: Curve) -> Signature raises CryptoError:
+    if len(digest) != NUMBER:
+        raise CryptoError(reason=f"a digest to sign has {NUMBER} bytes, not {len(digest)}")
+    mut out: vector[u8] = zeros(2 * NUMBER)
+    mut recovery: u8 = 0
+    check confirm(c_sign(curve_code(curve), check key_address(key), ptr(&digest[0]), ptr(&mut out[0]), ptr(&mut recovery)))
+    return Signature(r=number(&out, 0), s=number(&out, NUMBER), recovery=recovery)
+
+# Whether `signed` is a signature of `digest` by the holder of the private key of `public`, 65
+# bytes, or 33 in the short form; False for a public key or a digest that is not one.
+manual fn verify(digest: &vector[u8], signed: &Signature, public: &vector[u8], curve: Curve) -> bool:
+    if len(digest) != NUMBER or len(public) == 0:
+        return False
+    mut parts: vector[u8] = signed.r.to_bytes(binary.Order.Big)
+    parts.extend(signed.s.to_bytes(binary.Order.Big))
+    return c_verify(curve_code(curve), ptr(&public[0]), len(public), ptr(&digest[0]), ptr(&parts[0])) == 1
+
+# The number held by the 32 bytes at `at`.
+priv manual fn number(data: &vector[u8], at: size) -> U256:
+    mut part: vector[u8] = []
+    for i in range(NUMBER):
+        part.push(data[at + i])
+    try:
+        return check U256.from_bytes(&part, binary.Order.Big)
+    except binary.BinaryError as _:
+        panic("crypto: a number of more than 32 bytes")
 
 # Whether `a` and `b` hold the same bytes, in a time that does not depend on where they differ:
 # `==` stops at the first difference, which lets an attacker guess a tag byte after byte from

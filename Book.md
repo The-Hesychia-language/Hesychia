@@ -751,6 +751,8 @@ Lend a value with `&` to read or `&mut` to change.
 bump(&mut counter)
 print(f"{length(&segment)}")
 ```
+A method that changes `self` can be given numbers and other copied values of it, read before it runs: `self.place(self.filled)`.
+
 A value made on the spot is lent too, then released after the call: `length(&f"{a}{b}")`, `count(&s.rest())`.
 
 ### `.copy()`
@@ -859,7 +861,7 @@ manual struct Square(Shape):
 ```
 
 ### Operator traits
-`Add`, `Sub`, `Mul`, `Div`, `Mod`, `Equal`, `Order` give a type its operators.
+`Add`, `Sub`, `Mul`, `Div`, `Mod`, `Equal`, `Order` give a type its operators; `Div` gives both `/` and `//`.
 ```python
 manual struct Vec2(Add):
     x: i32
