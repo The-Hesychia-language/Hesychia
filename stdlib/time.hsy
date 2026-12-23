@@ -150,43 +150,22 @@ manual fn date(t: Optional[f64] = None) -> Date:
 manual struct TimeError:
     reason: str
 
-# Where the year, the month and the day are in a date: `2026-12-23`, `23/12/2026`,
-# `12/23/2026`.
-manual enum Order:
-    YearFirst
-    DayFirst
-    MonthFirst
-
 # The timestamp, in seconds, of the date written in `text`: `date(parse(text))` gives its parts.
 #
-# The date is written in digits, `2026-12-23`, `2026/12/23` or `2026.12.23`. One that starts
-# with its year is always read; `03/04/2026` is the 3rd of April or the 4th of March, so
-# `order` must say which: `Order.DayFirst` or `Order.MonthFirst`. A time may follow, after a
-# space or a `T`: `09:53`, `09:53:07`, `09:53:07.250`, then where it is, `Z`, `+02:00`, `+0200`
-# or `+02`. Without that it is taken as UTC, as `date` gives it. The spaces around `text` are
-# passed over; a day that does not exist, such as the 30th of February, raises `TimeError`.
-manual fn parse(text: &str, order: Order = Order.YearFirst) -> f64 raises TimeError:
+# Without `format`, the date starts with its year: `2026-12-23`, `2026/12/23` or `2026.12.23`.
+# `format` says how any other is written, `format="dd/mm/yyyy"` for `23/12/2026`: `yyyy` is the
+# year, or `yy` its last two digits (`69` is 1969, `68` is 2068); `mm` the month and `dd` the
+# day in two digits, `m` and `d` in one or two; capitals say the same, and every other
+# character stands for itself.
+#
+# A time may follow the date, after a space or a `T`, and is not part of `format`: `09:53`,
+# `09:53:07`, `09:53:07.250`, then where it is, `Z`, `+02:00`, `+0200` or `+02`. Without that
+# it is taken as UTC, as `date` gives it. The spaces around `text` are passed over. A text
+# written another way, or a day that does not exist, such as the 30th of February, raises
+# `TimeError`, as does a `format` without its year, its month or its day.
+manual fn parse(text: &str, format: &str = "") -> f64 raises TimeError:
     mut s: Scanner = scan.over(&text.strip())
-    const first: str = s.take_while(scan.Class.Digit)
-    const mark: str = s.next()
-    if mark != "-" and mark != "/" and mark != ".":
-        raise refused(text, "a date is written as 2026-12-23")
-    const second: str = s.take_while(scan.Class.Digit)
-    if not s.eat(&mark):
-        raise refused(text, "a date is written as 2026-12-23")
-    const third: str = s.take_while(scan.Class.Digit)
-    mut parts: (str, str, str) = (first, second, third)
-    if byte_len(parts[0]) != 4:
-        match order:
-            case Order.DayFirst:
-                parts = (parts[2].copy(), parts[1].copy(), parts[0].copy())
-            case Order.MonthFirst:
-                parts = (parts[2].copy(), parts[0].copy(), parts[1].copy())
-            case Order.YearFirst:
-                raise refused(text, "it does not start with a year of 4 digits: give `order=`")
-    const year: i64 = check part(text, &parts[0], 4, 4, "year")
-    const month: i64 = check part(text, &parts[1], 1, 2, "month")
-    const day: i64 = check part(text, &parts[2], 1, 2, "day")
+    const (year, month, day): (i64, i64, i64) = check year_first(text, &mut s) if format == "" else check formatted(text, &mut s, format)
     if year < 1 or month < 1 or month > 12 or day < 1 or day > days_in(year, month):
         raise refused(text, "there is no such day")
     mut seconds: f64 = f64(days_to(year, month, day) * 86400)
@@ -197,6 +176,58 @@ manual fn parse(text: &str, order: Order = Order.YearFirst) -> f64 raises TimeEr
     if not s.at_end():
         raise refused(text, f"`{s.rest()}` follows the date")
     return seconds
+
+# Takes a year, a month and a day, with the same mark between them.
+priv manual fn year_first(text: &str, s: &mut Scanner) -> (i64, i64, i64) raises TimeError:
+    const year: str = s.take_while(scan.Class.Digit)
+    const mark: str = s.next()
+    if byte_len(year) != 4 or (mark != "-" and mark != "/" and mark != "."):
+        raise refused(text, "without `format=`, one is written as 2026-12-23")
+    const month: str = s.take_while(scan.Class.Digit)
+    if not s.eat(&mark):
+        raise refused(text, "without `format=`, one is written as 2026-12-23")
+    const day: str = s.take_while(scan.Class.Digit)
+    return (check part(text, &year, 4, 4, "year"), check part(text, &month, 1, 2, "month"), check part(text, &day, 1, 2, "day"))
+
+# Takes a year, a month and a day, written as `format` says.
+priv manual fn formatted(text: &str, s: &mut Scanner, format: &str) -> (i64, i64, i64) raises TimeError:
+    mut f: Scanner = scan.over(format)
+    mut year: Optional[i64] = None
+    mut month: Optional[i64] = None
+    mut day: Optional[i64] = None
+    while not f.at_end():
+        const written: str = f.next()
+        const letter: str = written.lower()
+        if letter != "y" and letter != "m" and letter != "d":
+            if not s.eat(&written):
+                raise refused(text, f"it is not written as {format}")
+            continue
+        mut count: size = 1
+        while f.eat(&written):
+            count += 1
+        const known: bool = year is not None if letter == "y" else month is not None if letter == "m" else day is not None
+        const fits: bool = count == 2 or count == 4 if letter == "y" else count <= 2
+        if known or not fits:
+            raise TimeError(reason=f"`{format}` is not a format of dates: it takes `yyyy` or `yy`, `mm` or `m`, `dd` or `d`, once each")
+        # As many digits as letters, but for a letter alone, which takes one or two.
+        mut digits: str = ""
+        while byte_len(digits) < max(&count, size(2)) and is_digit(&s.peek()):
+            digits += s.next()
+        if byte_len(digits) < count:
+            raise refused(text, f"it is not written as {format}")
+        const n: i64 = check part(text, &digits, count, 4, "number")
+        if letter == "y":
+            year = n if count == 4 else n + 1900 if n >= 69 else n + 2000
+        elif letter == "m":
+            month = n
+        else:
+            day = n
+    if year is None or month is None or day is None:
+        raise TimeError(reason=f"`{format}` is not a format of dates: it needs a year, a month and a day")
+    return (year, month, day)
+
+priv manual fn is_digit(c: &str) -> bool:
+    return byte_len(c) == 1 and c.byte(0) >= 48 and c.byte(0) <= 57
 
 # The days from 1 January 1970 to a date of the Gregorian calendar, below 0 before it.
 # The date must exist, from the year 1: `parse` checks one that is read.

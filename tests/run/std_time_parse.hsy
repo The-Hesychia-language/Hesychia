@@ -1,23 +1,28 @@
 import time
 from io import print
-from time import Order
 
-managed fn show(text: str, order: Order):
+managed fn show(text: str, format: str):
     try:
-        t = time.parse(text, order=order)
+        t = time.parse(text, format=format)
         print(f"{t:.3f} {time.date(t)}")
     except TimeError as e:
         print(e.reason)
 
 managed fn main():
     for text in ["1970-01-01", "2024-02-29T09:53:07.250+02:00", " 2026/11/16 00:06:00 ", "2026-12-23 09:53", "2026-12-23 09:53:07 -0530", "2000.3.1", "2026-12-23t10:00z", "2026-12-23 24:00", "1969-12-31 23:59:58.500", "1600-02-29", "0001-01-01", "2026-12-23 10:00:00+02"]:
-        show(text, Order.YearFirst)
-    show("03/04/2026", Order.DayFirst)
-    show("03/04/2026", Order.MonthFirst)
-    show("2026-04-03", Order.DayFirst)
+        show(text, "")
+    show("03/04/2026 09:53", "dd/mm/yyyy")
+    show("03/04/2026", "mm/dd/yyyy")
+    show("3.4.26", "d.m.yy")
+    show("13.12.69", "d.m.yy")
+    show("20260403T10:00Z", "yyyymmdd")
+    show("le 3 – 04 – 2026", "le d – mm – yyyy")
     for text in ["03/04/2026", "2023-02-29", "0000-00-00", "2026-13-01", "2026-12-00", "2026-12-23 24:01", "2026-12-23 10:60", "2026-12-23 10", "2026-12-23x", "2026-12-23T", "2026-12-23 10:00 CET", "2026-12-23 10:00+2", "2026-12-23 10:00:00.", "2026-12-23 10:00Z!", "2026-12/23", "20261223", "", "12"]:
-        show(text, Order.YearFirst)
-    show("3/4/26", Order.DayFirst)
+        show(text, "")
+    for text in ["3/04/2026", "03/04/26", "2026-04-03", "03-04-2026", "03/04/20261", "31/02/2026", "03/04", ""]:
+        show(text, "dd/mm/yyyy")
+    for format in ["dd/mm", "dd/mm/yyy", "ddd/mm/yyyy", "dd/dd/yyyy", "DD/MM/YYYY"]:
+        show("03/04/2026", format)
     # `date` and `days_to` agree, before 1970 too, and years follow each other.
     wrong = 0
     for day in range(-140000, 60000):
@@ -40,10 +45,13 @@ managed fn main():
 # expect: -11670998400.000 1600/02/29 00:00:00
 # expect: -62135596800.000 1/01/01 00:00:00
 # expect: 1798012800.000 2026/12/23 08:00:00
-# expect: 1775174400.000 2026/04/03 00:00:00
+# expect: 1775209980.000 2026/04/03 09:53:00
 # expect: 1772582400.000 2026/03/04 00:00:00
 # expect: 1775174400.000 2026/04/03 00:00:00
-# expect: `03/04/2026` is not a date: it does not start with a year of 4 digits: give `order=`
+# expect: -1641600.000 1969/12/13 00:00:00
+# expect: 1775210400.000 2026/04/03 10:00:00
+# expect: 1775174400.000 2026/04/03 00:00:00
+# expect: `03/04/2026` is not a date: without `format=`, one is written as 2026-12-23
 # expect: `2023-02-29` is not a date: there is no such day
 # expect: `0000-00-00` is not a date: there is no such day
 # expect: `2026-13-01` is not a date: there is no such day
@@ -57,9 +65,21 @@ managed fn main():
 # expect: `2026-12-23 10:00+2` is not a date: its offset is not written in 4 digits
 # expect: `2026-12-23 10:00:00.` is not a date: no digit follows its seconds
 # expect: `2026-12-23 10:00Z!` is not a date: `!` follows the date
-# expect: `2026-12/23` is not a date: a date is written as 2026-12-23
-# expect: `20261223` is not a date: a date is written as 2026-12-23
-# expect: `` is not a date: a date is written as 2026-12-23
-# expect: `12` is not a date: a date is written as 2026-12-23
-# expect: `3/4/26` is not a date: its year is not written in 4 digits
+# expect: `2026-12/23` is not a date: without `format=`, one is written as 2026-12-23
+# expect: `20261223` is not a date: without `format=`, one is written as 2026-12-23
+# expect: `` is not a date: without `format=`, one is written as 2026-12-23
+# expect: `12` is not a date: without `format=`, one is written as 2026-12-23
+# expect: `3/04/2026` is not a date: it is not written as dd/mm/yyyy
+# expect: `03/04/26` is not a date: it is not written as dd/mm/yyyy
+# expect: `2026-04-03` is not a date: it is not written as dd/mm/yyyy
+# expect: `03-04-2026` is not a date: it is not written as dd/mm/yyyy
+# expect: `03/04/20261` is not a date: a time follows a date after a space or a `T`
+# expect: `31/02/2026` is not a date: there is no such day
+# expect: `03/04` is not a date: it is not written as dd/mm/yyyy
+# expect: `` is not a date: it is not written as dd/mm/yyyy
+# expect: `dd/mm` is not a format of dates: it needs a year, a month and a day
+# expect: `dd/mm/yyy` is not a format of dates: it takes `yyyy` or `yy`, `mm` or `m`, `dd` or `d`, once each
+# expect: `ddd/mm/yyyy` is not a format of dates: it takes `yyyy` or `yy`, `mm` or `m`, `dd` or `d`, once each
+# expect: `dd/dd/yyyy` is not a format of dates: it takes `yyyy` or `yy`, `mm` or `m`, `dd` or `d`, once each
+# expect: 1775174400.000 2026/04/03 00:00:00
 # expect: 0

@@ -7325,25 +7325,26 @@ HSY_UNUSED static hsy_str hsy_m1_grouped(hsy_str* digits);
 HSY_UNUSED static hsy_str hsy_m1_repeated(uint32_t fill, size_t count);
 HSY_UNUSED static hsy_str hsy_m1_float_text(double x, int32_t precision, uint32_t kind);
 HSY_UNUSED static hsy_str hsy_m1_integer_text(unsigned __int128 n, int32_t precision, uint32_t kind);
-HSY_UNUSED static bool hsy_m1_vector__contains__33(hsy_vector_34* self, size_t* item);
-HSY_UNUSED static hsy_optional_36 hsy_m1_vector__find__34(hsy_vector_34* self, size_t* item);
-HSY_UNUSED static hsy_vector_0 hsy_m1_vector__slice__27(hsy_vector_0* self, size_t start, size_t end);
-HSY_UNUSED static void hsy_m1_vector__extend__22(hsy_vector_76* self, hsy_vector_76 other);
-HSY_UNUSED static void hsy_m1_vector__extend__19(hsy_vector_58* self, hsy_vector_58 other);
-HSY_UNUSED static hsy_vector_58 hsy_m1_vector__slice__18(hsy_vector_58* self, size_t start, size_t end);
-HSY_UNUSED static hsy_str hsy_m1_formatted__17(hsy_str* x, uint32_t fill, uint32_t align, bool plus, bool zero, size_t width, bool comma, int32_t precision, uint32_t kind);
-HSY_UNUSED static hsy_str hsy_m1_formatted__16(uint32_t* x, uint32_t fill, uint32_t align, bool plus, bool zero, size_t width, bool comma, int32_t precision, uint32_t kind);
-HSY_UNUSED static bool hsy_m1_vector__contains__15(hsy_vector_0* self, hsy_str* item);
-HSY_UNUSED static hsy_optional_36 hsy_m1_vector__find__35(hsy_vector_0* self, hsy_str* item);
+HSY_UNUSED static bool hsy_m1_vector__contains__34(hsy_vector_34* self, size_t* item);
+HSY_UNUSED static hsy_optional_36 hsy_m1_vector__find__35(hsy_vector_34* self, size_t* item);
+HSY_UNUSED static hsy_vector_0 hsy_m1_vector__slice__28(hsy_vector_0* self, size_t start, size_t end);
+HSY_UNUSED static void hsy_m1_vector__extend__23(hsy_vector_76* self, hsy_vector_76 other);
+HSY_UNUSED static void hsy_m1_vector__extend__20(hsy_vector_58* self, hsy_vector_58 other);
+HSY_UNUSED static hsy_vector_58 hsy_m1_vector__slice__19(hsy_vector_58* self, size_t start, size_t end);
+HSY_UNUSED static hsy_str hsy_m1_formatted__18(hsy_str* x, uint32_t fill, uint32_t align, bool plus, bool zero, size_t width, bool comma, int32_t precision, uint32_t kind);
+HSY_UNUSED static hsy_str hsy_m1_formatted__17(uint32_t* x, uint32_t fill, uint32_t align, bool plus, bool zero, size_t width, bool comma, int32_t precision, uint32_t kind);
+HSY_UNUSED static bool hsy_m1_vector__contains__16(hsy_vector_0* self, hsy_str* item);
+HSY_UNUSED static hsy_optional_36 hsy_m1_vector__find__36(hsy_vector_0* self, hsy_str* item);
+HSY_UNUSED static size_t hsy_m1_max__14(size_t* a, hsy_optional_36 b);
+HSY_UNUSED static size_t hsy_m1_pick__37(size_t* a, hsy_optional_36 b, bool least);
 HSY_UNUSED static void hsy_m1_vector__sort__12(hsy_vector_0* self);
-HSY_UNUSED static void hsy_m1_sort_through_positions__36(hsy_vector_0* v);
-HSY_UNUSED static void hsy_m1_merge_positions__38(hsy_vector_0* values, hsy_vector_34* src, hsy_vector_34* dst, size_t width);
-HSY_UNUSED static void hsy_m1_sort_runs__37(hsy_vector_0* v);
+HSY_UNUSED static void hsy_m1_sort_through_positions__38(hsy_vector_0* v);
+HSY_UNUSED static void hsy_m1_merge_positions__40(hsy_vector_0* values, hsy_vector_34* src, hsy_vector_34* dst, size_t width);
+HSY_UNUSED static void hsy_m1_sort_runs__39(hsy_vector_0* v);
 HSY_UNUSED static hsy_str hsy_m1_formatted__11(size_t* x, uint32_t fill, uint32_t align, bool plus, bool zero, size_t width, bool comma, int32_t precision, uint32_t kind);
 HSY_UNUSED static hsy_str hsy_m1_formatted__10(uint64_t* x, uint32_t fill, uint32_t align, bool plus, bool zero, size_t width, bool comma, int32_t precision, uint32_t kind);
 HSY_UNUSED static void hsy_m1_vector__reverse__7(hsy_vector_58* self);
 HSY_UNUSED static size_t hsy_m1_min__2(size_t* a, hsy_optional_36 b);
-HSY_UNUSED static size_t hsy_m1_pick__40(size_t* a, hsy_optional_36 b, bool least);
 HSY_UNUSED static hsy_str hsy_m1_formatted__0(double* x, uint32_t fill, uint32_t align, bool plus, bool zero, size_t width, bool comma, int32_t precision, uint32_t kind);
 HSY_UNUSED static hsy_optional_81 hsy_m1_dict__168_remove(hsy_m1_dict__168* self, size_t* key);
 HSY_UNUSED static void hsy_m1_dict__168_rebuild(hsy_m1_dict__168* self, size_t count);
@@ -7364,7 +7365,6 @@ HSY_UNUSED static hsy_optional_153 hsy_m1_dict__190_get(hsy_m1_dict__190* self, 
 HSY_UNUSED static hsy_optional_36 hsy_m1_dict__190_entry_of(hsy_m1_dict__190* self, hsy_str* key);
 HSY_UNUSED static size_t hsy_m1_dict__190_slot_of(hsy_m1_dict__190* self, hsy_str* key, uint64_t hash);
 HSY_UNUSED static void hsy_m1_dict__191_set_index(hsy_m1_dict__191* self, hsy_str key, hsy_tuple_151 value);
-HSY_UNUSED static size_t hsy_m1_max__43(size_t* a, hsy_optional_36 b);
 HSY_UNUSED static void hsy_m1_dict__191_rebuild(hsy_m1_dict__191* self, size_t count);
 HSY_UNUSED static void hsy_m1_dict__190_set_index(hsy_m1_dict__190* self, hsy_str key, hsy_tuple_154 value);
 HSY_UNUSED static void hsy_m1_dict__190_rebuild(hsy_m1_dict__190* self, size_t count);
@@ -7784,7 +7784,7 @@ HSY_UNUSED static void hsy_m14_new_line(hsy_str* out, size_t indent, size_t dept
 HSY_UNUSED static void hsy_m14_dump_into(hsy_str* out, hsy_m14_Value* value, size_t indent, size_t depth);
 HSY_UNUSED static hsy_str hsy_m14_to_text__9(hsy_m14_Value* value, size_t indent);
 HSY_UNUSED static hsy_result_289 hsy_m14_parse__8(hsy_str* text);
-HSY_UNUSED static hsy_result_287 hsy_m14_fill__39(hsy_m14_Value* out, hsy_m14_Value* value);
+HSY_UNUSED static hsy_result_287 hsy_m14_fill__41(hsy_m14_Value* out, hsy_m14_Value* value);
 HSY_UNUSED static hsy_m16_FnSig hsy_m16_placeholder(void);
 HSY_UNUSED static hsy_m16_RefTarget hsy_m16_ref_item(size_t module, hsy_optional_1 owner, hsy_str* name);
 HSY_UNUSED static hsy_m16_Where hsy_m16_here_at(hsy_m16_Tables* tables, hsy_m15_Span span);
@@ -7859,10 +7859,10 @@ HSY_UNUSED static hsy_str hsy_m16_value_text(hsy_m35_Value* value);
 HSY_UNUSED static hsy_result_502 hsy_m16_array_type(hsy_m16_Tables* tables, size_t module, size_t file, hsy_m35_Type item, hsy_m16_TExpr* size_expr, hsy_vector_164* extra, hsy_m15_Span span);
 HSY_UNUSED static hsy_result_502 hsy_m16_qualified_type(hsy_m16_Tables* tables, size_t module, size_t file, hsy_str* name, hsy_vector_84 args, hsy_m15_Span span, hsy_m16_Run* run);
 HSY_UNUSED static hsy_result_502 hsy_m16_user_type(hsy_m16_Tables* tables, size_t module, size_t file, hsy_str* name, hsy_m15_Span span);
-HSY_UNUSED static int32_t hsy_m16_order_of__26(double* a, double* b);
-HSY_UNUSED static int32_t hsy_m16_order_of__25(__int128* a, __int128* b);
-HSY_UNUSED static int32_t hsy_m16_order_of__24(hsy_str* a, hsy_str* b);
-HSY_UNUSED static int32_t hsy_m16_order_of__23(uint32_t* a, uint32_t* b);
+HSY_UNUSED static int32_t hsy_m16_order_of__27(double* a, double* b);
+HSY_UNUSED static int32_t hsy_m16_order_of__26(__int128* a, __int128* b);
+HSY_UNUSED static int32_t hsy_m16_order_of__25(hsy_str* a, hsy_str* b);
+HSY_UNUSED static int32_t hsy_m16_order_of__24(uint32_t* a, uint32_t* b);
 HSY_UNUSED static hsy_str hsy_m17_Analysis_text(hsy_m17_Analysis* self, size_t file);
 HSY_UNUSED static hsy_optional_36 hsy_m17_Analysis_module_named(hsy_m17_Analysis* self, hsy_str* name);
 HSY_UNUSED static hsy_optional_264 hsy_m17_Analysis_find(hsy_m17_Analysis* self, size_t module, hsy_optional_1* owner, hsy_str* name);
@@ -7999,7 +7999,7 @@ HSY_UNUSED static hsy_result_528 hsy_m25_sign(hsy_m24_Scanner* s, hsy_str* mark)
 HSY_UNUSED static hsy_result_329 hsy_m25_read_number(hsy_m24_Scanner* s);
 HSY_UNUSED static hsy_result_528 hsy_m25_read_digits(hsy_m24_Scanner* s, size_t at);
 HSY_UNUSED static hsy_result_329 hsy_m25_read_radix(hsy_m24_Scanner* s, size_t start);
-HSY_UNUSED static hsy_result_329 hsy_m25_parse__14(hsy_str* text);
+HSY_UNUSED static hsy_result_329 hsy_m25_parse__15(hsy_str* text);
 HSY_UNUSED static hsy_m26_ExprId hsy_m26_Ast_add_expr(hsy_m26_Ast* self, hsy_m26_ExprKind kind, hsy_m15_Span span);
 HSY_UNUSED static hsy_m26_StmtId hsy_m26_Ast_add_stmt(hsy_m26_Ast* self, hsy_m26_StmtKind kind, hsy_m15_Span span);
 HSY_UNUSED static hsy_m26_TypeId hsy_m26_Ast_add_type(hsy_m26_Ast* self, hsy_m26_TypeKind kind, hsy_m15_Span span);
@@ -8627,10 +8627,10 @@ HSY_UNUSED static hsy_result_669 hsy_m34_compile_time_arg(hsy_m16_Tables* tables
 HSY_UNUSED static hsy_result_497 hsy_m34_const_value(hsy_m16_Tables* tables, hsy_m34_Checker* c, hsy_str* name, hsy_m15_Span span);
 HSY_UNUSED static bool hsy_m34_literal_node(hsy_m16_Tables* tables, hsy_m34_Checker* c, hsy_m26_ExprId id, hsy_m35_Value* value);
 HSY_UNUSED static hsy_result_669 hsy_m34_computed_now(hsy_m16_Tables* tables, hsy_m34_Checker* c, hsy_m35_Type* ty, hsy_vector_164* bindings, hsy_m15_Span span);
-HSY_UNUSED static void hsy_m34_put_back__32(hsy_m1_dict__185* table, size_t at, hsy_optional_86 old);
-HSY_UNUSED static void hsy_m34_put_back__31(hsy_m1_dict__184* table, size_t at, hsy_optional_196 old);
-HSY_UNUSED static void hsy_m34_put_back__30(hsy_m1_dict__169* table, size_t at, hsy_optional_207 old);
-HSY_UNUSED static void hsy_m34_put_back__29(hsy_m1_dict__168* table, size_t at, hsy_optional_81 old);
+HSY_UNUSED static void hsy_m34_put_back__33(hsy_m1_dict__185* table, size_t at, hsy_optional_86 old);
+HSY_UNUSED static void hsy_m34_put_back__32(hsy_m1_dict__184* table, size_t at, hsy_optional_196 old);
+HSY_UNUSED static void hsy_m34_put_back__31(hsy_m1_dict__169* table, size_t at, hsy_optional_207 old);
+HSY_UNUSED static void hsy_m34_put_back__30(hsy_m1_dict__168* table, size_t at, hsy_optional_81 old);
 HSY_UNUSED static hsy_m35_Type hsy_m35_typed(hsy_m35_Kind kind, hsy_vector_84 args, hsy_str* name, size_t id, uint64_t n, bool flag);
 HSY_UNUSED static hsy_m35_Type hsy_m35_simple(hsy_m35_Kind kind);
 HSY_UNUSED static hsy_m35_Type hsy_m35_wrapping(hsy_m35_Kind kind, hsy_m35_Type item);
@@ -9083,8 +9083,8 @@ HSY_UNUSED static bool hsy_m34_Mark_equal(hsy_m34_Mark* self, hsy_m34_Mark* othe
 HSY_UNUSED static bool hsy_m35_Kind_equal(hsy_m35_Kind* self, hsy_m35_Kind* other);
 HSY_UNUSED static hsy_str hsy_m35_Kind_show(hsy_m35_Kind* self);
 HSY_UNUSED static bool hsy_m35_Type_equal(hsy_m35_Type* self, hsy_m35_Type* other);
-HSY_UNUSED static hsy_str hsy_m1_shown__42(hsy_tuple_151* x);
-HSY_UNUSED static hsy_str hsy_m1_shown__41(hsy_str* x);
+HSY_UNUSED static hsy_str hsy_m1_shown__43(hsy_tuple_151* x);
+HSY_UNUSED static hsy_str hsy_m1_shown__42(hsy_str* x);
 HSY_UNUSED static hsy_str hsy_m1_shown__44(hsy_tuple_154* x);
 HSY_UNUSED static hsy_vector_0 hsy_m1_dict__172_keys(hsy_m1_dict__172* self);
 HSY_UNUSED static hsy_str hsy_m1_shown__46(hsy_m26_StmtKind* x);
@@ -26542,12 +26542,12 @@ HSY_UNUSED static hsy_str hsy_m1_integer_text(unsigned __int128 n, int32_t preci
     return hsy_m1_digits_text(n, ((unsigned __int128)10LL), false);
 }
 
-HSY_UNUSED static bool hsy_m1_vector__contains__33(hsy_vector_34* self, size_t* item) {
+HSY_UNUSED static bool hsy_m1_vector__contains__34(hsy_vector_34* self, size_t* item) {
     (void)self; (void)item;
-    return (hsy_m1_vector__find__34((&(*self)), item).has);
+    return (hsy_m1_vector__find__35((&(*self)), item).has);
 }
 
-HSY_UNUSED static hsy_optional_36 hsy_m1_vector__find__34(hsy_vector_34* self, size_t* item) {
+HSY_UNUSED static hsy_optional_36 hsy_m1_vector__find__35(hsy_vector_34* self, size_t* item) {
     (void)self; (void)item;
     {
         const size_t hsy_v533_end = ((&(*self))->len);
@@ -26560,7 +26560,7 @@ HSY_UNUSED static hsy_optional_36 hsy_m1_vector__find__34(hsy_vector_34* self, s
     return ((hsy_optional_36){.has = false});
 }
 
-HSY_UNUSED static hsy_vector_0 hsy_m1_vector__slice__27(hsy_vector_0* self, size_t start, size_t end) {
+HSY_UNUSED static hsy_vector_0 hsy_m1_vector__slice__28(hsy_vector_0* self, size_t start, size_t end) {
     (void)self; (void)start; (void)end;
     hsy_vector_0 out = ({ hsy_vector_0 hsy_v535_vector = {0}; hsy_v535_vector; });
     HSY_UNUSED hsy_vector_0* hsy_v536_owned = &out;
@@ -26574,7 +26574,7 @@ HSY_UNUSED static hsy_vector_0 hsy_m1_vector__slice__27(hsy_vector_0* self, size
     return hsy_result; }
 }
 
-HSY_UNUSED static void hsy_m1_vector__extend__22(hsy_vector_76* self, hsy_vector_76 other) {
+HSY_UNUSED static void hsy_m1_vector__extend__23(hsy_vector_76* self, hsy_vector_76 other) {
     (void)self; (void)other;
     HSY_UNUSED hsy_vector_76* hsy_v539_owned = &other;
     {
@@ -26593,7 +26593,7 @@ HSY_UNUSED static void hsy_m1_vector__extend__22(hsy_vector_76* self, hsy_vector
     hsy_drop_40(&(*hsy_v539_owned));
 }
 
-HSY_UNUSED static void hsy_m1_vector__extend__19(hsy_vector_58* self, hsy_vector_58 other) {
+HSY_UNUSED static void hsy_m1_vector__extend__20(hsy_vector_58* self, hsy_vector_58 other) {
     (void)self; (void)other;
     HSY_UNUSED hsy_vector_58* hsy_v547_owned = &other;
     {
@@ -26609,7 +26609,7 @@ HSY_UNUSED static void hsy_m1_vector__extend__19(hsy_vector_58* self, hsy_vector
     hsy_drop_34(&(*hsy_v547_owned));
 }
 
-HSY_UNUSED static hsy_vector_58 hsy_m1_vector__slice__18(hsy_vector_58* self, size_t start, size_t end) {
+HSY_UNUSED static hsy_vector_58 hsy_m1_vector__slice__19(hsy_vector_58* self, size_t start, size_t end) {
     (void)self; (void)start; (void)end;
     hsy_vector_58 out = ({ hsy_vector_58 hsy_v553_vector = {0}; hsy_v553_vector; });
     HSY_UNUSED hsy_vector_58* hsy_v554_owned = &out;
@@ -26623,7 +26623,7 @@ HSY_UNUSED static hsy_vector_58 hsy_m1_vector__slice__18(hsy_vector_58* self, si
     return hsy_result; }
 }
 
-HSY_UNUSED static hsy_str hsy_m1_formatted__17(hsy_str* x, uint32_t fill, uint32_t align, bool plus, bool zero, size_t width, bool comma, int32_t precision, uint32_t kind) {
+HSY_UNUSED static hsy_str hsy_m1_formatted__18(hsy_str* x, uint32_t fill, uint32_t align, bool plus, bool zero, size_t width, bool comma, int32_t precision, uint32_t kind) {
     (void)x; (void)fill; (void)align; (void)plus; (void)zero; (void)width; (void)comma; (void)precision; (void)kind;
     hsy_str sign = ((hsy_str){(char*)"", 0, 0});
     HSY_UNUSED hsy_str* hsy_v556_owned = &sign;
@@ -26668,7 +26668,7 @@ HSY_UNUSED static hsy_str hsy_m1_formatted__17(hsy_str* x, uint32_t fill, uint32
     return hsy_result; }
 }
 
-HSY_UNUSED static hsy_str hsy_m1_formatted__16(uint32_t* x, uint32_t fill, uint32_t align, bool plus, bool zero, size_t width, bool comma, int32_t precision, uint32_t kind) {
+HSY_UNUSED static hsy_str hsy_m1_formatted__17(uint32_t* x, uint32_t fill, uint32_t align, bool plus, bool zero, size_t width, bool comma, int32_t precision, uint32_t kind) {
     (void)x; (void)fill; (void)align; (void)plus; (void)zero; (void)width; (void)comma; (void)precision; (void)kind;
     hsy_str sign = ((hsy_str){(char*)"", 0, 0});
     HSY_UNUSED hsy_str* hsy_v572_owned = &sign;
@@ -26712,12 +26712,12 @@ HSY_UNUSED static hsy_str hsy_m1_formatted__16(uint32_t* x, uint32_t fill, uint3
     return hsy_result; }
 }
 
-HSY_UNUSED static bool hsy_m1_vector__contains__15(hsy_vector_0* self, hsy_str* item) {
+HSY_UNUSED static bool hsy_m1_vector__contains__16(hsy_vector_0* self, hsy_str* item) {
     (void)self; (void)item;
-    return (hsy_m1_vector__find__35((&(*self)), item).has);
+    return (hsy_m1_vector__find__36((&(*self)), item).has);
 }
 
-HSY_UNUSED static hsy_optional_36 hsy_m1_vector__find__35(hsy_vector_0* self, hsy_str* item) {
+HSY_UNUSED static hsy_optional_36 hsy_m1_vector__find__36(hsy_vector_0* self, hsy_str* item) {
     (void)self; (void)item;
     {
         const size_t hsy_v587_end = ((&(*self))->len);
@@ -26730,6 +26730,25 @@ HSY_UNUSED static hsy_optional_36 hsy_m1_vector__find__35(hsy_vector_0* self, hs
     return ((hsy_optional_36){.has = false});
 }
 
+HSY_UNUSED static size_t hsy_m1_max__14(size_t* a, hsy_optional_36 b) {
+    (void)a; (void)b;
+    return hsy_m1_pick__37(a, b, false);
+}
+
+HSY_UNUSED static size_t hsy_m1_pick__37(size_t* a, hsy_optional_36 b, bool least) {
+    (void)a; (void)b; (void)least;
+    {
+        if ((!b.has)) {
+            ({ hsy_panic_text((&((hsy_str){(char*)"min and max take two values, or one vector", 42, 0}))); });
+        }
+        if ((least && (b.value < (*a))) || ((!least) && ((*a) < b.value))) {
+            return b.value;
+        }
+        return (*a);
+    }
+    __builtin_unreachable();
+}
+
 HSY_UNUSED static void hsy_m1_vector__sort__12(hsy_vector_0* self) {
     (void)self;
     size_t ordered = ((size_t)1LL);
@@ -26740,14 +26759,14 @@ HSY_UNUSED static void hsy_m1_vector__sort__12(hsy_vector_0* self) {
         return;
     }
     {
-        hsy_m1_sort_through_positions__36(self);
+        hsy_m1_sort_through_positions__38(self);
     }
 }
 
-HSY_UNUSED static void hsy_m1_sort_through_positions__36(hsy_vector_0* v) {
+HSY_UNUSED static void hsy_m1_sort_through_positions__38(hsy_vector_0* v) {
     (void)v;
     size_t n = ((&(*v))->len);
-    hsy_m1_sort_runs__37(v);
+    hsy_m1_sort_runs__39(v);
     if (n <= ((size_t)16LL)) {
         return;
     }
@@ -26766,9 +26785,9 @@ HSY_UNUSED static void hsy_m1_sort_through_positions__36(hsy_vector_0* v) {
     bool in_spare = false;
     while (width < n) {
         if (in_spare) {
-            hsy_m1_merge_positions__38(v, (&spare), (&order), width);
+            hsy_m1_merge_positions__40(v, (&spare), (&order), width);
         } else {
-            hsy_m1_merge_positions__38(v, (&order), (&spare), width);
+            hsy_m1_merge_positions__40(v, (&order), (&spare), width);
         }
         in_spare = (!in_spare);
         width = hsy_mul_size(width, ((size_t)2LL));
@@ -26806,7 +26825,7 @@ HSY_UNUSED static void hsy_m1_sort_through_positions__36(hsy_vector_0* v) {
     hsy_drop_6(&(*hsy_v594_owned)); hsy_drop_6(&(*hsy_v592_owned));
 }
 
-HSY_UNUSED static void hsy_m1_merge_positions__38(hsy_vector_0* values, hsy_vector_34* src, hsy_vector_34* dst, size_t width) {
+HSY_UNUSED static void hsy_m1_merge_positions__40(hsy_vector_0* values, hsy_vector_34* src, hsy_vector_34* dst, size_t width) {
     (void)values; (void)src; (void)dst; (void)width;
     size_t n = ((&(*src))->len);
     size_t start = ((size_t)0LL);
@@ -26847,7 +26866,7 @@ HSY_UNUSED static void hsy_m1_merge_positions__38(hsy_vector_0* values, hsy_vect
     }
 }
 
-HSY_UNUSED static void hsy_m1_sort_runs__37(hsy_vector_0* v) {
+HSY_UNUSED static void hsy_m1_sort_runs__39(hsy_vector_0* v) {
     (void)v;
     size_t n = ((&(*v))->len);
     size_t start = ((size_t)0LL);
@@ -26968,21 +26987,7 @@ HSY_UNUSED static void hsy_m1_vector__reverse__7(hsy_vector_58* self) {
 
 HSY_UNUSED static size_t hsy_m1_min__2(size_t* a, hsy_optional_36 b) {
     (void)a; (void)b;
-    return hsy_m1_pick__40(a, b, true);
-}
-
-HSY_UNUSED static size_t hsy_m1_pick__40(size_t* a, hsy_optional_36 b, bool least) {
-    (void)a; (void)b; (void)least;
-    {
-        if ((!b.has)) {
-            ({ hsy_panic_text((&((hsy_str){(char*)"min and max take two values, or one vector", 42, 0}))); });
-        }
-        if ((least && (b.value < (*a))) || ((!least) && ((*a) < b.value))) {
-            return b.value;
-        }
-        return (*a);
-    }
-    __builtin_unreachable();
+    return hsy_m1_pick__37(a, b, true);
 }
 
 HSY_UNUSED static hsy_str hsy_m1_formatted__0(double* x, uint32_t fill, uint32_t align, bool plus, bool zero, size_t width, bool comma, int32_t precision, uint32_t kind) {
@@ -27274,7 +27279,7 @@ HSY_UNUSED static void hsy_m1_dict__191_set_index(hsy_m1_dict__191* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v690_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__191* hsy_v691_arg = (&(*self)); hsy_m1_dict__191_rebuild(hsy_v691_arg, hsy_v690_arg); });
+        ({ size_t hsy_v690_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__191* hsy_v691_arg = (&(*self)); hsy_m1_dict__191_rebuild(hsy_v691_arg, hsy_v690_arg); });
         at = hsy_m1_dict__191_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -27282,11 +27287,6 @@ HSY_UNUSED static void hsy_m1_dict__191_set_index(hsy_m1_dict__191* self, hsy_st
     hsy_vector_156_push((&(*self).entries), value);
     hsy_vector_27_push((&(*self).hashes), hash);
     hsy_str_drop(&(*hsy_v689_owned));
-}
-
-HSY_UNUSED static size_t hsy_m1_max__43(size_t* a, hsy_optional_36 b) {
-    (void)a; (void)b;
-    return hsy_m1_pick__40(a, b, false);
 }
 
 HSY_UNUSED static void hsy_m1_dict__191_rebuild(hsy_m1_dict__191* self, size_t count) {
@@ -27323,7 +27323,7 @@ HSY_UNUSED static void hsy_m1_dict__190_set_index(hsy_m1_dict__190* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v700_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__190* hsy_v701_arg = (&(*self)); hsy_m1_dict__190_rebuild(hsy_v701_arg, hsy_v700_arg); });
+        ({ size_t hsy_v700_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__190* hsy_v701_arg = (&(*self)); hsy_m1_dict__190_rebuild(hsy_v701_arg, hsy_v700_arg); });
         at = hsy_m1_dict__190_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -28653,7 +28653,7 @@ HSY_UNUSED static void hsy_m1_dict__185_set_index(hsy_m1_dict__185* self, size_t
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v856_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__185* hsy_v857_arg = (&(*self)); hsy_m1_dict__185_rebuild(hsy_v857_arg, hsy_v856_arg); });
+        ({ size_t hsy_v856_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__185* hsy_v857_arg = (&(*self)); hsy_m1_dict__185_rebuild(hsy_v857_arg, hsy_v856_arg); });
         at = hsy_m1_dict__185_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -28678,7 +28678,7 @@ HSY_UNUSED static void hsy_m1_dict__184_set_index(hsy_m1_dict__184* self, size_t
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v861_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__184* hsy_v862_arg = (&(*self)); hsy_m1_dict__184_rebuild(hsy_v862_arg, hsy_v861_arg); });
+        ({ size_t hsy_v861_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__184* hsy_v862_arg = (&(*self)); hsy_m1_dict__184_rebuild(hsy_v862_arg, hsy_v861_arg); });
         at = hsy_m1_dict__184_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -28704,7 +28704,7 @@ HSY_UNUSED static void hsy_m1_dict__183_set_index(hsy_m1_dict__183* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v867_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__183* hsy_v868_arg = (&(*self)); hsy_m1_dict__183_rebuild(hsy_v868_arg, hsy_v867_arg); });
+        ({ size_t hsy_v867_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__183* hsy_v868_arg = (&(*self)); hsy_m1_dict__183_rebuild(hsy_v868_arg, hsy_v867_arg); });
         at = hsy_m1_dict__183_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -28767,7 +28767,7 @@ HSY_UNUSED static void hsy_m1_dict__182_set_index(hsy_m1_dict__182* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v878_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__182* hsy_v879_arg = (&(*self)); hsy_m1_dict__182_rebuild(hsy_v879_arg, hsy_v878_arg); });
+        ({ size_t hsy_v878_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__182* hsy_v879_arg = (&(*self)); hsy_m1_dict__182_rebuild(hsy_v879_arg, hsy_v878_arg); });
         at = hsy_m1_dict__182_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -28819,7 +28819,7 @@ HSY_UNUSED static void hsy_m1_dict__181_set_index(hsy_m1_dict__181* self, size_t
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v888_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__181* hsy_v889_arg = (&(*self)); hsy_m1_dict__181_rebuild(hsy_v889_arg, hsy_v888_arg); });
+        ({ size_t hsy_v888_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__181* hsy_v889_arg = (&(*self)); hsy_m1_dict__181_rebuild(hsy_v889_arg, hsy_v888_arg); });
         at = hsy_m1_dict__181_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -28862,7 +28862,7 @@ HSY_UNUSED static void hsy_m1_dict__180_set_index(hsy_m1_dict__180* self, size_t
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v897_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__180* hsy_v898_arg = (&(*self)); hsy_m1_dict__180_rebuild(hsy_v898_arg, hsy_v897_arg); });
+        ({ size_t hsy_v897_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__180* hsy_v898_arg = (&(*self)); hsy_m1_dict__180_rebuild(hsy_v898_arg, hsy_v897_arg); });
         at = hsy_m1_dict__180_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -28914,7 +28914,7 @@ HSY_UNUSED static void hsy_m1_dict__179_set_index(hsy_m1_dict__179* self, size_t
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v906_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__179* hsy_v907_arg = (&(*self)); hsy_m1_dict__179_rebuild(hsy_v907_arg, hsy_v906_arg); });
+        ({ size_t hsy_v906_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__179* hsy_v907_arg = (&(*self)); hsy_m1_dict__179_rebuild(hsy_v907_arg, hsy_v906_arg); });
         at = hsy_m1_dict__179_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -28955,7 +28955,7 @@ HSY_UNUSED static void hsy_m1_dict__178_set_index(hsy_m1_dict__178* self, size_t
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v913_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__178* hsy_v914_arg = (&(*self)); hsy_m1_dict__178_rebuild(hsy_v914_arg, hsy_v913_arg); });
+        ({ size_t hsy_v913_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__178* hsy_v914_arg = (&(*self)); hsy_m1_dict__178_rebuild(hsy_v914_arg, hsy_v913_arg); });
         at = hsy_m1_dict__178_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -28998,7 +28998,7 @@ HSY_UNUSED static void hsy_m1_dict__177_set_index(hsy_m1_dict__177* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v922_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__177* hsy_v923_arg = (&(*self)); hsy_m1_dict__177_rebuild(hsy_v923_arg, hsy_v922_arg); });
+        ({ size_t hsy_v922_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__177* hsy_v923_arg = (&(*self)); hsy_m1_dict__177_rebuild(hsy_v923_arg, hsy_v922_arg); });
         at = hsy_m1_dict__177_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29041,7 +29041,7 @@ HSY_UNUSED static void hsy_m1_dict__176_set_index(hsy_m1_dict__176* self, size_t
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v932_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__176* hsy_v933_arg = (&(*self)); hsy_m1_dict__176_rebuild(hsy_v933_arg, hsy_v932_arg); });
+        ({ size_t hsy_v932_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__176* hsy_v933_arg = (&(*self)); hsy_m1_dict__176_rebuild(hsy_v933_arg, hsy_v932_arg); });
         at = hsy_m1_dict__176_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29064,7 +29064,7 @@ HSY_UNUSED static void hsy_m1_dict__175_set_index(hsy_m1_dict__175* self, size_t
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v935_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__175* hsy_v936_arg = (&(*self)); hsy_m1_dict__175_rebuild(hsy_v936_arg, hsy_v935_arg); });
+        ({ size_t hsy_v935_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__175* hsy_v936_arg = (&(*self)); hsy_m1_dict__175_rebuild(hsy_v936_arg, hsy_v935_arg); });
         at = hsy_m1_dict__175_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29115,7 +29115,7 @@ HSY_UNUSED static void hsy_m1_dict__174_set_index(hsy_m1_dict__174* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v942_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__174* hsy_v943_arg = (&(*self)); hsy_m1_dict__174_rebuild(hsy_v943_arg, hsy_v942_arg); });
+        ({ size_t hsy_v942_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__174* hsy_v943_arg = (&(*self)); hsy_m1_dict__174_rebuild(hsy_v943_arg, hsy_v942_arg); });
         at = hsy_m1_dict__174_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29158,7 +29158,7 @@ HSY_UNUSED static void hsy_m1_dict__173_set_index(hsy_m1_dict__173* self, size_t
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v951_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__173* hsy_v952_arg = (&(*self)); hsy_m1_dict__173_rebuild(hsy_v952_arg, hsy_v951_arg); });
+        ({ size_t hsy_v951_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__173* hsy_v952_arg = (&(*self)); hsy_m1_dict__173_rebuild(hsy_v952_arg, hsy_v951_arg); });
         at = hsy_m1_dict__173_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29206,7 +29206,7 @@ HSY_UNUSED static void hsy_m1_dict__172_set_index(hsy_m1_dict__172* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v959_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__172* hsy_v960_arg = (&(*self)); hsy_m1_dict__172_rebuild(hsy_v960_arg, hsy_v959_arg); });
+        ({ size_t hsy_v959_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__172* hsy_v960_arg = (&(*self)); hsy_m1_dict__172_rebuild(hsy_v960_arg, hsy_v959_arg); });
         at = hsy_m1_dict__172_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29232,7 +29232,7 @@ HSY_UNUSED static void hsy_m1_dict__171_set_index(hsy_m1_dict__171* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v965_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__171* hsy_v966_arg = (&(*self)); hsy_m1_dict__171_rebuild(hsy_v966_arg, hsy_v965_arg); });
+        ({ size_t hsy_v965_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__171* hsy_v966_arg = (&(*self)); hsy_m1_dict__171_rebuild(hsy_v966_arg, hsy_v965_arg); });
         at = hsy_m1_dict__171_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29278,7 +29278,7 @@ HSY_UNUSED static void hsy_m1_dict__170_set_index(hsy_m1_dict__170* self, size_t
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v973_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__170* hsy_v974_arg = (&(*self)); hsy_m1_dict__170_rebuild(hsy_v974_arg, hsy_v973_arg); });
+        ({ size_t hsy_v973_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__170* hsy_v974_arg = (&(*self)); hsy_m1_dict__170_rebuild(hsy_v974_arg, hsy_v973_arg); });
         at = hsy_m1_dict__170_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29309,7 +29309,7 @@ HSY_UNUSED static void hsy_m1_dict__169_set_index(hsy_m1_dict__169* self, size_t
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v975_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__169* hsy_v976_arg = (&(*self)); hsy_m1_dict__169_rebuild(hsy_v976_arg, hsy_v975_arg); });
+        ({ size_t hsy_v975_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__169* hsy_v976_arg = (&(*self)); hsy_m1_dict__169_rebuild(hsy_v976_arg, hsy_v975_arg); });
         at = hsy_m1_dict__169_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29333,7 +29333,7 @@ HSY_UNUSED static void hsy_m1_dict__168_set_index(hsy_m1_dict__168* self, size_t
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v979_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__168* hsy_v980_arg = (&(*self)); hsy_m1_dict__168_rebuild(hsy_v980_arg, hsy_v979_arg); });
+        ({ size_t hsy_v979_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__168* hsy_v980_arg = (&(*self)); hsy_m1_dict__168_rebuild(hsy_v980_arg, hsy_v979_arg); });
         at = hsy_m1_dict__168_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29373,7 +29373,7 @@ HSY_UNUSED static void hsy_m1_dict__167_set_index(hsy_m1_dict__167* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v985_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__167* hsy_v986_arg = (&(*self)); hsy_m1_dict__167_rebuild(hsy_v986_arg, hsy_v985_arg); });
+        ({ size_t hsy_v985_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__167* hsy_v986_arg = (&(*self)); hsy_m1_dict__167_rebuild(hsy_v986_arg, hsy_v985_arg); });
         at = hsy_m1_dict__167_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29426,7 +29426,7 @@ HSY_UNUSED static void hsy_m1_dict__166_set_index(hsy_m1_dict__166* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v996_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__166* hsy_v997_arg = (&(*self)); hsy_m1_dict__166_rebuild(hsy_v997_arg, hsy_v996_arg); });
+        ({ size_t hsy_v996_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__166* hsy_v997_arg = (&(*self)); hsy_m1_dict__166_rebuild(hsy_v997_arg, hsy_v996_arg); });
         at = hsy_m1_dict__166_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29476,7 +29476,7 @@ HSY_UNUSED static void hsy_m1_dict__165_set_index(hsy_m1_dict__165* self, size_t
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v1004_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__165* hsy_v1005_arg = (&(*self)); hsy_m1_dict__165_rebuild(hsy_v1005_arg, hsy_v1004_arg); });
+        ({ size_t hsy_v1004_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__165* hsy_v1005_arg = (&(*self)); hsy_m1_dict__165_rebuild(hsy_v1005_arg, hsy_v1004_arg); });
         at = hsy_m1_dict__165_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29524,7 +29524,7 @@ HSY_UNUSED static void hsy_m1_dict__164_set_index(hsy_m1_dict__164* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v1013_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__164* hsy_v1014_arg = (&(*self)); hsy_m1_dict__164_rebuild(hsy_v1014_arg, hsy_v1013_arg); });
+        ({ size_t hsy_v1013_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__164* hsy_v1014_arg = (&(*self)); hsy_m1_dict__164_rebuild(hsy_v1014_arg, hsy_v1013_arg); });
         at = hsy_m1_dict__164_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29573,7 +29573,7 @@ HSY_UNUSED static void hsy_m1_dict__163_set_index(hsy_m1_dict__163* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v1024_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__163* hsy_v1025_arg = (&(*self)); hsy_m1_dict__163_rebuild(hsy_v1025_arg, hsy_v1024_arg); });
+        ({ size_t hsy_v1024_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__163* hsy_v1025_arg = (&(*self)); hsy_m1_dict__163_rebuild(hsy_v1025_arg, hsy_v1024_arg); });
         at = hsy_m1_dict__163_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29625,7 +29625,7 @@ HSY_UNUSED static void hsy_m1_dict__162_set_index(hsy_m1_dict__162* self, size_t
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v1034_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__162* hsy_v1035_arg = (&(*self)); hsy_m1_dict__162_rebuild(hsy_v1035_arg, hsy_v1034_arg); });
+        ({ size_t hsy_v1034_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__162* hsy_v1035_arg = (&(*self)); hsy_m1_dict__162_rebuild(hsy_v1035_arg, hsy_v1034_arg); });
         at = hsy_m1_dict__162_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29677,7 +29677,7 @@ HSY_UNUSED static void hsy_m1_dict__161_set_index(hsy_m1_dict__161* self, size_t
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v1043_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__161* hsy_v1044_arg = (&(*self)); hsy_m1_dict__161_rebuild(hsy_v1044_arg, hsy_v1043_arg); });
+        ({ size_t hsy_v1043_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__161* hsy_v1044_arg = (&(*self)); hsy_m1_dict__161_rebuild(hsy_v1044_arg, hsy_v1043_arg); });
         at = hsy_m1_dict__161_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29753,7 +29753,7 @@ HSY_UNUSED static void hsy_m1_dict__160_set_index(hsy_m1_dict__160* self, size_t
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v1050_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__160* hsy_v1051_arg = (&(*self)); hsy_m1_dict__160_rebuild(hsy_v1051_arg, hsy_v1050_arg); });
+        ({ size_t hsy_v1050_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__160* hsy_v1051_arg = (&(*self)); hsy_m1_dict__160_rebuild(hsy_v1051_arg, hsy_v1050_arg); });
         at = hsy_m1_dict__160_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29795,7 +29795,7 @@ HSY_UNUSED static void hsy_m1_dict__158_set_index(hsy_m1_dict__158* self, size_t
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v1058_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__158* hsy_v1059_arg = (&(*self)); hsy_m1_dict__158_rebuild(hsy_v1059_arg, hsy_v1058_arg); });
+        ({ size_t hsy_v1058_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__158* hsy_v1059_arg = (&(*self)); hsy_m1_dict__158_rebuild(hsy_v1059_arg, hsy_v1058_arg); });
         at = hsy_m1_dict__158_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29838,7 +29838,7 @@ HSY_UNUSED static void hsy_m1_dict__157_set_index(hsy_m1_dict__157* self, size_t
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v1067_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__157* hsy_v1068_arg = (&(*self)); hsy_m1_dict__157_rebuild(hsy_v1068_arg, hsy_v1067_arg); });
+        ({ size_t hsy_v1067_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__157* hsy_v1068_arg = (&(*self)); hsy_m1_dict__157_rebuild(hsy_v1068_arg, hsy_v1067_arg); });
         at = hsy_m1_dict__157_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29869,7 +29869,7 @@ HSY_UNUSED static void hsy_m1_dict__156_set_index(hsy_m1_dict__156* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v1073_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__156* hsy_v1074_arg = (&(*self)); hsy_m1_dict__156_rebuild(hsy_v1074_arg, hsy_v1073_arg); });
+        ({ size_t hsy_v1073_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__156* hsy_v1074_arg = (&(*self)); hsy_m1_dict__156_rebuild(hsy_v1074_arg, hsy_v1073_arg); });
         at = hsy_m1_dict__156_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29918,7 +29918,7 @@ HSY_UNUSED static void hsy_m1_dict__155_set_index(hsy_m1_dict__155* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v1084_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__155* hsy_v1085_arg = (&(*self)); hsy_m1_dict__155_rebuild(hsy_v1085_arg, hsy_v1084_arg); });
+        ({ size_t hsy_v1084_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__155* hsy_v1085_arg = (&(*self)); hsy_m1_dict__155_rebuild(hsy_v1085_arg, hsy_v1084_arg); });
         at = hsy_m1_dict__155_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -29992,7 +29992,7 @@ HSY_UNUSED static void hsy_m1_dict__154_set_index(hsy_m1_dict__154* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v1100_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__154* hsy_v1101_arg = (&(*self)); hsy_m1_dict__154_rebuild(hsy_v1101_arg, hsy_v1100_arg); });
+        ({ size_t hsy_v1100_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__154* hsy_v1101_arg = (&(*self)); hsy_m1_dict__154_rebuild(hsy_v1101_arg, hsy_v1100_arg); });
         at = hsy_m1_dict__154_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -30045,7 +30045,7 @@ HSY_UNUSED static void hsy_m1_dict__153_set_index(hsy_m1_dict__153* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v1111_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__153* hsy_v1112_arg = (&(*self)); hsy_m1_dict__153_rebuild(hsy_v1112_arg, hsy_v1111_arg); });
+        ({ size_t hsy_v1111_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__153* hsy_v1112_arg = (&(*self)); hsy_m1_dict__153_rebuild(hsy_v1112_arg, hsy_v1111_arg); });
         at = hsy_m1_dict__153_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -30093,7 +30093,7 @@ HSY_UNUSED static void hsy_m1_dict__152_set_index(hsy_m1_dict__152* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v1120_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__152* hsy_v1121_arg = (&(*self)); hsy_m1_dict__152_rebuild(hsy_v1121_arg, hsy_v1120_arg); });
+        ({ size_t hsy_v1120_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__152* hsy_v1121_arg = (&(*self)); hsy_m1_dict__152_rebuild(hsy_v1121_arg, hsy_v1120_arg); });
         at = hsy_m1_dict__152_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -30151,7 +30151,7 @@ HSY_UNUSED static void hsy_m1_dict__151_set_index(hsy_m1_dict__151* self, hsy_st
         }
     }
     if (hsy_mul_size(hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), ((size_t)2LL)) > ((&(*self).slots)->len)) {
-        ({ size_t hsy_v1130_arg = hsy_m1_max__43((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__151* hsy_v1131_arg = (&(*self)); hsy_m1_dict__151_rebuild(hsy_v1131_arg, hsy_v1130_arg); });
+        ({ size_t hsy_v1130_arg = hsy_m1_max__14((&((size_t[1]){((size_t)8LL)})[0]), ((hsy_optional_36){.has = true, .value = hsy_mul_size(((&(*self).slots)->len), ((size_t)2LL))})); hsy_m1_dict__151* hsy_v1131_arg = (&(*self)); hsy_m1_dict__151_rebuild(hsy_v1131_arg, hsy_v1130_arg); });
         at = hsy_m1_dict__151_slot_of((&(*self)), (&key), hash);
     }
     (*self).slots.data[hsy_index((uint64_t)(at), (*self).slots.len)] = ((hsy_m1_DictSlot){hsy_add_size(((&(*self).names)->len), ((size_t)1LL)), hash});
@@ -33162,7 +33162,7 @@ HSY_UNUSED static hsy_result_306 hsy_m10_read_manifest(hsy_str* dir) {
     {
         hsy_result_327 hsy_v2317_caught = {0};
         {
-            { hsy_m25_Value hsy_new = ({ hsy_result_329 hsy_v2320_call = hsy_m25_parse__14((&text.value)); if (hsy_v2320_call.err) { switch (hsy_v2320_call.err) { case 1: hsy_v2317_caught.err = 1; hsy_v2317_caught.as.e0 = hsy_v2320_call.as.e0; break; default: break; } goto hsy_v2318_catch; } hsy_v2320_call.value; }); hsy_drop_142(&table); table = hsy_new; }
+            { hsy_m25_Value hsy_new = ({ hsy_result_329 hsy_v2320_call = hsy_m25_parse__15((&text.value)); if (hsy_v2320_call.err) { switch (hsy_v2320_call.err) { case 1: hsy_v2317_caught.err = 1; hsy_v2317_caught.as.e0 = hsy_v2320_call.as.e0; break; default: break; } goto hsy_v2318_catch; } hsy_v2320_call.value; }); hsy_drop_142(&table); table = hsy_new; }
         }
         goto hsy_v2319_done;
         hsy_v2318_catch:;
@@ -33562,7 +33562,7 @@ HSY_UNUSED static hsy_result_332 hsy_m10_read_attach(hsy_m25_Value* entry, hsy_s
                             }
                             hsy_str name = hsy_m8_name((&full));
                             HSY_UNUSED hsy_str* hsy_v2521_owned = &name;
-                            if (hsy_m1_vector__contains__15((&names), (&name))) {
+                            if (hsy_m1_vector__contains__16((&names), (&name))) {
                                 { hsy_result_50 hsy_raised = {.err = 1, .as.e0 = hsy_m10_failure(({ hsy_str hsy_v2522_format = {0}; hsy_str_push_str(&hsy_v2522_format, (&(*shown))); hsy_str_append(&hsy_v2522_format, ": `[[bin]] ", 11); hsy_str_push_str(&hsy_v2522_format, (&(*bin))); hsy_str_append(&hsy_v2522_format, "`: two attached files are named `", 33); hsy_str_push_str(&hsy_v2522_format, (&name)); hsy_str_append(&hsy_v2522_format, "`", 1); hsy_v2522_format; }))}; { hsy_result_332 hsy_out = {0}; switch (hsy_raised.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_raised.as.e0; break; default: break; } hsy_str_drop(&(*hsy_v2521_owned)); hsy_str_drop(&(*hsy_v2519_owned)); hsy_drop_143(&(*hsy_v2514_owned)); hsy_drop_231(&(*hsy_v2512_owned)); hsy_drop_1(&(*hsy_v2508_owned)); hsy_drop_1(&(*hsy_v2506_owned)); hsy_str_drop(&(*hsy_v2504_owned)); return hsy_out; } }
                             }
                             hsy_vector_0_push((&names), ({ hsy_str hsy_v2523_source = name; hsy_str_copy(&hsy_v2523_source); }));
@@ -34225,7 +34225,7 @@ HSY_UNUSED static hsy_m10_Lock hsy_m10_read_lock(hsy_str* dir) {
         {
             hsy_result_327 hsy_v2800_caught = {0};
             {
-                hsy_m25_Value table = ({ hsy_result_329 hsy_v2803_call = hsy_m25_parse__14((&text.value)); if (hsy_v2803_call.err) { switch (hsy_v2803_call.err) { case 1: hsy_v2800_caught.err = 1; hsy_v2800_caught.as.e0 = hsy_v2803_call.as.e0; break; default: break; } goto hsy_v2801_catch; } hsy_v2803_call.value; });
+                hsy_m25_Value table = ({ hsy_result_329 hsy_v2803_call = hsy_m25_parse__15((&text.value)); if (hsy_v2803_call.err) { switch (hsy_v2803_call.err) { case 1: hsy_v2800_caught.err = 1; hsy_v2800_caught.as.e0 = hsy_v2803_call.as.e0; break; default: break; } goto hsy_v2801_catch; } hsy_v2803_call.value; });
                 HSY_UNUSED hsy_m25_Value* hsy_v2804_owned = &table;
                 {
                     hsy_optional_230 hsy_v2805_match = ({ hsy_str hsy_v2806_lent = ((hsy_str){(char*)"package", 7, 0}); __typeof__(hsy_m10_field((&table), &hsy_v2806_lent)) hsy_v2807_result = hsy_m10_field((&table), &hsy_v2806_lent); hsy_str_drop(&hsy_v2806_lent); hsy_v2807_result; });
@@ -34301,7 +34301,7 @@ HSY_UNUSED static hsy_str hsy_m10_quoted(hsy_str* text) {
                 hsy_vector_58_push((&out), ((uint8_t)48LL));
             } else if ((c < ((uint32_t)32LL)) || ((c >= ((uint32_t)127LL)) && (c <= ((uint32_t)159LL)))) {
                 {
-                    hsy_vector_58 hsy_v2840_vector = ({ hsy_str hsy_v2836_lent = ({ hsy_str hsy_v2837_format = {0}; hsy_str_append(&hsy_v2837_format, "\\u{", 3); hsy_str hsy_v2838_operand = hsy_m1_formatted__16((&c), ((uint32_t)32u), ((uint32_t)32u), false, false, ((size_t)0LL), false, -1, ((uint32_t)120u)); hsy_str_push_str(&hsy_v2837_format, (&hsy_v2838_operand)); hsy_str_drop(&hsy_v2838_operand); hsy_str_append(&hsy_v2837_format, "}", 1); hsy_v2837_format; }); __typeof__(hsy_m1_str__bytes(&hsy_v2836_lent)) hsy_v2839_result = hsy_m1_str__bytes(&hsy_v2836_lent); hsy_str_drop(&hsy_v2836_lent); hsy_v2839_result; });
+                    hsy_vector_58 hsy_v2840_vector = ({ hsy_str hsy_v2836_lent = ({ hsy_str hsy_v2837_format = {0}; hsy_str_append(&hsy_v2837_format, "\\u{", 3); hsy_str hsy_v2838_operand = hsy_m1_formatted__17((&c), ((uint32_t)32u), ((uint32_t)32u), false, false, ((size_t)0LL), false, -1, ((uint32_t)120u)); hsy_str_push_str(&hsy_v2837_format, (&hsy_v2838_operand)); hsy_str_drop(&hsy_v2838_operand); hsy_str_append(&hsy_v2837_format, "}", 1); hsy_v2837_format; }); __typeof__(hsy_m1_str__bytes(&hsy_v2836_lent)) hsy_v2839_result = hsy_m1_str__bytes(&hsy_v2836_lent); hsy_str_drop(&hsy_v2836_lent); hsy_v2839_result; });
                     hsy_vector_58* hsy_v2834_items = &hsy_v2840_vector;
                     HSY_UNUSED hsy_vector_58* hsy_v2841_owned = &hsy_v2840_vector;
                     for (size_t hsy_v2835_i = 0; hsy_v2835_i < hsy_v2834_items->len; hsy_v2835_i++) {
@@ -34584,7 +34584,7 @@ HSY_UNUSED static hsy_result_45 hsy_m12_c_compiler(hsy_m10_Platform* p, bool onl
 
 HSY_UNUSED static void hsy_m12_status(hsy_str* verb, hsy_str* text) {
     (void)verb; (void)text;
-    hsy_str shown = ({ hsy_str hsy_v2929_format = {0}; hsy_str hsy_v2930_operand = hsy_m1_formatted__17((&(*verb)), ((uint32_t)32u), ((uint32_t)62u), false, false, ((size_t)12LL), false, -1, ((uint32_t)32u)); hsy_str_push_str(&hsy_v2929_format, (&hsy_v2930_operand)); hsy_str_drop(&hsy_v2930_operand); hsy_v2929_format; });
+    hsy_str shown = ({ hsy_str hsy_v2929_format = {0}; hsy_str hsy_v2930_operand = hsy_m1_formatted__18((&(*verb)), ((uint32_t)32u), ((uint32_t)62u), false, false, ((size_t)12LL), false, -1, ((uint32_t)32u)); hsy_str_push_str(&hsy_v2929_format, (&hsy_v2930_operand)); hsy_str_drop(&hsy_v2930_operand); hsy_v2929_format; });
     HSY_UNUSED hsy_str* hsy_v2931_owned = &shown;
     {
         if (hsy_extern_c_isatty(2) == 1) {
@@ -35556,7 +35556,7 @@ HSY_UNUSED static hsy_result_53 hsy_m13_write_all(hsy_m2_File* out, hsy_vector_5
     (void)out; (void)bytes;
     size_t done = ((size_t)0LL);
     while (done < ((&(*bytes))->len)) {
-        hsy_vector_58 rest = hsy_m1_vector__slice__18((&(*bytes)), done, ((&(*bytes))->len));
+        hsy_vector_58 rest = hsy_m1_vector__slice__19((&(*bytes)), done, ((&(*bytes))->len));
         HSY_UNUSED hsy_vector_58* hsy_v3459_owned = &rest;
         done = ({ size_t hsy_index3460 = done; size_t hsy_index3461 = ({ hsy_result_284 hsy_v3462_call = hsy_m2_sys_write(out, (&rest)); if (hsy_v3462_call.err) { { hsy_result_53 hsy_out = {0}; switch (hsy_v3462_call.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_v3462_call.as.e0; break; default: break; } hsy_drop_34(&(*hsy_v3459_owned)); return hsy_out; } } hsy_v3462_call.value; }); hsy_add_size(hsy_index3460, hsy_index3461); });
         hsy_drop_34(&(*hsy_v3459_owned));
@@ -35890,7 +35890,7 @@ HSY_UNUSED static hsy_result_483 hsy_m14_read_text(hsy_m24_Scanner* s) {
                 }
             }
         }
-        hsy_m1_vector__extend__19((&out), ({ hsy_vector_58 hsy_v3589_moved = bytes; memset(&bytes, 0, sizeof bytes); hsy_v3589_moved; }));
+        hsy_m1_vector__extend__20((&out), ({ hsy_vector_58 hsy_v3589_moved = bytes; memset(&bytes, 0, sizeof bytes); hsy_v3589_moved; }));
         if (({ hsy_str hsy_v3590_lent = ((hsy_str){(char*)"\"", 1, 0}); __typeof__(hsy_m24_Scanner_eat((&(*s)), &hsy_v3590_lent)) hsy_v3591_result = hsy_m24_Scanner_eat((&(*s)), &hsy_v3590_lent); hsy_str_drop(&hsy_v3590_lent); hsy_v3591_result; })) {
             { hsy_str hsy_result = hsy_m1_any_bytes_text((&out));
             hsy_drop_34(&(*hsy_v3584_owned)); hsy_str_drop(&(*hsy_v3583_owned)); hsy_drop_34(&(*hsy_v3580_owned));
@@ -35904,7 +35904,7 @@ HSY_UNUSED static hsy_result_483 hsy_m14_read_text(hsy_m24_Scanner* s) {
         hsy_str escape = hsy_m24_Scanner_next((&(*s)));
         HSY_UNUSED hsy_str* hsy_v3597_owned = &escape;
         if ((({ bool hsy_v3598_result = hsy_str_eq((&escape), (&((hsy_str){(char*)"\"", 1, 0}))); hsy_v3598_result; }) || ({ bool hsy_v3599_result = hsy_str_eq((&escape), (&((hsy_str){(char*)"\\", 1, 0}))); hsy_v3599_result; })) || ({ bool hsy_v3600_result = hsy_str_eq((&escape), (&((hsy_str){(char*)"/", 1, 0}))); hsy_v3600_result; })) {
-            ({ hsy_vector_58 hsy_v3601_arg = hsy_m1_str__bytes((&escape)); hsy_vector_58* hsy_v3602_arg = (&out); hsy_m1_vector__extend__19(hsy_v3602_arg, hsy_v3601_arg); });
+            ({ hsy_vector_58 hsy_v3601_arg = hsy_m1_str__bytes((&escape)); hsy_vector_58* hsy_v3602_arg = (&out); hsy_m1_vector__extend__20(hsy_v3602_arg, hsy_v3601_arg); });
         } else if (({ bool hsy_v3603_result = hsy_str_eq((&escape), (&((hsy_str){(char*)"b", 1, 0}))); hsy_v3603_result; })) {
             hsy_vector_58_push((&out), ((uint8_t)8LL));
         } else if (({ bool hsy_v3604_result = hsy_str_eq((&escape), (&((hsy_str){(char*)"f", 1, 0}))); hsy_v3604_result; })) {
@@ -36270,7 +36270,7 @@ HSY_UNUSED static hsy_result_289 hsy_m14_parse__8(hsy_str* text) {
     {
         hsy_result_287 hsy_v3801_caught = {0};
         {
-            ({ hsy_result_287 hsy_v3804_call = hsy_m14_fill__39((&out), (&value)); if (hsy_v3804_call.err) { switch (hsy_v3804_call.err) { case 1: hsy_v3801_caught.err = 1; hsy_v3801_caught.as.e0 = hsy_v3804_call.as.e0; break; default: break; } goto hsy_v3802_catch; } });
+            ({ hsy_result_287 hsy_v3804_call = hsy_m14_fill__41((&out), (&value)); if (hsy_v3804_call.err) { switch (hsy_v3804_call.err) { case 1: hsy_v3801_caught.err = 1; hsy_v3801_caught.as.e0 = hsy_v3804_call.as.e0; break; default: break; } goto hsy_v3802_catch; } });
         }
         goto hsy_v3803_done;
         hsy_v3802_catch:;
@@ -36295,7 +36295,7 @@ HSY_UNUSED static hsy_result_289 hsy_m14_parse__8(hsy_str* text) {
     return ((hsy_result_289){.err = 0, .value = hsy_result}); }
 }
 
-HSY_UNUSED static hsy_result_287 hsy_m14_fill__39(hsy_m14_Value* out, hsy_m14_Value* value) {
+HSY_UNUSED static hsy_result_287 hsy_m14_fill__41(hsy_m14_Value* out, hsy_m14_Value* value) {
     (void)out; (void)value;
     {
         { hsy_m14_Value hsy_new = ({ hsy_m14_Value hsy_v3821_source = (*value); hsy_copy_157(&hsy_v3821_source); }); hsy_drop_154(&(*out)); (*out) = hsy_new; }
@@ -36789,7 +36789,7 @@ HSY_UNUSED static hsy_result_497 hsy_m16_evaluate_noting(hsy_m16_Tables* tables,
         {
             hsy_m35_Value value = ({ hsy_result_497 hsy_v3996_call = hsy_m16_eval(tables, (&frame), (&run), id); if (hsy_v3996_call.err) { switch (hsy_v3996_call.err) { case 1: hsy_v3993_caught.err = 1; hsy_v3993_caught.as.e0 = hsy_v3996_call.as.e0; break; default: break; } goto hsy_v3994_catch; } hsy_v3996_call.value; });
             HSY_UNUSED hsy_m35_Value* hsy_v3997_owned = &value;
-            ({ hsy_vector_76 hsy_v4000_arg = ({ hsy_vector_76* hsy_v3998_at = (&run.refs); HSY_REPLACED(hsy_v3998_at, sizeof *hsy_v3998_at); hsy_vector_76 hsy_v3999_taken = *hsy_v3998_at; *hsy_v3998_at = ((hsy_vector_76){0}); hsy_v3999_taken; }); hsy_vector_76* hsy_v4001_arg = (&(*tables).refs); hsy_m1_vector__extend__22(hsy_v4001_arg, hsy_v4000_arg); });
+            ({ hsy_vector_76 hsy_v4000_arg = ({ hsy_vector_76* hsy_v3998_at = (&run.refs); HSY_REPLACED(hsy_v3998_at, sizeof *hsy_v3998_at); hsy_vector_76 hsy_v3999_taken = *hsy_v3998_at; *hsy_v3998_at = ((hsy_vector_76){0}); hsy_v3999_taken; }); hsy_vector_76* hsy_v4001_arg = (&(*tables).refs); hsy_m1_vector__extend__23(hsy_v4001_arg, hsy_v4000_arg); });
             { hsy_m35_Value hsy_result = ({ hsy_m35_Value hsy_v4002_moved = value; memset(&value, 0, sizeof value); hsy_v4002_moved; });
             hsy_drop_289(&(*hsy_v3997_owned)); hsy_drop_396(&(*hsy_v3992_owned)); hsy_drop_399(&(*hsy_v3991_owned));
             return ((hsy_result_497){.err = 0, .value = hsy_result}); }
@@ -36801,7 +36801,7 @@ HSY_UNUSED static hsy_result_497 hsy_m16_evaluate_noting(hsy_m16_Tables* tables,
             hsy_m16_Located e = hsy_v3993_caught.as.e0;
             memset(&hsy_v3993_caught.as.e0, 0, sizeof hsy_v3993_caught.as.e0);
             HSY_UNUSED hsy_m16_Located* hsy_v4004_owned = &e;
-            ({ hsy_vector_76 hsy_v4007_arg = ({ hsy_vector_76* hsy_v4005_at = (&run.refs); HSY_REPLACED(hsy_v4005_at, sizeof *hsy_v4005_at); hsy_vector_76 hsy_v4006_taken = *hsy_v4005_at; *hsy_v4005_at = ((hsy_vector_76){0}); hsy_v4006_taken; }); hsy_vector_76* hsy_v4008_arg = (&(*tables).refs); hsy_m1_vector__extend__22(hsy_v4008_arg, hsy_v4007_arg); });
+            ({ hsy_vector_76 hsy_v4007_arg = ({ hsy_vector_76* hsy_v4005_at = (&run.refs); HSY_REPLACED(hsy_v4005_at, sizeof *hsy_v4005_at); hsy_vector_76 hsy_v4006_taken = *hsy_v4005_at; *hsy_v4005_at = ((hsy_vector_76){0}); hsy_v4006_taken; }); hsy_vector_76* hsy_v4008_arg = (&(*tables).refs); hsy_m1_vector__extend__23(hsy_v4008_arg, hsy_v4007_arg); });
             { hsy_result_469 hsy_raised = {.err = 1, .as.e0 = ({ hsy_m16_Located hsy_v4009_moved = e; memset(&e, 0, sizeof e); hsy_v4009_moved; })}; { hsy_result_497 hsy_out = {0}; switch (hsy_raised.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_raised.as.e0; break; default: break; } hsy_drop_136(&(*hsy_v4004_owned)); hsy_drop_136(&(*hsy_v4003_owned)); hsy_drop_396(&(*hsy_v3992_owned)); hsy_drop_399(&(*hsy_v3991_owned)); return hsy_out; } }
             hsy_drop_136(&(*hsy_v4004_owned)); hsy_drop_136(&(*hsy_v4003_owned));
         } else { { hsy_result_497 hsy_out = {0}; switch (hsy_v3993_caught.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_v3993_caught.as.e0; break; default: break; } hsy_drop_396(&(*hsy_v3992_owned)); hsy_drop_399(&(*hsy_v3991_owned)); return hsy_out; } }
@@ -38071,7 +38071,7 @@ HSY_UNUSED static hsy_result_497 hsy_m16_binary(hsy_m16_Tables* tables, size_t f
                 if ((*hsy_v4384_match).tag == 3) {
                     uint32_t b = (*hsy_v4384_match).as.Char.code;
                     if (hsy_m16_is_comparison(op)) {
-                        { hsy_m35_Value hsy_result = ((hsy_m35_Value){.tag = 2, .as.Bool = {({ hsy_m26_BinOp hsy_v4385_arg = op; int32_t hsy_v4386_arg = hsy_m16_order_of__23((&a), (&b)); __typeof__(hsy_m16_compare(hsy_v4385_arg, hsy_v4386_arg)) hsy_v4387_result = hsy_m16_compare(hsy_v4385_arg, hsy_v4386_arg); hsy_v4387_result; })}});
+                        { hsy_m35_Value hsy_result = ((hsy_m35_Value){.tag = 2, .as.Bool = {({ hsy_m26_BinOp hsy_v4385_arg = op; int32_t hsy_v4386_arg = hsy_m16_order_of__24((&a), (&b)); __typeof__(hsy_m16_compare(hsy_v4385_arg, hsy_v4386_arg)) hsy_v4387_result = hsy_m16_compare(hsy_v4385_arg, hsy_v4386_arg); hsy_v4387_result; })}});
                         hsy_drop_289(&(*hsy_v4365_owned)); hsy_drop_289(&(*hsy_v4362_owned)); hsy_drop_289(&(*hsy_v4361_owned));
                         return ((hsy_result_497){.err = 0, .value = hsy_result}); }
                     }
@@ -38095,7 +38095,7 @@ HSY_UNUSED static hsy_result_497 hsy_m16_binary(hsy_m16_Tables* tables, size_t f
                         return ((hsy_result_497){.err = 0, .value = hsy_result}); }
                     }
                     if (hsy_m16_is_comparison(op)) {
-                        { hsy_m35_Value hsy_result = ((hsy_m35_Value){.tag = 2, .as.Bool = {({ hsy_m26_BinOp hsy_v4394_arg = op; int32_t hsy_v4395_arg = hsy_m16_order_of__24((&a), (&b)); __typeof__(hsy_m16_compare(hsy_v4394_arg, hsy_v4395_arg)) hsy_v4396_result = hsy_m16_compare(hsy_v4394_arg, hsy_v4395_arg); hsy_v4396_result; })}});
+                        { hsy_m35_Value hsy_result = ((hsy_m35_Value){.tag = 2, .as.Bool = {({ hsy_m26_BinOp hsy_v4394_arg = op; int32_t hsy_v4395_arg = hsy_m16_order_of__25((&a), (&b)); __typeof__(hsy_m16_compare(hsy_v4394_arg, hsy_v4395_arg)) hsy_v4396_result = hsy_m16_compare(hsy_v4394_arg, hsy_v4395_arg); hsy_v4396_result; })}});
                         hsy_str_drop(&(*hsy_v4392_owned)); hsy_drop_289(&(*hsy_v4391_owned)); hsy_str_drop(&(*hsy_v4388_owned)); hsy_drop_289(&(*hsy_v4365_owned)); hsy_drop_289(&(*hsy_v4362_owned)); hsy_drop_289(&(*hsy_v4361_owned));
                         return ((hsy_result_497){.err = 0, .value = hsy_result}); }
                     }
@@ -38147,7 +38147,7 @@ HSY_UNUSED static bool hsy_m16_is_family(hsy_m16_Tables* tables, hsy_m35_Type* t
 HSY_UNUSED static hsy_result_497 hsy_m16_int_binary(size_t file, hsy_m26_BinOp op, __int128 a, __int128 b, hsy_m15_Span span) {
     (void)file; (void)op; (void)a; (void)b; (void)span;
     if (hsy_m16_is_comparison(op)) {
-        return ((hsy_result_497){.err = 0, .value = ((hsy_m35_Value){.tag = 2, .as.Bool = {({ hsy_m26_BinOp hsy_v4411_arg = op; int32_t hsy_v4412_arg = hsy_m16_order_of__25((&a), (&b)); __typeof__(hsy_m16_compare(hsy_v4411_arg, hsy_v4412_arg)) hsy_v4413_result = hsy_m16_compare(hsy_v4411_arg, hsy_v4412_arg); hsy_v4413_result; })}})});
+        return ((hsy_result_497){.err = 0, .value = ((hsy_m35_Value){.tag = 2, .as.Bool = {({ hsy_m26_BinOp hsy_v4411_arg = op; int32_t hsy_v4412_arg = hsy_m16_order_of__26((&a), (&b)); __typeof__(hsy_m16_compare(hsy_v4411_arg, hsy_v4412_arg)) hsy_v4413_result = hsy_m16_compare(hsy_v4411_arg, hsy_v4412_arg); hsy_v4413_result; })}})});
     }
     if (op.tag == ((hsy_m26_BinOp){.tag = 0}).tag) {
         if (((b > ((__int128)0LL)) && (a > hsy_sub_i128(((__int128)(((unsigned __int128)9223372036854775807ULL << 64) | 18446744073709551615ULL)), b))) || ((b < ((__int128)0LL)) && (a < hsy_sub_i128(((__int128)(((unsigned __int128)9223372036854775808ULL << 64) | 0ULL)), b)))) {
@@ -38273,7 +38273,7 @@ HSY_UNUSED static hsy_result_497 hsy_m16_float_binary(size_t file, hsy_m26_BinOp
         if ((a != a) || (b != b)) {
             { hsy_result_469 hsy_raised = {.err = 1, .as.e0 = hsy_m16_error(file, span, ((hsy_str){(char*)"comparison with NaN", 19, 0}), ((hsy_optional_1){.has = false}))}; { hsy_result_497 hsy_out = {0}; switch (hsy_raised.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_raised.as.e0; break; default: break; } return hsy_out; } }
         }
-        return ((hsy_result_497){.err = 0, .value = ((hsy_m35_Value){.tag = 2, .as.Bool = {({ hsy_m26_BinOp hsy_v4414_arg = op; int32_t hsy_v4415_arg = hsy_m16_order_of__26((&a), (&b)); __typeof__(hsy_m16_compare(hsy_v4414_arg, hsy_v4415_arg)) hsy_v4416_result = hsy_m16_compare(hsy_v4414_arg, hsy_v4415_arg); hsy_v4416_result; })}})});
+        return ((hsy_result_497){.err = 0, .value = ((hsy_m35_Value){.tag = 2, .as.Bool = {({ hsy_m26_BinOp hsy_v4414_arg = op; int32_t hsy_v4415_arg = hsy_m16_order_of__27((&a), (&b)); __typeof__(hsy_m16_compare(hsy_v4414_arg, hsy_v4415_arg)) hsy_v4416_result = hsy_m16_compare(hsy_v4414_arg, hsy_v4415_arg); hsy_v4416_result; })}})});
     }
     if (op.tag == ((hsy_m26_BinOp){.tag = 0}).tag) {
         return ((hsy_result_497){.err = 0, .value = ((hsy_m35_Value){.tag = 1, .as.Float = {(a + b)}})});
@@ -38948,7 +38948,7 @@ HSY_UNUSED static hsy_result_502 hsy_m16_user_type(hsy_m16_Tables* tables, size_
     __builtin_unreachable();
 }
 
-HSY_UNUSED static int32_t hsy_m16_order_of__26(double* a, double* b) {
+HSY_UNUSED static int32_t hsy_m16_order_of__27(double* a, double* b) {
     (void)a; (void)b;
     if ((*a) < (*b)) {
         return -1;
@@ -38959,7 +38959,7 @@ HSY_UNUSED static int32_t hsy_m16_order_of__26(double* a, double* b) {
     return 0;
 }
 
-HSY_UNUSED static int32_t hsy_m16_order_of__25(__int128* a, __int128* b) {
+HSY_UNUSED static int32_t hsy_m16_order_of__26(__int128* a, __int128* b) {
     (void)a; (void)b;
     if ((*a) < (*b)) {
         return -1;
@@ -38970,7 +38970,7 @@ HSY_UNUSED static int32_t hsy_m16_order_of__25(__int128* a, __int128* b) {
     return 0;
 }
 
-HSY_UNUSED static int32_t hsy_m16_order_of__24(hsy_str* a, hsy_str* b) {
+HSY_UNUSED static int32_t hsy_m16_order_of__25(hsy_str* a, hsy_str* b) {
     (void)a; (void)b;
     if (({ int hsy_v4688_result = hsy_str_cmp((&(*a)), (&(*b))); hsy_v4688_result; }) < 0) {
         return -1;
@@ -38981,7 +38981,7 @@ HSY_UNUSED static int32_t hsy_m16_order_of__24(hsy_str* a, hsy_str* b) {
     return 0;
 }
 
-HSY_UNUSED static int32_t hsy_m16_order_of__23(uint32_t* a, uint32_t* b) {
+HSY_UNUSED static int32_t hsy_m16_order_of__24(uint32_t* a, uint32_t* b) {
     (void)a; (void)b;
     if ((*a) < (*b)) {
         return -1;
@@ -41197,7 +41197,7 @@ HSY_UNUSED static hsy_result_335 hsy_m22_repoint_all(hsy_m10_Project* project, s
     {
         hsy_result_327 hsy_v5534_caught = {0};
         {
-            { hsy_m25_Value hsy_new = ({ hsy_result_329 hsy_v5537_call = hsy_m25_parse__14(manifest); if (hsy_v5537_call.err) { switch (hsy_v5537_call.err) { case 1: hsy_v5534_caught.err = 1; hsy_v5534_caught.as.e0 = hsy_v5537_call.as.e0; break; default: break; } goto hsy_v5535_catch; } hsy_v5537_call.value; }); hsy_drop_142(&table); table = hsy_new; }
+            { hsy_m25_Value hsy_new = ({ hsy_result_329 hsy_v5537_call = hsy_m25_parse__15(manifest); if (hsy_v5537_call.err) { switch (hsy_v5537_call.err) { case 1: hsy_v5534_caught.err = 1; hsy_v5534_caught.as.e0 = hsy_v5537_call.as.e0; break; default: break; } goto hsy_v5535_catch; } hsy_v5537_call.value; }); hsy_drop_142(&table); table = hsy_new; }
         }
         goto hsy_v5536_done;
         hsy_v5535_catch:;
@@ -41336,7 +41336,7 @@ HSY_UNUSED static hsy_str hsy_m22_kept_section(hsy_vector_0* section, hsy_str* b
     {
         hsy_result_327 hsy_v5599_caught = {0};
         {
-            hsy_m25_Value table = ({ hsy_result_329 hsy_v5602_call = hsy_m25_parse__14((&body)); if (hsy_v5602_call.err) { switch (hsy_v5602_call.err) { case 1: hsy_v5599_caught.err = 1; hsy_v5599_caught.as.e0 = hsy_v5602_call.as.e0; break; default: break; } goto hsy_v5600_catch; } hsy_v5602_call.value; });
+            hsy_m25_Value table = ({ hsy_result_329 hsy_v5602_call = hsy_m25_parse__15((&body)); if (hsy_v5602_call.err) { switch (hsy_v5602_call.err) { case 1: hsy_v5599_caught.err = 1; hsy_v5599_caught.as.e0 = hsy_v5602_call.as.e0; break; default: break; } goto hsy_v5600_catch; } hsy_v5602_call.value; });
             HSY_UNUSED hsy_m25_Value* hsy_v5603_owned = &table;
             hsy_optional_1 given = ({ hsy_str hsy_v5604_lent = ((hsy_str){(char*)"name", 4, 0}); __typeof__(hsy_m10_text_field((&table), &hsy_v5604_lent)) hsy_v5605_result = hsy_m10_text_field((&table), &hsy_v5604_lent); hsy_str_drop(&hsy_v5604_lent); hsy_v5605_result; });
             HSY_UNUSED hsy_optional_1* hsy_v5606_owned = &given;
@@ -41838,7 +41838,7 @@ HSY_UNUSED static hsy_str hsy_m25_child(hsy_str* path, hsy_str* key) {
 
 HSY_UNUSED static hsy_str hsy_m25_shown(hsy_vector_0* keys, size_t count) {
     (void)keys; (void)count;
-    return ({ hsy_str hsy_v5776_lent = ((hsy_str){(char*)".", 1, 0}); hsy_vector_0 hsy_v5777_lent = hsy_m1_vector__slice__27((&(*keys)), ((size_t)0LL), count); __typeof__(hsy_m1_str__join(&hsy_v5776_lent, &hsy_v5777_lent)) hsy_v5778_result = hsy_m1_str__join(&hsy_v5776_lent, &hsy_v5777_lent); hsy_str_drop(&hsy_v5776_lent); hsy_drop_1(&hsy_v5777_lent); hsy_v5778_result; });
+    return ({ hsy_str hsy_v5776_lent = ((hsy_str){(char*)".", 1, 0}); hsy_vector_0 hsy_v5777_lent = hsy_m1_vector__slice__28((&(*keys)), ((size_t)0LL), count); __typeof__(hsy_m1_str__join(&hsy_v5776_lent, &hsy_v5777_lent)) hsy_v5778_result = hsy_m1_str__join(&hsy_v5776_lent, &hsy_v5777_lent); hsy_str_drop(&hsy_v5776_lent); hsy_drop_1(&hsy_v5777_lent); hsy_v5778_result; });
 }
 
 HSY_UNUSED static hsy_m25_Tree hsy_m25_new_tree(void) {
@@ -41987,7 +41987,7 @@ HSY_UNUSED static hsy_result_528 hsy_m25_read_basic(hsy_m24_Scanner* s) {
         } else if (hsy_m25_is_control((&c))) {
             { hsy_result_327 hsy_raised = {.err = 1, .as.e0 = ({ hsy_str hsy_v5854_lent = ((hsy_str){(char*)"a control character inside a string", 35, 0}); __typeof__(hsy_m25_error(s, at, &hsy_v5854_lent)) hsy_v5855_result = hsy_m25_error(s, at, &hsy_v5854_lent); hsy_str_drop(&hsy_v5854_lent); hsy_v5855_result; })}; { hsy_result_528 hsy_out = {0}; switch (hsy_raised.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_raised.as.e0; break; default: break; } hsy_str_drop(&(*hsy_v5850_owned)); hsy_drop_34(&(*hsy_v5843_owned)); return hsy_out; } }
         } else {
-            ({ hsy_vector_58 hsy_v5856_arg = hsy_m1_str__bytes((&c)); hsy_vector_58* hsy_v5857_arg = (&out); hsy_m1_vector__extend__19(hsy_v5857_arg, hsy_v5856_arg); });
+            ({ hsy_vector_58 hsy_v5856_arg = hsy_m1_str__bytes((&c)); hsy_vector_58* hsy_v5857_arg = (&out); hsy_m1_vector__extend__20(hsy_v5857_arg, hsy_v5856_arg); });
         }
         hsy_str_drop(&(*hsy_v5850_owned));
     }
@@ -42028,7 +42028,7 @@ HSY_UNUSED static hsy_result_528 hsy_m25_read_multiline_basic(hsy_m24_Scanner* s
             if (hsy_m25_is_control((&c))) {
                 { hsy_result_327 hsy_raised = {.err = 1, .as.e0 = ({ hsy_str hsy_v5881_lent = ((hsy_str){(char*)"a control character inside a string", 35, 0}); __typeof__(hsy_m25_error(s, at, &hsy_v5881_lent)) hsy_v5882_result = hsy_m25_error(s, at, &hsy_v5881_lent); hsy_str_drop(&hsy_v5881_lent); hsy_v5882_result; })}; { hsy_result_528 hsy_out = {0}; switch (hsy_raised.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_raised.as.e0; break; default: break; } hsy_str_drop(&(*hsy_v5880_owned)); hsy_drop_34(&(*hsy_v5865_owned)); return hsy_out; } }
             }
-            ({ hsy_vector_58 hsy_v5883_arg = hsy_m1_str__bytes((&c)); hsy_vector_58* hsy_v5884_arg = (&out); hsy_m1_vector__extend__19(hsy_v5884_arg, hsy_v5883_arg); });
+            ({ hsy_vector_58 hsy_v5883_arg = hsy_m1_str__bytes((&c)); hsy_vector_58* hsy_v5884_arg = (&out); hsy_m1_vector__extend__20(hsy_v5884_arg, hsy_v5883_arg); });
             hsy_str_drop(&(*hsy_v5880_owned));
         }
     }
@@ -42080,7 +42080,7 @@ HSY_UNUSED static hsy_result_327 hsy_m25_close_quotes(hsy_m24_Scanner* s, hsy_st
     {
         const size_t hsy_v5903_end = hsy_sub_size(count, ((size_t)3LL));
         for (size_t _hsy_discard1 = ((size_t)0LL); _hsy_discard1 < hsy_v5903_end; _hsy_discard1 = _hsy_discard1 + 1) {
-            ({ hsy_vector_58 hsy_v5905_arg = hsy_m1_str__bytes((&(*quote))); hsy_vector_58* hsy_v5906_arg = (&(*out)); hsy_m1_vector__extend__19(hsy_v5906_arg, hsy_v5905_arg); });
+            ({ hsy_vector_58 hsy_v5905_arg = hsy_m1_str__bytes((&(*quote))); hsy_vector_58* hsy_v5906_arg = (&(*out)); hsy_m1_vector__extend__20(hsy_v5906_arg, hsy_v5905_arg); });
         }
     }
     return ((hsy_result_327){0});
@@ -42139,7 +42139,7 @@ HSY_UNUSED static hsy_result_528 hsy_m25_read_multiline_literal(hsy_m24_Scanner*
             if (hsy_m25_is_control((&c))) {
                 { hsy_result_327 hsy_raised = {.err = 1, .as.e0 = ({ hsy_str hsy_v5940_lent = ((hsy_str){(char*)"a control character inside a string", 35, 0}); __typeof__(hsy_m25_error(s, at, &hsy_v5940_lent)) hsy_v5941_result = hsy_m25_error(s, at, &hsy_v5940_lent); hsy_str_drop(&hsy_v5940_lent); hsy_v5941_result; })}; { hsy_result_528 hsy_out = {0}; switch (hsy_raised.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_raised.as.e0; break; default: break; } hsy_str_drop(&(*hsy_v5939_owned)); hsy_drop_34(&(*hsy_v5927_owned)); return hsy_out; } }
             }
-            ({ hsy_vector_58 hsy_v5942_arg = hsy_m1_str__bytes((&c)); hsy_vector_58* hsy_v5943_arg = (&out); hsy_m1_vector__extend__19(hsy_v5943_arg, hsy_v5942_arg); });
+            ({ hsy_vector_58 hsy_v5942_arg = hsy_m1_str__bytes((&c)); hsy_vector_58* hsy_v5943_arg = (&out); hsy_m1_vector__extend__20(hsy_v5943_arg, hsy_v5942_arg); });
             hsy_str_drop(&(*hsy_v5939_owned));
         }
     }
@@ -42163,7 +42163,7 @@ HSY_UNUSED static hsy_result_327 hsy_m25_read_escape(hsy_m24_Scanner* s, hsy_vec
     } else if (({ bool hsy_v5949_result = hsy_str_eq((&c), (&((hsy_str){(char*)"r", 1, 0}))); hsy_v5949_result; })) {
         hsy_vector_58_push((&(*out)), ((uint8_t)13LL));
     } else if (({ bool hsy_v5950_result = hsy_str_eq((&c), (&((hsy_str){(char*)"\"", 1, 0}))); hsy_v5950_result; }) || ({ bool hsy_v5951_result = hsy_str_eq((&c), (&((hsy_str){(char*)"\\", 1, 0}))); hsy_v5951_result; })) {
-        ({ hsy_vector_58 hsy_v5952_arg = hsy_m1_str__bytes((&c)); hsy_vector_58* hsy_v5953_arg = (&(*out)); hsy_m1_vector__extend__19(hsy_v5953_arg, hsy_v5952_arg); });
+        ({ hsy_vector_58 hsy_v5952_arg = hsy_m1_str__bytes((&c)); hsy_vector_58* hsy_v5953_arg = (&(*out)); hsy_m1_vector__extend__20(hsy_v5953_arg, hsy_v5952_arg); });
     } else if (({ bool hsy_v5954_result = hsy_str_eq((&c), (&((hsy_str){(char*)"u", 1, 0}))); hsy_v5954_result; }) || ({ bool hsy_v5955_result = hsy_str_eq((&c), (&((hsy_str){(char*)"U", 1, 0}))); hsy_v5955_result; })) {
         size_t count = ((size_t)4LL);
         if (({ bool hsy_v5956_result = hsy_str_eq((&c), (&((hsy_str){(char*)"U", 1, 0}))); hsy_v5956_result; })) {
@@ -42736,7 +42736,7 @@ HSY_UNUSED static hsy_result_329 hsy_m25_read_radix(hsy_m24_Scanner* s, size_t s
     __builtin_unreachable();
 }
 
-HSY_UNUSED static hsy_result_329 hsy_m25_parse__14(hsy_str* text) {
+HSY_UNUSED static hsy_result_329 hsy_m25_parse__15(hsy_str* text) {
     (void)text;
     {
         return ((hsy_result_329){.err = 0, .value = ({ hsy_result_329 hsy_v6345_call = hsy_m25_read_document(text); if (hsy_v6345_call.err) { { hsy_result_329 hsy_out = {0}; switch (hsy_v6345_call.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_v6345_call.as.e0; break; default: break; } return hsy_out; } } hsy_v6345_call.value; })});
@@ -43090,7 +43090,7 @@ HSY_UNUSED static hsy_result_536 hsy_m27_Lexer_lex_decimal(hsy_m27_Lexer* self, 
     if ((hsy_m27_Lexer_peek((&(*self))) == ((uint32_t)101LL)) || (hsy_m27_Lexer_peek((&(*self))) == ((uint32_t)69LL))) {
         hsy_vector_58 hsy_early6411_ = ({ hsy_result_538 hsy_v6412_call = hsy_m27_Lexer_lex_exponent((&(*self)), span); if (hsy_v6412_call.err) { { hsy_result_536 hsy_out = {0}; switch (hsy_v6412_call.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_v6412_call.as.e0; break; default: break; } hsy_drop_34(&(*hsy_v6405_owned)); hsy_drop_217(&(*hsy_v6403_owned)); return hsy_out; } } hsy_v6412_call.value; });
         HSY_UNUSED hsy_vector_58* hsy_v6413_owned = &hsy_early6411_;
-        hsy_m1_vector__extend__19((&text), ({ hsy_vector_58 hsy_v6414_moved = hsy_early6411_; memset(&hsy_early6411_, 0, sizeof hsy_early6411_); hsy_v6414_moved; }));
+        hsy_m1_vector__extend__20((&text), ({ hsy_vector_58 hsy_v6414_moved = hsy_early6411_; memset(&hsy_early6411_, 0, sizeof hsy_early6411_); hsy_v6414_moved; }));
         is_float = true;
         hsy_drop_34(&(*hsy_v6413_owned));
     }
@@ -46688,7 +46688,7 @@ HSY_UNUSED static hsy_result_337 hsy_m28_check_shorts(hsy_vector_371* fields) {
                     if ((!one) || ({ bool hsy_v7840_result = hsy_str_eq((&text), (&((hsy_str){(char*)"h", 1, 0}))); hsy_v7840_result; })) {
                         { hsy_result_337 hsy_raised = {.err = 1, .as.e0 = ((hsy_m15_Diagnostic){(*field).span, ({ hsy_str hsy_v7841_format = {0}; hsy_str_append(&hsy_v7841_format, "`@short(\"", 9); hsy_str_push_str(&hsy_v7841_format, (&text)); hsy_str_append(&hsy_v7841_format, "\")` is not one letter or digit other than `h`", 45); hsy_v7841_format; }), ((hsy_optional_1){.has = true, .value = ((hsy_str){(char*)"`-h` shows the help", 19, 0})})})}; { hsy_result_337 hsy_out = {0}; switch (hsy_raised.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_raised.as.e0; break; default: break; } hsy_str_drop(&(*hsy_v7838_owned)); hsy_drop_1(&(*hsy_v7831_owned)); return hsy_out; } }
                     }
-                    if (hsy_m1_vector__contains__15((&taken), (&text))) {
+                    if (hsy_m1_vector__contains__16((&taken), (&text))) {
                         { hsy_result_337 hsy_raised = {.err = 1, .as.e0 = ((hsy_m15_Diagnostic){(*field).span, ({ hsy_str hsy_v7842_format = {0}; hsy_str_append(&hsy_v7842_format, "`-", 2); hsy_str_push_str(&hsy_v7842_format, (&text)); hsy_str_append(&hsy_v7842_format, "` is given to two fields", 24); hsy_v7842_format; }), ((hsy_optional_1){.has = false})})}; { hsy_result_337 hsy_out = {0}; switch (hsy_raised.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_raised.as.e0; break; default: break; } hsy_str_drop(&(*hsy_v7838_owned)); hsy_drop_1(&(*hsy_v7831_owned)); return hsy_out; } }
                     }
                     hsy_vector_0_push((&taken), ({ hsy_str hsy_v7843_moved = text; memset(&text, 0, sizeof text); hsy_v7843_moved; }));
@@ -47570,7 +47570,7 @@ HSY_UNUSED static hsy_optional_1 hsy_m31_stdlib_source(hsy_str* name) {
         return ((hsy_optional_1){.has = true, .value = ((hsy_str){(char*)"# math: functions of real numbers, from the C library.\n\ncomptime pi: f64 = 3.141592653589793\ncomptime e: f64 = 2.718281828459045\ncomptime inf: f64 = 1e309\ncomptime nan: f64 = inf - inf\n\n@symbol(\"sqrt\")\npriv extern fn c_sqrt(x: f64) -> f64\n@symbol(\"floor\")\npriv extern fn c_floor(x: f64) -> f64\n@symbol(\"ceil\")\npriv extern fn c_ceil(x: f64) -> f64\n@symbol(\"round\")\npriv extern fn c_round(x: f64) -> f64\n@symbol(\"sin\")\npriv extern fn c_sin(x: f64) -> f64\n@symbol(\"cos\")\npriv extern fn c_cos(x: f64) -> f64\n@symbol(\"tan\")\npriv extern fn c_tan(x: f64) -> f64\n@symbol(\"atan2\")\npriv extern fn c_atan2(y: f64, x: f64) -> f64\n@symbol(\"log\")\npriv extern fn c_log(x: f64) -> f64\n@symbol(\"exp\")\npriv extern fn c_exp(x: f64) -> f64\n\nmanual fn sqrt(x: f64) -> f64:\n    return c_sqrt(x)\n\nmanual fn floor(x: f64) -> f64:\n    return c_floor(x)\n\nmanual fn ceil(x: f64) -> f64:\n    return c_ceil(x)\n\n# Halves away from zero: `round(2.5)` is 3.\nmanual fn round(x: f64) -> f64:\n    return c_round(x)\n\n# The distance to zero, of an integer or a real number.\nmanual fn abs[T: Order + Sub](owned x: T) -> T:\n    const zero: T = x - x\n    if x < zero:\n        return zero - x\n    return x\n\nmanual fn sin(x: f64) -> f64:\n    return c_sin(x)\n\nmanual fn cos(x: f64) -> f64:\n    return c_cos(x)\n\nmanual fn tan(x: f64) -> f64:\n    return c_tan(x)\n\n# The angle of the point (x, y), from -pi to pi.\nmanual fn atan2(y: f64, x: f64) -> f64:\n    return c_atan2(y, x)\n\n# The logarithm in `base`, natural by default: `log(x)`, `log(x, base=10)`.\nmanual fn log(x: f64, base: f64 = e) -> f64:\n    if base == e:\n        return c_log(x)\n    return c_log(x) / c_log(base)\n\nmanual fn exp(x: f64) -> f64:\n    return c_exp(x)\n\nmanual fn is_nan(x: f64) -> bool:\n    return x != x\n", 1735, 0})});
     }
     if (({ bool hsy_v8244_result = hsy_str_eq((&(*name)), (&((hsy_str){(char*)"time", 4, 0}))); hsy_v8244_result; })) {
-        return ((hsy_optional_1){.has = true, .value = ((hsy_str){(char*)"# time: measuring durations, waiting, and dates, written and read. Durations are in seconds unless `unit=`\n# says otherwise: `time.elapsed(start, unit=time.Unit.Ms)`.\n\nimport scan\nfrom scan import Scanner\n\n# A unit of time, for `unit=`.\nmanual enum Unit:\n    H\n    M\n    S\n    Ms\n    Us\n    Ns\n\n    # The length of the unit in nanoseconds.\n    method nanoseconds(&self) -> i64:\n        match self:\n            case Unit.H:\n                return 3600000000000\n            case Unit.M:\n                return 60000000000\n            case Unit.S:\n                return 1000000000\n            case Unit.Ms:\n                return 1000000\n            case Unit.Us:\n                return 1000\n            case Unit.Ns:\n                return 1\n\npriv manual struct Timespec:\n    seconds: i64\n    nanoseconds: i64\n\n@symbol(\"clock_gettime\")\npriv extern fn c_clock_gettime(clock: i32, out: ptr[Timespec]) -> i32\n@symbol(\"nanosleep\")\npriv extern fn c_nanosleep(wanted: ptr[Timespec], left: Optional[ptr[Timespec]]) -> i32\n@symbol(\"QueryPerformanceCounter\")\npriv extern fn win_counter(out: ptr[i64]) -> i32\n@symbol(\"QueryPerformanceFrequency\")\npriv extern fn win_frequency(out: ptr[i64]) -> i32\n@symbol(\"GetSystemTimeAsFileTime\")\npriv extern fn win_file_time(out: ptr[i64])\n@symbol(\"Sleep\")\npriv extern fn win_sleep(ms: u32)\n\n# Nanoseconds on a clock that only moves forward.\npriv manual fn steady_now() -> i64:\n    comptime if target.os == \"windows\":\n        mut ticks: i64 = 0\n        mut frequency: i64 = 1\n        win_counter(ptr(&ticks))\n        win_frequency(ptr(&frequency))\n        return i64(f64(ticks) * (1000000000.0 / f64(frequency)))\n    else:\n        mut now: Timespec = Timespec(seconds=0, nanoseconds=0)\n        comptime if target.os == \"macos\":\n            c_clock_gettime(6, ptr(&now))\n        else:\n            c_clock_gettime(1, ptr(&now))\n        return now.seconds * 1000000000 + now.nanoseconds\n\n# A moment, from `now()`, to measure the time since.\nmanual struct Instant:\n    priv nanoseconds: i64\n\nmanual fn now() -> Instant:\n    return Instant(nanoseconds=steady_now())\n\n# The time since `start`.\nmanual fn elapsed(start: &Instant, unit: Unit = Unit.S) -> f64:\n    return f64(steady_now() - start.nanoseconds) / f64(unit.nanoseconds())\n\n# The time since 1 January 1970, UTC.\nmanual fn timestamp(unit: Unit = Unit.S) -> f64:\n    comptime if target.os == \"windows\":\n        # Hundreds of nanoseconds since 1601.\n        mut since_1601: i64 = 0\n        win_file_time(ptr(&since_1601))\n        return f64(since_1601 - 116444736000000000) * 100.0 / f64(unit.nanoseconds())\n    else:\n        mut now: Timespec = Timespec(seconds=0, nanoseconds=0)\n        c_clock_gettime(0, ptr(&now))\n        return (f64(now.seconds) * 1000000000.0 + f64(now.nanoseconds)) / f64(unit.nanoseconds())\n\n# Waits `duration`.\nmanual fn sleep(duration: f64, unit: Unit = Unit.S):\n    if duration <= 0.0:\n        return\n    const total: i64 = i64(duration * f64(unit.nanoseconds()))\n    comptime if target.os == \"windows\":\n        win_sleep(u32(total // 1000000))\n    else:\n        mut wanted: Timespec = Timespec(seconds=total // 1000000000, nanoseconds=total % 1000000000)\n        # A signal ends the wait early, and leaves in `wanted` what is left of it.\n        while c_nanosleep(ptr(&wanted), ptr(&wanted)) != 0:\n            pass\n\n# A day and a time, in UTC; written `2026/11/16 00:06:00`.\nmanual struct Date(Show):\n    year: i64\n    month: i64\n    day: i64\n    hour: i64\n    minute: i64\n    second: i64\n\n    method show(&self) -> str:\n        return f\"{self.year}/{two(self.month)}/{two(self.day)} {two(self.hour)}:{two(self.minute)}:{two(self.second)}\"\n\npriv manual fn two(n: i64) -> str:\n    if n < 10:\n        return f\"0{n}\"\n    return f\"{n}\"\n\n# The date of a timestamp in seconds, before 1970 when it is negative; by default now.\nmanual fn date(t: Optional[f64] = None) -> Date:\n    const at: f64 = timestamp() if t is None else t\n    mut seconds: i64 = i64(at)\n    # The second a moment is in started before it, before 1970 too.\n    if f64(seconds) > at:\n        seconds -= 1\n    mut days: i64 = seconds // 86400\n    mut rest: i64 = seconds % 86400\n    # The division is towards zero: before 1970, back to the start of the day.\n    if rest < 0:\n        rest += 86400\n        days -= 1\n    # Days to a civil date, after Howard Hinnant's algorithm.\n    days += 719468\n    const era: i64 = days // 146097\n    const day_of_era: i64 = days - era * 146097\n    const year_of_era: i64 = (day_of_era - day_of_era // 1460 + day_of_era // 36524 - day_of_era // 146096) // 365\n    const day_of_year: i64 = day_of_era - (365 * year_of_era + year_of_era // 4 - year_of_era // 100)\n    const month_index: i64 = (5 * day_of_year + 2) // 153\n    const day: i64 = day_of_year - (153 * month_index + 2) // 5 + 1\n    mut month: i64 = month_index + 3\n    if month > 12:\n        month -= 12\n    mut year: i64 = year_of_era + era * 400\n    if month <= 2:\n        year += 1\n    return Date(year=year, month=month, day=day, hour=rest // 3600, minute=rest % 3600 // 60, second=rest % 60)\n\n# --- reading dates -----------------------------------------------------------------------\n\n# Text that is not a date `parse` reads.\nmanual struct TimeError:\n    reason: str\n\n# Where the year, the month and the day are in a date: `2026-12-23`, `23/12/2026`,\n# `12/23/2026`.\nmanual enum Order:\n    YearFirst\n    DayFirst\n    MonthFirst\n\n# The timestamp, in seconds, of the date written in `text`: `date(parse(text))` gives its parts.\n#\n# The date is written in digits, `2026-12-23`, `2026/12/23` or `2026.12.23`. One that starts\n# with its year is always read; `03/04/2026` is the 3rd of April or the 4th of March, so\n# `order` must say which: `Order.DayFirst` or `Order.MonthFirst`. A time may follow, after a\n# space or a `T`: `09:53`, `09:53:07`, `09:53:07.250`, then where it is, `Z`, `+02:00`, `+0200`\n# or `+02`. Without that it is taken as UTC, as `date` gives it. The spaces around `text` are\n# passed over; a day that does not exist, such as the 30th of February, raises `TimeError`.\nmanual fn parse(text: &str, order: Order = Order.YearFirst) -> f64 raises TimeError:\n    mut s: Scanner = scan.over(&text.strip())\n    const first: str = s.take_while(scan.Class.Digit)\n    const mark: str = s.next()\n    if mark != \"-\" and mark != \"/\" and mark != \".\":\n        raise refused(text, \"a date is written as 2026-12-23\")\n    const second: str = s.take_while(scan.Class.Digit)\n    if not s.eat(&mark):\n        raise refused(text, \"a date is written as 2026-12-23\")\n    const third: str = s.take_while(scan.Class.Digit)\n    mut parts: (str, str, str) = (first, second, third)\n    if byte_len(parts[0]) != 4:\n        match order:\n            case Order.DayFirst:\n                parts = (parts[2].copy(), parts[1].copy(), parts[0].copy())\n            case Order.MonthFirst:\n                parts = (parts[2].copy(), parts[0].copy(), parts[1].copy())\n            case Order.YearFirst:\n                raise refused(text, \"it does not start with a year of 4 digits: give `order=`\")\n    const year: i64 = check part(text, &parts[0], 4, 4, \"year\")\n    const month: i64 = check part(text, &parts[1], 1, 2, \"month\")\n    const day: i64 = check part(text, &parts[2], 1, 2, \"day\")\n    if year < 1 or month < 1 or month > 12 or day < 1 or day > days_in(year, month):\n        raise refused(text, \"there is no such day\")\n    mut seconds: f64 = f64(days_to(year, month, day) * 86400)\n    if not s.at_end():\n        if not s.eat(\"T\") and not s.eat(\"t\") and not s.eat(\" \"):\n            raise refused(text, \"a time follows a date after a space or a `T`\")\n        seconds += check time_of_day(text, &mut s)\n    if not s.at_end():\n        raise refused(text, f\"`{s.rest()}` follows the date\")\n    return seconds\n\n# The days from 1 January 1970 to a date of the Gregorian calendar, below 0 before it.\n# The date must exist, from the year 1: `parse` checks one that is read.\nmanual fn days_to(year: i64, month: i64, day: i64) -> i64:\n    # Years that start in March, so that the day a leap year adds is the last.\n    const y: i64 = year - 1 if month <= 2 else year\n    const m: i64 = month + 9 if month <= 2 else month - 3\n    const era: i64 = y // 400\n    const of_era: i64 = y - era * 400\n    const of_year: i64 = (153 * m + 2) // 5 + day - 1\n    return era * 146097 + of_era * 365 + of_era // 4 - of_era // 100 + of_year - 719468\n\npriv manual fn days_in(year: i64, month: i64) -> i64:\n    if month == 2:\n        return 29 if (year % 4 == 0 and year % 100 != 0) or year % 400 == 0 else 28\n    return 30 if month == 4 or month == 6 or month == 9 or month == 11 else 31\n\npriv manual fn refused(text: &str, reason: &str) -> TimeError:\n    return TimeError(reason=f\"`{text}` is not a date: {reason}\")\n\n# The number `digits`, of `least` to `most` digits.\npriv manual fn part(text: &str, digits: &str, least: size, most: size, name: &str) -> i64 raises TimeError:\n    if byte_len(digits) < least or byte_len(digits) > most:\n        raise refused(text, f\"its {name} is not written in {most} digits\")\n    mut n: i64 = 0\n    for i in range(byte_len(digits)):\n        n = n * 10 + i64(digits.byte(i)) - 48\n    return n\n\n# The seconds from the start of the day, in UTC, of the time that comes next.\npriv manual fn time_of_day(text: &str, s: &mut Scanner) -> f64 raises TimeError:\n    const hour: i64 = check part(text, &s.take_while(scan.Class.Digit), 1, 2, \"hour\")\n    if not s.eat(\":\"):\n        raise refused(text, \"a time is written as 09:53\")\n    const minute: i64 = check part(text, &s.take_while(scan.Class.Digit), 2, 2, \"minute\")\n    mut second: i64 = 0\n    mut fraction: f64 = 0.0\n    if s.eat(\":\"):\n        second = check part(text, &s.take_while(scan.Class.Digit), 2, 2, \"second\")\n        if s.eat(\".\") or s.eat(\",\"):\n            const digits: str = s.take_while(scan.Class.Digit)\n            if byte_len(digits) == 0:\n                raise refused(text, \"no digit follows its seconds\")\n            mut unit: f64 = 0.1\n            for i in range(byte_len(digits)):\n                fraction += f64(digits.byte(i) - 48) * unit\n                unit /= 10.0\n    # 24:00 ends a day.\n    const ends: bool = hour == 24 and minute == 0 and second == 0 and fraction == 0.0\n    if (hour > 23 and not ends) or minute > 59 or second > 59:\n        raise refused(text, \"there is no such time\")\n    s.eat(\" \")\n    const away: i64 = check offset_of(text, s)\n    return f64(hour * 3600 + minute * 60 + second - away) + fraction\n\n# How far ahead of UTC the time is, in seconds, as `Z` or `+02:00` says it; 0 at the end.\npriv manual fn offset_of(text: &str, s: &mut Scanner) -> i64 raises TimeError:\n    if s.at_end() or s.eat(\"Z\") or s.eat(\"z\"):\n        return 0\n    const sign: str = s.next()\n    if sign != \"+\" and sign != \"-\":\n        raise refused(text, f\"`{sign}{s.rest()}` follows its time\")\n    mut digits: str = s.take_while(scan.Class.Digit)\n    if byte_len(digits) == 2:\n        digits += s.take_while(scan.Class.Digit) if s.eat(\":\") else \"00\"\n    const n: i64 = check part(text, &digits, 4, 4, \"offset\")\n    if n // 100 > 23 or n % 100 > 59:\n        raise refused(text, \"there is no such offset\")\n    const seconds: i64 = (n // 100) * 3600 + (n % 100) * 60\n    return -seconds if sign == \"-\" else seconds\n", 11239, 0})});
+        return ((hsy_optional_1){.has = true, .value = ((hsy_str){(char*)"# time: measuring durations, waiting, and dates, written and read. Durations are in seconds unless `unit=`\n# says otherwise: `time.elapsed(start, unit=time.Unit.Ms)`.\n\nimport scan\nfrom scan import Scanner\n\n# A unit of time, for `unit=`.\nmanual enum Unit:\n    H\n    M\n    S\n    Ms\n    Us\n    Ns\n\n    # The length of the unit in nanoseconds.\n    method nanoseconds(&self) -> i64:\n        match self:\n            case Unit.H:\n                return 3600000000000\n            case Unit.M:\n                return 60000000000\n            case Unit.S:\n                return 1000000000\n            case Unit.Ms:\n                return 1000000\n            case Unit.Us:\n                return 1000\n            case Unit.Ns:\n                return 1\n\npriv manual struct Timespec:\n    seconds: i64\n    nanoseconds: i64\n\n@symbol(\"clock_gettime\")\npriv extern fn c_clock_gettime(clock: i32, out: ptr[Timespec]) -> i32\n@symbol(\"nanosleep\")\npriv extern fn c_nanosleep(wanted: ptr[Timespec], left: Optional[ptr[Timespec]]) -> i32\n@symbol(\"QueryPerformanceCounter\")\npriv extern fn win_counter(out: ptr[i64]) -> i32\n@symbol(\"QueryPerformanceFrequency\")\npriv extern fn win_frequency(out: ptr[i64]) -> i32\n@symbol(\"GetSystemTimeAsFileTime\")\npriv extern fn win_file_time(out: ptr[i64])\n@symbol(\"Sleep\")\npriv extern fn win_sleep(ms: u32)\n\n# Nanoseconds on a clock that only moves forward.\npriv manual fn steady_now() -> i64:\n    comptime if target.os == \"windows\":\n        mut ticks: i64 = 0\n        mut frequency: i64 = 1\n        win_counter(ptr(&ticks))\n        win_frequency(ptr(&frequency))\n        return i64(f64(ticks) * (1000000000.0 / f64(frequency)))\n    else:\n        mut now: Timespec = Timespec(seconds=0, nanoseconds=0)\n        comptime if target.os == \"macos\":\n            c_clock_gettime(6, ptr(&now))\n        else:\n            c_clock_gettime(1, ptr(&now))\n        return now.seconds * 1000000000 + now.nanoseconds\n\n# A moment, from `now()`, to measure the time since.\nmanual struct Instant:\n    priv nanoseconds: i64\n\nmanual fn now() -> Instant:\n    return Instant(nanoseconds=steady_now())\n\n# The time since `start`.\nmanual fn elapsed(start: &Instant, unit: Unit = Unit.S) -> f64:\n    return f64(steady_now() - start.nanoseconds) / f64(unit.nanoseconds())\n\n# The time since 1 January 1970, UTC.\nmanual fn timestamp(unit: Unit = Unit.S) -> f64:\n    comptime if target.os == \"windows\":\n        # Hundreds of nanoseconds since 1601.\n        mut since_1601: i64 = 0\n        win_file_time(ptr(&since_1601))\n        return f64(since_1601 - 116444736000000000) * 100.0 / f64(unit.nanoseconds())\n    else:\n        mut now: Timespec = Timespec(seconds=0, nanoseconds=0)\n        c_clock_gettime(0, ptr(&now))\n        return (f64(now.seconds) * 1000000000.0 + f64(now.nanoseconds)) / f64(unit.nanoseconds())\n\n# Waits `duration`.\nmanual fn sleep(duration: f64, unit: Unit = Unit.S):\n    if duration <= 0.0:\n        return\n    const total: i64 = i64(duration * f64(unit.nanoseconds()))\n    comptime if target.os == \"windows\":\n        win_sleep(u32(total // 1000000))\n    else:\n        mut wanted: Timespec = Timespec(seconds=total // 1000000000, nanoseconds=total % 1000000000)\n        # A signal ends the wait early, and leaves in `wanted` what is left of it.\n        while c_nanosleep(ptr(&wanted), ptr(&wanted)) != 0:\n            pass\n\n# A day and a time, in UTC; written `2026/11/16 00:06:00`.\nmanual struct Date(Show):\n    year: i64\n    month: i64\n    day: i64\n    hour: i64\n    minute: i64\n    second: i64\n\n    method show(&self) -> str:\n        return f\"{self.year}/{two(self.month)}/{two(self.day)} {two(self.hour)}:{two(self.minute)}:{two(self.second)}\"\n\npriv manual fn two(n: i64) -> str:\n    if n < 10:\n        return f\"0{n}\"\n    return f\"{n}\"\n\n# The date of a timestamp in seconds, before 1970 when it is negative; by default now.\nmanual fn date(t: Optional[f64] = None) -> Date:\n    const at: f64 = timestamp() if t is None else t\n    mut seconds: i64 = i64(at)\n    # The second a moment is in started before it, before 1970 too.\n    if f64(seconds) > at:\n        seconds -= 1\n    mut days: i64 = seconds // 86400\n    mut rest: i64 = seconds % 86400\n    # The division is towards zero: before 1970, back to the start of the day.\n    if rest < 0:\n        rest += 86400\n        days -= 1\n    # Days to a civil date, after Howard Hinnant's algorithm.\n    days += 719468\n    const era: i64 = days // 146097\n    const day_of_era: i64 = days - era * 146097\n    const year_of_era: i64 = (day_of_era - day_of_era // 1460 + day_of_era // 36524 - day_of_era // 146096) // 365\n    const day_of_year: i64 = day_of_era - (365 * year_of_era + year_of_era // 4 - year_of_era // 100)\n    const month_index: i64 = (5 * day_of_year + 2) // 153\n    const day: i64 = day_of_year - (153 * month_index + 2) // 5 + 1\n    mut month: i64 = month_index + 3\n    if month > 12:\n        month -= 12\n    mut year: i64 = year_of_era + era * 400\n    if month <= 2:\n        year += 1\n    return Date(year=year, month=month, day=day, hour=rest // 3600, minute=rest % 3600 // 60, second=rest % 60)\n\n# --- reading dates -----------------------------------------------------------------------\n\n# Text that is not a date `parse` reads.\nmanual struct TimeError:\n    reason: str\n\n# The timestamp, in seconds, of the date written in `text`: `date(parse(text))` gives its parts.\n#\n# Without `format`, the date starts with its year: `2026-12-23`, `2026/12/23` or `2026.12.23`.\n# `format` says how any other is written, `format=\"dd/mm/yyyy\"` for `23/12/2026`: `yyyy` is the\n# year, or `yy` its last two digits (`69` is 1969, `68` is 2068); `mm` the month and `dd` the\n# day in two digits, `m` and `d` in one or two; capitals say the same, and every other\n# character stands for itself.\n#\n# A time may follow the date, after a space or a `T`, and is not part of `format`: `09:53`,\n# `09:53:07`, `09:53:07.250`, then where it is, `Z`, `+02:00`, `+0200` or `+02`. Without that\n# it is taken as UTC, as `date` gives it. The spaces around `text` are passed over. A text\n# written another way, or a day that does not exist, such as the 30th of February, raises\n# `TimeError`, as does a `format` without its year, its month or its day.\nmanual fn parse(text: &str, format: &str = \"\") -> f64 raises TimeError:\n    mut s: Scanner = scan.over(&text.strip())\n    const (year, month, day): (i64, i64, i64) = check year_first(text, &mut s) if format == \"\" else check formatted(text, &mut s, format)\n    if year < 1 or month < 1 or month > 12 or day < 1 or day > days_in(year, month):\n        raise refused(text, \"there is no such day\")\n    mut seconds: f64 = f64(days_to(year, month, day) * 86400)\n    if not s.at_end():\n        if not s.eat(\"T\") and not s.eat(\"t\") and not s.eat(\" \"):\n            raise refused(text, \"a time follows a date after a space or a `T`\")\n        seconds += check time_of_day(text, &mut s)\n    if not s.at_end():\n        raise refused(text, f\"`{s.rest()}` follows the date\")\n    return seconds\n\n# Takes a year, a month and a day, with the same mark between them.\npriv manual fn year_first(text: &str, s: &mut Scanner) -> (i64, i64, i64) raises TimeError:\n    const year: str = s.take_while(scan.Class.Digit)\n    const mark: str = s.next()\n    if byte_len(year) != 4 or (mark != \"-\" and mark != \"/\" and mark != \".\"):\n        raise refused(text, \"without `format=`, one is written as 2026-12-23\")\n    const month: str = s.take_while(scan.Class.Digit)\n    if not s.eat(&mark):\n        raise refused(text, \"without `format=`, one is written as 2026-12-23\")\n    const day: str = s.take_while(scan.Class.Digit)\n    return (check part(text, &year, 4, 4, \"year\"), check part(text, &month, 1, 2, \"month\"), check part(text, &day, 1, 2, \"day\"))\n\n# Takes a year, a month and a day, written as `format` says.\npriv manual fn formatted(text: &str, s: &mut Scanner, format: &str) -> (i64, i64, i64) raises TimeError:\n    mut f: Scanner = scan.over(format)\n    mut year: Optional[i64] = None\n    mut month: Optional[i64] = None\n    mut day: Optional[i64] = None\n    while not f.at_end():\n        const written: str = f.next()\n        const letter: str = written.lower()\n        if letter != \"y\" and letter != \"m\" and letter != \"d\":\n            if not s.eat(&written):\n                raise refused(text, f\"it is not written as {format}\")\n            continue\n        mut count: size = 1\n        while f.eat(&written):\n            count += 1\n        const known: bool = year is not None if letter == \"y\" else month is not None if letter == \"m\" else day is not None\n        const fits: bool = count == 2 or count == 4 if letter == \"y\" else count <= 2\n        if known or not fits:\n            raise TimeError(reason=f\"`{format}` is not a format of dates: it takes `yyyy` or `yy`, `mm` or `m`, `dd` or `d`, once each\")\n        # As many digits as letters, but for a letter alone, which takes one or two.\n        mut digits: str = \"\"\n        while byte_len(digits) < max(&count, size(2)) and is_digit(&s.peek()):\n            digits += s.next()\n        if byte_len(digits) < count:\n            raise refused(text, f\"it is not written as {format}\")\n        const n: i64 = check part(text, &digits, count, 4, \"number\")\n        if letter == \"y\":\n            year = n if count == 4 else n + 1900 if n >= 69 else n + 2000\n        elif letter == \"m\":\n            month = n\n        else:\n            day = n\n    if year is None or month is None or day is None:\n        raise TimeError(reason=f\"`{format}` is not a format of dates: it needs a year, a month and a day\")\n    return (year, month, day)\n\npriv manual fn is_digit(c: &str) -> bool:\n    return byte_len(c) == 1 and c.byte(0) >= 48 and c.byte(0) <= 57\n\n# The days from 1 January 1970 to a date of the Gregorian calendar, below 0 before it.\n# The date must exist, from the year 1: `parse` checks one that is read.\nmanual fn days_to(year: i64, month: i64, day: i64) -> i64:\n    # Years that start in March, so that the day a leap year adds is the last.\n    const y: i64 = year - 1 if month <= 2 else year\n    const m: i64 = month + 9 if month <= 2 else month - 3\n    const era: i64 = y // 400\n    const of_era: i64 = y - era * 400\n    const of_year: i64 = (153 * m + 2) // 5 + day - 1\n    return era * 146097 + of_era * 365 + of_era // 4 - of_era // 100 + of_year - 719468\n\npriv manual fn days_in(year: i64, month: i64) -> i64:\n    if month == 2:\n        return 29 if (year % 4 == 0 and year % 100 != 0) or year % 400 == 0 else 28\n    return 30 if month == 4 or month == 6 or month == 9 or month == 11 else 31\n\npriv manual fn refused(text: &str, reason: &str) -> TimeError:\n    return TimeError(reason=f\"`{text}` is not a date: {reason}\")\n\n# The number `digits`, of `least` to `most` digits.\npriv manual fn part(text: &str, digits: &str, least: size, most: size, name: &str) -> i64 raises TimeError:\n    if byte_len(digits) < least or byte_len(digits) > most:\n        raise refused(text, f\"its {name} is not written in {most} digits\")\n    mut n: i64 = 0\n    for i in range(byte_len(digits)):\n        n = n * 10 + i64(digits.byte(i)) - 48\n    return n\n\n# The seconds from the start of the day, in UTC, of the time that comes next.\npriv manual fn time_of_day(text: &str, s: &mut Scanner) -> f64 raises TimeError:\n    const hour: i64 = check part(text, &s.take_while(scan.Class.Digit), 1, 2, \"hour\")\n    if not s.eat(\":\"):\n        raise refused(text, \"a time is written as 09:53\")\n    const minute: i64 = check part(text, &s.take_while(scan.Class.Digit), 2, 2, \"minute\")\n    mut second: i64 = 0\n    mut fraction: f64 = 0.0\n    if s.eat(\":\"):\n        second = check part(text, &s.take_while(scan.Class.Digit), 2, 2, \"second\")\n        if s.eat(\".\") or s.eat(\",\"):\n            const digits: str = s.take_while(scan.Class.Digit)\n            if byte_len(digits) == 0:\n                raise refused(text, \"no digit follows its seconds\")\n            mut unit: f64 = 0.1\n            for i in range(byte_len(digits)):\n                fraction += f64(digits.byte(i) - 48) * unit\n                unit /= 10.0\n    # 24:00 ends a day.\n    const ends: bool = hour == 24 and minute == 0 and second == 0 and fraction == 0.0\n    if (hour > 23 and not ends) or minute > 59 or second > 59:\n        raise refused(text, \"there is no such time\")\n    s.eat(\" \")\n    const away: i64 = check offset_of(text, s)\n    return f64(hour * 3600 + minute * 60 + second - away) + fraction\n\n# How far ahead of UTC the time is, in seconds, as `Z` or `+02:00` says it; 0 at the end.\npriv manual fn offset_of(text: &str, s: &mut Scanner) -> i64 raises TimeError:\n    if s.at_end() or s.eat(\"Z\") or s.eat(\"z\"):\n        return 0\n    const sign: str = s.next()\n    if sign != \"+\" and sign != \"-\":\n        raise refused(text, f\"`{sign}{s.rest()}` follows its time\")\n    mut digits: str = s.take_while(scan.Class.Digit)\n    if byte_len(digits) == 2:\n        digits += s.take_while(scan.Class.Digit) if s.eat(\":\") else \"00\"\n    const n: i64 = check part(text, &digits, 4, 4, \"offset\")\n    if n // 100 > 23 or n % 100 > 59:\n        raise refused(text, \"there is no such offset\")\n    const seconds: i64 = (n // 100) * 3600 + (n % 100) * 60\n    return -seconds if sign == \"-\" else seconds\n", 13130, 0})});
     }
     if (({ bool hsy_v8245_result = hsy_str_eq((&(*name)), (&((hsy_str){(char*)"os", 2, 0}))); hsy_v8245_result; })) {
         return ((hsy_optional_1){.has = true, .value = ((hsy_str){(char*)"# os: the program's arguments, its environment, other programs, and leaving.\n\nfrom io import IoError\n\n@symbol(\"hsy_arg_count\")\npriv extern fn arg_count() -> size\n@symbol(\"hsy_arg\")\npriv extern fn arg(i: size) -> ptr[u8]\n@symbol(\"getenv\")\npriv extern fn c_getenv(name: ptr[u8]) -> Optional[ptr[u8]]\n@symbol(\"getcwd\")\npriv extern fn c_getcwd(buffer: ptr[u8], length: size) -> Optional[ptr[u8]]\n@symbol(\"hsy_set_env\")\npriv extern fn c_set_env(name: ptr[u8], value: ptr[u8]) -> i32\n@symbol(\"hsy_unset_env\")\npriv extern fn c_unset_env(name: ptr[u8]) -> i32\n@symbol(\"hsy_wipe\")\npriv extern fn wipe(at: ptr[u8], count: size)\n@symbol(\"hsy_process_run\")\npriv extern fn c_process_run(argv: ptr[Optional[ptr[u8]]], cwd: Optional[ptr[u8]], capture: i32, input: ptr[u8], input_length: size, has_input: i32) -> ptr[u8]\n@symbol(\"hsy_process_code\")\npriv extern fn c_process_code(process: ptr[u8]) -> i32\n@symbol(\"hsy_process_failure\")\npriv extern fn c_process_failure(process: ptr[u8]) -> i32\n@symbol(\"hsy_process_reason\")\npriv extern fn c_process_reason(process: ptr[u8]) -> ptr[u8]\n@symbol(\"hsy_process_data\")\npriv extern fn c_process_data(process: ptr[u8], which: i32) -> ptr[u8]\n@symbol(\"hsy_process_length\")\npriv extern fn c_process_length(process: ptr[u8], which: i32) -> size\n@symbol(\"hsy_process_close\")\npriv extern fn c_process_close(process: ptr[u8])\n@symbol(\"hsy_error_text\")\npriv extern fn error_text() -> ptr[u8]\n@symbol(\"access\")\npriv extern fn c_access(path: ptr[u8], mode: i32) -> i32\n@symbol(\"hsy_is_file\")\npriv extern fn is_file(path: ptr[u8]) -> i32\n@symbol(\"exit\")\npriv extern fn c_exit(code: i32)\n\n# The words the program was started with, its own path first.\nmanual fn args() -> vector[str]:\n    mut words: vector[str] = []\n    for i in range(arg_count()):\n        words.push(str.from_c(arg(i)))\n    return words\n\n# The value of an environment variable.\nmanual fn env(name: &str) -> Optional[str]:\n    if name.contains(\"\\0\"):\n        return None\n    const value: Optional[ptr[u8]] = c_getenv(name.to_c())\n    if value is None:\n        return None\n    return str.from_c(value)\n\n# An environment variable holding a key, a token or a password, as a `Secret`: shown `***`,\n# wiped when released. By default it is then taken out of the environment: its text there is\n# overwritten with zeros (on Linux, `/proc/<pid>/environ` no longer shows it) and the variable\n# removed, so the programs started with `run` and `output` do not inherit it, and a second\n# `secret(name)` gives `None`. `keep=True` leaves it where it was.\nmanual fn secret(name: &str, keep: bool = False) -> Optional[Secret[str]]:\n    if name.contains(\"\\0\"):\n        return None\n    const value: Optional[ptr[u8]] = c_getenv(name.to_c())\n    if value is None:\n        return None\n    const text: str = str.from_c(value)\n    if not keep:\n        wipe(value, byte_len(text))\n        _ = c_unset_env(name.to_c())\n    return Secret(text)\n\n# Sets an environment variable, for this program and the programs it runs from then on.\nmanual fn set_env(name: &str, value: &str) raises IoError:\n    if byte_len(name) == 0 or name.contains(\"=\"):\n        raise IoError(path=name.copy(), reason=\"an environment variable's name is not empty and has no `=`\")\n    # C ends a text at its first zero byte.\n    if name.contains(\"\\0\") or value.contains(\"\\0\"):\n        raise IoError(path=name.copy(), reason=\"an environment variable holds no zero byte\")\n    if c_set_env(name.to_c(), value.to_c()) != 0:\n        raise IoError(path=name.copy(), reason=str.from_c(error_text()))\n\n# The folder the program works in.\nmanual fn cwd() -> str raises IoError:\n    mut buffer: vector[u8] = []\n    for _ in range(4096):\n        buffer.push(0)\n    const path: Optional[ptr[u8]] = c_getcwd(ptr(&buffer[0]), 4096)\n    if path is None:\n        raise IoError(path=\".\", reason=str.from_c(error_text()))\n    return str.from_c(path)\n\n# What a program run by `output` wrote, and how it ended.\nmanual struct Output:\n    # The exit code: 0 for success.\n    code: i32\n    # The bytes it wrote to its output, and to its errors; `str.from_any_bytes` reads a text.\n    out: vector[u8]\n    err: vector[u8]\n\n# Runs a program, its name first, `os.run([\"git\", \"status\"])`, and gives its exit code. Its\n# output goes where this program's goes. `cwd=` names the folder it runs in, this program's\n# by default. `input=` is the text the program reads as its input, `os.run([\"sort\"],\n# input=\"b\\na\\n\")`; without it, the program reads this program's input.\nmanual fn run(command: &vector[str], cwd: &str = \"\", input: &str = \"\") -> i32 raises IoError:\n    const process: ptr[u8] = check start(command, cwd, False, input)\n    const code: i32 = c_process_code(process)\n    c_process_close(process)\n    return code\n\n# Runs a program as `run` does, `input=` included, and gives what it wrote, its output and its\n# errors apart: `os.output([\"hsy\", \"--version\"]).out`. It waits until the program has ended.\nmanual fn output(command: &vector[str], cwd: &str = \"\", input: &str = \"\") -> Output raises IoError:\n    const process: ptr[u8] = check start(command, cwd, True, input)\n    const result: Output = Output(code=c_process_code(process), out=bytes_of(process, 1), err=bytes_of(process, 2))\n    c_process_close(process)\n    return result\n\n# The program of `command`, run to its end; `IoError` if the folder or the program is missing.\npriv manual fn start(command: &vector[str], cwd: &str, capture: bool, input: &str) -> ptr[u8] raises IoError:\n    if len(command) == 0:\n        raise IoError(path=\"\", reason=\"a program to run needs its name\")\n    mut argv: vector[Optional[ptr[u8]]] = []\n    for word in command:\n        if word.contains(\"\\0\"):\n            raise IoError(path=command[0].copy(), reason=\"an argument of a program holds no zero byte\")\n    if cwd.contains(\"\\0\"):\n        raise IoError(path=cwd.copy(), reason=\"no such folder\")\n    for i in range(len(command)):\n        argv.push(command[i].to_c())\n    argv.push(None)\n    mut folder: Optional[ptr[u8]] = None\n    if byte_len(cwd) > 0:\n        folder = cwd.to_c()\n    mut flag: i32 = 0\n    if capture:\n        flag = 1\n    mut has_input: i32 = 0\n    if byte_len(input) > 0:\n        has_input = 1\n    const process: ptr[u8] = c_process_run(ptr(&argv[0]), folder, flag, input.to_c(), byte_len(input), has_input)\n    const failure: i32 = c_process_failure(process)\n    if failure == 0:\n        return process\n    const reason: str = str.from_c(c_process_reason(process))\n    c_process_close(process)\n    if failure == 1:\n        raise IoError(path=cwd.copy(), reason=reason)\n    raise IoError(path=command[0].copy(), reason=reason)\n\npriv manual fn bytes_of(process: ptr[u8], which: i32) -> vector[u8]:\n    const data: ptr[u8] = c_process_data(process, which)\n    mut bytes: vector[u8] = []\n    for i in range(c_process_length(process, which)):\n        bytes.push(data[i])\n    return bytes\n\n# The path of the program `name` that `run` would start, found as the system finds it: in each\n# folder of `PATH`, and on Windows with each extension of `PATHEXT` (`.exe`, `.bat`...). `None`\n# when it is nowhere; a `name` with a `/` (or `\\` on Windows) is given back if it exists.\nmanual fn which(name: &str) -> Optional[str]:\n    comptime if target.os == \"windows\":\n        if name.contains(\"/\") or name.contains(\"\\\\\"):\n            return found_file(name)\n        mut extensions: vector[str] = [\"\"]\n        const listed: Optional[str] = env(\"PATHEXT\")\n        if listed is not None:\n            for ext in listed.split(\";\"):\n                if byte_len(ext) > 0:\n                    extensions.push(ext.lower())\n        else:\n            extensions = [\"\", \".exe\", \".bat\", \".cmd\"]\n        for folder in path_folders(\";\"):\n            for ext in &extensions:\n                const candidate: Optional[str] = found_file(&(folder + \"\\\\\" + name + ext))\n                if candidate is not None:\n                    return candidate\n        return None\n    else:\n        if name.contains(\"/\"):\n            return runnable(name)\n        for folder in path_folders(\":\"):\n            const candidate: Optional[str] = runnable(&(folder + \"/\" + name))\n            if candidate is not None:\n                return candidate\n        return None\n\n# The folders of `PATH`, an empty one being the current folder.\npriv manual fn path_folders(separator: &str) -> vector[str]:\n    mut folders: vector[str] = []\n    const listed: Optional[str] = env(\"PATH\")\n    if listed is None:\n        return folders\n    for folder in listed.split(separator):\n        if byte_len(folder) == 0:\n            folders.push(\".\")\n        else:\n            folders.push(folder.copy())\n    return folders\n\n# `path` when it is a file this program may run.\npriv manual fn runnable(path: &str) -> Optional[str]:\n    if not path.contains(\"\\0\") and c_access(path.to_c(), 1) == 0 and is_file(path.to_c()) == 1:\n        return path.copy()\n    return None\n\npriv manual fn found_file(path: &str) -> Optional[str]:\n    if not path.contains(\"\\0\") and is_file(path.to_c()) == 1:\n        return path.copy()\n    return None\n\n# Ends the program now, with `code` (0 for success). Values still alive are not released.\nmanual fn exit(code: i32):\n    c_exit(code)\n", 9153, 0})});
@@ -47753,7 +47753,7 @@ HSY_UNUSED static hsy_result_468 hsy_m32_names_with(hsy_vector_392* modules, boo
                     hsy_m16_Located e = hsy_v8340_caught.as.e0;
                     memset(&hsy_v8340_caught.as.e0, 0, sizeof hsy_v8340_caught.as.e0);
                     HSY_UNUSED hsy_m16_Located* hsy_v8349_owned = &e;
-                    ({ hsy_vector_76 hsy_v8352_arg = ({ hsy_vector_76* hsy_v8350_at = (&tables.refs); HSY_REPLACED(hsy_v8350_at, sizeof *hsy_v8350_at); hsy_vector_76 hsy_v8351_taken = *hsy_v8350_at; *hsy_v8350_at = ((hsy_vector_76){0}); hsy_v8351_taken; }); hsy_vector_76* hsy_v8353_arg = (&(*kept_refs)); hsy_m1_vector__extend__22(hsy_v8353_arg, hsy_v8352_arg); });
+                    ({ hsy_vector_76 hsy_v8352_arg = ({ hsy_vector_76* hsy_v8350_at = (&tables.refs); HSY_REPLACED(hsy_v8350_at, sizeof *hsy_v8350_at); hsy_vector_76 hsy_v8351_taken = *hsy_v8350_at; *hsy_v8350_at = ((hsy_vector_76){0}); hsy_v8351_taken; }); hsy_vector_76* hsy_v8353_arg = (&(*kept_refs)); hsy_m1_vector__extend__23(hsy_v8353_arg, hsy_v8352_arg); });
                     { hsy_result_469 hsy_raised = {.err = 1, .as.e0 = ({ hsy_m16_Located hsy_v8354_moved = e; memset(&e, 0, sizeof e); hsy_v8354_moved; })}; { hsy_result_468 hsy_out = {0}; switch (hsy_raised.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_raised.as.e0; break; default: break; } hsy_drop_136(&(*hsy_v8349_owned)); hsy_drop_136(&(*hsy_v8348_owned)); hsy_drop_267(&(*hsy_v8339_owned)); hsy_drop_317(&(*hsy_v8331_owned)); hsy_drop_319(&(*hsy_v8315_owned)); return hsy_out; } }
                     hsy_drop_136(&(*hsy_v8349_owned)); hsy_drop_136(&(*hsy_v8348_owned));
                 } else { { hsy_result_468 hsy_out = {0}; switch (hsy_v8340_caught.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_v8340_caught.as.e0; break; default: break; } hsy_drop_267(&(*hsy_v8339_owned)); hsy_drop_317(&(*hsy_v8331_owned)); hsy_drop_319(&(*hsy_v8315_owned)); return hsy_out; } }
@@ -47787,7 +47787,7 @@ HSY_UNUSED static hsy_result_468 hsy_m32_names_with(hsy_vector_392* modules, boo
                     hsy_m16_Located e = hsy_v8362_caught.as.e0;
                     memset(&hsy_v8362_caught.as.e0, 0, sizeof hsy_v8362_caught.as.e0);
                     HSY_UNUSED hsy_m16_Located* hsy_v8367_owned = &e;
-                    ({ hsy_vector_76 hsy_v8370_arg = ({ hsy_vector_76* hsy_v8368_at = (&tables.refs); HSY_REPLACED(hsy_v8368_at, sizeof *hsy_v8368_at); hsy_vector_76 hsy_v8369_taken = *hsy_v8368_at; *hsy_v8368_at = ((hsy_vector_76){0}); hsy_v8369_taken; }); hsy_vector_76* hsy_v8371_arg = (&(*kept_refs)); hsy_m1_vector__extend__22(hsy_v8371_arg, hsy_v8370_arg); });
+                    ({ hsy_vector_76 hsy_v8370_arg = ({ hsy_vector_76* hsy_v8368_at = (&tables.refs); HSY_REPLACED(hsy_v8368_at, sizeof *hsy_v8368_at); hsy_vector_76 hsy_v8369_taken = *hsy_v8368_at; *hsy_v8368_at = ((hsy_vector_76){0}); hsy_v8369_taken; }); hsy_vector_76* hsy_v8371_arg = (&(*kept_refs)); hsy_m1_vector__extend__23(hsy_v8371_arg, hsy_v8370_arg); });
                     { hsy_result_469 hsy_raised = {.err = 1, .as.e0 = ({ hsy_m16_Located hsy_v8372_moved = e; memset(&e, 0, sizeof e); hsy_v8372_moved; })}; { hsy_result_468 hsy_out = {0}; switch (hsy_raised.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_raised.as.e0; break; default: break; } hsy_drop_136(&(*hsy_v8367_owned)); hsy_drop_136(&(*hsy_v8366_owned)); hsy_drop_291(&(*hsy_v8361_owned)); hsy_drop_5(&(*hsy_v8355_owned)); hsy_drop_317(&(*hsy_v8331_owned)); hsy_drop_319(&(*hsy_v8315_owned)); return hsy_out; } }
                     hsy_drop_136(&(*hsy_v8367_owned)); hsy_drop_136(&(*hsy_v8366_owned));
                 } else { { hsy_result_468 hsy_out = {0}; switch (hsy_v8362_caught.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_v8362_caught.as.e0; break; default: break; } hsy_drop_291(&(*hsy_v8361_owned)); hsy_drop_5(&(*hsy_v8355_owned)); hsy_drop_317(&(*hsy_v8331_owned)); hsy_drop_319(&(*hsy_v8315_owned)); return hsy_out; } }
@@ -51159,7 +51159,7 @@ HSY_UNUSED static void hsy_m34_restore(hsy_m16_Tables* tables, hsy_m34_Checker* 
                 memset(&hsy_v10030_match.as.Type.old, 0, sizeof hsy_v10030_match.as.Type.old);
                 HSY_UNUSED hsy_optional_81* hsy_v10039_owned = &old;
                 if (file == f) {
-                    hsy_m34_put_back__29((&(*c).types.data[hsy_index((uint64_t)(f), (*c).types.len)]), at, ({ hsy_optional_81 hsy_v10040_moved = old; memset(&old, 0, sizeof old); hsy_v10040_moved; }));
+                    hsy_m34_put_back__30((&(*c).types.data[hsy_index((uint64_t)(f), (*c).types.len)]), at, ({ hsy_optional_81 hsy_v10040_moved = old; memset(&old, 0, sizeof old); hsy_v10040_moved; }));
                 } else {
                     hsy_vector_645_push((&kept), ((hsy_m34_Undo){.tag = 2, .as.Type = {file, at, ({ hsy_optional_81 hsy_v10041_moved = old; memset(&old, 0, sizeof old); hsy_v10041_moved; })}}));
                 }
@@ -51169,7 +51169,7 @@ HSY_UNUSED static void hsy_m34_restore(hsy_m16_Tables* tables, hsy_m34_Checker* 
                 size_t at = hsy_v10030_match.as.Mark.at;
                 hsy_optional_207 old = hsy_v10030_match.as.Mark.old;
                 if (file == f) {
-                    hsy_m34_put_back__30((&(*c).marks.data[hsy_index((uint64_t)(f), (*c).marks.len)]), at, old);
+                    hsy_m34_put_back__31((&(*c).marks.data[hsy_index((uint64_t)(f), (*c).marks.len)]), at, old);
                 } else {
                     hsy_vector_645_push((&kept), ((hsy_m34_Undo){.tag = 3, .as.Mark = {file, at, old}}));
                 }
@@ -51180,7 +51180,7 @@ HSY_UNUSED static void hsy_m34_restore(hsy_m16_Tables* tables, hsy_m34_Checker* 
                 memset(&hsy_v10030_match.as.Rewrite.old, 0, sizeof hsy_v10030_match.as.Rewrite.old);
                 HSY_UNUSED hsy_optional_196* hsy_v10042_owned = &old;
                 if (file == f) {
-                    hsy_m34_put_back__31((&(*c).rewrites.data[hsy_index((uint64_t)(f), (*c).rewrites.len)].exprs), at, ({ hsy_optional_196 hsy_v10043_moved = old; memset(&old, 0, sizeof old); hsy_v10043_moved; }));
+                    hsy_m34_put_back__32((&(*c).rewrites.data[hsy_index((uint64_t)(f), (*c).rewrites.len)].exprs), at, ({ hsy_optional_196 hsy_v10043_moved = old; memset(&old, 0, sizeof old); hsy_v10043_moved; }));
                 } else {
                     hsy_vector_645_push((&kept), ((hsy_m34_Undo){.tag = 4, .as.Rewrite = {file, at, ({ hsy_optional_196 hsy_v10044_moved = old; memset(&old, 0, sizeof old); hsy_v10044_moved; })}}));
                 }
@@ -51192,7 +51192,7 @@ HSY_UNUSED static void hsy_m34_restore(hsy_m16_Tables* tables, hsy_m34_Checker* 
                 memset(&hsy_v10030_match.as.StmtRewrite.old, 0, sizeof hsy_v10030_match.as.StmtRewrite.old);
                 HSY_UNUSED hsy_optional_86* hsy_v10045_owned = &old;
                 if (file == f) {
-                    hsy_m34_put_back__32((&(*c).rewrites.data[hsy_index((uint64_t)(f), (*c).rewrites.len)].stmts), at, ({ hsy_optional_86 hsy_v10046_moved = old; memset(&old, 0, sizeof old); hsy_v10046_moved; }));
+                    hsy_m34_put_back__33((&(*c).rewrites.data[hsy_index((uint64_t)(f), (*c).rewrites.len)].stmts), at, ({ hsy_optional_86 hsy_v10046_moved = old; memset(&old, 0, sizeof old); hsy_v10046_moved; }));
                 } else {
                     hsy_vector_645_push((&kept), ((hsy_m34_Undo){.tag = 5, .as.StmtRewrite = {file, at, ({ hsy_optional_86 hsy_v10047_moved = old; memset(&old, 0, sizeof old); hsy_v10047_moved; })}}));
                 }
@@ -56126,7 +56126,7 @@ HSY_UNUSED static hsy_result_669 hsy_m34_check_field(hsy_m16_Tables* tables, hsy
         hsy_vector_0 parts = ({ hsy_str hsy_v11974_lent = ((hsy_str){(char*)".", 1, 0}); __typeof__(hsy_m1_str__split((&name), &hsy_v11974_lent)) hsy_v11975_result = hsy_m1_str__split((&name), &hsy_v11974_lent); hsy_str_drop(&hsy_v11974_lent); hsy_v11975_result; });
         HSY_UNUSED hsy_vector_0* hsy_v11976_owned = &parts;
         if (((&parts)->len) >= ((size_t)3LL)) {
-            hsy_str field_name = ({ hsy_str hsy_v11977_lent = ((hsy_str){(char*)".", 1, 0}); hsy_vector_0 hsy_v11978_lent = hsy_m1_vector__slice__27((&parts), ((size_t)2LL), ((size_t)18446744073709551615ULL)); __typeof__(hsy_m1_str__join(&hsy_v11977_lent, &hsy_v11978_lent)) hsy_v11979_result = hsy_m1_str__join(&hsy_v11977_lent, &hsy_v11978_lent); hsy_str_drop(&hsy_v11977_lent); hsy_drop_1(&hsy_v11978_lent); hsy_v11979_result; });
+            hsy_str field_name = ({ hsy_str hsy_v11977_lent = ((hsy_str){(char*)".", 1, 0}); hsy_vector_0 hsy_v11978_lent = hsy_m1_vector__slice__28((&parts), ((size_t)2LL), ((size_t)18446744073709551615ULL)); __typeof__(hsy_m1_str__join(&hsy_v11977_lent, &hsy_v11978_lent)) hsy_v11979_result = hsy_m1_str__join(&hsy_v11977_lent, &hsy_v11978_lent); hsy_str_drop(&hsy_v11977_lent); hsy_drop_1(&hsy_v11978_lent); hsy_v11979_result; });
             HSY_UNUSED hsy_str* hsy_v11980_owned = &field_name;
             {
                 hsy_vector_449* hsy_v11981_items = (&(*tables).types.enums.data[hsy_index((uint64_t)(ty.id), (*tables).types.enums.len)].variants);
@@ -59738,7 +59738,7 @@ HSY_UNUSED static void hsy_m34_add_nested(hsy_m16_Tables* tables, hsy_m34_Checke
     {
         const size_t hsy_v13919_end = variants;
         for (size_t i = ((size_t)0LL); i < hsy_v13919_end; i = i + 1) {
-            if (hsy_m1_vector__contains__33((&(*out).variants), (&i)) || (((&(*tables).types.enums.data[hsy_index((uint64_t)((*subject).id), (*tables).types.enums.len)].variants.data[hsy_index((uint64_t)(i), (*tables).types.enums.data[hsy_index((uint64_t)((*subject).id), (*tables).types.enums.len)].variants.len)].fields)->len) != ((size_t)1LL))) {
+            if (hsy_m1_vector__contains__34((&(*out).variants), (&i)) || (((&(*tables).types.enums.data[hsy_index((uint64_t)((*subject).id), (*tables).types.enums.len)].variants.data[hsy_index((uint64_t)(i), (*tables).types.enums.data[hsy_index((uint64_t)((*subject).id), (*tables).types.enums.len)].variants.len)].fields)->len) != ((size_t)1LL))) {
                 continue;
             }
             hsy_str name = ({ hsy_str hsy_v13921_source = (*tables).types.enums.data[hsy_index((uint64_t)((*subject).id), (*tables).types.enums.len)].variants.data[hsy_index((uint64_t)(i), (*tables).types.enums.data[hsy_index((uint64_t)((*subject).id), (*tables).types.enums.len)].variants.len)].name; hsy_str_copy(&hsy_v13921_source); });
@@ -64709,7 +64709,7 @@ HSY_UNUSED static hsy_result_402 hsy_m34_check_parallel_for(hsy_m16_Tables* tabl
         hsy_vector_0* hsy_v16121_items = (&ordered);
         for (size_t hsy_v16122_i = 0; hsy_v16122_i < hsy_v16121_items->len; hsy_v16122_i++) {
             hsy_str* name = &hsy_v16121_items->data[hsy_v16122_i];
-            if (({ bool hsy_v16123_result = hsy_str_eq((&(*name)), (&(*var))); hsy_v16123_result; }) || hsy_m1_vector__contains__15((&declared), (&(*name)))) {
+            if (({ bool hsy_v16123_result = hsy_str_eq((&(*name)), (&(*var))); hsy_v16123_result; }) || hsy_m1_vector__contains__16((&declared), (&(*name)))) {
                 continue;
             }
             hsy_optional_664 found = hsy_m34_local(c, (&(*name)));
@@ -67004,7 +67004,7 @@ HSY_UNUSED static hsy_result_669 hsy_m34_computed_now(hsy_m16_Tables* tables, hs
     __builtin_unreachable();
 }
 
-HSY_UNUSED static void hsy_m34_put_back__32(hsy_m1_dict__185* table, size_t at, hsy_optional_86 old) {
+HSY_UNUSED static void hsy_m34_put_back__33(hsy_m1_dict__185* table, size_t at, hsy_optional_86 old) {
     (void)table; (void)at; (void)old;
     HSY_UNUSED hsy_optional_86* hsy_v16999_owned = &old;
     if ((!old.has)) {
@@ -67015,7 +67015,7 @@ HSY_UNUSED static void hsy_m34_put_back__32(hsy_m1_dict__185* table, size_t at, 
     hsy_drop_488(&(*hsy_v16999_owned));
 }
 
-HSY_UNUSED static void hsy_m34_put_back__31(hsy_m1_dict__184* table, size_t at, hsy_optional_196 old) {
+HSY_UNUSED static void hsy_m34_put_back__32(hsy_m1_dict__184* table, size_t at, hsy_optional_196 old) {
     (void)table; (void)at; (void)old;
     HSY_UNUSED hsy_optional_196* hsy_v17002_owned = &old;
     if ((!old.has)) {
@@ -67026,7 +67026,7 @@ HSY_UNUSED static void hsy_m34_put_back__31(hsy_m1_dict__184* table, size_t at, 
     hsy_drop_451(&(*hsy_v17002_owned));
 }
 
-HSY_UNUSED static void hsy_m34_put_back__30(hsy_m1_dict__169* table, size_t at, hsy_optional_207 old) {
+HSY_UNUSED static void hsy_m34_put_back__31(hsy_m1_dict__169* table, size_t at, hsy_optional_207 old) {
     (void)table; (void)at; (void)old;
     if ((!old.has)) {
         hsy_m1_dict__169_remove((&(*table)), (&at));
@@ -67035,7 +67035,7 @@ HSY_UNUSED static void hsy_m34_put_back__30(hsy_m1_dict__169* table, size_t at, 
     }
 }
 
-HSY_UNUSED static void hsy_m34_put_back__29(hsy_m1_dict__168* table, size_t at, hsy_optional_81 old) {
+HSY_UNUSED static void hsy_m34_put_back__30(hsy_m1_dict__168* table, size_t at, hsy_optional_81 old) {
     (void)table; (void)at; (void)old;
     HSY_UNUSED hsy_optional_81* hsy_v17005_owned = &old;
     if ((!old.has)) {
@@ -81211,9 +81211,9 @@ HSY_UNUSED static hsy_str hsy_m1_dict__191_show(hsy_m1_dict__191* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v22851_operand = hsy_m1_shown__41((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22851_operand)); hsy_str_drop(&hsy_v22851_operand); }
+            { hsy_str hsy_v22851_operand = hsy_m1_shown__42((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22851_operand)); hsy_str_drop(&hsy_v22851_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
-            { hsy_str hsy_v22852_operand = hsy_m1_shown__42((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v22852_operand)); hsy_str_drop(&hsy_v22852_operand); }
+            { hsy_str hsy_v22852_operand = hsy_m1_shown__43((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v22852_operand)); hsy_str_drop(&hsy_v22852_operand); }
         }
     }
     { hsy_str_push_str(&out, (&((hsy_str){(char*)"}", 1, 0}))); }
@@ -81232,7 +81232,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__190_show(hsy_m1_dict__190* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v22857_operand = hsy_m1_shown__41((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22857_operand)); hsy_str_drop(&hsy_v22857_operand); }
+            { hsy_str hsy_v22857_operand = hsy_m1_shown__42((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22857_operand)); hsy_str_drop(&hsy_v22857_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
             { hsy_str hsy_v22858_operand = hsy_m1_shown__44((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v22858_operand)); hsy_str_drop(&hsy_v22858_operand); }
         }
@@ -81260,7 +81260,7 @@ HSY_UNUSED static hsy_str hsy_m1_set__187_show(hsy_m1_set__187* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v22864_operand = hsy_m1_shown__41((&items.data[i])); hsy_str_push_str(&out, (&hsy_v22864_operand)); hsy_str_drop(&hsy_v22864_operand); }
+            { hsy_str hsy_v22864_operand = hsy_m1_shown__42((&items.data[i])); hsy_str_push_str(&out, (&hsy_v22864_operand)); hsy_str_drop(&hsy_v22864_operand); }
         }
     }
     { hsy_str_push_str(&out, (&((hsy_str){(char*)"}", 1, 0}))); }
@@ -81321,7 +81321,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__183_show(hsy_m1_dict__183* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v22881_operand = hsy_m1_shown__41((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22881_operand)); hsy_str_drop(&hsy_v22881_operand); }
+            { hsy_str hsy_v22881_operand = hsy_m1_shown__42((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22881_operand)); hsy_str_drop(&hsy_v22881_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
             { hsy_str hsy_v22882_operand = hsy_m1_shown__48((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v22882_operand)); hsy_str_drop(&hsy_v22882_operand); }
         }
@@ -81342,9 +81342,9 @@ HSY_UNUSED static hsy_str hsy_m1_dict__182_show(hsy_m1_dict__182* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v22887_operand = hsy_m1_shown__41((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22887_operand)); hsy_str_drop(&hsy_v22887_operand); }
+            { hsy_str hsy_v22887_operand = hsy_m1_shown__42((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22887_operand)); hsy_str_drop(&hsy_v22887_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
-            { hsy_str hsy_v22888_operand = hsy_m1_shown__41((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v22888_operand)); hsy_str_drop(&hsy_v22888_operand); }
+            { hsy_str hsy_v22888_operand = hsy_m1_shown__42((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v22888_operand)); hsy_str_drop(&hsy_v22888_operand); }
         }
     }
     { hsy_str_push_str(&out, (&((hsy_str){(char*)"}", 1, 0}))); }
@@ -81407,7 +81407,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__179_show(hsy_m1_dict__179* self) {
             }
             { hsy_str hsy_v22905_operand = hsy_m1_shown__45((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22905_operand)); hsy_str_drop(&hsy_v22905_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
-            { hsy_str hsy_v22906_operand = hsy_m1_shown__41((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v22906_operand)); hsy_str_drop(&hsy_v22906_operand); }
+            { hsy_str hsy_v22906_operand = hsy_m1_shown__42((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v22906_operand)); hsy_str_drop(&hsy_v22906_operand); }
         }
     }
     { hsy_str_push_str(&out, (&((hsy_str){(char*)"}", 1, 0}))); }
@@ -81447,7 +81447,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__177_show(hsy_m1_dict__177* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v22917_operand = hsy_m1_shown__41((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22917_operand)); hsy_str_drop(&hsy_v22917_operand); }
+            { hsy_str hsy_v22917_operand = hsy_m1_shown__42((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22917_operand)); hsy_str_drop(&hsy_v22917_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
             { hsy_str hsy_v22918_operand = hsy_m1_shown__51((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v22918_operand)); hsy_str_drop(&hsy_v22918_operand); }
         }
@@ -81510,7 +81510,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__174_show(hsy_m1_dict__174* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v22935_operand = hsy_m1_shown__41((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22935_operand)); hsy_str_drop(&hsy_v22935_operand); }
+            { hsy_str hsy_v22935_operand = hsy_m1_shown__42((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22935_operand)); hsy_str_drop(&hsy_v22935_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
             { hsy_str hsy_v22936_operand = hsy_m1_shown__54((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v22936_operand)); hsy_str_drop(&hsy_v22936_operand); }
         }
@@ -81552,7 +81552,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__172_show(hsy_m1_dict__172* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v22947_operand = hsy_m1_shown__41((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22947_operand)); hsy_str_drop(&hsy_v22947_operand); }
+            { hsy_str hsy_v22947_operand = hsy_m1_shown__42((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22947_operand)); hsy_str_drop(&hsy_v22947_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
             { hsy_str hsy_v22948_operand = hsy_m1_shown__56((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v22948_operand)); hsy_str_drop(&hsy_v22948_operand); }
         }
@@ -81573,7 +81573,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__171_show(hsy_m1_dict__171* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v22953_operand = hsy_m1_shown__41((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22953_operand)); hsy_str_drop(&hsy_v22953_operand); }
+            { hsy_str hsy_v22953_operand = hsy_m1_shown__42((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22953_operand)); hsy_str_drop(&hsy_v22953_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
             { hsy_str hsy_v22954_operand = hsy_m1_shown__57((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v22954_operand)); hsy_str_drop(&hsy_v22954_operand); }
         }
@@ -81657,7 +81657,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__167_show(hsy_m1_dict__167* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v22977_operand = hsy_m1_shown__41((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22977_operand)); hsy_str_drop(&hsy_v22977_operand); }
+            { hsy_str hsy_v22977_operand = hsy_m1_shown__42((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22977_operand)); hsy_str_drop(&hsy_v22977_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
             { hsy_str hsy_v22978_operand = hsy_m1_shown__59((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v22978_operand)); hsy_str_drop(&hsy_v22978_operand); }
         }
@@ -81678,7 +81678,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__166_show(hsy_m1_dict__166* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v22983_operand = hsy_m1_shown__41((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22983_operand)); hsy_str_drop(&hsy_v22983_operand); }
+            { hsy_str hsy_v22983_operand = hsy_m1_shown__42((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22983_operand)); hsy_str_drop(&hsy_v22983_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
             { hsy_str hsy_v22984_operand = hsy_m1_shown__60((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v22984_operand)); hsy_str_drop(&hsy_v22984_operand); }
         }
@@ -81720,7 +81720,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__164_show(hsy_m1_dict__164* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v22995_operand = hsy_m1_shown__41((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22995_operand)); hsy_str_drop(&hsy_v22995_operand); }
+            { hsy_str hsy_v22995_operand = hsy_m1_shown__42((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v22995_operand)); hsy_str_drop(&hsy_v22995_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
             { hsy_str hsy_v22996_operand = hsy_m1_shown__62((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v22996_operand)); hsy_str_drop(&hsy_v22996_operand); }
         }
@@ -81741,7 +81741,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__163_show(hsy_m1_dict__163* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v23001_operand = hsy_m1_shown__41((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v23001_operand)); hsy_str_drop(&hsy_v23001_operand); }
+            { hsy_str hsy_v23001_operand = hsy_m1_shown__42((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v23001_operand)); hsy_str_drop(&hsy_v23001_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
             { hsy_str hsy_v23002_operand = hsy_m1_shown__63((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v23002_operand)); hsy_str_drop(&hsy_v23002_operand); }
         }
@@ -81893,7 +81893,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__156_show(hsy_m1_dict__156* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v23043_operand = hsy_m1_shown__41((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v23043_operand)); hsy_str_drop(&hsy_v23043_operand); }
+            { hsy_str hsy_v23043_operand = hsy_m1_shown__42((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v23043_operand)); hsy_str_drop(&hsy_v23043_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
             { hsy_str hsy_v23044_operand = hsy_m1_shown__68((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v23044_operand)); hsy_str_drop(&hsy_v23044_operand); }
         }
@@ -81914,7 +81914,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__155_show(hsy_m1_dict__155* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v23049_operand = hsy_m1_shown__41((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v23049_operand)); hsy_str_drop(&hsy_v23049_operand); }
+            { hsy_str hsy_v23049_operand = hsy_m1_shown__42((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v23049_operand)); hsy_str_drop(&hsy_v23049_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
             { hsy_str hsy_v23050_operand = hsy_m1_shown__69((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v23050_operand)); hsy_str_drop(&hsy_v23050_operand); }
         }
@@ -81935,7 +81935,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__154_show(hsy_m1_dict__154* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v23055_operand = hsy_m1_shown__41((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v23055_operand)); hsy_str_drop(&hsy_v23055_operand); }
+            { hsy_str hsy_v23055_operand = hsy_m1_shown__42((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v23055_operand)); hsy_str_drop(&hsy_v23055_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
             { hsy_str hsy_v23056_operand = hsy_m1_shown__70((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v23056_operand)); hsy_str_drop(&hsy_v23056_operand); }
         }
@@ -81956,7 +81956,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__153_show(hsy_m1_dict__153* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v23061_operand = hsy_m1_shown__41((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v23061_operand)); hsy_str_drop(&hsy_v23061_operand); }
+            { hsy_str hsy_v23061_operand = hsy_m1_shown__42((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v23061_operand)); hsy_str_drop(&hsy_v23061_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
             { hsy_str hsy_v23062_operand = hsy_m1_shown__71((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v23062_operand)); hsy_str_drop(&hsy_v23062_operand); }
         }
@@ -81977,7 +81977,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__152_show(hsy_m1_dict__152* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v23067_operand = hsy_m1_shown__41((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v23067_operand)); hsy_str_drop(&hsy_v23067_operand); }
+            { hsy_str hsy_v23067_operand = hsy_m1_shown__42((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v23067_operand)); hsy_str_drop(&hsy_v23067_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
             { hsy_str hsy_v23068_operand = hsy_m1_shown__45((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v23068_operand)); hsy_str_drop(&hsy_v23068_operand); }
         }
@@ -81998,7 +81998,7 @@ HSY_UNUSED static hsy_str hsy_m1_dict__151_show(hsy_m1_dict__151* self) {
             if (i > ((size_t)0LL)) {
                 { hsy_str_push_str(&out, (&((hsy_str){(char*)", ", 2, 0}))); }
             }
-            { hsy_str hsy_v23073_operand = hsy_m1_shown__41((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v23073_operand)); hsy_str_drop(&hsy_v23073_operand); }
+            { hsy_str hsy_v23073_operand = hsy_m1_shown__42((&(*self).names.data[hsy_index((uint64_t)(i), (*self).names.len)])); hsy_str_push_str(&out, (&hsy_v23073_operand)); hsy_str_drop(&hsy_v23073_operand); }
             { hsy_str_push_str(&out, (&((hsy_str){(char*)": ", 2, 0}))); }
             { hsy_str hsy_v23074_operand = hsy_m1_shown__72((&(*self).entries.data[hsy_index((uint64_t)(i), (*self).entries.len)])); hsy_str_push_str(&out, (&hsy_v23074_operand)); hsy_str_drop(&hsy_v23074_operand); }
         }
@@ -83307,7 +83307,7 @@ HSY_UNUSED static bool hsy_m35_Type_equal(hsy_m35_Type* self, hsy_m35_Type* othe
     return (((((((*self).kind.tag == (*other).kind.tag) && ({ bool hsy_v23200_result = hsy_eq_379((&(*self).args), (&(*other).args)); hsy_v23200_result; })) && ({ bool hsy_v23201_result = hsy_str_eq((&(*self).name), (&(*other).name)); hsy_v23201_result; })) && ((*self).id == (*other).id)) && ((*self).n == (*other).n)) && ((*self).flag == (*other).flag));
 }
 
-HSY_UNUSED static hsy_str hsy_m1_shown__42(hsy_tuple_151* x) {
+HSY_UNUSED static hsy_str hsy_m1_shown__43(hsy_tuple_151* x) {
     (void)x;
     {
         return ({ hsy_str hsy_v23202_format = {0}; hsy_show_669(&hsy_v23202_format, &(*x)); hsy_v23202_format; });
@@ -83315,7 +83315,7 @@ HSY_UNUSED static hsy_str hsy_m1_shown__42(hsy_tuple_151* x) {
     __builtin_unreachable();
 }
 
-HSY_UNUSED static hsy_str hsy_m1_shown__41(hsy_str* x) {
+HSY_UNUSED static hsy_str hsy_m1_shown__42(hsy_str* x) {
     (void)x;
     {
         return ({ hsy_str hsy_v23203_format = {0}; hsy_str_append(&hsy_v23203_format, "'", 1); hsy_str_push_str(&hsy_v23203_format, (&(*x))); hsy_str_append(&hsy_v23203_format, "'", 1); hsy_v23203_format; });

@@ -1309,7 +1309,7 @@ print(f"{time.elapsed(start, unit=time.Unit.Ms)}")
 Dates are read as timestamps, in seconds:
 ```python
 t = time.parse("2026-12-23T09:53:00+02:00")
-u = time.parse("23/12/2026", order=time.Order.DayFirst)
+u = time.parse("23/12/2026", format="dd/mm/yyyy")
 print(f"{time.date(t)} {(t - u) / 3600.0}")
 ```
 
