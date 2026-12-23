@@ -38,17 +38,17 @@ managed fn main():
     if text is not None and text.starts_with("-----BEGIN CERTIFICATE-----"):
         print("pem")
 
-    listener = net.listen_tls("127.0.0.1", 47250, server, timeout=5.0)
+    listener = net.listen_tls("127.0.0.1", 27250, server, timeout=5.0)
     t = spawn(serve, listener, 3)
-    ask(47250, True, ca)
-    ask(47250, True, other_ca)
-    ask(47250, False, None)
+    ask(27250, True, ca)
+    ask(27250, True, other_ca)
+    ask(27250, False, None)
     print(f"server: {t.join()} failed")
 
     quick = net.certificate("localhost")
-    plain = net.listen_tls("127.0.0.1", 47251, quick, timeout=5.0)
+    plain = net.listen_tls("127.0.0.1", 27251, quick, timeout=5.0)
     t2 = spawn(serve, plain, 1)
-    ask(47251, False, None)
+    ask(27251, False, None)
     t2.join()
 
     try:
@@ -57,7 +57,7 @@ managed fn main():
         print(e.reason)
     mixed = Certificate(cert=server.cert, key=ca.key)
     try:
-        net.listen_tls("127.0.0.1", 47252, mixed)
+        net.listen_tls("127.0.0.1", 27252, mixed)
     except IoError as e:
         print(e.reason)
     try:

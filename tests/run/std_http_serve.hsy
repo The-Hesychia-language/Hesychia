@@ -38,7 +38,7 @@ manual fn serve(owned listener: Listener, count: i64) -> vector[str]:
 
 # Sends `text` as it is, and shows the first line of the answer and its last.
 managed fn raw(text: str):
-    conn = net.connect("127.0.0.1", 47391, timeout=10.0)
+    conn = net.connect("127.0.0.1", 27391, timeout=10.0)
     print(text, end="", to=conn)
     io.flush(conn)
     got = io.read(conn, end="")
@@ -48,9 +48,9 @@ managed fn raw(text: str):
 
 managed fn main():
     # A client that says nothing, or stops halfway, is left after a second and a half.
-    listener = net.listen("127.0.0.1", 47391, timeout=1.5)
+    listener = net.listen("127.0.0.1", 27391, timeout=1.5)
     t = spawn(serve, listener, 20)
-    base = "http://127.0.0.1:47391"
+    base = "http://127.0.0.1:27391"
     r = http.get(base + "/a%20b/%C3%A9?tag=1&tag=x+y")
     print(f"{r.status} {http.media_type(r)} {r.headers["x-kind"]} {str.from_any_bytes(r.body)}")
     r = http.post(base + "/form", "q=1".bytes())
@@ -60,7 +60,7 @@ managed fn main():
     r = http.post(base + "/large", "0123456789012345678901".bytes())
     print(f"{r.status} {str.from_any_bytes(r.body)}")
     # Other sites, by the page a request comes from or the name it was sent to.
-    for headers in ["Host: localhost:47391\r\nOrigin: http://localhost:47391", "Host: LOCALHOST", "Host: [::1]:47391", "Host: localhost:47391\r\nOrigin: http://evil.example", "Host: localhost:47391\r\nOrigin: null", "Host: evil.example:47391", "Host: localhost.evil.example", "Accept: */*"]:
+    for headers in ["Host: localhost:27391\r\nOrigin: http://localhost:27391", "Host: LOCALHOST", "Host: [::1]:27391", "Host: localhost:27391\r\nOrigin: http://evil.example", "Host: localhost:27391\r\nOrigin: null", "Host: evil.example:27391", "Host: localhost.evil.example", "Accept: */*"]:
         raw(f"GET / HTTP/1.1\r\n{headers}\r\n\r\n")
     raw("POST /c HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n")
     raw("POST /c HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\nok")
