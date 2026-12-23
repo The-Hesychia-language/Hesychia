@@ -833,6 +833,11 @@ manual struct File(Drop):
     method drop(&mut self):
         print(f"closing {self.name}")
 ```
+A value that implements `Drop` is never copied, so it stays in the value that holds it. Keep that value in a variable to use it: `open_archive().file` is refused.
+```python
+const archive: Archive = open_archive()
+print(archive.file.name)
+```
 
 ---
 
