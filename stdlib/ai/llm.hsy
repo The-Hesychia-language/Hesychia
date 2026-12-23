@@ -17,7 +17,8 @@
 # writes as JSON, held to the JSON of `T` token by token. Underneath, `manual` code can go
 # token by token: `encode` the prompt, `step` the model through it, and `decode` the result.
 #
-# `choose` and `chat_choose` make the model answer with one of a list of texts, and nothing else.
+# `choose` and `chat_choose` make the model answer with one of a list of texts, and nothing else;
+# `prepare` reads their instructions ahead.
 #
 # `chat_tools[T]` lets the model call tools, the cases of an enum `T`, the comment above each
 # case telling the model what it does:
@@ -486,11 +487,11 @@ manual fn save_state(model: &Model, state: &State, path: &str) raises LlmError |
 # A state read from a file `save_state` wrote for this model.
 manual fn load_state(model: &Model, path: &str) -> State raises LlmError | IoError:
     check refuse_remote(model, "load_state")
-    const data: vector[u8] = check fs.read_bytes(path)
+    const data: fs.Map = check fs.map(path)
     const c: transformer.Config = model.inner[0].config.copy()
     const kv_dim: size = c.kv_heads * c.head_dim
     mut r: Reading = Reading(at=8)
-    if len(data) < 8 or str.from_any_bytes(&data[0:8]) != "HSYSTATE":
+    if len(data) < 8 or str.from_any_bytes(&data.bytes(0, 8)) != "HSYSTATE":
         raise LlmError(reason=f"{path} is not a saved state")
     if check r.word(&data, 4) != u64(STATE_VERSION):
         raise LlmError(reason=f"{path}: a saved state of another version")
@@ -549,11 +550,14 @@ priv manual fn push_bytes(out: &mut vector[u8], at: ptr[u8], count: size):
     for i in range(count):
         out.push(at[i])
 
+@symbol("memcpy")
+priv extern fn c_memcpy(to: ptr[u8], source: ptr[u8], count: size) -> ptr[u8]
+
 # Reads a saved state's numbers in order, a cut file raising `LlmError`.
 priv manual struct Reading:
     at: size
 
-    method word(&mut self, data: &vector[u8], count: size) -> u64 raises LlmError:
+    method word(&mut self, data: &fs.Map, count: size) -> u64 raises LlmError:
         if self.at + count > len(data):
             raise LlmError(reason="a saved state is cut")
         mut value: u64 = 0
@@ -562,14 +566,13 @@ priv manual struct Reading:
         self.at += count
         return value
 
-    method floats(&mut self, data: &vector[u8], to: ptr[f32], count: size) raises LlmError:
+    method floats(&mut self, data: &fs.Map, to: ptr[f32], count: size) raises LlmError:
         check self.bytes(data, ptr[u8](to), count * 4)
 
-    method bytes(&mut self, data: &vector[u8], to: ptr[u8], count: size) raises LlmError:
+    method bytes(&mut self, data: &fs.Map, to: ptr[u8], count: size) raises LlmError:
         if count > len(data) - self.at:
             raise LlmError(reason="a saved state is cut")
-        for i in range(count):
-            to[i] = data[self.at + i]
+        _ = c_memcpy(to, data.address() + self.at, count)
         self.at += count
 
 # --- conversations ---------------------------------------------------------------------
@@ -857,6 +860,29 @@ manual fn choose(model: &Model, prompt: &str, options: &vector[str], start: &str
         check read(model, &mut after, &go_on(model, prompt))
     return check pick_option(model, &mut after, options)
 
+# Reads `start` now and keeps it in the folder `cache`, so that `choose` with both only reads
+# what follows: to do the long part before somebody waits for it, on a thread of its own. It
+# stops soon after `go_on` turns false, keeping nothing; gives whether `start` is kept.
+manual fn prepare(model: &Model, start: &str, cache: &str, go_on: &atomic[bool]) -> bool raises LlmError | IoError:
+    check refuse_remote(model, "prepare")
+    if start == "" or cache == "":
+        raise LlmError(reason="`prepare` needs a text and a folder")
+    const tokens: vector[u32] = encode(model, start)
+    const path: str = kept_at(model, &tokens, cache)
+    if check kept_state(model, &tokens, &path) is not None:
+        return True
+    mut fresh: State = state(model)
+    mut at: size = 0
+    while at < len(tokens):
+        if not go_on.load():
+            return False
+        const end: size = min(&(at + transformer.BATCH), len(tokens))
+        check read(model, &mut fresh, &tokens[at:end])
+        at = end
+    check fs.make_dir(cache, parents=True)
+    check save_state(model, &fresh, &path)
+    return True
+
 # As `choose`, for the answer to a conversation written in the model's format (`chat_text`):
 # say in a `Role.System` message what each option stands for, and give the text to sort in the
 # last message. What comes before the text of that message is what `cache` keeps. A model that
@@ -938,23 +964,37 @@ priv manual fn around_last(model: &Model, messages: &vector[Message]) -> (str, s
 # otherwise, unless `cache` is "".
 priv manual fn state_after(model: &Model, text: &str, cache: &str) -> State raises LlmError | IoError:
     const tokens: vector[u32] = encode(model, text)
-    mut mark: u64 = 14695981039346656037
-    for token in &tokens:
-        mark = (mark ^ u64(token)).wrapping_mul(1099511628211)
-    const path: str = fs.join(cache, f"{fingerprint(model):x}-{mark:x}.state")
-    if cache != "" and fs.exists(&path):
-        try:
-            const kept: State = check load_state(model, &path)
-            if len(kept) == len(tokens):
-                return kept
-        except LlmError as _:
-            pass    # Of another version, or damaged: written again.
+    const path: str = kept_at(model, &tokens, cache)
+    if cache != "":
+        const kept: Optional[State] = check kept_state(model, &tokens, &path)
+        if kept is not None:
+            return kept
     mut fresh: State = state(model)
     check read(model, &mut fresh, &tokens)
     if cache != "":
         check fs.make_dir(cache, parents=True)
         check save_state(model, &fresh, &path)
     return fresh
+
+# The file of the folder `cache` where the state after `tokens` is kept.
+priv manual fn kept_at(model: &Model, tokens: &vector[u32], cache: &str) -> str:
+    mut mark: u64 = 14695981039346656037
+    for token in tokens:
+        mark = (mark ^ u64(token)).wrapping_mul(1099511628211)
+    return fs.join(cache, f"{fingerprint(model):x}-{mark:x}.state")
+
+# The state after `tokens` kept at `path`, or None: a file of another version, or damaged, is
+# written again.
+priv manual fn kept_state(model: &Model, tokens: &vector[u32], path: &str) -> Optional[State] raises IoError:
+    if not fs.exists(path):
+        return None
+    try:
+        const kept: State = check load_state(model, path)
+        if len(kept) == len(tokens):
+            return kept
+    except LlmError as _:
+        pass
+    return None
 
 # The model's answer to a conversation, where it may call one of the tools of `T`, an enum whose
 # cases are the tools and their fields the arguments (the comment above a case is its

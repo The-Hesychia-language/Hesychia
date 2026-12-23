@@ -2,6 +2,7 @@ import ai.llm
 import fs
 from ai.llm import LlmError, Message, Role
 from io import print
+from thread import atomic
 
 # The tiny Llama of `ai_llm`: what it chooses means nothing, but must be what its scores say.
 managed fn main():
@@ -34,6 +35,12 @@ managed fn main():
     fs.write_bytes(files[0], "HSYSTATE".bytes())
     same = same and llm.chat_choose(model, messages, options, cache="hsy-ai-choose/kept") == chosen
     print(f"{same} {len(files)} {len(fs.read_bytes(files[0])) > 8}")
+    # Read ahead: kept once, used by `choose`; nothing is kept when told to stop.
+    stopped = llm.prepare(model, "the cat", "hsy-ai-choose/stopped", atomic(False))
+    ready = llm.prepare(model, "the cat", "hsy-ai-choose/ahead", atomic(True))
+    again = llm.prepare(model, "the cat", "hsy-ai-choose/ahead", atomic(True))
+    ahead = llm.choose(model, " is", singles, start="the cat", cache="hsy-ai-choose/ahead")
+    print(f"{stopped} {fs.exists("hsy-ai-choose/stopped")} {ready} {again} {ahead == cut} {len(fs.list_dir("hsy-ai-choose/ahead"))}")
     for wrong in [vector[str](), ["a", ""]]:
         try:
             llm.chat_choose(model, messages, wrong)
@@ -44,5 +51,6 @@ managed fn main():
 # expect: is True 0
 # expect: True True True 2
 # expect: True 1 True
+# expect: False False True True True 1
 # expect: `choose` needs options, each with a text
 # expect: `choose` needs options, each with a text
