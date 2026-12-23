@@ -2783,7 +2783,7 @@ manual fn operator_trait(op: BinOp) -> Optional[(str, str)]:
         return ("Sub", "sub")
     if op == BinOp.Mul:
         return ("Mul", "mul")
-    if op == BinOp.Div:
+    if op == BinOp.Div or op == BinOp.FloorDiv:
         return ("Div", "div")
     if op == BinOp.Mod:
         return ("Mod", "mod")
@@ -4066,11 +4066,14 @@ manual fn conflicts(a: i32, b: i32) -> bool:
     return a == 2 or b == 2 or (a == 3 and b == 1) or (a == 1 and b == 3)
 
 # Within one call, a value borrowed with `&mut` cannot be used by any other argument, and a
-# moved value cannot also be borrowed.
+# moved value cannot also be borrowed; separate fields of a struct are separate values. A method that changes its receiver may still be given
+# numbers and other copied values of it, `self.place(self.filled)`: they are read before it runs.
 # `before` is how many changes there were before the arguments.
 manual fn check_call_conflicts(tables: &Tables, c: &Checker, pre: &Optional[Pre], ordered: &vector[Optional[ExprId]], before: size) raises Located:
     # Each argument: the expression naming its place, how it uses it, and where it is.
     mut taken: vector[(ExprId, i32, ExprId)] = []
+    # Whether the first use is that of a receiver the method changes.
+    mut changed_first: bool = False
     const receiver: Optional[Pre] = pre.copy()
     if receiver is not None:
         if receiver.borrowed is None:
@@ -4080,6 +4083,7 @@ manual fn check_call_conflicts(tables: &Tables, c: &Checker, pre: &Optional[Pre]
                 taken.push((receiver.id, 3, receiver.id))
         elif receiver.borrowed:
             taken.push((receiver.id, 2, receiver.id))
+            changed_first = place_of(tables, c, receiver.id) is not None
         else:
             taken.push((receiver.id, 1, receiver.id))
     for slot in ordered:
@@ -4109,7 +4113,8 @@ manual fn check_call_conflicts(tables: &Tables, c: &Checker, pre: &Optional[Pre]
                     taken.push((arg, 0, arg))
                 else:
                     taken.push((arg, 3, arg))
-    mut uses: vector[(size, i32)] = []
+    # The place each one uses, its variable and its text, and how.
+    mut uses: vector[(size, str, i32)] = []
     # The places the names given are inside of: read by the call for as long as it runs.
     mut inside: vector[(size, str, str)] = []
     mut lent_mut: vector[(size, str, ExprId)] = []
@@ -4123,17 +4128,20 @@ manual fn check_call_conflicts(tables: &Tables, c: &Checker, pre: &Optional[Pre]
                             mut kind: i32 = 1
                             if capture.mutable:
                                 kind = 2
-                            uses.push((var.id, kind))
+                            uses.push((var.id, capture.name.copy(), kind))
                 case _:
                     pass
             continue
         const place: Optional[Place] = place_of(tables, c, entry[0])
         if place is None:
             continue
-        for used in &uses:
-            if used[0] == place.var and conflicts(entry[1], used[1]):
+        const read_before: bool = changed_first and entry[1] == 0 and type_of(c, entry[0]).kind != Kind.Ref
+        for i in range(len(uses)):
+            if i == 0 and read_before:
+                continue
+            if uses[i][0] == place.var and overlap(&uses[i][1], &place.text) and conflicts(entry[1], uses[i][2]):
                 raise error(c.file, expr_span(tables, c, entry[2]), f"`{place.text}` is already used by another argument", "a value borrowed with `&mut` cannot be used elsewhere in the same call")
-        uses.push((place.var, entry[1]))
+        uses.push((place.var, place.text.copy(), entry[1]))
         if entry[1] == 2 or entry[1] == 3:
             lent_mut.push((place.var, place.text.copy(), entry[2]))
         const of: Optional[Inside] = c.matched.get(&place.var)
@@ -4324,20 +4332,20 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
     if module is not None:
         note_module(tables, c, receiver, module)
         return check check_module_call(tables, c, id, module, &name, &type_args, &args, span, &expected)
-    if len(type_args) > 0:
-        raise error(c.file, span, "only functions take type arguments", "methods take their types from their arguments")
     const path: Optional[Symbol] = check type_path(tables, c, receiver)
     if path is not None:
         note_type(tables, c, receiver, &path)
         match path:
             case Symbol.Struct(s):
-                return check check_static_call(tables, c, id, s, &name, &args, span)
+                return check check_static_call(tables, c, id, s, &name, &type_args, &args, span)
             case Symbol.Enum(e):
+                check refuse_type_args(c, &name, &type_args, span)
                 return check check_variant(tables, c, id, e, &name, &args, span)
             case Symbol.GenericEnum(template):
+                check refuse_type_args(c, &name, &type_args, span)
                 return check check_generic_variant(tables, c, id, template, &name, &args, span, &expected)
             case Symbol.GenericStruct(template):
-                return check check_generic_static(tables, c, id, template, &name, &args, span, &expected)
+                return check check_generic_static(tables, c, id, template, &name, &type_args, &args, span, &expected)
             case _:
                 panic("a type path names a type")
     mut str_static: bool = False
@@ -4353,6 +4361,7 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
                             break
                 const cast: Optional[Type] = target
                 if cast is not None:
+                    check refuse_type_args(c, &name, &type_args, span)
                     const cast_ty: Type = check check_cast(tables, c, cast, &name, &args, span)
                     mut kind: CastKind = CastKind.Checked
                     if name == "truncate":
@@ -4364,6 +4373,8 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
                 str_static = type_name == "str"
         case _:
             pass
+    if str_static or (name == "copy" and len(args) == 0):
+        check refuse_type_args(c, &name, &type_args, span)
     if name == "copy" and len(args) == 0:
         const copied: Type = check check_expr(tables, c, receiver, None)
         if copied.kind == Kind.Errors:
@@ -4384,15 +4395,17 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
         return check check_str_static(tables, c, id, &name, &args, span)
     const ty: Type = deref_heap(tables, c, receiver, check check_expr(tables, c, receiver, None))
     if ty.kind == Kind.Param:
+        check refuse_type_args(c, &name, &type_args, span)
         return check check_param_method(tables, c, receiver, &ty.name, &name, &args, span)
     if name == "hash" and c.fn_name != "hash" and len(c.type_params) == 0 and gives_hash(tables, &ty):
         raise error(c.file, span, "`hash` only places the keys of a `dict` or a `set`, and changes at each run", "for a digest, use `crypto.hash`; `hash` can be called in a `hash` method and in generic code")
     if ty.kind == Kind.Struct:
         if name == "put" and is_arena(tables, ty.id):
             return check check_arena_put(tables, c, id, receiver, &args, &expected, span)
-        return check check_bound_call(tables, c, id, receiver, ty.id, False, &name, &args, span)
+        return check check_bound_call(tables, c, id, receiver, ty.id, False, &name, &type_args, &args, span)
     if ty.kind == Kind.Enum:
-        return check check_bound_call(tables, c, id, receiver, ty.id, True, &name, &args, span)
+        return check check_bound_call(tables, c, id, receiver, ty.id, True, &name, &type_args, &args, span)
+    check refuse_type_args(c, &name, &type_args, span)
     const sig: Optional[MethodSig] = method_sig(&ty, &name)
     if sig is None:
         const ext: Optional[(size, str)] = extension(tables, &ty, &name)
@@ -4401,6 +4414,19 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
     if tables.recording:
         note_ref(tables, span, &name, RefTarget.Builtin(f"{base_name(&shown(&ty))}.{name}"))
     return check check_builtin_method(tables, c, id, receiver, &ty, &name, &args, span)
+
+# `x.name[T](...)`, where `name` has no type parameters.
+manual fn refuse_type_args(c: &Checker, name: &str, type_args: &vector[TypeId], span: Span) raises Located:
+    if len(type_args) > 0:
+        raise error(c.file, span, f"`{name}` does not take type arguments")
+
+# A call of the method `index`, its type arguments written or left to its arguments.
+manual fn check_method_call(tables: &mut Tables, c: &mut Checker, call: ExprId, name: &str, index: size, type_args: &vector[TypeId], args: &vector[ExprId], span: Span, owned pre: Optional[Pre]) -> Type raises Located | Unsupported:
+    if len(type_args) == 0:
+        return check check_fn_call(tables, c, call, name, index, args, span, pre)
+    if len(tables.fns[index].generics) == 0:
+        check refuse_type_args(c, name, type_args, span)
+    return check check_generic_call(tables, c, call, name, index, type_args, args, span, pre)
 
 # The type implements `Hash`: its `hash` is the one `dict` and `set` call.
 manual fn gives_hash(tables: &Tables, ty: &Type) -> bool:
@@ -4488,14 +4514,14 @@ manual fn method_index(tables: &Tables, c: &Checker, id: size, name: &str, span:
     return found
 
 # `Type.name(...)` on a method without `self`.
-manual fn check_static_call(tables: &mut Tables, c: &mut Checker, call: ExprId, id: size, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+manual fn check_static_call(tables: &mut Tables, c: &mut Checker, call: ExprId, id: size, name: &str, type_args: &vector[TypeId], args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
     const index: size = check method_index(tables, c, id, name, span, False)
     if tables.fns[index].receiver is not None:
         raise error(c.file, span, f"`{name}` takes `self`; call it on a value")
-    return check check_fn_call(tables, c, call, name, index, args, span, None)
+    return check check_method_call(tables, c, call, name, index, type_args, args, span, None)
 
 # `x.name(...)`: the checked receiver becomes the first argument, borrowed as the method asks.
-manual fn check_bound_call(tables: &mut Tables, c: &mut Checker, call: ExprId, receiver: ExprId, id: size, is_enum: bool, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+manual fn check_bound_call(tables: &mut Tables, c: &mut Checker, call: ExprId, receiver: ExprId, id: size, is_enum: bool, name: &str, type_args: &vector[TypeId], args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
     const index: size = check method_index(tables, c, id, name, span, is_enum)
     mut type_name: str = ""
     if is_enum:
@@ -4514,7 +4540,7 @@ manual fn check_bound_call(tables: &mut Tables, c: &mut Checker, call: ExprId, r
         else:
             taken = Receiver.Shared
     const pre: Pre = check self_argument(tables, c, receiver, taken, name)
-    return check check_fn_call(tables, c, call, name, index, args, span, pre)
+    return check check_method_call(tables, c, call, name, index, type_args, args, span, pre)
 
 # The receiver of `x.name(...)` as the method's first argument: moved, or borrowed.
 manual fn self_argument(tables: &mut Tables, c: &mut Checker, receiver: ExprId, kind: Receiver, name: &str) -> Pre raises Located | Unsupported:
@@ -5668,6 +5694,9 @@ manual fn check_param_operator(tables: &Tables, c: &Checker, op: BinOp, name: &s
         trait_name = "Equal"
     elif op == BinOp.Lt or op == BinOp.Le or op == BinOp.Gt or op == BinOp.Ge:
         trait_name = "Order"
+    elif op == BinOp.FloorDiv:
+        # A type with `Div` may be a float, which `//` does not take.
+        raise error(c.file, span, f"`//` does not apply to `{name}`, which may be a float", "write `/`: it truncates integers")
     else:
         const pair: Optional[(str, str)] = operator_trait(op)
         if pair is None:
@@ -6046,7 +6075,7 @@ manual fn check_generic_construct(tables: &mut Tables, c: &mut Checker, call: Ex
 
 # `Pair.make(1, 2)`: a static method of a generic struct, whose type arguments come from the
 # expected type or from the arguments.
-manual fn check_generic_static(tables: &mut Tables, c: &mut Checker, call: ExprId, template: size, member: &str, args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
+manual fn check_generic_static(tables: &mut Tables, c: &mut Checker, call: ExprId, template: size, member: &str, type_args: &vector[TypeId], args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
     const names: vector[str] = tables.struct_templates[template].params.copy()
     const type_name: str = tables.struct_templates[template].decl.name.copy()
     mut types: vector[Type] = []
@@ -6066,7 +6095,7 @@ manual fn check_generic_static(tables: &mut Tables, c: &mut Checker, call: ExprI
                 raise error(c.file, span, f"cannot infer `{names[i]}` in `{type_name}.{member}(...)`", f"give the variable its type: `{type_name}[i32]`")
             types.push(ty)
     const id: size = check struct_for(tables, c, template, &types, span)
-    return check check_static_call(tables, c, call, id, member, args, span)
+    return check check_static_call(tables, c, call, id, member, type_args, args, span)
 
 # `Option.Some(1)` or `Option.Nothing`: the type arguments come from the expected type, or from
 # the variant's values.

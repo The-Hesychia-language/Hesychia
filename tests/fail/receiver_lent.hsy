@@ -1,0 +1,14 @@
+manual struct Counter:
+    n: i32
+    names: vector[str]
+
+    method take(&mut self, n: i32, other: &Counter):
+        self.n = n
+
+    method look(&mut self, names: &vector[str]):
+        self.names.clear()
+
+manual fn main():
+    mut c: Counter = Counter(n=1, names=[])
+    c.take(c.n, &c)
+# error: `c` is already used by another argument

@@ -1,0 +1,48 @@
+from io import print
+
+# Separate fields are separate values: one can be changed by a call that reads the other.
+manual struct Log:
+    lines: vector[str]
+
+    method add(&mut self, line: &str, more: &vector[str]):
+        self.lines.push(f"{line}: {len(more)}")
+
+manual struct Session:
+    url: str
+    log: Log
+    tags: vector[str]
+
+    method open(&mut self):
+        self.log.add(&self.url, &self.tags)
+        swap(&mut self.url, &mut self.tags[0])
+        self.log.add(&self.url, &self.log_names())
+
+    method log_names(&self) -> vector[str]:
+        return ["one"]
+
+manual fn swap(a: &mut str, b: &mut str):
+    const held: str = a.copy()
+    a = b.copy()
+    b = held
+
+managed struct Score:
+    names: vector[str]
+    title: str
+
+    method note(self):
+        self.names.push(self.title)
+        rename(self.names, self.title)
+
+managed fn rename(names: vector[str], title: str):
+    names.push(title + "!")
+
+managed fn main():
+    s = Session(url="here", log=Log(lines=[]), tags=["there", "x"])
+    s.open()
+    print(f"{s}")
+    n = Score(names=[], title="a")
+    n.note()
+    print(f"{n}")
+
+# expect: Session(url='there', log=Log(lines=['here: 2', 'there: 1']), tags=['here', 'x'])
+# expect: Score(names=['a', 'a!'], title='a')

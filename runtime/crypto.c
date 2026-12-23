@@ -1,5 +1,10 @@
+#include <openssl/bn.h>
+#include <openssl/core_names.h>
+#include <openssl/ec.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
+#include <openssl/obj_mac.h>
+#include <openssl/param_build.h>
 
 /* The digest of `crypto.Algo`, in the order of its variants. */
 static const EVP_MD* hsy_crypto_md(int32_t algo) {
@@ -52,4 +57,190 @@ size_t hsy_crypto_hmac(int32_t algo, const uint8_t* key, size_t key_len, const u
     if (!md || key_len > 0x7fffffff) return 0;
     if (!HMAC(md, key, (int)key_len, data, n, out, &len)) return 0;
     return len;
+}
+
+/* Signatures on a curve of 256 bits. A private key and the parts of a signature are numbers of 32
+   bytes, a public key is a point of 65: 4, then `x` and `y`. */
+#define HSY_POINT 65
+
+/* The curve of `crypto.Curve`, in the order of its variants. */
+static EC_GROUP* hsy_crypto_curve(int32_t curve) {
+    return curve == 0 ? EC_GROUP_new_by_curve_name(NID_secp256k1) : NULL;
+}
+
+/* The private key in `key`, NULL unless it is from 1 to the order of the curve less one. */
+static BIGNUM* hsy_crypto_private(const EC_GROUP* group, const uint8_t* key) {
+    BIGNUM* d = BN_secure_new();
+    if (d && BN_bin2bn(key, 32, d) && !BN_is_zero(d) && BN_cmp(d, EC_GROUP_get0_order(group)) < 0) {
+        BN_set_flags(d, BN_FLG_CONSTTIME);
+        return d;
+    }
+    BN_clear_free(d);
+    return NULL;
+}
+
+/* Writes the public key of `d` to `out`. */
+static bool hsy_crypto_public_of(const EC_GROUP* group, const BIGNUM* d, uint8_t* out, BN_CTX* ctx) {
+    EC_POINT* q = EC_POINT_new(group);
+    bool ok = q && EC_POINT_mul(group, q, d, NULL, NULL, ctx) == 1
+        && EC_POINT_point2oct(group, q, POINT_CONVERSION_UNCOMPRESSED, out, HSY_POINT, ctx) == HSY_POINT;
+    EC_POINT_free(q);
+    return ok;
+}
+
+/* The key OpenSSL signs with, or checks with when `d` is NULL. */
+static EVP_PKEY* hsy_crypto_pkey(const EC_GROUP* group, const BIGNUM* d, const uint8_t* point, size_t n) {
+    EVP_PKEY* key = NULL;
+    OSSL_PARAM* params = NULL;
+    OSSL_PARAM_BLD* list = OSSL_PARAM_BLD_new();
+    EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL);
+    bool ok = list && ctx
+        && OSSL_PARAM_BLD_push_utf8_string(list, OSSL_PKEY_PARAM_GROUP_NAME, OBJ_nid2sn(EC_GROUP_get_curve_name(group)), 0) == 1
+        && OSSL_PARAM_BLD_push_octet_string(list, OSSL_PKEY_PARAM_PUB_KEY, point, n) == 1
+        && (!d || OSSL_PARAM_BLD_push_BN(list, OSSL_PKEY_PARAM_PRIV_KEY, d) == 1)
+        && (params = OSSL_PARAM_BLD_to_param(list)) != NULL
+        && EVP_PKEY_fromdata_init(ctx) == 1;
+    if (ok && EVP_PKEY_fromdata(ctx, &key, d ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY, params) != 1) key = NULL;
+    OSSL_PARAM_free(params);
+    OSSL_PARAM_BLD_free(list);
+    EVP_PKEY_CTX_free(ctx);
+    return key;
+}
+
+/* A new private key into `out`; 0 when OpenSSL fails. */
+int32_t hsy_crypto_new_key(int32_t curve, uint8_t* out);
+int32_t hsy_crypto_new_key(int32_t curve, uint8_t* out) {
+    EC_GROUP* group = hsy_crypto_curve(curve);
+    BIGNUM* d = BN_secure_new();
+    bool ok = group && d;
+    do {
+        ok = ok && BN_priv_rand_range(d, EC_GROUP_get0_order(group)) == 1;
+    } while (ok && BN_is_zero(d));
+    ok = ok && BN_bn2binpad(d, out, 32) == 32;
+    BN_clear_free(d);
+    EC_GROUP_free(group);
+    return ok;
+}
+
+/* The public key of `key` into `out`; 0 when `key` is not a private key, -1 when OpenSSL fails. */
+int32_t hsy_crypto_public_key(int32_t curve, const uint8_t* key, uint8_t* out);
+int32_t hsy_crypto_public_key(int32_t curve, const uint8_t* key, uint8_t* out) {
+    int32_t result = -1;
+    EC_GROUP* group = hsy_crypto_curve(curve);
+    BN_CTX* ctx = BN_CTX_secure_new();
+    if (group && ctx) {
+        BIGNUM* d = hsy_crypto_private(group, key);
+        result = !d ? 0 : hsy_crypto_public_of(group, d, out, ctx) ? 1 : -1;
+        BN_clear_free(d);
+    }
+    BN_CTX_free(ctx);
+    EC_GROUP_free(group);
+    return result;
+}
+
+/* Which of the points that share `r` the signature was made with, to find the public key again
+   from it: 1 when its `y` is odd, and 2 more when its `x` went past the order. It is the point
+   a check computes, (digest * G + r * Q) / s. -1 when OpenSSL fails. */
+static int32_t hsy_crypto_recovery(const EC_GROUP* group, const uint8_t* digest, const uint8_t* point,
+                                   const BIGNUM* r, const BIGNUM* s, BN_CTX* ctx) {
+    int32_t result = -1;
+    const BIGNUM* order = EC_GROUP_get0_order(group);
+    EC_POINT* q = EC_POINT_new(group);
+    EC_POINT* p = EC_POINT_new(group);
+    BN_CTX_start(ctx);
+    BIGNUM* e = BN_CTX_get(ctx);
+    BIGNUM* inverse = BN_CTX_get(ctx);
+    BIGNUM* u = BN_CTX_get(ctx);
+    BIGNUM* v = BN_CTX_get(ctx);
+    BIGNUM* x = BN_CTX_get(ctx);
+    BIGNUM* y = BN_CTX_get(ctx);
+    if (q && p && y && BN_bin2bn(digest, 32, e) && BN_mod_inverse(inverse, s, order, ctx)
+        && BN_mod_mul(u, e, inverse, order, ctx) == 1 && BN_mod_mul(v, r, inverse, order, ctx) == 1
+        && EC_POINT_oct2point(group, q, point, HSY_POINT, ctx) == 1
+        && EC_POINT_mul(group, p, u, q, v, ctx) == 1
+        && EC_POINT_get_affine_coordinates(group, p, x, y, ctx) == 1) {
+        result = (BN_is_odd(y) ? 1 : 0) + (BN_cmp(x, order) >= 0 ? 2 : 0);
+    }
+    BN_CTX_end(ctx);
+    EC_POINT_free(p);
+    EC_POINT_free(q);
+    return result;
+}
+
+/* The signature of `digest` by `pkey`, NULL when OpenSSL fails. */
+static ECDSA_SIG* hsy_crypto_signature(EVP_PKEY* pkey, const uint8_t* digest) {
+    uint8_t der[80];
+    size_t n = sizeof der;
+    const uint8_t* at = der;
+    ECDSA_SIG* sig = NULL;
+    EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new(pkey, NULL);
+    if (ctx && EVP_PKEY_sign_init(ctx) == 1 && EVP_PKEY_sign(ctx, der, &n, digest, 32) == 1) {
+        sig = d2i_ECDSA_SIG(NULL, &at, (long)n);
+    }
+    EVP_PKEY_CTX_free(ctx);
+    return sig;
+}
+
+/* Signs `digest`, 32 bytes: `r` then `s` into `out`, and the recovery number in `recovery`. Of
+   the two values of `s` that hold, the lower is kept, as the chains ask, so that nobody can make a
+   second signature from the first. 0 when `key` is not a private key, -1 when OpenSSL fails. */
+int32_t hsy_crypto_sign(int32_t curve, const uint8_t* key, const uint8_t* digest, uint8_t* out, uint8_t* recovery);
+int32_t hsy_crypto_sign(int32_t curve, const uint8_t* key, const uint8_t* digest, uint8_t* out, uint8_t* recovery) {
+    int32_t result = -1;
+    uint8_t point[HSY_POINT];
+    EC_GROUP* group = hsy_crypto_curve(curve);
+    BN_CTX* ctx = BN_CTX_secure_new();
+    BIGNUM* d = group ? hsy_crypto_private(group, key) : NULL;
+    if (group && ctx && !d) result = 0;
+    if (ctx && d && hsy_crypto_public_of(group, d, point, ctx)) {
+        EVP_PKEY* pkey = hsy_crypto_pkey(group, d, point, HSY_POINT);
+        ECDSA_SIG* sig = pkey ? hsy_crypto_signature(pkey, digest) : NULL;
+        BIGNUM* s = sig ? BN_dup(ECDSA_SIG_get0_s(sig)) : NULL;
+        BIGNUM* half = BN_new();
+        if (s && half && BN_rshift1(half, EC_GROUP_get0_order(group)) == 1
+            && (BN_cmp(s, half) <= 0 || BN_sub(s, EC_GROUP_get0_order(group), s) == 1)) {
+            const BIGNUM* r = ECDSA_SIG_get0_r(sig);
+            int32_t which = hsy_crypto_recovery(group, digest, point, r, s, ctx);
+            if (which >= 0 && BN_bn2binpad(r, out, 32) == 32 && BN_bn2binpad(s, out + 32, 32) == 32) {
+                *recovery = (uint8_t)which;
+                result = 1;
+            }
+        }
+        BN_free(half);
+        BN_free(s);
+        ECDSA_SIG_free(sig);
+        EVP_PKEY_free(pkey);
+    }
+    BN_clear_free(d);
+    BN_CTX_free(ctx);
+    EC_GROUP_free(group);
+    return result;
+}
+
+/* Whether `signature`, `r` then `s`, is one of `digest` by the holder of the public key `point`. */
+int32_t hsy_crypto_verify(int32_t curve, const uint8_t* point, size_t point_len, const uint8_t* digest, const uint8_t* signature);
+int32_t hsy_crypto_verify(int32_t curve, const uint8_t* point, size_t point_len, const uint8_t* digest, const uint8_t* signature) {
+    int32_t result = 0;
+    uint8_t* der = NULL;
+    EC_GROUP* group = hsy_crypto_curve(curve);
+    EVP_PKEY* pkey = group ? hsy_crypto_pkey(group, NULL, point, point_len) : NULL;
+    EVP_PKEY_CTX* ctx = pkey ? EVP_PKEY_CTX_new(pkey, NULL) : NULL;
+    ECDSA_SIG* sig = ECDSA_SIG_new();
+    BIGNUM* r = BN_bin2bn(signature, 32, NULL);
+    BIGNUM* s = BN_bin2bn(signature + 32, 32, NULL);
+    if (sig && r && s && ECDSA_SIG_set0(sig, r, s) == 1) {
+        r = s = NULL;
+        int n = i2d_ECDSA_SIG(sig, &der);
+        if (ctx && n > 0 && EVP_PKEY_verify_init(ctx) == 1) {
+            result = EVP_PKEY_verify(ctx, der, (size_t)n, digest, 32) == 1;
+        }
+    }
+    OPENSSL_free(der);
+    BN_free(r);
+    BN_free(s);
+    ECDSA_SIG_free(sig);
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+    EC_GROUP_free(group);
+    return result;
 }

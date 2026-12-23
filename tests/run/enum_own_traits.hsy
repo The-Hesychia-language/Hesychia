@@ -1,0 +1,58 @@
+from io import print
+
+# An enum that says itself how it is written, compared and ordered is believed everywhere.
+manual enum Value(Show, Equal):
+    Number(n: i32)
+    Text(text: str)
+    List(items: vector[Value])
+
+    method show(&self) -> str:
+        match self:
+            case Value.Number(n):
+                return f"{n}"
+            case Value.Text(text):
+                return text.copy()
+            case Value.List(items):
+                return f"{items}"
+
+    # Texts are the same whatever their capitals.
+    method equal(&self, other: &Value) -> bool:
+        return self.show().lower() == other.show().lower()
+
+manual enum Size(Show, Equal, Order):
+    Large
+    Small
+    Tiny
+
+    method show(&self) -> str:
+        match self:
+            case Size.Large:
+                return "L"
+            case _:
+                return "S"
+
+    method equal(&self, other: &Size) -> bool:
+        return self.show() == other.show()
+
+    method compare(&self, other: &Size) -> i32:
+        if self.show() == other.show():
+            return 0
+        return -1 if self.show() == "S" else 1
+
+manual struct Box:
+    value: Value
+    size: Size
+
+managed fn main():
+    v = Value.List([Value.Number(1), Value.Text("Two")])
+    print(f"{v} {[v, v]} {Box(value=v, size=Size.Tiny)}")
+    print(f"{Value.Text("ANN") == Value.Text("ann")} {Value.Text("a") != Value.Number(1)}")
+    print(f"{[Value.Text("A")] == [Value.Text("a")]} {Value.Text("x") in [Value.Text("X")]}")
+    print(f"{Size.Small == Size.Tiny} {Size.Small == Size.Large} {[Size.Small] == [Size.Tiny]}")
+    print(f"{Size.Small < Size.Large} {Size.Large < Size.Small} {Size.Small <= Size.Tiny}")
+
+# expect: [1, Two] [[1, Two], [1, Two]] Box(value=[1, Two], size=S)
+# expect: True True
+# expect: True True
+# expect: True False True
+# expect: True False True

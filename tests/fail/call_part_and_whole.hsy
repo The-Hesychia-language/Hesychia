@@ -1,0 +1,11 @@
+manual struct Pair:
+    a: vector[i32]
+    b: vector[i32]
+
+manual fn fill(into: &mut vector[i32], whole: &Pair):
+    into.extend(whole.b.copy())
+
+manual fn main():
+    mut p: Pair = Pair(a=[1], b=[2])
+    fill(&mut p.a, &p)
+# error: `p` is already used by another argument

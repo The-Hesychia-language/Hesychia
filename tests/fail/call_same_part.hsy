@@ -1,0 +1,12 @@
+manual struct Pair:
+    a: vector[i32]
+    b: vector[i32]
+
+manual fn join(into: &mut vector[i32], from_: &vector[i32]):
+    into.extend(from_.copy())
+
+manual fn main():
+    mut p: Pair = Pair(a=[1], b=[2])
+    join(&mut p.a, &p.b)
+    join(&mut p.a, &p.a)
+# error: `p.a` is already used by another argument

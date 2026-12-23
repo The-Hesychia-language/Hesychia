@@ -81,6 +81,7 @@ manual fn members(a: &Analysis, receiver: &str, then: Optional[u32], col: u32, c
             for d in &a.decls:
                 if d.module == module and d.owner is None and not d.private:
                     items.push(item(a, d))
+            add_passed_on(a, module, &mut items)
             return items
         mut is_type: bool = False
         for d in &a.decls:
@@ -107,6 +108,22 @@ manual fn members(a: &Analysis, receiver: &str, then: Optional[u32], col: u32, c
     for b in lsp_builtins.methods(&base):
         items.push(Item(label=b.name.copy(), kind=2, detail=b.signature.copy(), doc=b.doc.copy()))
     return items
+
+# The names `module` takes from others of its package, reachable through it.
+manual fn add_passed_on(a: &Analysis, module: size, items: &mut vector[Item]):
+    if a.modules[module].package is None:
+        return
+    for each in &a.modules[module].names:
+        const origin: Optional[size] = a.module_named(&each[1])
+        if origin is None:
+            continue
+        if a.modules[origin].package != a.modules[module].package:
+            continue
+        for d in &a.decls:
+            if d.module == origin and d.owner is None and not d.private and d.name == each[2]:
+                mut found: Item = item(a, d)
+                found.label = each[0].copy()
+                items.push(found)
 
 # The type of what the checker found at a place: a variable, a field, or what a call gives.
 manual fn type_at(a: &Analysis, name: &str, line: u32, col: u32, called: bool) -> Optional[str]:

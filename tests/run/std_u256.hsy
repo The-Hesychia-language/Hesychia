@@ -1,0 +1,75 @@
+import binary
+from binary import BinaryError, Order
+from io import print
+from u256 import U256
+
+manual fn refused(text: &str, base: u32 = 10):
+    try:
+        print(f"{check U256.parse(text, base=base)}")
+    except ParseError as e:
+        print(e.reason)
+
+manual fn bytes() raises BinaryError | ParseError:
+    const x: U256 = check U256.parse("0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", base=16)
+    print(binary.to_hex(&x.to_bytes(Order.Big)))
+    print(binary.to_hex(&x.to_bytes(Order.Little)))
+    print(f"{check U256.from_bytes(&x.to_bytes(Order.Little), Order.Little) == x}")
+    print(f"{check U256.from_bytes(&[1, 0], Order.Big)} {check U256.from_bytes(&[], Order.Big)}")
+    try:
+        check U256.from_bytes(&binary.fill(0, 33), Order.Big)
+    except BinaryError as e:
+        print(e.reason)
+
+managed fn main():
+    # Past what a `u128` holds, in the four operations and the rest.
+    a = U256.parse("340282366920938463463374607431768211456")
+    b = U256.of(1000000007)
+    print(f"{a + b}")
+    print(f"{a - b}")
+    print(f"{a * b}")
+    print(f"{a // b} {a % b}")
+    print(f"{U256.max()}")
+    print(f"{U256.max() / a} {U256.max() % a}")
+    print(f"{U256.max() / (U256.max() - b)} {U256.max() % (U256.max() - b)}")
+    print(f"{b < a} {b == a} {max(a, b) == a}")
+    # Zeros inside a number are kept.
+    print(f"{U256.parse(" +10000000000000000000000000000000000000001 ")}")
+    # Copied like a number.
+    c = a
+    c += b
+    print(f"{c - a} {a.to_u128()} {b.to_u128()}")
+    # The key of a `dict`.
+    names = {a: "large", b: "small"}
+    print(names[U256.parse("100000000000000000000000000000000", base=16)])
+    refused("")
+    refused("-1")
+    refused("12a")
+    refused("fg", base=16)
+    refused("1", base=1)
+    refused("115792089237316195423570985008687907853269984665640564039457584007913129639935")
+    refused("115792089237316195423570985008687907853269984665640564039457584007913129639936")
+    bytes()
+
+# expect: 340282366920938463463374607432768211463
+# expect: 340282366920938463463374607430768211449
+# expect: 340282369302915031909943851675390463478377480192
+# expect: 340282364538961911690641225597 279632277
+# expect: 115792089237316195423570985008687907853269984665640564039457584007913129639935
+# expect: 340282366920938463463374607431768211455 340282366920938463463374607431768211455
+# expect: 1 1000000007
+# expect: True False True
+# expect: 10000000000000000000000000000000000000001
+# expect: 1000000007 None 1000000007
+# expect: large
+# expect: no digits
+# expect: `U256` cannot be negative
+# expect: not a whole number
+# expect: not a whole number in base 16
+# expect: the base 1 is not from 2 to 36
+# expect: 115792089237316195423570985008687907853269984665640564039457584007913129639935
+# expect: too large for `U256`
+# expect: 0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20
+# expect: 201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201
+# expect: True
+# expect: 256 0
+# expect: 33 bytes: a `U256` has 32 at most

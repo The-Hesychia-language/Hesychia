@@ -1,0 +1,60 @@
+from io import print
+
+manual struct Pair:
+    a: i32
+    b: i32
+
+# A method that changes its receiver takes numbers and other copied values of it: they are read
+# before it runs, in the order written.
+manual struct Counter:
+    n: i32
+    last: Pair
+    seen: vector[i32]
+
+    method set(&mut self, n: i32, by: i32):
+        self.n = 0
+        self.n = n * 10 + by
+
+    method keep(&mut self, pair: Pair):
+        self.last.a = 0
+        self.last.b = pair.a + pair.b
+
+    method bump(&mut self) -> i32:
+        self.n += 1
+        return self.n
+
+    method again(&mut self):
+        self.set(self.n, self.n)
+
+manual struct Holder:
+    counters: vector[Counter]
+
+    method run(&mut self):
+        self.counters[0].set(self.counters[0].n, self.counters[0].bump())
+
+manual fn main():
+    mut c: Counter = Counter(n=3, last=Pair(a=1, b=2), seen=[5])
+    c.set(c.n, 1)
+    print(f"{c.n}")
+    c.set(c.n, c.bump())
+    print(f"{c.n}")
+    c.set(c.bump(), c.n)
+    print(f"{c.n}")
+    c.n = 2
+    c.again()
+    c.keep(c.last)
+    print(f"{c.n} {c.last}")
+    c.seen.push(c.seen[0])
+    c.seen.push(c.n)
+    print(f"{c.seen}")
+    mut h: Holder = Holder(counters=[c.copy()])
+    h.run()
+    print(f"{h.counters[0].n}")
+
+
+# expect: 31
+# expect: 342
+# expect: 3773
+# expect: 22 Pair(a=0, b=3)
+# expect: [5, 5, 22]
+# expect: 243

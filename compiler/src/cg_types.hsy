@@ -511,17 +511,19 @@ manual fn vector_functions(r: &mut TypeRegistry, v: &str, item: &Type):
     r.functions += vector_functions_text(v, &item_c, &drop, &optional, &some, &none)
 
 # The function that releases a value of `ty`, or None when nothing needs releasing.
+# The functions made for a type, here and below, ask for its C type first: writing it may make the
+# same function, found then under its key.
 manual fn drop_fn(r: &mut TypeRegistry, ty: &Type) -> Optional[str]:
     if not r.table.needs_drop(ty):
         return None
     if ty.kind == Kind.Str:
         _ = c_type(r, ty)
         return "hsy_str_drop"
+    const c: str = c_type(r, ty)
     const key: str = "drop " + type_key(ty)
     const known: Optional[str] = r.made.get(&key)
     if known is not None:
         return known
-    const c: str = c_type(r, ty)
     const name: str = f"hsy_drop_{len(r.made)}"
     r.made[key] = name.copy()
     r.prototypes += f"static void {name}({c}* v);\n"
@@ -542,11 +544,11 @@ manual fn release_fn(r: &mut TypeRegistry, ty: &Type) -> Optional[str]:
     const drop: Optional[str] = drop_fn(r, ty)
     if drop is None:
         return None
+    const c: str = c_type(r, ty)
     const key: str = "release " + type_key(ty)
     const known: Optional[str] = r.made.get(&key)
     if known is not None:
         return known
-    const c: str = c_type(r, ty)
     const name: str = f"hsy_release_{len(r.made)}"
     r.made[key] = name.copy()
     r.prototypes += f"static void {name}(void* v);\n"
@@ -634,11 +636,11 @@ manual fn copy_fn(r: &mut TypeRegistry, ty: &Type) -> str:
     if ty.kind == Kind.Str:
         _ = c_type(r, ty)
         return "hsy_str_copy"
+    const c: str = c_type(r, ty)
     const key: str = "copy " + type_key(ty)
     const known: Optional[str] = r.made.get(&key)
     if known is not None:
         return known
-    const c: str = c_type(r, ty)
     const name: str = f"hsy_copy_{len(r.made)}"
     r.made[key] = name.copy()
     r.prototypes += f"static {c} {name}({c} const* v);\n"
@@ -717,18 +719,25 @@ manual fn copy_body(r: &mut TypeRegistry, ty: &Type) -> str:
                     out += indented(f"r.{m[0]} = {value};")
     return out
 
-# The function that compares two values of an aggregate type, part by part, or with the
-# struct's `Equal` method.
-manual fn eq_fn(r: &mut TypeRegistry, ty: &Type) -> str:
+# The C function of the method `name` that a struct or an enum defines for a trait, if it does.
+manual fn own_method(r: &TypeRegistry, ty: &Type, name: &str) -> Optional[str]:
     if ty.kind == Kind.Struct:
-        const user: Optional[str] = r.table.structs[ty.id].operators.get("equal")
-        if user is not None:
-            return user
+        return r.table.structs[ty.id].operators.get(name)
+    if ty.kind == Kind.Enum:
+        return r.table.enums[ty.id].operators.get(name)
+    return None
+
+# The function that compares two values of an aggregate type, part by part, or with the
+# `Equal` method of a struct or an enum.
+manual fn eq_fn(r: &mut TypeRegistry, ty: &Type) -> str:
+    const user: Optional[str] = own_method(r, ty, "equal")
+    if user is not None:
+        return user
+    const c: str = c_type(r, ty)
     const key: str = "eq " + type_key(ty)
     const known: Optional[str] = r.made.get(&key)
     if known is not None:
         return known
-    const c: str = c_type(r, ty)
     const name: str = f"hsy_eq_{len(r.made)}"
     r.made[key] = name.copy()
     r.prototypes += f"static bool {name}({c}* a, {c}* b);\n"
@@ -782,7 +791,7 @@ manual fn part_eq(r: &mut TypeRegistry, ty: &Type, a: &str, b: &str) -> str:
     if ty.kind == Kind.Str:
         _ = c_type(r, ty)
         return f"hsy_str_eq(&{a}, &{b})"
-    if ty.kind == Kind.Enum and ty.flag:
+    if ty.kind == Kind.Enum and ty.flag and own_method(r, ty, "equal") is None:
         return f"({a}.tag == {b}.tag)"
     if ty.kind == Kind.Optional and is_pointer(&ty.args[0]):
         return f"({a} == {b})"
@@ -903,11 +912,11 @@ manual fn visit_of(r: &mut TypeRegistry, ty: &Type) -> str:
 manual fn visit_fn(r: &mut TypeRegistry, ty: &Type) -> Optional[str]:
     if not contains_shared(r, ty):
         return None
+    const c: str = c_type(r, ty)
     const key: str = "visit " + type_key(ty)
     const known: Optional[str] = r.made.get(&key)
     if known is not None:
         return known
-    const c: str = c_type(r, ty)
     const name: str = f"hsy_visit_{len(r.made)}"
     r.made[key] = name.copy()
     r.prototypes += f"static void {name}({c}* v, void (*f)(hsy_rc*));\n"
@@ -980,12 +989,12 @@ manual fn append_text(text: &str) -> str:
 
 # The function that appends a written `ty` to a `str`: `void name(hsy_str* out, T* v)`.
 manual fn show_fn(r: &mut TypeRegistry, ty: &Type) -> str:
+    _ = c_type(r, &simple(Kind.Str))
+    const value: str = c_type(r, ty)
     const key: str = "show " + type_key(ty)
     const known: Optional[str] = r.made.get(&key)
     if known is not None:
         return known
-    _ = c_type(r, &simple(Kind.Str))
-    const value: str = c_type(r, ty)
     const name: str = f"hsy_show_{len(r.made)}"
     r.made[key] = name.copy()
     r.prototypes += f"static void {name}(hsy_str* out, {value}* v);\n"
@@ -994,6 +1003,10 @@ manual fn show_fn(r: &mut TypeRegistry, ty: &Type) -> str:
     return name
 
 manual fn show_body(r: &mut TypeRegistry, ty: &Type) -> str:
+    # A struct or an enum with `Show` writes itself.
+    const user: Optional[str] = own_method(r, ty, "show")
+    if user is not None:
+        return f"    hsy_str t = {user}(v);\n    hsy_str_push_str(out, &t);\n    hsy_str_drop(&t);\n"
     mut out: str = ""
     match ty.kind:
         case Kind.Int:
@@ -1039,10 +1052,6 @@ manual fn show_body(r: &mut TypeRegistry, ty: &Type) -> str:
             out += append_text(")")
             return out
         case Kind.Struct:
-            # A struct with `Show` writes itself.
-            const user: Optional[str] = r.table.structs[ty.id].operators.get("show")
-            if user is not None:
-                return f"    hsy_str t = {user}(v);\n    hsy_str_push_str(out, &t);\n    hsy_str_drop(&t);\n"
             const name: str = r.table.structs[ty.id].name.split("[")[0].copy()
             const fields: vector[FieldDef] = r.table.structs[ty.id].fields.copy()
             out += append_text(f"{name}(")

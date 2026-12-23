@@ -218,7 +218,7 @@ manual fn tests_of(path: &str) -> vector[str] raises Failure:
     return found
 
 # The files of a project whose tests `hsy test` runs: `src/` and `tests/`, at any depth, and each
-# `[[bin]]` file.
+# `[[bin]]` file. A library has no `src/main.hsy`.
 manual fn test_files(input: &Input) -> vector[str]:
     const target_dir: Optional[str] = input.target_dir.copy()
     if target_dir is None:
@@ -230,7 +230,8 @@ manual fn test_files(input: &Input) -> vector[str]:
     for dir in ["src", "tests"]:
         collect_hsy(&join(&root, &dir), &mut files)
     for bin in &input.bins:
-        files.push(bin[1].copy())
+        if fs.exists(&bin[1]):
+            files.push(bin[1].copy())
     sort_texts(&mut files)
     mut unique: vector[str] = []
     for f in &files:

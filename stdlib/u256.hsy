@@ -1,0 +1,224 @@
+# u256: whole numbers from 0 to 2^256 - 1, for amounts, identifiers and keys wider than `u128`.
+#
+#     from u256 import U256
+#
+#     balance = U256.parse("1000000000000000000000000")
+#     fee = U256.of(21000) * U256.of(5000000000)
+#     print(f"{balance - fee}")
+#
+# A `U256` is copied like a number, compared with `==` and `<`, and can be the key of a `dict`.
+# `+`, `-`, `*`, `//` (or `/`, the same) and `%` stop the program when the result does not fit or the
+# divisor is zero, as they do on `u128`.
+
+import binary
+from binary import BinaryError
+
+# The low half of a `u128`: products are computed on halves, which cannot overflow it.
+comptime HALF: u128 = 0xffffffffffffffff
+
+# The power of ten that cuts a number into pieces a `u64` holds, and the digits of a piece.
+comptime PIECE: u64 = 10000000000000000000
+comptime PIECE_DIGITS: size = 19
+
+@derive(Hash)
+manual struct U256(Add, Sub, Mul, Div, Mod, Order, Show):
+    priv high: u128
+    priv low: u128
+
+    method of(value: u128) -> U256:
+        return U256(high=0, low=value)
+
+    # The largest one, 2^256 - 1.
+    method max() -> U256:
+        return U256(high=~u128(0), low=~u128(0))
+
+    # The number written in `text`, read as `u128(text, base)` reads one: a base from 2 to 36,
+    # spaces around the number, and the prefix `0x`, `0o` or `0b` of its base.
+    method parse(text: &str, base: u32 = 10) -> U256 raises ParseError:
+        if base < 2 or base > 36:
+            raise ParseError(text=text.copy(), reason=f"the base {base} is not from 2 to 36")
+        const digits: str = digits_of(text, base)
+        if digits == "":
+            raise ParseError(text=text.copy(), reason="no digits")
+        if digits.starts_with("-"):
+            raise ParseError(text=text.copy(), reason="`U256` cannot be negative")
+        mut value: U256 = U256.of(0)
+        for c in &digits:
+            const (scaled, too_large): (U256, bool) = product(value, U256.of(u128(base)))
+            const (next, carry): (U256, bool) = sum(scaled, U256.of(check digit(text, c, base)))
+            if too_large or carry:
+                raise ParseError(text=text.copy(), reason="too large for `U256`")
+            value = next
+        return value
+
+    # The number `data` holds, in 32 bytes at most.
+    method from_bytes(data: &vector[u8], order: binary.Order) -> U256 raises BinaryError:
+        const count: size = len(data)
+        if count > 32:
+            raise BinaryError(at=0, needed=32, length=count, reason=f"{count} bytes: a `U256` has 32 at most")
+        mut value: U256 = U256.of(0)
+        for i in range(count):
+            const at: size = i if order == binary.Order.Big else count - 1 - i
+            value.high = (value.high << 8) | (value.low >> 120)
+            value.low = (value.low << 8) | u128(data[at])
+        return value
+
+    # Its 32 bytes, zeros included.
+    method to_bytes(&self, order: binary.Order) -> vector[u8]:
+        mut out: vector[u8] = []
+        const parts: array[u64, 4] = limbs(self.copy())
+        for i in range(4):
+            if order == binary.Order.Big:
+                binary.push_u64(&mut out, parts[3 - i], binary.Order.Big)
+            else:
+                binary.push_u64(&mut out, parts[i], binary.Order.Little)
+        return out
+
+    # The same number as a `u128`, `None` when it is too large for one.
+    method to_u128(&self) -> Optional[u128]:
+        if self.high != 0:
+            return None
+        return self.low
+
+    method add(&self, other: &U256) -> U256:
+        const (result, carry): (U256, bool) = sum(self.copy(), other.copy())
+        if carry:
+            panic("the addition does not fit in `U256`")
+        return result
+
+    method sub(&self, other: &U256) -> U256:
+        if self < other:
+            panic("the subtraction does not fit in `U256`")
+        return difference(self.copy(), other.copy())
+
+    method mul(&self, other: &U256) -> U256:
+        const (result, too_large): (U256, bool) = product(self.copy(), other.copy())
+        if too_large:
+            panic("the multiplication does not fit in `U256`")
+        return result
+
+    method div(&self, other: &U256) -> U256:
+        const (quotient, _): (U256, U256) = divided(self.copy(), other.copy())
+        return quotient
+
+    method mod(&self, other: &U256) -> U256:
+        const (_, rest): (U256, U256) = divided(self.copy(), other.copy())
+        return rest
+
+    method compare(&self, other: &U256) -> i32:
+        if self.high != other.high:
+            return -1 if self.high < other.high else 1
+        if self.low != other.low:
+            return -1 if self.low < other.low else 1
+        return 0
+
+    # Its decimal digits.
+    method show(&self) -> str:
+        mut left: U256 = self.copy()
+        mut text: str = ""
+        while left.high != 0 or left.low >= u128(PIECE):
+            const (quotient, rest): (U256, u64) = divided_by_limb(left, PIECE)
+            text = f"{rest:019}" + text
+            left = quotient
+        return f"{left.low}{text}"
+
+# `text` without its spaces, its `+` and the prefix of `base`.
+priv manual fn digits_of(text: &str, base: u32) -> str:
+    mut digits: str = text.strip()
+    if digits.starts_with("+"):
+        digits = digits.byte_slice(1, byte_len(digits))
+    const start: str = digits.byte_slice(0, min(&byte_len(digits), 2)).lower()
+    if (base == 16 and start == "0x") or (base == 8 and start == "0o") or (base == 2 and start == "0b"):
+        return digits.byte_slice(2, byte_len(digits))
+    return digits
+
+# The value of the digit `c` of `text`.
+priv manual fn digit(text: &str, c: char, base: u32) -> u128 raises ParseError:
+    mut value: u32 = 99
+    if c >= '0' and c <= '9':
+        value = u32(c) - u32('0')
+    elif c >= 'a' and c <= 'z':
+        value = u32(c) - u32('a') + 10
+    elif c >= 'A' and c <= 'Z':
+        value = u32(c) - u32('A') + 10
+    if value >= base:
+        raise ParseError(text=text.copy(), reason="not a whole number" if base == 10 else f"not a whole number in base {base}")
+    return u128(value)
+
+# The four 64-bit parts of `x`, the lowest first.
+priv manual fn limbs(x: U256) -> array[u64, 4]:
+    return [u64(x.low & HALF), u64(x.low >> 64), u64(x.high & HALF), u64(x.high >> 64)]
+
+priv manual fn from_limbs(parts: &array[u64, 4]) -> U256:
+    return U256(high=(u128(parts[3]) << 64) | u128(parts[2]), low=(u128(parts[1]) << 64) | u128(parts[0]))
+
+# `a + b` modulo 2^256, and whether it went past.
+priv manual fn sum(a: U256, b: U256) -> (U256, bool):
+    const low: u128 = a.low.wrapping_add(b.low)
+    const carry: u128 = 1 if low < a.low else 0
+    const partial: u128 = a.high.wrapping_add(b.high)
+    const high: u128 = partial.wrapping_add(carry)
+    return (U256(high=high, low=low), partial < a.high or high < partial)
+
+# `a - b`, modulo 2^256.
+priv manual fn difference(a: U256, b: U256) -> U256:
+    const borrow: u128 = 1 if a.low < b.low else 0
+    return U256(high=a.high.wrapping_sub(b.high).wrapping_sub(borrow), low=a.low.wrapping_sub(b.low))
+
+# `a * b` modulo 2^256, and whether it went past: by hand, 64 bits at a time.
+priv manual fn product(a: U256, b: U256) -> (U256, bool):
+    const x: array[u64, 4] = limbs(a)
+    const y: array[u64, 4] = limbs(b)
+    mut out: array[u64, 4] = [0, 0, 0, 0]
+    mut too_large: bool = False
+    for i in range(4):
+        mut carry: u128 = 0
+        for j in range(4):
+            if i + j < 4:
+                const step: u128 = u128(x[i]) * u128(y[j]) + u128(out[i + j]) + carry
+                out[i + j] = u64(step & HALF)
+                carry = step >> 64
+            elif x[i] != 0 and y[j] != 0:
+                too_large = True
+        if carry != 0:
+            too_large = True
+    return (from_limbs(&out), too_large)
+
+# The quotient and the rest of `a` by `b`.
+priv manual fn divided(a: U256, b: U256) -> (U256, U256):
+    if b.high == 0 and b.low == 0:
+        panic("division by zero")
+    if a.high == 0 and b.high == 0:
+        return (U256.of(a.low // b.low), U256.of(a.low % b.low))
+    if b.high == 0 and b.low <= HALF:
+        const (quotient, rest): (U256, u64) = divided_by_limb(a, u64(b.low))
+        return (quotient, U256.of(u128(rest)))
+    return divided_by_bits(a, b)
+
+# The same by a number of 64 bits, a part of `a` at a time.
+priv manual fn divided_by_limb(a: U256, b: u64) -> (U256, u64):
+    mut parts: array[u64, 4] = limbs(a)
+    mut rest: u128 = 0
+    for i in range(4):
+        const step: u128 = (rest << 64) | u128(parts[3 - i])
+        parts[3 - i] = u64(step // u128(b))
+        rest = step % u128(b)
+    return (from_limbs(&parts), u64(rest))
+
+# The same by any number, a bit of `a` at a time.
+priv manual fn divided_by_bits(a: U256, b: U256) -> (U256, U256):
+    mut quotient: U256 = a
+    mut rest: U256 = U256.of(0)
+    for _ in range(256):
+        # The top bit of `rest` can go out when `b` is above 2^255: `rest` is then above `b`.
+        const out: bool = rest.high >> 127 == 1
+        rest = doubled(rest, quotient.high >> 127)
+        quotient = doubled(quotient, 0)
+        if out or rest >= b:
+            rest = difference(rest, b)
+            quotient.low = quotient.low | 1
+    return (quotient, rest)
+
+# `x * 2 + bit`, its top bit dropped.
+priv manual fn doubled(x: U256, bit: u128) -> U256:
+    return U256(high=(x.high << 1) | (x.low >> 127), low=(x.low << 1) | bit)
