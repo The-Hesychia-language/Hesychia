@@ -1,0 +1,567 @@
+# sql: the rows of an SQL export, as `pg_dump`, `mysqldump` or SQLite's `.dump` write them.
+# Nothing is run: the text is read, and no database is needed.
+#
+#     tables = sql.parse(text)
+#     for name, rows in tables.items():
+#         print(f"{name}: {len(rows) - 1} rows of {rows[0]}")
+#     print(csv.to_text(tables["users"]))
+#
+# Each table is a `vector[vector[str]]`: its column names, then its rows, as
+# `csv.parse[vector]` gives those of a CSV file, so that both are handled the same way.
+#
+# `CREATE TABLE`, `INSERT ... VALUES`, `REPLACE ... VALUES` and PostgreSQL's `COPY ... FROM
+# stdin` are read. The other statements are passed over: rows that an `UPDATE` or a `DELETE`
+# of the file would change are given as they were inserted, and a column that an `ALTER TABLE`
+# adds is not known. Keys, types and links between tables are left out.
+
+# Text that is not an SQL export this module reads, and the line, from 1, where that shows.
+manual struct SqlError:
+    line: size
+    reason: str
+
+# The tables of `text`, by name, in the order they come. The first row of each holds its
+# column names, and every row is as long as it.
+#
+# A cell is the text of its value: a quoted text without its quotes, a number as it is
+# written, `null` for NULL, and anything else, such as `NOW()`, as the file writes it. A name
+# is given with its schema (`sales.orders`), unless that is `public`, `main` or `dbo`, where
+# tables go by default.
+#
+# A backslash in a quoted text is an ordinary character, as standard SQL has it, but for the
+# texts PostgreSQL marks (`E'a\nb'`), and in a file that writes names between backquotes, as
+# MySQL does.
+manual fn parse(text: &str, null: &str = "") -> dict[str, vector[vector[str]]] raises SqlError:
+    mut r: Reader = Reader(text=text.copy(), at=0, start=0, kind=Kind.End, value="", mysql=False)
+    if text.starts_with("\u{FEFF}"):
+        r.at = 3
+    mut tables: dict[str, vector[vector[str]]] = dict()
+    check r.advance()
+    while r.kind != Kind.End:
+        check statement(&mut r, &mut tables, null)
+    return tables
+
+# --- pieces ------------------------------------------------------------------------------
+
+# What a piece of SQL is.
+priv manual enum Kind:
+    # A keyword, a plain name or a number.
+    Word
+    # A name between quotes or backquotes.
+    Name
+    # A text between quotes, or between PostgreSQL's `$$`.
+    Text
+    # Any other character.
+    Symbol
+    End
+
+# The text, and the piece reading has come to.
+priv manual struct Reader:
+    text: str
+    # In bytes, where the next piece is looked for.
+    at: size
+    # In bytes, where this piece starts.
+    start: size
+    kind: Kind
+    # The piece, without its quotes.
+    value: str
+    # Whether a name between backquotes was met: a backslash then escapes in every text.
+    mysql: bool
+
+    # The byte `ahead` of where reading is, 0 past the end.
+    method peek(&self, ahead: size = 0) -> u8:
+        if self.at + ahead >= byte_len(self.text):
+            return 0
+        return self.text.byte(self.at + ahead)
+
+    # An error at the byte `at`.
+    method error_at(&self, at: size, reason: &str) -> SqlError:
+        mut line: size = 1
+        for i in range(min(&at, byte_len(self.text))):
+            if self.text.byte(i) == 10:
+                line += 1
+        return SqlError(line=line, reason=reason.copy())
+
+    # An error at this piece, which is not `wanted`.
+    method expected(&self, wanted: &str) -> SqlError:
+        if self.kind == Kind.End:
+            return self.error_at(self.start, f"expected {wanted}, the text ends")
+        return self.error_at(self.start, f"expected {wanted}, not `{self.text.byte_slice(self.start, self.at)}`")
+
+    # Goes to the next piece.
+    method advance(&mut self) raises SqlError:
+        check self.skip_blank()
+        self.start = self.at
+        self.value = ""
+        const b: u8 = self.peek()
+        const escapes: bool = self.mysql
+        if self.at >= byte_len(self.text):
+            self.kind = Kind.End
+        elif b == 39:
+            self.kind = Kind.Text
+            self.value = check self.quoted(escapes)
+        elif b == 34 or b == 96:
+            self.mysql = self.mysql or b == 96
+            self.kind = Kind.Name
+            self.value = check self.quoted(escapes and b == 34)
+        elif (b == 69 or b == 101) and self.peek(1) == 39:
+            self.at += 1
+            self.kind = Kind.Text
+            self.value = check self.quoted(True)
+        elif b == 36 and self.dollar_tag() > 0:
+            self.kind = Kind.Text
+            self.value = check self.dollar_quoted()
+        elif in_word(b) or (b == 46 and is_digit(self.peek(1))):
+            self.kind = Kind.Word
+            self.take_word()
+            self.value = self.text.byte_slice(self.start, self.at)
+        else:
+            self.kind = Kind.Symbol
+            self.at += 1
+            self.value = self.text.byte_slice(self.start, self.at)
+
+    # Passes over spaces and comments.
+    method skip_blank(&mut self) raises SqlError:
+        while self.at < byte_len(self.text):
+            const b: u8 = self.peek()
+            if b <= 32:
+                self.at += 1
+            elif b == 45 and self.peek(1) == 45:
+                self.skip_line()
+            elif b == 47 and self.peek(1) == 42:
+                const opened: size = self.at
+                self.at += 2
+                while not (self.peek() == 42 and self.peek(1) == 47):
+                    if self.at >= byte_len(self.text):
+                        raise self.error_at(opened, "a comment is not closed")
+                    self.at += 1
+                self.at += 2
+            else:
+                return
+
+    # Goes to the start of the next line.
+    method skip_line(&mut self):
+        while self.at < byte_len(self.text) and self.peek() != 10:
+            self.at += 1
+        if self.at < byte_len(self.text):
+            self.at += 1
+
+    # A number (`12.50`, `1e-5`) or a word.
+    method take_word(&mut self):
+        const number: bool = is_digit(self.peek()) or self.peek() == 46
+        while in_word(self.peek()) or (number and self.peek() == 46):
+            const exponent: bool = number and (self.peek() | 32) == 101 and (self.peek(1) == 45 or self.peek(1) == 43)
+            self.at += 1
+            if exponent:
+                self.at += 1
+
+    # What is between two quotes: a doubled quote stands for one, and, when `escapes`, a
+    # backslash changes the character after it.
+    method quoted(&mut self, escapes: bool) -> str raises SqlError:
+        const quote: u8 = self.peek()
+        const opened: size = self.at
+        mut out: vector[u8] = []
+        self.at += 1
+        while True:
+            if self.at >= byte_len(self.text):
+                raise self.error_at(opened, "a quote is not closed")
+            const b: u8 = self.peek()
+            self.at += 1
+            if b == quote:
+                if self.peek() != quote:
+                    return str.from_any_bytes(&out)
+                self.at += 1
+                out.push(quote)
+            elif b == 92 and escapes and self.at < byte_len(self.text):
+                out.push(escaped(self.peek()))
+                self.at += 1
+            else:
+                out.push(b)
+
+    # The length of the `$tag$` that comes next, 0 when there is none.
+    method dollar_tag(&self) -> size:
+        mut n: size = 1
+        while in_word(self.peek(n)) and self.peek(n) != 36:
+            n += 1
+        if self.peek(n) != 36 or is_digit(self.peek(1)):
+            return 0
+        return n + 1
+
+    # What is between `$tag$` and the next one.
+    method dollar_quoted(&mut self) -> str raises SqlError:
+        const opened: size = self.at
+        const count: size = self.dollar_tag()
+        const inside: size = opened + count
+        self.at = inside
+        while self.at + count <= byte_len(self.text):
+            mut same: bool = True
+            for i in range(count):
+                if self.text.byte(self.at + i) != self.text.byte(opened + i):
+                    same = False
+                    break
+            if same:
+                const taken: str = self.text.byte_slice(inside, self.at)
+                self.at += count
+                return taken
+            self.at += 1
+        raise self.error_at(opened, "a quote is not closed")
+
+    # Whether this piece is the keyword or the symbol `word`, written in capitals.
+    method on(&self, word: &str) -> bool:
+        if self.kind != Kind.Word and self.kind != Kind.Symbol:
+            return False
+        return byte_len(self.value) == byte_len(word) and self.value.upper() == word
+
+    # Whether this piece is one of `words`.
+    method on_one(&self, words: &vector[str]) -> bool:
+        for word in words:
+            if self.on(word):
+                return True
+        return False
+
+    # Passes over `word` if it is this piece, and says whether it did.
+    method eat(&mut self, word: &str) -> bool raises SqlError:
+        if not self.on(word):
+            return False
+        check self.advance()
+        return True
+
+    # Passes over `word`, which must be this piece.
+    method expect(&mut self, word: &str) raises SqlError:
+        if not self.on(word):
+            raise self.expected(f"`{word}`")
+        check self.advance()
+
+    # Takes a name.
+    method name(&mut self) -> str raises SqlError:
+        if self.kind != Kind.Word and self.kind != Kind.Name:
+            raise self.expected("a name")
+        const taken: str = self.value.copy()
+        check self.advance()
+        return taken
+
+    # Takes the name of a table, with its schema when that is not a default one.
+    method table_name(&mut self) -> str raises SqlError:
+        mut taken: str = check self.name()
+        while self.on("."):
+            check self.advance()
+            const next: str = check self.name()
+            const schema: str = taken.lower()
+            if schema == "public" or schema == "main" or schema == "dbo":
+                taken = next
+            else:
+                taken = f"{taken}.{next}"
+        return taken
+
+    # Passes over this piece, or over all that is between two parentheses.
+    method skip_piece(&mut self) raises SqlError:
+        const opened: size = self.start
+        mut depth: size = 0
+        while True:
+            if self.kind == Kind.End:
+                raise self.error_at(opened, "a parenthesis is not closed")
+            if self.on("("):
+                depth += 1
+            elif self.on(")") and depth > 0:
+                depth -= 1
+            check self.advance()
+            if depth == 0:
+                return
+
+    # Passes over the rest of a statement, its `;` included.
+    method skip_statement(&mut self) raises SqlError:
+        while self.kind != Kind.End and not self.on(";"):
+            check self.advance()
+        if self.kind != Kind.End:
+            check self.advance()
+
+priv manual fn is_digit(b: u8) -> bool:
+    return b >= 48 and b <= 57
+
+# A letter, a digit, `_`, `$`, or a part of a character that is not ASCII.
+priv manual fn in_word(b: u8) -> bool:
+    const lower: u8 = b | 32
+    return is_digit(b) or (lower >= 97 and lower <= 122) or b == 95 or b == 36 or b >= 128
+
+# What a backslash makes of the character after it.
+priv manual fn escaped(b: u8) -> u8:
+    if b == 110:
+        return 10
+    if b == 114:
+        return 13
+    if b == 116:
+        return 9
+    if b == 98:
+        return 8
+    if b == 102:
+        return 12
+    if b == 48:
+        return 0
+    return b
+
+# --- statements --------------------------------------------------------------------------
+
+priv manual fn statement(r: &mut Reader, tables: &mut dict[str, vector[vector[str]]], null: &str) raises SqlError:
+    if r.on("CREATE"):
+        check r.advance()
+        while r.on_one(&["OR", "REPLACE", "GLOBAL", "LOCAL", "TEMP", "TEMPORARY", "UNLOGGED"]):
+            check r.advance()
+        if check r.eat("TABLE"):
+            check create(r, tables)
+        elif r.on_one(&["TRIGGER", "PROCEDURE", "FUNCTION", "EVENT", "DEFINER"]):
+            check skip_body(r)
+            return
+    elif r.on("INSERT") or r.on("REPLACE"):
+        check r.advance()
+        # `INSERT IGNORE INTO`, `INSERT OR REPLACE INTO`.
+        while r.on_one(&["OR", "IGNORE", "REPLACE", "ROLLBACK", "ABORT", "FAIL", "LOW_PRIORITY", "DELAYED", "HIGH_PRIORITY"]):
+            check r.advance()
+        check r.eat("INTO")
+        check insert(r, tables, null)
+    elif r.on("COPY"):
+        check r.advance()
+        check copy(r, tables, null)
+        return
+    check r.skip_statement()
+
+# Passes over a trigger or a routine, whose body holds statements of its own.
+priv manual fn skip_body(r: &mut Reader) raises SqlError:
+    mut depth: size = 0
+    while r.kind != Kind.End:
+        if r.on(";") and depth == 0:
+            check r.advance()
+            return
+        if r.on("BEGIN") or r.on("CASE"):
+            depth += 1
+            check r.advance()
+        elif r.on("END") and depth > 0:
+            check r.advance()
+            # `END IF` ends an `IF`, which was not counted; `END CASE` ends a `CASE`.
+            if r.on_one(&["IF", "LOOP", "WHILE", "REPEAT"]):
+                check r.advance()
+            else:
+                depth -= 1
+                check r.eat("CASE")
+        else:
+            check r.advance()
+
+# Reads what follows `CREATE TABLE`.
+priv manual fn create(r: &mut Reader, tables: &mut dict[str, vector[vector[str]]]) raises SqlError:
+    mut again: bool = False
+    if check r.eat("IF"):
+        check r.expect("NOT")
+        check r.expect("EXISTS")
+        again = True
+    const start: size = r.start
+    const name: str = check r.table_name()
+    # `CREATE TABLE a AS SELECT` or `PARTITION OF b`: no columns are written.
+    if not r.on("("):
+        return
+    if known(tables, &name) is not None:
+        if again:
+            return
+        raise r.error_at(start, f"the table `{name}` is created twice")
+    check r.advance()
+    mut columns: vector[str] = []
+    mut more: bool = True
+    while more:
+        if not check is_rule(r):
+            columns.push(check r.name())
+        while not r.on(",") and not r.on(")"):
+            check r.skip_piece()
+        more = r.on(",")
+        check r.advance()
+    tables[name] = [columns]
+
+# Whether what comes next in a `CREATE TABLE` is a rule on the whole table (a key, a check)
+# rather than a column. `KEY` and `INDEX` can name columns: `key varchar(20)` is one,
+# `KEY by_name (name)` is a rule.
+priv manual fn is_rule(r: &mut Reader) -> bool raises SqlError:
+    if r.on_one(&["CONSTRAINT", "PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "FULLTEXT", "SPATIAL", "EXCLUDE", "LIKE"]):
+        return True
+    if not r.on("KEY") and not r.on("INDEX"):
+        return False
+    const (at, start, word): (size, size, str) = (r.at, r.start, r.value.copy())
+    check r.advance()
+    mut rule: bool = r.kind == Kind.Name
+    if not rule:
+        if not r.on("("):
+            check r.advance()
+        if r.on("("):
+            check r.advance()
+            rule = r.kind == Kind.Name or (r.kind == Kind.Word and not is_digit(r.value.byte(0)))
+    # Back to the first word, for the caller to read.
+    r.at = at
+    r.start = start
+    r.kind = Kind.Word
+    r.value = word
+    return rule
+
+# The name in `tables` of the table `name`, found in any case when it is not there as written.
+priv manual fn known(tables: &dict[str, vector[vector[str]]], name: &str) -> Optional[str]:
+    if name in tables:
+        return name.copy()
+    const lower: str = name.lower()
+    for key in tables:
+        if key.lower() == lower:
+            return key.copy()
+    return None
+
+# The table a statement fills, and the place in its rows of each value the statement gives.
+priv manual fn target(r: &mut Reader, tables: &mut dict[str, vector[vector[str]]]) -> (str, vector[size]) raises SqlError:
+    const start: size = r.start
+    const name: str = check r.table_name()
+    mut columns: vector[str] = []
+    if check r.eat("("):
+        mut more: bool = True
+        while more:
+            const column: str = check r.name()
+            if column in columns:
+                raise r.error_at(start, f"the column `{column}` is given twice")
+            columns.push(column)
+            more = r.on(",")
+            if not more and not r.on(")"):
+                raise r.expected("`)`")
+            check r.advance()
+    mut places: vector[size] = []
+    const found: Optional[str] = known(tables, &name)
+    if found is None:
+        # An export of the data alone: the statement names the columns, or nothing does.
+        if len(columns) == 0:
+            raise r.error_at(start, f"the columns of `{name}` are not known: the text does not create it")
+        for i in range(len(columns)):
+            places.push(i)
+        tables[name.copy()] = [columns]
+        return (name, places)
+    const header: vector[str] = tables[found][0].copy()
+    if len(columns) == 0:
+        for i in range(len(header)):
+            places.push(i)
+    for column in &columns:
+        mut at: Optional[size] = header.find(column)
+        for i in range(len(header)):
+            if at is None and header[i].lower() == column.lower():
+                at = i
+        if at is None:
+            raise r.error_at(start, f"the table `{name}` has no column `{column}`")
+        if at in places:
+            raise r.error_at(start, f"the column `{column}` is given twice")
+        places.push(at)
+    return (found, places)
+
+# Reads what follows `INSERT INTO`.
+priv manual fn insert(r: &mut Reader, tables: &mut dict[str, vector[vector[str]]], null: &str) raises SqlError:
+    const (name, places): (str, vector[size]) = check target(r, tables)
+    const width: size = len(tables[name][0])
+    # PostgreSQL's `OVERRIDING SYSTEM VALUE`.
+    if check r.eat("OVERRIDING"):
+        check r.advance()
+        check r.advance()
+    if not r.on("VALUES") and not r.on("VALUE"):
+        raise r.expected("`VALUES`")
+    check r.advance()
+    mut more: bool = True
+    while more:
+        const start: size = r.start
+        check r.expect("(")
+        mut row: vector[str] = blank(width, null)
+        mut count: size = 0
+        mut inside: bool = True
+        while inside:
+            const cell: str = check value(r, null)
+            if count < len(places):
+                row[places[count]] = cell
+            count += 1
+            inside = r.on(",")
+            check r.advance()
+        if count != len(places):
+            raise r.error_at(start, f"{count} values for {len(places)} columns")
+        tables[name].push(row)
+        more = check r.eat(",")
+    if r.kind != Kind.End and not r.on_one(&[";", "ON", "RETURNING", "AS"]):
+        raise r.expected("`;`")
+
+# A row of `width` cells without a value.
+priv manual fn blank(width: size, null: &str) -> vector[str]:
+    mut row: vector[str] = []
+    for _ in range(width):
+        row.push(null.copy())
+    return row
+
+# Takes a value of a row, up to the `,` or the `)` after it.
+priv manual fn value(r: &mut Reader, null: &str) -> str raises SqlError:
+    if r.on(",") or r.on(")"):
+        raise r.expected("a value")
+    const start: size = r.start
+    # `DATE '2026-12-23'`, `N'text'`: the text says it all.
+    if r.on_one(&["DATE", "TIME", "TIMESTAMP", "N"]):
+        check r.advance()
+        if r.kind != Kind.Text:
+            return check written(r, start)
+    if r.kind == Kind.Text and in_word(r.peek()):
+        # Reading on would take what follows for the value, rows included.
+        raise r.error_at(start, "a quoted text is followed by a letter: it holds a quote that is not doubled")
+    const single: bool = r.kind != Kind.Symbol
+    const cell: str = null.copy() if r.on("NULL") else r.value.copy()
+    if single:
+        check r.skip_piece()
+        # `'2026-12-23'::date`: the value is what is before the type.
+        const typed: bool = r.on(":")
+        while typed and not r.on(",") and not r.on(")"):
+            check r.skip_piece()
+        if r.on(",") or r.on(")"):
+            return cell
+    return check written(r, start)
+
+# The value that starts at the byte `start`, as the file writes it.
+priv manual fn written(r: &mut Reader, start: size) -> str raises SqlError:
+    while not r.on(",") and not r.on(")"):
+        check r.skip_piece()
+    return r.text.byte_slice(start, r.start).strip()
+
+# Reads what follows `COPY`: the rows are the lines after the statement, up to `\.`.
+priv manual fn copy(r: &mut Reader, tables: &mut dict[str, vector[vector[str]]], null: &str) raises SqlError:
+    const start: size = r.start
+    const (name, places): (str, vector[size]) = check target(r, tables)
+    const width: size = len(tables[name][0])
+    check r.expect("FROM")
+    if not r.on("STDIN"):
+        # The rows are in another file.
+        raise r.expected("`stdin`")
+    check r.advance()
+    if not r.on(";"):
+        raise r.error_at(start, "a COPY with options is not read, only the text format of pg_dump")
+    r.skip_line()
+    while True:
+        const line: size = r.at
+        if line >= byte_len(r.text):
+            raise r.error_at(start, "the rows of this COPY do not end with `\\.`")
+        r.skip_line()
+        mut end: size = r.at
+        while end > line and (r.text.byte(end - 1) == 10 or r.text.byte(end - 1) == 13):
+            end -= 1
+        if r.text.byte_slice(line, end) == "\\.":
+            check r.advance()
+            return
+        const cells: vector[str] = r.text.byte_slice(line, end).split("\t")
+        if len(cells) != len(places) and not (len(places) == 0 and end == line):
+            raise r.error_at(line, f"{len(cells)} values for {len(places)} columns")
+        mut row: vector[str] = blank(width, null)
+        for i in range(len(places)):
+            if cells[i] != "\\N":
+                row[places[i]] = copied(&cells[i])
+        tables[name].push(row)
+
+# A cell of a `COPY`, where a backslash changes the character after it.
+priv manual fn copied(cell: &str) -> str:
+    if not cell.contains("\\"):
+        return cell.copy()
+    mut out: vector[u8] = []
+    mut i: size = 0
+    while i < byte_len(cell):
+        if cell.byte(i) == 92 and i + 1 < byte_len(cell):
+            i += 1
+            out.push(11 if cell.byte(i) == 118 else escaped(cell.byte(i)))
+        else:
+            out.push(cell.byte(i))
+        i += 1
+    return str.from_any_bytes(&out)

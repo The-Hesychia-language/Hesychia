@@ -20,9 +20,9 @@ manual fn serve(owned listener: Listener):
         print(f"server: {e.reason}")
 
 managed fn main():
-    listener = net.listen("127.0.0.1", 47210)
+    listener = net.listen("127.0.0.1", 27210)
     t = spawn(serve, listener)
-    conn = net.connect("127.0.0.1", 47210)
+    conn = net.connect("127.0.0.1", 27210)
     for text in ["hello", "été 2026"]:
         print(text, to=conn)
         answer = io.read(conn)
@@ -31,29 +31,29 @@ managed fn main():
     io.close(conn)
     t.join()
 
-    a = net.udp("127.0.0.1", 47211)
-    b = net.udp("127.0.0.1", 47212)
-    net.send(a, "ping".bytes(), "127.0.0.1", 47212)
+    a = net.udp("127.0.0.1", 27211)
+    b = net.udp("127.0.0.1", 27212)
+    net.send(a, "ping".bytes(), "127.0.0.1", 27212)
     message, sender = net.receive(b)
     print(f"{str.from_any_bytes(message)} from {sender}")
-    net.send(b, [u8(0), u8(255), u8(10)], "127.0.0.1", 47211)
+    net.send(b, [u8(0), u8(255), u8(10)], "127.0.0.1", 27211)
     reply, _ = net.receive(a)
     print(f"{reply}")
-    net.send(b, vector[u8](), "127.0.0.1", 47211)
+    net.send(b, vector[u8](), "127.0.0.1", 27211)
     empty, _from = net.receive(a)
     print(f"{len(empty)}")
 
-    quiet = net.udp("127.0.0.1", 47213, timeout=0.2)
+    quiet = net.udp("127.0.0.1", 27213, timeout=0.2)
     try:
         net.receive(quiet)
     except IoError as e:
         print(f"receive: {e.reason}")
-    waiting = net.listen("127.0.0.1", 47214, timeout=0.2)
+    waiting = net.listen("127.0.0.1", 27214, timeout=0.2)
     try:
         net.accept(waiting)
     except IoError as e:
         print(f"accept: {e.reason}")
-    silent = net.connect("127.0.0.1", 47214, timeout=0.2)
+    silent = net.connect("127.0.0.1", 27214, timeout=0.2)
     try:
         io.read(silent)
     except IoError as e:
@@ -63,16 +63,16 @@ managed fn main():
     except IoError as e:
         print(f"{e.path}: {e.reason}")
     try:
-        net.connect("127.0.0.1", 47219)
+        net.connect("127.0.0.1", 27219)
     except IoError as e:
         print(f"refused {e.path}")
 # expect: echo hello
 # expect: echo été 2026
-# expect: ping from 127.0.0.1:47211
+# expect: ping from 127.0.0.1:27211
 # expect: [0, 255, 10]
 # expect: 0
 # expect: receive: timed out
 # expect: accept: timed out
 # expect: read: timed out
 # expect: 127.0.0.1:70000: the port 70000 is not between 0 and 65535
-# expect: refused 127.0.0.1:47219
+# expect: refused 127.0.0.1:27219

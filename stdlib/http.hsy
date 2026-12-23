@@ -9,6 +9,9 @@
 # error. A request that gets no answer (no connection, a rejected certificate, a timeout, a
 # body over `limit`, a broken answer) raises `HttpError`. A program that uses `http` is linked
 # with OpenSSL, as `https://` addresses need it (see `net.connect_tls`).
+#
+# `receive` and `respond` are the other side: a program that answers a browser, as a tool whose
+# window is a page does (see "answering requests" below).
 
 import io
 import time
@@ -140,7 +143,7 @@ priv manual fn read_line(conn: &File, budget: &mut size) -> str raises IoError:
         if len(got) == 0:
             if len(line) == 0 and budget == HEAD_LIMIT:
                 raise IoError(path="", reason=no_answer())
-            raise broken("the answer ended in its headers")
+            raise broken("the connection closed in the headers")
         if budget == 0:
             raise broken(f"the headers are longer than {HEAD_LIMIT} bytes")
         budget -= 1
@@ -203,12 +206,25 @@ priv manual fn read_body(conn: &File, body: &mut vector[u8], count: Optional[siz
         const piece: vector[u8] = check io.sys_read(conn, wanted)
         if len(piece) == 0:
             if count is not None:
-                raise broken("the answer ended before its body")
+                raise broken("the connection closed before the end of the body")
             return
         left -= len(piece)
         body.extend(piece)
         if len(body) > limit:
             raise broken(f"the body is larger than {limit} bytes")
+
+# The number a `Content-Length` header gives.
+priv manual fn length_of(text: &str) -> size raises IoError:
+    mut count: size = 0
+    const digits: str = text.strip()
+    if byte_len(digits) == 0 or byte_len(digits) > 18:
+        raise broken(f"not a length: {text}")
+    for i in range(byte_len(digits)):
+        const b: u8 = digits.byte(i)
+        if b < 48 or b > 57:
+            raise broken(f"not a length: {text}")
+        count = count * 10 + size(b - 48)
+    return count
 
 priv manual fn hex_digit(b: u8) -> Optional[size]:
     if b >= 48 and b <= 57:
@@ -271,15 +287,7 @@ priv manual fn read_response(conn: &File, verb: &str, address: &str, limit: size
         if coding is not None and coding.lower().contains("chunked"):
             check read_chunks(conn, &mut body, limit)
         elif length is not None:
-            mut count: size = 0
-            const digits: str = length.strip()
-            if byte_len(digits) == 0 or byte_len(digits) > 18:
-                raise broken(f"not a length: {length}")
-            for i in range(byte_len(digits)):
-                const b: u8 = digits.byte(i)
-                if b < 48 or b > 57:
-                    raise broken(f"not a length: {length}")
-                count = count * 10 + size(b - 48)
+            const count: size = check length_of(&length)
             check read_body(conn, &mut body, count, limit)
         else:
             check read_body(conn, &mut body, None, limit)
@@ -324,20 +332,6 @@ priv manual fn number_of(word: &str) -> Optional[i64]:
             return None
         n = n * 10 + i64(b - 48)
     return n
-
-# Days from 1970-01-01 to a date of the Gregorian calendar.
-priv manual fn days_from_civil(year: i64, month: i64, day: i64) -> i64:
-    mut y: i64 = year
-    if month <= 2:
-        y -= 1
-    const era: i64 = y // 400
-    const of_era: i64 = y - era * 400
-    mut m: i64 = month + 9
-    if month > 2:
-        m = month - 3
-    const of_year: i64 = (153 * m + 2) // 5 + day - 1
-    const of_cycle: i64 = of_era * 365 + of_era // 4 - of_era // 100 + of_year
-    return era * 146097 + of_cycle - 719468
 
 # The time an `Expires` date stands for, in seconds since 1970, read as RFC 6265 reads it: in
 # any of the formats servers send ("Wed, 21 Oct 2026 07:28:00 GMT", "Wednesday, 21-Oct-26
@@ -384,7 +378,7 @@ priv manual fn date_of(text: &str) -> Optional[f64]:
         year += 1900
     if year < 1601 or clock[0] > 23 or clock[1] > 59 or clock[2] > 59:
         return None
-    const days: i64 = days_from_civil(year, month, day)
+    const days: i64 = time.days_to(year, month, day)
     return f64(days * 86400 + clock[0] * 3600 + clock[1] * 60 + clock[2])
 
 # The path a cookie gets without a `Path`: the folder of the request's path.
@@ -867,3 +861,166 @@ manual fn patch(address: &str, body: &vector[u8], content_type: &str = FORM, hea
 manual fn delete(address: &str, headers: &dict[str, str] = {}, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Response raises HttpError:
     mut s: Session = single()
     return check s.delete(address, headers, timeout, redirects, limit, verify)
+
+# --- answering requests ----------------------------------------------------------------------
+# A server for a page on this machine, over a listener of `net`:
+#
+#     listener = net.listen("127.0.0.1", 8080, timeout=5.0)
+#     while True:
+#         try:
+#             conn = net.accept(listener)
+#             request = http.receive(conn)
+#             if request is not None and http.is_local(request):
+#                 http.respond(conn, page.bytes())
+#         except IoError as _:
+#             pass    # nobody came in 5 seconds, or a client left: the next one
+#
+# Each connection carries one request. A browser opens some in advance and leaves them silent: the `timeout` of the
+# listener ends them, and several threads that `accept` answer meanwhile.
+#
+# Any site open in the same browser can send requests to this server too: refuse those that
+# `is_local` does not know before showing or changing anything. It is made for one machine:
+# facing the Internet, put it behind a server made for that.
+
+# What a client asks. `path` is decoded, without its query (`/files/été.txt`): join it to a
+# folder with `fs.join_within`, which keeps it inside. Header names are in lowercase; a header
+# sent twice has its values joined with ", ".
+manual struct Request:
+    verb: str
+    path: str
+    # `?tag=a&tag=b` is `{"tag": ["a", "b"]}`.
+    query: dict[str, vector[str]]
+    headers: dict[str, str]
+    body: vector[u8]
+
+# The request that comes on `conn`, a connection from `net.accept`; `None` when the client
+# leaves, or stays silent for the listener's `timeout`, without sending any. A request that is
+# not HTTP/1, or whose body is over `limit` bytes, is refused here, with a status that says so,
+# and raises `IoError`.
+manual fn receive(conn: &File, limit: size = 52428800) -> Optional[Request] raises IoError:
+    try:
+        return check read_request(conn, limit)
+    except IoError as e:
+        if e.reason == no_answer():
+            return None
+        const large: bool = e.reason.starts_with("the body is larger")
+        check respond(conn, &e.reason.bytes(), content_type="text/plain; charset=utf-8", status=Status.Other(413) if large else Status.BadRequest)
+        try:
+            check let_leave(conn)
+        except IoError as _:
+            pass
+        raise e
+
+# Reads what a refused client still sends, a mebibyte at most, until it leaves: a connection
+# closed on bytes that were not read is reset, and the client may not see its answer.
+priv manual fn let_leave(conn: &File) raises IoError:
+    for _ in range(16):
+        if len(check io.sys_read(conn, 65536)) == 0:
+            return
+
+priv manual fn read_request(conn: &File, limit: size) -> Request raises IoError:
+    mut budget: size = HEAD_LIMIT
+    const line: str = check read_line(conn, &mut budget)
+    const parts: vector[str] = line.split(" ")
+    if len(parts) != 3 or not is_token(&parts[0]) or not parts[1].starts_with("/") or not parts[2].starts_with("HTTP/1."):
+        raise broken(f"not an HTTP/1 request: {line}")
+    mut request: Request = Request(verb=parts[0].copy(), path="", query=dict(), headers=dict(), body=[])
+    try:
+        const target: Url = check url.parse(&("http://localhost" + parts[1]))
+        request.path = target.path.copy()
+        request.query = target.query.copy()
+    except UrlError as e:
+        raise broken(f"not an address: {parts[1]} ({e.reason})")
+    check read_headers(conn, &mut request.headers, &mut budget)
+    const coding: Optional[str] = request.headers.get("transfer-encoding")
+    const length: Optional[str] = request.headers.get("content-length")
+    mut count: size = 0
+    if length is not None:
+        count = check length_of(&length)
+        if coding is not None:
+            raise broken("both `Content-Length` and `Transfer-Encoding`")
+        if count > limit:
+            raise broken(f"the body is larger than {limit} bytes")
+    if coding is not None and coding.lower() != "chunked":
+        raise broken(f"`{coding}` is not read, only `chunked`")
+    # A client with a large body may ask first whether to send it.
+    const waits: Optional[str] = request.headers.get("expect")
+    if waits is not None and waits.lower() == "100-continue":
+        check io.sys_write(conn, &"HTTP/1.1 100 Continue\r\n\r\n".bytes())
+    if coding is not None:
+        check read_chunks(conn, &mut request.body, limit)
+    elif count > 0:
+        check read_body(conn, &mut request.body, count, limit)
+    return request
+
+# Answers with `body` the request that `receive` gave from `conn`. `headers` are those besides
+# `Content-Type`, `Content-Length` and `Connection`, which are written here. The connection
+# carries no other request: close it, which the end of its scope does.
+manual fn respond(conn: &File, body: &vector[u8], content_type: &str = "text/html; charset=utf-8", owned status: Status = Status.Ok, headers: &dict[str, str] = {}) raises IoError:
+    const n: i64 = code(&status)
+    mut head: str = f"HTTP/1.1 {n} {phrase(n)}\r\nConnection: close\r\n"
+    if breaks_header(content_type):
+        raise broken("`content_type` holds a line break")
+    # These two have no body.
+    if n != 204 and n != 304:
+        head += f"Content-Type: {content_type}\r\nContent-Length: {len(body)}\r\n"
+    for name in headers:
+        const lower: str = name.lower()
+        if lower == "content-type" or lower == "content-length" or lower == "connection" or lower == "transfer-encoding":
+            raise broken(f"the header `{name}` cannot be given: `respond` writes it itself")
+        if not is_token(name) or breaks_header(&headers[name]):
+            raise broken(f"the header `{name}`, or its value, holds a character that would break the answer")
+        head += f"{name}: {headers[name]}\r\n"
+    mut bytes: vector[u8] = (head + "\r\n").bytes()
+    if n != 204 and n != 304:
+        bytes.extend(body.copy())
+    check io.sys_write(conn, &bytes)
+
+# The words that go with a status, for people who read the exchange.
+priv manual fn phrase(n: i64) -> str:
+    match status_of(n):
+        case Status.Ok:
+            return "OK"
+        case Status.Created:
+            return "Created"
+        case Status.NoContent:
+            return "No Content"
+        case Status.MovedPermanently:
+            return "Moved Permanently"
+        case Status.Found:
+            return "Found"
+        case Status.NotModified:
+            return "Not Modified"
+        case Status.BadRequest:
+            return "Bad Request"
+        case Status.Unauthorized:
+            return "Unauthorized"
+        case Status.Forbidden:
+            return "Forbidden"
+        case Status.NotFound:
+            return "Not Found"
+        case Status.TooManyRequests:
+            return "Too Many Requests"
+        case Status.ServerError:
+            return "Internal Server Error"
+        case Status.BadGateway:
+            return "Bad Gateway"
+        case Status.Unavailable:
+            return "Service Unavailable"
+        case Status.Other(_):
+            return "Content Too Large" if n == 413 else "Other"
+
+# Whether `request` was sent to this machine by its name (`localhost`, `127.0.0.1` or `[::1]`),
+# and not by the page of another site: a browser names the site a request comes from in
+# `Origin`, and the name it looked up in `Host`, which gives away a site that had its own name
+# point here. A link followed from another site is still a plain `GET`: change nothing on one.
+manual fn is_local(request: &Request) -> bool:
+    const host: Optional[str] = request.headers.get("host")
+    if host is None:
+        return False
+    const lower: str = host.lower()
+    mut known: bool = False
+    for name in ["localhost", "127.0.0.1", "[::1]"]:
+        known = known or lower == name or lower.starts_with(&(name + ":"))
+    const origin: Optional[str] = request.headers.get("origin")
+    return known and (origin is None or origin.lower() == "http://" + lower)

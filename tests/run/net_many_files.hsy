@@ -5,7 +5,7 @@ import net
 # A connection numbered past 1024, which `select` could not wait for.
 manual fn main():
     try:
-        const listener: net.Listener = check net.listen("127.0.0.1", 47311, timeout=5.0)
+        const listener: net.Listener = check net.listen("127.0.0.1", 27311, timeout=5.0)
         const dir: fs.Temp = check fs.temp_dir()
         const path: str = fs.join(&dir.path(), "a")
         check fs.write_bytes(&path, &"a".bytes())
@@ -17,7 +17,7 @@ manual fn main():
             # Fewer files allowed than that: enough room is left for the connection.
             for _ in range(8):
                 _ = files.pop()
-        const conn: File = check net.connect("127.0.0.1", 47311, 5.0)
+        const conn: File = check net.connect("127.0.0.1", 27311, 5.0)
         const other: File = check net.accept(&listener)
         print("connected")
     except IoError as e:

@@ -265,3 +265,133 @@ manual fn to_text[T](rows: &vector[T], sep: &str = ",") -> str raises CsvError:
 # Writes `rows`, as `to_text` gives them.
 manual fn dump[T](rows: &vector[T], to: &File = stdout, sep: &str = ",") raises CsvError:
     print(check to_text(rows, sep), end="", to=to)
+
+# --- files as they come -------------------------------------------------------------------
+# Spreadsheets do not write CSV one way: Excel puts `;` between fields and a comma in numbers
+# where that is the custom, and may not write UTF-8. `tidy` copes with all of it at once;
+# `decode` and `guess_sep` do for the steps that a program wants to take itself.
+
+# The table in the bytes of a file, whatever wrote it: `csv.tidy(fs.read_bytes(path))`. The
+# first row holds the column names, and every row is as long as it.
+#
+# The text is read as `decode` does and cut at the separator `guess_sep` finds, or the one a
+# first line `sep=;` gives. The spaces around cells are taken off. Every column gets a name of
+# its own: one without a name is `column 3`, and a second `price` is `price (2)`. Unless the
+# separator is a comma, the numbers written with one, `12,5`, are given with a point, `12.5`.
+manual fn tidy(bytes: &vector[u8]) -> vector[vector[str]] raises CsvError:
+    mut text: str = decode(bytes)
+    mut sep: str = ""
+    # Excel's own mark, a line before the table.
+    if (text.starts_with("sep=") or text.starts_with("SEP=")) and byte_len(text) > 5 and text.byte(4) < 128 and (text.byte(5) == 10 or text.byte(5) == 13):
+        sep = text.byte_slice(4, 5)
+        # Its line is left empty, so that errors count lines as the file has them.
+        text = text.byte_slice(5, byte_len(text))
+    else:
+        sep = guess_sep(&text)
+    mut rows: vector[vector[str]] = check fields_of(&text, &sep)
+    for r in range(len(rows)):
+        if len(rows[r]) != len(rows[0]):
+            raise CsvError(line=r + 1, column="", reason=f"{len(rows[r])} fields where the header has {len(rows[0])}")
+        for cell in &mut rows[r]:
+            cell = cell.strip()
+            if r > 0 and sep != "," and has_decimal_comma(&cell):
+                cell = cell.replace(",", ".")
+    if len(rows) > 0:
+        name_columns(&mut rows[0])
+    return rows
+
+# The character between the fields of `text`: the one of `,`, `;`, a tab and `|` that its
+# first line holds the most of, outside quotes; `,` when it holds none.
+manual fn guess_sep(text: &str) -> str:
+    const seps: vector[str] = [",", ";", "\t", "|"]
+    mut counts: vector[size] = [0, 0, 0, 0]
+    mut quoted: bool = False
+    mut started: bool = False
+    for i in range(byte_len(text)):
+        const b: u8 = text.byte(i)
+        if b == 34:
+            quoted = not quoted
+        if not quoted and (b == 10 or b == 13):
+            # Empty lines are passed over, as `parse` does.
+            if started:
+                break
+        else:
+            started = True
+        for k in range(len(seps)):
+            if not quoted and seps[k].byte(0) == b:
+                counts[k] += 1
+    mut best: size = 0
+    for k in range(1, len(seps)):
+        if counts[k] > counts[best]:
+            best = k
+    return seps[best].copy()
+
+# The text in the bytes of a file, without the mark some programs put first: UTF-16 when its
+# mark says so, UTF-8 when the bytes are, and otherwise Windows-1252, in which Excel on
+# Windows writes Western languages.
+manual fn decode(bytes: &vector[u8]) -> str:
+    const n: size = len(bytes)
+    if n >= 2 and ((bytes[0] == 0xFF and bytes[1] == 0xFE) or (bytes[0] == 0xFE and bytes[1] == 0xFF)):
+        return utf16_text(bytes, bytes[0] == 0xFE)
+    const marked: bool = n >= 3 and bytes[0] == 0xEF and bytes[1] == 0xBB and bytes[2] == 0xBF
+    const text: Optional[str] = str.from_bytes(&bytes[3:n]) if marked else str.from_bytes(bytes)
+    if text is not None:
+        return text
+    mut out: vector[u8] = []
+    for b in bytes:
+        push_utf8(&mut out, WINDOWS[size(b) - 128] if b >= 128 and b < 160 else u32(b))
+    return str.from_any_bytes(&out)
+
+# What Windows-1252 has from 0x80 to 0x9F; elsewhere a byte is the character of its number.
+priv comptime WINDOWS: array[u32, 32] = [0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0x8D, 0x17D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0x9D, 0x17E, 0x178]
+
+# The text of UTF-16 bytes after their mark; `U+FFFD` for half a character.
+priv manual fn utf16_text(bytes: &vector[u8], big: bool) -> str:
+    mut out: vector[u8] = []
+    mut high: u32 = 0
+    mut i: size = 2
+    while i + 1 < len(bytes):
+        const (first, second): (u32, u32) = (u32(bytes[i]), u32(bytes[i + 1]))
+        const code: u32 = first * 256 + second if big else second * 256 + first
+        i += 2
+        const low: bool = code >= 0xDC00 and code < 0xE000
+        if high > 0 and low:
+            push_utf8(&mut out, 0x10000 + (high - 0xD800) * 1024 + (code - 0xDC00))
+            high = 0
+            continue
+        if high > 0 or low:
+            push_utf8(&mut out, 0xFFFD)
+        high = code if code >= 0xD800 and code < 0xDC00 else 0
+        if high == 0 and not low:
+            push_utf8(&mut out, code)
+    if high > 0 or i < len(bytes):
+        push_utf8(&mut out, 0xFFFD)
+    return str.from_any_bytes(&out)
+
+# Whether `cell` is a number with a comma before its decimals.
+priv manual fn has_decimal_comma(cell: &str) -> bool:
+    mut commas: size = 0
+    mut before: bool = False
+    for i in range(byte_len(cell)):
+        const b: u8 = cell.byte(i)
+        if b == 44 and before and i + 1 < byte_len(cell):
+            commas += 1
+        elif b >= 48 and b <= 57:
+            before = True
+        elif i > 0 or (b != 45 and b != 43):
+            return False
+    return commas == 1
+
+# Gives each column a name that no other has.
+priv manual fn name_columns(header: &mut vector[str]):
+    mut names: vector[str] = []
+    for i in range(len(header)):
+        const base: str = f"column {i + 1}" if header[i] == "" else header[i].copy()
+        mut name: str = base.copy()
+        mut n: size = 2
+        # Not a name met before, nor one that a later column has.
+        while name in names or (n > 2 and name in header):
+            name = f"{base} ({n})"
+            n += 1
+        names.push(name)
+    header = names
