@@ -1,0 +1,42 @@
+import csv
+from io import print
+
+managed fn show(bytes: vector[u8]):
+    try:
+        print(f"{csv.tidy(bytes)}")
+    except CsvError as e:
+        print(f"line {e.line}: {e.reason}")
+
+managed fn main():
+    # Excel in Europe: `;`, decimal commas, names missing or used twice.
+    show("Name ; price;;price;price (2)\r\nAnn; 12,5;1,2,3;-0,75;a,5\r\n\"B;b\";1,;,5;1 234,5;+3,0\r\n".bytes())
+    show("a,b\n\"1,5\", x \n".bytes())
+    show("a\tb|c\n1,5\t2\n".bytes())
+    show("sep=|\na,b,c|d\n1|2,5\n".bytes())
+    show("\"a;b;c\",d\n1,2\n".bytes())
+    show("one\n1,5\n".bytes())
+    show("one\n\"1\"\n".bytes())
+    show("".bytes())
+    show("a;b\n1;2\n1\n".bytes())
+    show("sep=;\na;\"b\n".bytes())
+    # The mark of UTF-8, Windows-1252, UTF-16 both ways, with a character in two halves.
+    show([0xEF, 0xBB, 0xBF, 0x61, 0x2C, 0xC3, 0xA9])
+    show([0x61, 0x3B, 0xE9, 0x80, 0x9C])
+    show([0xFF, 0xFE, 0x61, 0x00, 0x09, 0x00, 0x3D, 0xD8, 0x00, 0xDE])
+    show([0xFE, 0xFF, 0x00, 0x61, 0x20, 0xAC, 0xD8, 0x3D, 0x00, 0x62, 0xDC, 0x00, 0x00])
+    print(f"{csv.guess_sep("\n\na|b").quoted()} {csv.guess_sep("a;b,c;d").quoted()} {csv.guess_sep("").quoted()}")
+# expect: [['Name', 'price', 'column 3', 'price (3)', 'price (2)'], ['Ann', '12.5', '1,2,3', '-0.75', 'a,5'], ['B;b', '1,', ',5', '1 234,5', '+3.0']]
+# expect: [['a', 'b'], ['1,5', 'x']]
+# expect: [['a', 'b|c'], ['1.5', '2']]
+# expect: [['a,b,c', 'd'], ['1', '2.5']]
+# expect: [['a;b;c', 'd'], ['1', '2']]
+# expect: line 2: 2 fields where the header has 1
+# expect: [['one'], ['1']]
+# expect: []
+# expect: line 3: 1 fields where the header has 2
+# expect: line 3: a quoted field is not closed
+# expect: [['a', 'é']]
+# expect: [['a', '逜']]
+# expect: [['a', '😀']]
+# expect: [['a€�b��']]
+# expect: "|" ";" ","

@@ -10,7 +10,7 @@ from net import Listener
 # What the test server answers: the request it read, or a redirect to another host.
 manual fn answer_for(target: &str, request: &str) -> str:
     if target == "/away":
-        return "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://localhost:47243/echo\r\nContent-Length: 0\r\n\r\n"
+        return "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://localhost:27243/echo\r\nContent-Length: 0\r\n\r\n"
     return f"HTTP/1.1 200 OK\r\nContent-Length: {byte_len(request)}\r\n\r\n{request}"
 
 # Serves `count` connections: reads the request head (and a body of `Content-Length`), answers.
@@ -61,14 +61,14 @@ managed fn shown(r: http.Response):
 
 managed fn refused(headers: dict[str, str]):
     try:
-        http.get("http://127.0.0.1:47243/echo", headers=headers)
+        http.get("http://127.0.0.1:27243/echo", headers=headers)
     except HttpError as e:
         print(e.reason)
 
 managed fn main():
-    listener = net.listen("127.0.0.1", 47243, timeout=10.0)
+    listener = net.listen("127.0.0.1", 27243, timeout=10.0)
     t = spawn(serve, listener, 8)
-    base = "http://127.0.0.1:47243"
+    base = "http://127.0.0.1:27243"
 
     shown(http.get(f"{base}/echo", headers={"Authorization": "Bearer k1", "accept": "application/json"}))
     shown(http.put(f"{base}/echo", "{}".bytes(), content_type="application/json"))
@@ -90,7 +90,7 @@ managed fn main():
     refused({"X-Bad": "a\r\nInjected: 1"})
     # Nothing given to a request can add a header of its own.
     try:
-        http.post("http://127.0.0.1:47243/echo", "x".bytes(), content_type="text/plain\r\nInjected: 1")
+        http.post("http://127.0.0.1:27243/echo", "x".bytes(), content_type="text/plain\r\nInjected: 1")
     except HttpError as e:
         print(e.reason)
     try:

@@ -14,11 +14,11 @@ manual fn silent(owned listener: Listener):
         print(f"server: {e.reason}")
 
 managed fn main():
-    listener = net.listen("127.0.0.1", 47230)
+    listener = net.listen("127.0.0.1", 27230)
     t = spawn(silent, listener)
     try:
-        net.connect_tls("127.0.0.1", 47230, timeout=0.3)
+        net.connect_tls("127.0.0.1", 27230, timeout=0.3)
     except IoError as e:
         print(f"{e.path}: {e.reason}")
     t.join()
-# expect: 127.0.0.1:47230: timed out
+# expect: 127.0.0.1:27230: timed out

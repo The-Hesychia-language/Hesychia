@@ -1,0 +1,97 @@
+import http
+import io
+import net
+from http import Request, Status
+from io import File, IoError, print
+from net import Listener
+from thread import spawn
+
+manual fn answer(conn: &File, request: &Request) raises IoError:
+    if not http.is_local(request):
+        check http.respond(conn, &"not from here".bytes(), status=Status.Forbidden)
+    elif request.path == "/none":
+        check http.respond(conn, &"left out".bytes(), status=Status.NoContent)
+    elif request.path == "/broken":
+        check http.respond(conn, &[], headers=&{"X-A": "1\r\nX-B: 2"})
+    elif request.path == "/own":
+        check http.respond(conn, &[], headers=&{"Content-Length": "2"})
+    else:
+        check http.respond(conn, &f"{request.verb} {request.path} {request.query} [{str.from_any_bytes(&request.body)}]".bytes(), content_type="text/plain", headers=&{"X-Kind": "echo"})
+
+# Answers `count` connections, and gives what went wrong.
+manual fn serve(owned listener: Listener, count: i64) -> vector[str]:
+    mut log: vector[str] = []
+    mut left: i64 = count
+    while left > 0:
+        try:
+            const conn: File = check net.accept(&listener)
+            left -= 1
+            const request: Optional[Request] = check http.receive(&conn, limit=20)
+            if request is None:
+                log.push("nothing was asked")
+            else:
+                check answer(&conn, &request)
+        except IoError as e:
+            if e.path == "" or e.reason != "timed out":
+                log.push(e.reason.copy())
+    return log
+
+# Sends `text` as it is, and shows the first line of the answer and its last.
+managed fn raw(text: str):
+    conn = net.connect("127.0.0.1", 27391, timeout=10.0)
+    print(text, end="", to=conn)
+    io.flush(conn)
+    got = io.read(conn, end="")
+    if got is not None:
+        lines = got.split("\r\n")
+        print(f"{lines[0]} | {lines[len(lines) - 1]}")
+
+managed fn main():
+    # A client that says nothing, or stops halfway, is left after a second and a half.
+    listener = net.listen("127.0.0.1", 27391, timeout=1.5)
+    t = spawn(serve, listener, 20)
+    base = "http://127.0.0.1:27391"
+    r = http.get(base + "/a%20b/%C3%A9?tag=1&tag=x+y")
+    print(f"{r.status} {http.media_type(r)} {r.headers["x-kind"]} {str.from_any_bytes(r.body)}")
+    r = http.post(base + "/form", "q=1".bytes())
+    print(f"{r.status} {str.from_any_bytes(r.body)}")
+    r = http.get(base + "/none")
+    print(f"{r.status} {len(r.body)}")
+    r = http.post(base + "/large", "0123456789012345678901".bytes())
+    print(f"{r.status} {str.from_any_bytes(r.body)}")
+    # Other sites, by the page a request comes from or the name it was sent to.
+    for headers in ["Host: localhost:27391\r\nOrigin: http://localhost:27391", "Host: LOCALHOST", "Host: [::1]:27391", "Host: localhost:27391\r\nOrigin: http://evil.example", "Host: localhost:27391\r\nOrigin: null", "Host: evil.example:27391", "Host: localhost.evil.example", "Accept: */*"]:
+        raw(f"GET / HTTP/1.1\r\n{headers}\r\n\r\n")
+    raw("POST /c HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n")
+    raw("POST /c HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\nok")
+    raw("POST /c HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\nok")
+    raw("POST /c HTTP/1.1\r\nContent-Length: 9\r\n\r\nshort")
+    raw("SSH-2.0-OpenSSH_9.6\r\n")
+    raw("")
+    raw("GET /broken HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    raw("GET /own HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    for line in t.join():
+        print(f"server: {line}")
+# expect: Status.Ok text/plain echo GET /a b/é {'tag': ['1', 'x y']} []
+# expect: Status.Ok POST /form {} [q=1]
+# expect: Status.NoContent 0
+# expect: Status.Other(code=413) the body is larger than 20 bytes
+# expect: HTTP/1.1 200 OK | GET / {} []
+# expect: HTTP/1.1 200 OK | GET / {} []
+# expect: HTTP/1.1 200 OK | GET / {} []
+# expect: HTTP/1.1 403 Forbidden | not from here
+# expect: HTTP/1.1 403 Forbidden | not from here
+# expect: HTTP/1.1 403 Forbidden | not from here
+# expect: HTTP/1.1 403 Forbidden | not from here
+# expect: HTTP/1.1 403 Forbidden | not from here
+# expect: HTTP/1.1 200 OK | POST /c {} [abcde]
+# expect: HTTP/1.1 100 Continue | POST /c {} [ok]
+# expect: HTTP/1.1 400 Bad Request | both `Content-Length` and `Transfer-Encoding`
+# expect: HTTP/1.1 400 Bad Request | timed out
+# expect: HTTP/1.1 400 Bad Request | not an HTTP/1 request: SSH-2.0-OpenSSH_9.6
+# expect: server: the body is larger than 20 bytes
+# expect: server: both `Content-Length` and `Transfer-Encoding`
+# expect: server: not an HTTP/1 request: SSH-2.0-OpenSSH_9.6
+# expect: server: nothing was asked
+# expect: server: the header `X-A`, or its value, holds a character that would break the answer
+# expect: server: the header `Content-Length` cannot be given: `respond` writes it itself
