@@ -283,7 +283,18 @@ priv manual fn layer(w: &Weights, c: &Config, i: size) -> Layer raises LlmError:
     check expect(&l.down, c.ffn, c.dim)
     if len(l.attn_norm) != c.dim or len(l.ffn_norm) != c.dim:
         raise LlmError(reason=f"layer {i}: a norm has the wrong size")
+    check expect_length(&l.q_bias, c.heads * c.head_dim, i, "attn_q.bias")
+    check expect_length(&l.k_bias, c.kv_heads * c.head_dim, i, "attn_k.bias")
+    check expect_length(&l.v_bias, c.kv_heads * c.head_dim, i, "attn_v.bias")
+    check expect_length(&l.q_norm, c.head_dim, i, "attn_q_norm.weight")
+    check expect_length(&l.k_norm, c.head_dim, i, "attn_k_norm.weight")
     return l
+
+# Checks what a layer may do without, a bias or the norm of its heads: absent, or of `count`
+# numbers. The kernels go through them by address.
+priv manual fn expect_length(values: &vector[f32], count: size, layer: size, name: &str) raises LlmError:
+    if len(values) != 0 and len(values) != count:
+        raise LlmError(reason=f"layer {layer}: `{name}` has {len(values)} numbers, where {count} were expected")
 
 # Checks a matrix maps `inputs` numbers to `outputs`.
 priv manual fn expect(t: &Tensor, inputs: size, outputs: size) raises LlmError:
@@ -385,6 +396,9 @@ priv manual fn from_weights(owned w: Weights) -> Model raises LlmError | IoError
 priv manual fn assemble(owned w: Weights, owned c: Config, owned t: Tokenizer) -> Model raises LlmError:
     const embedding: Tensor = check w.tensor("token_embd.weight")
     check expect(&embedding, c.dim, embedding.rows())
+    # Each key-value head serves as many heads as the others.
+    if c.kv_heads > c.heads or c.heads % c.kv_heads != 0:
+        raise LlmError(reason=f"{c.heads} heads cannot share {c.kv_heads} key-value heads")
     mut layers: vector[Layer] = []
     for i in range(c.layers):
         layers.push(check layer(&w, &c, i))

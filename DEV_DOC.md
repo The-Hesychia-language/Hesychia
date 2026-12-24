@@ -120,7 +120,7 @@ managed fn main():
     bob.name = "robert"       # alice.friends[0].name is "robert"
 ```
 
-What a loop, a call or a `match` is using of a `shared` value stays in place while it does: a change that would release it, made through any owner, stops the program with a message. Each thread has `shared` values of its own, and collects their cycles.
+What a loop, a call or a `match` is using of a `shared` value stays in place while it does: a change that would release it, made through any owner, stops the program with a message. Each thread has `shared` values of its own, and collects their cycles. An f-string writes `...` for a value met again inside itself.
 
 ### Threads
 
@@ -448,7 +448,7 @@ Reads the rows of an SQL export (`pg_dump`, `mysqldump`, SQLite's `.dump`), with
 
 `connect(host, port)` for a TCP connection, an `io.File` read with `io.read` and written with `print(text, to=conn)`; `connect_tls(host, port, timeout=0.0, verify=True)` for one encrypted with TLS (1.2 at least, through OpenSSL), the same `io.File`: the server must show a certificate the system trusts for `host` (a name or an IP address), and a failure raises `IoError` with the reason (`certificate rejected: hostname mismatch`); `verify=False` takes any certificate, for test and self-signed servers, still encrypted but open to anyone on the way posing as the server. `authority=ca` trusts that certificate authority alone: only certificates it signed are taken (a lab, an internal service).
 
-`listen_tls(host, port, certificate)` takes TLS clients as `listen` takes others, and `accept` gives their connections the same way; a client failing the handshake makes that `accept` raise, and the listener stays open.
+`listen_tls(host, port, certificate)` takes TLS clients as `listen` takes others, and `accept` gives their connections the same way; a client failing the handshake makes that `accept` raise, and the listener stays open. A thread may read a TLS connection while another writes to it, as with a plain one.
 
 `certificate(name)` makes a `Certificate` (`cert` and `key`, PEM bytes, written with `fs.write_bytes`) with a new key: valid for `name` and `names=["127.0.0.1", ...]` (host names or IP addresses), signed by `signer=ca`, or by itself without one; `authority=True` makes a certificate authority, which signs others (give its `cert` to clients, keep its `key`); `days=30`; `key=net.Key.Ecdsa` (P-256), or `Key.Rsa` (3072 bits) for old clients. `load_certificate(cert_path, key_path)` reads PEM files and checks that the key goes with the certificate.
 

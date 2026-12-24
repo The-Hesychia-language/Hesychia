@@ -1,29 +1,37 @@
 enum { HSY_BLACK, HSY_GRAY, HSY_WHITE, HSY_PURPLE };
+/* Values waiting to be looked at: a graph is walked with a list rather than by recursion, as a
+   chain of `shared` values can be longer than the stack is deep. */
+typedef struct hsy_rc_list { hsy_rc** items; size_t len, cap; } hsy_rc_list;
 /* Per thread, as `shared` values are: nothing that holds one goes to another thread. */
-static _Thread_local hsy_rc** hsy_roots;
-static _Thread_local size_t hsy_root_count, hsy_root_cap;
+static _Thread_local hsy_rc_list hsy_roots, hsy_walk, hsy_white, hsy_unreleased;
 static _Thread_local int hsy_collecting;
+static _Thread_local unsigned hsy_releasing;
+
+static void hsy_rc_add(hsy_rc_list* list, hsy_rc* s) {
+    if (list->len == list->cap) {
+        list->cap = list->cap ? 2 * list->cap : 64;
+        list->items = hsy_realloc(list->items, list->cap * sizeof *list->items);
+    }
+    list->items[list->len++] = s;
+}
 
 HSY_UNUSED static void hsy_rc_no_children(hsy_rc* s, void (*f)(hsy_rc*)) { (void)s; (void)f; }
 HSY_UNUSED static void hsy_rc_no_release(hsy_rc* s) { (void)s; }
 static void hsy_collect_cycles(void);
-static void hsy_rc_suspect(hsy_rc* s);
+
+/* A new block of `size` bytes with one owner, its value still to be written. Cycles are
+   collected here and when a thread ends, never while a value is released: the collector would
+   walk through what is half released. */
+HSY_UNUSED static void* hsy_rc_new(size_t size, void (*children)(hsy_rc*, void (*)(hsy_rc*)), void (*release)(hsy_rc*)) {
+    if (hsy_roots.len >= 4096) hsy_collect_cycles();
+    hsy_rc* s = hsy_alloc(size);
+    *s = (hsy_rc){.count = 1, .color = HSY_BLACK, .children = children, .release = release, .size = size};
+    return s;
+}
 
 HSY_UNUSED static void hsy_rc_inc(hsy_rc* s) {
     s->count++;
     s->color = HSY_BLACK;
-}
-
-static void hsy_rc_dec(hsy_rc* s) {
-    if (hsy_collecting) return;
-    if (--s->count == 0) {
-        HSY_HELD(s, s->size);
-        s->color = HSY_BLACK;
-        s->release(s);
-        if (!s->buffered) free(s);
-        return;
-    }
-    hsy_rc_suspect(s);
 }
 
 /* `s` lost an owner, or its last name was moved into another value: it may now only be held by
@@ -33,89 +41,132 @@ static void hsy_rc_suspect(hsy_rc* s) {
     s->color = HSY_PURPLE;
     if (s->buffered) return;
     s->buffered = 1;
-    if (hsy_root_count == hsy_root_cap) {
-        hsy_root_cap = hsy_root_cap ? 2 * hsy_root_cap : 64;
-        hsy_roots = hsy_realloc(hsy_roots, hsy_root_cap * sizeof *hsy_roots);
-    }
-    hsy_roots[hsy_root_count++] = s;
-    if (hsy_root_count >= 4096) hsy_collect_cycles();
+    hsy_rc_add(&hsy_roots, s);
 }
 
-static void hsy_mark_gray(hsy_rc* s);
-static void hsy_gray_child(hsy_rc* t) { t->count--; hsy_mark_gray(t); }
+static void hsy_rc_release(hsy_rc* s) {
+    hsy_releasing++;
+    s->release(s);
+    hsy_releasing--;
+    if (!s->buffered) free(s);
+}
+
+static void hsy_rc_dec(hsy_rc* s) {
+    if (hsy_collecting) return;
+    if (--s->count > 0) {
+        hsy_rc_suspect(s);
+        return;
+    }
+    HSY_HELD(s, s->size);
+    s->color = HSY_BLACK;
+    /* Releasing the head of a long chain releases the next, and so on: past some depth, the
+       rest waits for the first to be done rather than using up the stack. */
+    if (hsy_releasing >= 200) {
+        hsy_rc_add(&hsy_unreleased, s);
+        return;
+    }
+    hsy_rc_release(s);
+    if (hsy_releasing == 0) {
+        while (hsy_unreleased.len > 0) hsy_rc_release(hsy_unreleased.items[--hsy_unreleased.len]);
+    }
+}
+
+static void hsy_gray_child(hsy_rc* t) {
+    t->count--;
+    if (t->color == HSY_GRAY) return;
+    t->color = HSY_GRAY;
+    hsy_rc_add(&hsy_walk, t);
+}
 static void hsy_mark_gray(hsy_rc* s) {
     if (s->color == HSY_GRAY) return;
     s->color = HSY_GRAY;
-    s->children(s, hsy_gray_child);
+    hsy_rc_add(&hsy_walk, s);
+    while (hsy_walk.len > 0) {
+        hsy_rc* t = hsy_walk.items[--hsy_walk.len];
+        t->children(t, hsy_gray_child);
+    }
 }
 
-static void hsy_scan_black(hsy_rc* s);
 static void hsy_black_child(hsy_rc* t) {
     t->count++;
-    if (t->color != HSY_BLACK) hsy_scan_black(t);
+    if (t->color == HSY_BLACK) return;
+    t->color = HSY_BLACK;
+    hsy_rc_add(&hsy_walk, t);
 }
+/* Runs inside `hsy_scan`: what that one has left to look at stays below `base`. */
 static void hsy_scan_black(hsy_rc* s) {
+    size_t base = hsy_walk.len;
     s->color = HSY_BLACK;
-    s->children(s, hsy_black_child);
+    hsy_rc_add(&hsy_walk, s);
+    while (hsy_walk.len > base) {
+        hsy_rc* t = hsy_walk.items[--hsy_walk.len];
+        t->children(t, hsy_black_child);
+    }
 }
 
+static void hsy_scan_child(hsy_rc* t) {
+    if (t->color == HSY_GRAY) hsy_rc_add(&hsy_walk, t);
+}
 static void hsy_scan(hsy_rc* s) {
-    if (s->color != HSY_GRAY) return;
-    if (s->count > 0) {
-        hsy_scan_black(s);
-        return;
+    hsy_scan_child(s);
+    while (hsy_walk.len > 0) {
+        hsy_rc* t = hsy_walk.items[--hsy_walk.len];
+        if (t->color != HSY_GRAY) continue;
+        if (t->count > 0) {
+            hsy_scan_black(t);
+            continue;
+        }
+        t->color = HSY_WHITE;
+        t->children(t, hsy_scan_child);
     }
-    s->color = HSY_WHITE;
-    s->children(s, hsy_scan);
 }
 
-static _Thread_local hsy_rc** hsy_white;
-static _Thread_local size_t hsy_white_count, hsy_white_cap;
+static void hsy_white_child(hsy_rc* t) {
+    if (t->color != HSY_WHITE || t->buffered) return;
+    t->color = HSY_BLACK;
+    hsy_rc_add(&hsy_white, t);
+}
 static void hsy_collect_white(hsy_rc* s) {
-    if (s->color != HSY_WHITE || s->buffered) return;
-    s->color = HSY_BLACK;
-    s->children(s, hsy_collect_white);
-    if (hsy_white_count == hsy_white_cap) {
-        hsy_white_cap = hsy_white_cap ? 2 * hsy_white_cap : 64;
-        hsy_white = hsy_realloc(hsy_white, hsy_white_cap * sizeof *hsy_white);
-    }
-    hsy_white[hsy_white_count++] = s;
+    size_t next = hsy_white.len;
+    hsy_white_child(s);
+    for (; next < hsy_white.len; next++) hsy_white.items[next]->children(hsy_white.items[next], hsy_white_child);
 }
 
 static void hsy_collect_cycles(void) {
     size_t kept = 0;
-    for (size_t i = 0; i < hsy_root_count; i++) {
-        hsy_rc* s = hsy_roots[i];
+    hsy_rc** roots = hsy_roots.items;
+    for (size_t i = 0; i < hsy_roots.len; i++) {
+        hsy_rc* s = roots[i];
         if (s->color == HSY_PURPLE && s->count > 0) {
             hsy_mark_gray(s);
-            hsy_roots[kept++] = s;
+            roots[kept++] = s;
         } else {
             s->buffered = 0;
             if (s->color == HSY_BLACK && s->count == 0) free(s);
         }
     }
-    hsy_root_count = 0;
-    for (size_t i = 0; i < kept; i++) hsy_scan(hsy_roots[i]);
+    hsy_roots.len = 0;
+    for (size_t i = 0; i < kept; i++) hsy_scan(roots[i]);
     for (size_t i = 0; i < kept; i++) {
-        hsy_roots[i]->buffered = 0;
-        hsy_collect_white(hsy_roots[i]);
+        roots[i]->buffered = 0;
+        hsy_collect_white(roots[i]);
     }
     // The values of a garbage cycle are released without counting: they all go.
     hsy_collecting = 1;
-    for (size_t i = 0; i < hsy_white_count; i++) {
-        HSY_HELD(hsy_white[i], hsy_white[i]->size);
-        hsy_white[i]->release(hsy_white[i]);
+    for (size_t i = 0; i < hsy_white.len; i++) {
+        HSY_HELD(hsy_white.items[i], hsy_white.items[i]->size);
+        hsy_white.items[i]->release(hsy_white.items[i]);
     }
     hsy_collecting = 0;
-    for (size_t i = 0; i < hsy_white_count; i++) free(hsy_white[i]);
-    hsy_white_count = 0;
+    for (size_t i = 0; i < hsy_white.len; i++) free(hsy_white.items[i]);
+    hsy_white.len = 0;
 }
 
 HSY_UNUSED static void hsy_shared_exit(void) {
     hsy_collect_cycles();
-    free(hsy_roots);
-    free(hsy_white);
-    hsy_roots = hsy_white = NULL;
-    hsy_root_cap = hsy_white_cap = 0;
+    hsy_rc_list* lists[] = {&hsy_roots, &hsy_walk, &hsy_white, &hsy_unreleased};
+    for (size_t i = 0; i < sizeof lists / sizeof *lists; i++) {
+        free(lists[i]->items);
+        *lists[i] = (hsy_rc_list){0};
+    }
 }
-

@@ -14,8 +14,8 @@ priv extern fn c_getcwd(buffer: ptr[u8], length: size) -> Optional[ptr[u8]]
 priv extern fn c_set_env(name: ptr[u8], value: ptr[u8]) -> i32
 @symbol("hsy_unset_env")
 priv extern fn c_unset_env(name: ptr[u8]) -> i32
-@symbol("hsy_wipe")
-priv extern fn wipe(at: ptr[u8], count: size)
+@symbol("hsy_wipe_text")
+priv extern fn wipe_text(at: ptr[u8])
 @symbol("hsy_process_run")
 priv extern fn c_process_run(argv: ptr[Optional[ptr[u8]]], cwd: Optional[ptr[u8]], capture: i32, input: ptr[u8], input_length: size, has_input: i32) -> ptr[u8]
 @symbol("hsy_process_code")
@@ -68,7 +68,8 @@ manual fn secret(name: &str, keep: bool = False) -> Optional[Secret[str]]:
         return None
     const text: str = str.from_c(value)
     if not keep:
-        wipe(value, byte_len(text))
+        # Up to its own end: `text` is longer when the value holds bytes that are not UTF-8.
+        wipe_text(value)
         _ = c_unset_env(name.to_c())
     return Secret(text)
 

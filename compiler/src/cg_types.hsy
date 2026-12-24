@@ -823,23 +823,28 @@ manual fn variants_of(r: &TypeRegistry, id: size) -> vector[(str, vector[(str, T
 # --- `shared[T]`: a reference count and the value, and what the cycle collector needs ---
 
 manual fn contains_shared(r: &TypeRegistry, ty: &Type) -> bool:
-    mut seen: vector[size] = []
+    mut seen: set[str] = set()
     return holds_shared(r, ty, &mut seen)
 
-manual fn holds_shared(r: &TypeRegistry, ty: &Type, seen: &mut vector[size]) -> bool:
+# `seen`: the structs and enums already looked into, which may hold themselves.
+manual fn holds_shared(r: &TypeRegistry, ty: &Type, seen: &mut set[str]) -> bool:
     match ty.kind:
         case Kind.Shared:
             return True
         case Kind.Struct:
-            for id in seen:
-                if id == ty.id:
-                    return False
-            seen.push(ty.id)
+            const key: str = f"struct {ty.id}"
+            if key in seen:
+                return False
+            seen.add(key)
             for f in &r.table.structs[ty.id].fields:
                 if holds_shared(r, &f.ty, seen):
                     return True
             return False
         case Kind.Enum:
+            const key: str = f"enum {ty.id}"
+            if key in seen:
+                return False
+            seen.add(key)
             for v in &r.table.enums[ty.id].variants:
                 for f in &v.fields:
                     if holds_shared(r, &f.ty, seen):
@@ -1026,7 +1031,8 @@ manual fn show_body(r: &mut TypeRegistry, ty: &Type) -> str:
         case Kind.Heap:
             return f"    {show_fn(r, &ty.args[0])}(out, *v);\n"
         case Kind.Shared:
-            return f"    {show_fn(r, &ty.args[0])}(out, &(*v)->value);\n"
+            # A value that holds itself is written `...` inside itself, as Python writes it.
+            return f"    if ((*v)->rc.shown) {{ hsy_str_append(out, \"...\", 3); return; }}\n    (*v)->rc.shown = 1;\n    {show_fn(r, &ty.args[0])}(out, &(*v)->value);\n    (*v)->rc.shown = 0;\n"
         case Kind.Optional:
             const show: str = show_fn(r, &ty.args[0])
             return f"    if (v->has) {show}(out, &v->value); else hsy_str_append(out, \"None\", 4);\n"

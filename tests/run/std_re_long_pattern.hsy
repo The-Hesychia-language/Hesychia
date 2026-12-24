@@ -1,0 +1,13 @@
+from io import print
+import re
+
+# A pattern longer than the stack is deep, in a row and as a choice.
+managed fn main():
+    word = "".join(["a" for _ in range(9000)])
+    print(f"{len(re.matches(word, word + "b"))}")
+    choice = "|".join([f"{i}x" for i in range(9000)])
+    print(f"{re.find_all(choice, "7x 8999x 9001x")}")
+    print(f"{re.find_all("(ab|a)(c|bcd)(d*)|z", "abcd z")}")
+# expect: 1
+# expect: ['7x', '8999x', '1x']
+# expect: ['abcd', 'z']

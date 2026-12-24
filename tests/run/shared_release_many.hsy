@@ -1,0 +1,36 @@
+from io import print
+
+managed struct Node:
+    name: str
+    next: vector[shared[Node]]
+
+managed fn node(name: str) -> shared[Node]:
+    return shared(Node(name=name, next=[]))
+
+# `r` had two owners, and goes away with more items than the collector waits for: it does not
+# run while they are released one after the other.
+managed fn build(keep: vector[shared[Node]]):
+    r = node("root")
+    for k in keep:
+        r.next.push(k)
+    q = r
+    r = node("other")
+    print(q.name)
+
+managed fn main():
+    keep = [node(f"n{i}") for i in range(9000)]
+    build(keep)
+    # The same for items taken out of a value that stays.
+    p = node("p")
+    for k in keep:
+        k.next.push(p)
+        p.next.push(k)
+    p.next.clear()
+    print(f"{len(p.next)} {keep[10].next[0].name}")
+    for k in keep:
+        p.next.push(k)
+    p.next = []
+    print(f"{len(p.next)} {keep[8999].name}")
+# expect: root
+# expect: 0 p
+# expect: 0 n8999

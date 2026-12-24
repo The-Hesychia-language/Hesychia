@@ -1,0 +1,27 @@
+from io import print
+
+managed struct Link:
+    value: i32
+    next: Optional[shared[Link]]
+
+managed struct Node:
+    value: i32
+    links: vector[shared[Node]]
+
+# Chains longer than the stack is deep: released, then walked by the collector while in use, then
+# found to be a cycle.
+managed fn main():
+    head = shared(Link(value=0, next=None))
+    for i in range(200000):
+        head = shared(Link(value=i, next=head))
+    print(f"{head.value}")
+    first = shared(Node(value=0, links=[]))
+    last = first
+    for i in range(100000):
+        n = shared(Node(value=i, links=[]))
+        n.links.push(last)
+        last.links.push(n)
+        last = n
+    print(f"{last.value} {first.links[0].value}")
+# expect: 199999
+# expect: 99999 0

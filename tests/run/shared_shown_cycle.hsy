@@ -1,0 +1,17 @@
+from io import print
+
+managed struct Node:
+    name: str
+    next: vector[shared[Node]]
+
+# A value that holds itself is written `...` inside itself, and whole the next time.
+managed fn main():
+    a = shared(Node(name="a", next=[]))
+    b = shared(Node(name="b", next=[a, a]))
+    print(f"{b}")
+    a.next.push(b)
+    print(f"{a}")
+    print(f"{b}")
+# expect: Node(name='b', next=[Node(name='a', next=[]), Node(name='a', next=[])])
+# expect: Node(name='a', next=[Node(name='b', next=[..., ...])])
+# expect: Node(name='b', next=[Node(name='a', next=[...]), Node(name='a', next=[...])])

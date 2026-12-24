@@ -252,6 +252,8 @@ manual fn emit_builtin(e: &mut Emitter, op: Builtin, args: &vector[ExprId], ty: 
     const text: Optional[str] = emit_text_builtin(e, op, args)
     if text is not None:
         return text
+    if on_atomic(op) and needs_order(e, args):
+        return emit_atomic_in_order(e, op, args, ty)
     if takes_in_order(op) and needs_order(e, args):
         const passed: Passed = pass_args(e, args, False)
         const code: str = emit_builtin_with(e, op, args, &passed.values, ty)
@@ -262,10 +264,30 @@ manual fn emit_builtin(e: &mut Emitter, op: Builtin, args: &vector[ExprId], ty: 
         values.push(emit_expr(e, a))
     return emit_builtin_with(e, op, args, &values, ty)
 
+# Operations on the place of an `atomic`, their first argument, with others.
+manual fn on_atomic(op: Builtin) -> bool:
+    match op:
+        case Builtin.AtomicStore | Builtin.AtomicAdd | Builtin.AtomicSub | Builtin.AtomicExchange | Builtin.AtomicCompareExchange:
+            return True
+        case _:
+            return False
+
+# `total.add(f(x))`: the arguments are computed in order, and the atomic is reached where it is.
+# Taken in order as the others, it would be a copy, and the threads would lose what they add.
+manual fn emit_atomic_in_order(e: &mut Emitter, op: Builtin, args: &vector[ExprId], ty: &Type) -> str:
+    const at: str = temp(e, "atomic")
+    const place: str = emit_expr(e, args[0])
+    mut passed: Passed = pass_args(e, &args[1:], False)
+    passed.setup = f"__typeof__({place})* {at} = &({place}); " + passed.setup
+    passed.values.insert(0, f"(*{at})")
+    const code: str = emit_builtin_with(e, op, args, &passed.values, ty)
+    const result: str = c_type(&mut e.types, ty)
+    return around_call(e, &passed, &code, &result)
+
 # Operations that take the address of a value and other arguments.
 manual fn takes_in_order(op: Builtin) -> bool:
     match op:
-        case Builtin.VecPush | Builtin.VecInsert | Builtin.VecRemove | Builtin.VecSwap | Builtin.StrByte | Builtin.WrappingAdd | Builtin.WrappingSub | Builtin.WrappingMul | Builtin.VolatileWrite | Builtin.ChanSend | Builtin.AtomicStore | Builtin.AtomicAdd | Builtin.AtomicSub | Builtin.AtomicExchange | Builtin.AtomicCompareExchange | Builtin.SimdNew | Builtin.MultiplyPairs:
+        case Builtin.VecPush | Builtin.VecInsert | Builtin.VecRemove | Builtin.VecSwap | Builtin.StrByte | Builtin.WrappingAdd | Builtin.WrappingSub | Builtin.WrappingMul | Builtin.VolatileWrite | Builtin.ChanSend | Builtin.SimdNew | Builtin.MultiplyPairs:
             return True
         case _:
             return False
@@ -388,7 +410,8 @@ manual fn emit_shared_new(e: &mut Emitter, inner: &Type, value: &str) -> str:
     const block: str = shared_block(&mut e.types, inner)
     const hooks: (str, str) = shared_hooks(&mut e.types, inner)
     const name: str = temp(e, "shared")
-    return f"({{ {block}* {name} = hsy_alloc(sizeof *{name}); {name}->rc = (hsy_rc){{1, 0, 0, {hooks[0]}, {hooks[1]}, sizeof *{name}}}; {name}->value = {value}; {name}; }})"
+    const held: str = temp(e, "held")
+    return f"({{ {c_type(&mut e.types, inner)} {held} = {value}; {block}* {name} = hsy_rc_new(sizeof *{name}, {hooks[0]}, {hooks[1]}); {name}->value = {held}; {name}; }})"
 
 # `x.take()`: the value, and an empty one of the same type left behind.
 manual fn emit_take(e: &mut Emitter, ty: &Type, place: &str) -> str:

@@ -28,9 +28,9 @@ __attribute__((noreturn, cold, noinline)) HSY_UNUSED static void hsy_out_of_rang
 }
 
 /* Where the program is, in a debug build or under `hsy test`: the file and line of the
-   statement of the program's own code that runs, which a panic or an uncaught error names. */
-HSY_UNUSED static int hsy_where_line;
-HSY_UNUSED static const char* hsy_where_file = "";
+   statement of the program's own code that this thread runs, which a panic or an uncaught error names. */
+HSY_UNUSED static _Thread_local int hsy_where_line;
+HSY_UNUSED static _Thread_local const char* hsy_where_file = "";
 HSY_UNUSED static void hsy_where(void) {
     if (hsy_where_line) fprintf(stderr, "at %s:%d\n", hsy_where_file, hsy_where_line);
 }
@@ -387,6 +387,10 @@ void hsy_wipe(uint8_t* p, size_t n) {
     for (size_t i = 0; i < n; i++) v[i] = 0;
     __asm__ __volatile__("" : : "r"(p) : "memory");
 }
+
+/* The same for a C text, up to its end: for a variable of the environment, in place. */
+void hsy_wipe_text(char* text);
+void hsy_wipe_text(char* text) { hsy_wipe((uint8_t*)text, strlen(text)); }
 
 /* Whether `n` bytes are the same, in a time that depends on `n` alone and not on where they
    differ: for `crypto.equal` and `Secret`'s `==`. */

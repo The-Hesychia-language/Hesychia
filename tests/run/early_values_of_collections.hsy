@@ -1,0 +1,97 @@
+from io import print
+
+# What an expression computed before a list, a place or an `elif` that raises is released.
+
+managed fn both(a: str, b: vector[i32]) -> str:
+    return a + f"{b}"
+
+managed fn after_text(words: vector[str]) -> str:
+    return both("some text before the list ".upper(), [i32(w) for w in words])
+
+managed fn in_tuple(words: vector[str]) -> i32:
+    x = ("some text before the list ".upper(), [(w.upper(), i32(w)) for w in words])
+    return x[1][0][1]
+
+managed fn in_list(words: vector[str]) -> vector[str]:
+    return ["some text before the list ".upper(), f"{[i32(w) for w in words]}"]
+
+manual fn position(s: &str) -> size raises ParseError:
+    return size(check i32(s))
+
+manual fn number(s: &str) -> i32 raises ParseError:
+    return check i32(s)
+
+manual fn set(v: &mut vector[str], s: &str) raises ParseError:
+    v[check position(s)] = "a value computed first".upper()
+
+manual fn add(v: &mut vector[str], s: &str) raises ParseError:
+    v[check position(s)] += "!".upper()
+
+manual fn set_from(v: &mut vector[str], s: &str) raises ParseError:
+    v[check position(&s.strip())] = v[check position(&f"{s}")].copy() + "?".upper()
+
+manual fn same(a: &str, b: i32) -> bool:
+    return len(a) == size(b)
+
+manual fn branch(s: &str) -> i32 raises ParseError:
+    if len(s) == 100:
+        return 1
+    elif same(&"abc".upper(), check number(s)):
+        return 2
+    elif len(s) == 50:
+        return 3
+    elif same(&"abcd".upper(), check number(&(s.copy() + "0"))):
+        return 4
+    else:
+        return 5
+
+manual fn places():
+    mut v: vector[str] = ["x".upper(), "y".upper()]
+    for s in ["1", "z"]:
+        try:
+            check set(&mut v, &s)
+        except e:
+            print(f"set {e.text}")
+        try:
+            check add(&mut v, &s)
+        except e:
+            print(f"add {e.text}")
+        try:
+            check set_from(&mut v, &s)
+        except e:
+            print(f"set_from {e.text}")
+    print(f"{v}")
+    for s in ["3", "7", "z"]:
+        try:
+            print(f"{check branch(&s)}")
+        except e:
+            print(f"branch {e.text}")
+
+managed fn main():
+    for words in [["1", "2"], ["1", "x"]]:
+        try:
+            print(after_text(words))
+        except ParseError as e:
+            print(e.text)
+        try:
+            print(f"{in_tuple(words)}")
+        except ParseError as e:
+            print(e.text)
+        try:
+            print(f"{in_list(words)}")
+        except ParseError as e:
+            print(e.text)
+    places()
+# expect: SOME TEXT BEFORE THE LIST [1, 2]
+# expect: 1
+# expect: ['SOME TEXT BEFORE THE LIST ', '[1, 2]']
+# expect: x
+# expect: x
+# expect: x
+# expect: set z
+# expect: add z
+# expect: set_from z
+# expect: ['X', 'A VALUE COMPUTED FIRST!?']
+# expect: 2
+# expect: 5
+# expect: branch z

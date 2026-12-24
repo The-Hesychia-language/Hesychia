@@ -45,7 +45,8 @@ static void hsy_net_failed(void) {
 #endif
 }
 
-/* Waits until `s` can be read (or written, with `writing`), `seconds` at most. */
+/* Waits until `s` can be read (or written, with `writing`), `seconds` at most; 0 waits without
+   limit. */
 static bool hsy_net_ready(hsy_sock s, double seconds, bool writing) {
 #ifdef _WIN32
     /* A connection refused shows among the exceptions, and nowhere else. */
@@ -56,13 +57,13 @@ static bool hsy_net_ready(hsy_sock s, double seconds, bool writing) {
     struct timeval limit;
     limit.tv_sec = (long)seconds;
     limit.tv_usec = (long)((seconds - (double)(long)seconds) * 1e6);
-    int found = select(0, writing ? NULL : &set, writing ? &set : NULL, writing ? &refused : NULL, &limit);
+    int found = select(0, writing ? NULL : &set, writing ? &set : NULL, writing ? &refused : NULL, seconds > 0 ? &limit : NULL);
 #else
     /* `poll`, as `select` writes out of its sets for a socket numbered 1024 or more. */
     struct pollfd end = { s, writing ? POLLOUT : POLLIN, 0 };
     double wait = seconds * 1000.0;
     int found;
-    do found = poll(&end, 1, wait > 2147483647.0 ? 2147483647 : wait < 1.0 ? 1 : (int)wait); while (found < 0 && errno == EINTR);
+    do found = poll(&end, 1, seconds <= 0 ? -1 : wait > 2147483647.0 ? 2147483647 : wait < 1.0 ? 1 : (int)wait); while (found < 0 && errno == EINTR);
 #endif
     if (found > 0) return true;
     if (found == 0) snprintf(hsy_net_reason, sizeof hsy_net_reason, "timed out");

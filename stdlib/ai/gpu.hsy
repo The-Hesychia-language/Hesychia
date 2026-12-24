@@ -392,10 +392,13 @@ priv manual fn block(r: &Runner, m: &Model, s: &mut State, tokens: &vector[u32],
         check matvec(r, &layer.v, r.xb, 0, c.dim, r.v, 0, kv_dim, count)
         if layer.q_bias != 0:
             check add(r, r.q, layer.q_bias, count * q_dim, q_dim)
+        if layer.k_bias != 0:
             check add(r, r.k, layer.k_bias, count * kv_dim, kv_dim)
+        if layer.v_bias != 0:
             check add(r, r.v, layer.v_bias, count * kv_dim, kv_dim)
         if layer.q_norm != 0:
             check norm(r, r.q, 0, layer.q_norm, r.q, 0, c.head_dim, count * c.heads, c.eps)
+        if layer.k_norm != 0:
             check norm(r, r.k, 0, layer.k_norm, r.k, 0, c.head_dim, count * c.kv_heads, c.eps)
         check dispatch(r, r.rope, &[r.q, r.speeds], &[u32(c.heads), u32(c.head_dim), u32(s.pos), neox, 0, u32(count), u32(q_dim)], (count * q_dim // 2 + 63) // 64)
         check dispatch(r, r.rope, &[r.k, r.speeds], &[u32(c.kv_heads), u32(c.head_dim), u32(s.pos), neox, 0, u32(count), u32(kv_dim)], (count * kv_dim // 2 + 63) // 64)

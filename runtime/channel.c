@@ -50,25 +50,12 @@ static void hsy_chan_wake(hsy_chan* c) {
     }
 }
 
-/* With the lock held: drops what is queued. */
-static void hsy_chan_drain(hsy_chan* c) {
-    while (c->head) {
-        hsy_chan_node* node = c->head;
-        c->head = node->next;
-        if (c->drop_item) c->drop_item(node->data);
-        free(node);
-    }
-    c->tail = NULL;
-}
-
-/* With the lock held: frees the channel once both ends are gone, and unlocks it otherwise. */
+/* With the lock held: gives it back, and frees the channel once both ends are gone. The queue is
+   empty then: the receiver took what was left with it, and nothing is queued after. */
 static void hsy_chan_release(hsy_chan* c) {
-    if (c->senders || c->receiving) {
-        pthread_mutex_unlock(&c->lock);
-        return;
-    }
-    hsy_chan_drain(c);
+    bool ended = !c->senders && !c->receiving;
     pthread_mutex_unlock(&c->lock);
+    if (!ended) return;
     pthread_mutex_destroy(&c->lock);
     pthread_cond_destroy(&c->ready);
     free(c);
@@ -123,7 +110,17 @@ HSY_UNUSED static void hsy_chan_drop_sender(hsy_chan* c) {
 HSY_UNUSED static void hsy_chan_drop_receiver(hsy_chan* c) {
     pthread_mutex_lock(&c->lock);
     c->receiving = false;
-    hsy_chan_drain(c);
+    hsy_chan_node* node = c->head;
+    c->head = c->tail = NULL;
+    void (*drop_item)(void*) = c->drop_item;
     hsy_chan_release(c);
+    /* Without the lock: a message may hold a sender of this very channel, which takes it, and
+       frees the channel when it is the last. */
+    while (node) {
+        hsy_chan_node* next = node->next;
+        if (drop_item) drop_item(node->data);
+        free(node);
+        node = next;
+    }
 }
 

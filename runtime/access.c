@@ -1,7 +1,7 @@
 /* Who owns a file and who may use it, for `defsec.integrity`: on Unix, its owner's uid and its
    mode in octal (setuid, setgid and sticky bits included); on Windows, its owner's SID and its
-   DACL in SDDL. A link is described itself, and its target read. Kept per thread until the
-   next query. */
+   DACL in SDDL. A link is described itself, and its target read. Kept per thread until
+   `hsy_access_end`. */
 #ifdef _WIN32
 #include <windows.h>
 #include <aclapi.h>
@@ -15,11 +15,17 @@ static _Thread_local char hsy_access_owner_text[256];
 static _Thread_local char* hsy_access_permissions_text;
 static _Thread_local char hsy_access_target_text[4096];
 
+/* Once what a query found has been read. */
+void hsy_access_end(void);
+void hsy_access_end(void) {
+    free(hsy_access_permissions_text);
+    hsy_access_permissions_text = NULL;
+}
+
 /* 0 when `path` was read. */
 int hsy_access_query(const char* path);
 int hsy_access_query(const char* path) {
-    free(hsy_access_permissions_text);
-    hsy_access_permissions_text = NULL;
+    hsy_access_end();
     hsy_access_owner_text[0] = 0;
     hsy_access_target_text[0] = 0;
 #ifdef _WIN32

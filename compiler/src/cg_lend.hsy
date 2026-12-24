@@ -170,6 +170,9 @@ manual fn may_change(e: &Emitter, id: ExprId, name: &str) -> bool:
             return n == name and ty.kind == Kind.Ref and ty.flag
         case ExprKind.LambdaOf(_, _, _, _, _):
             return mentions(e, id, name)
+        # Moved away, it is left empty.
+        case ExprKind.Move(_, root):
+            return root == name
         case ExprKind.Binary(_, left, right):
             return may_change(e, left, name) or may_change(e, right, name)
         case ExprKind.TernaryOf(cond, yes, no, _):

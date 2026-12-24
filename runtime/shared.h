@@ -3,6 +3,7 @@ struct hsy_rc {
     size_t count;
     uint8_t color;
     uint8_t buffered;
+    uint8_t shown;    /* being written by an f-string: a cycle comes back here */
     void (*children)(hsy_rc*, void (*)(hsy_rc*));
     void (*release)(hsy_rc*);
     size_t size;

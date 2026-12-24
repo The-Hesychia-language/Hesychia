@@ -1438,6 +1438,10 @@ manual fn check_assign(tables: &mut Tables, c: &mut Checker, target: ExprId, op:
     mut ty: Type = simple(Kind.Void)
     mut refilled: Optional[size] = None
     mut inferred: Optional[str] = None
+    # The variables the place is read from, when it is a part of one.
+    mut holders: vector[str] = []
+    if not is_name(tables, c, target):
+        expr_names(tables, c, target, &mut holders)
     match expr_kind(tables, c, target):
         case ExprKind.Name(name):
             const found: Optional[(size, size)] = find(c, &name)
@@ -1479,6 +1483,8 @@ manual fn check_assign(tables: &mut Tables, c: &mut Checker, target: ExprId, op:
         c.refilled = outer
         raise u
     c.refilled = outer
+    # `x.next = f(x)`: the value is computed before the place is reached.
+    check check_still_held(tables, c, &holders, expr_span(tables, c, target))
     if op is None and written is not None:
         for each in &before:
             if len(in_both(&[each.copy()], &changed)) == 0:
@@ -3164,6 +3170,26 @@ manual fn is_arena(tables: &Tables, id: size) -> bool:
 # `a[i]`: any integer index, checked against the length when the program runs; `pair[0]` a
 # position written as a number.
 manual fn check_index(tables: &mut Tables, c: &mut Checker, id: ExprId) -> Type raises Located | Unsupported:
+    mut names: vector[str] = []
+    match expr_kind(tables, c, id):
+        case ExprKind.Index(base, _):
+            expr_names(tables, c, base, &mut names)
+        case _:
+            pass
+    const ty: Type = check check_item(tables, c, id)
+    # `x.items[take(x)]`: the index is computed before the item is looked for.
+    check check_still_held(tables, c, &names, expr_span(tables, c, id))
+    return ty
+
+# Fails if one of the variables a place is read from was moved by what is computed before the
+# place is reached: it would be looked for in a variable left empty. `managed` moves a copy.
+manual fn check_still_held(tables: &Tables, c: &mut Checker, names: &vector[str], span: Span) raises Located:
+    for name in names:
+        const var: Optional[Var] = local(c, name)
+        if var is not None and var.id in c.moved:
+            check check_not_moved(tables, c, var.id, name, span)
+
+manual fn check_item(tables: &mut Tables, c: &mut Checker, id: ExprId) -> Type raises Located | Unsupported:
     const span: Span = expr_span(tables, c, id)
     mut base: ExprId = id
     mut index: ExprId = id
@@ -3705,11 +3731,14 @@ manual fn check_library_call(tables: &mut Tables, c: &mut Checker, call: ExprId,
     const written: Optional[ExprId] = text
     if written is None:
         raise error(c.file, span, "`print` takes the text to write")
+    mut holders: vector[str] = []
+    expr_names(tables, c, written, &mut holders)
     const text_arg: ExprId = check text_operand(tables, c, written)
     mut after: ExprId = new_node(tables, c, ExprKind.Str("\n"), span, &simple(Kind.Str))
     const given_end: Optional[ExprId] = end
     if given_end is not None:
         after = check text_operand(tables, c, given_end)
+        check check_still_held(tables, c, &holders, expr_span(tables, c, written))
     const stream: Optional[ExprId] = to
     if stream is not None:
         check check_stream(tables, c, stream)
@@ -3875,6 +3904,7 @@ manual fn check_fn_call(tables: &mut Tables, c: &mut Checker, call: ExprId, call
         all.push(arg)
         passed.push(arg)
     check check_call_conflicts(tables, c, &receiver, &all, before)
+    check check_lent_held(tables, c, &receiver, &all)
     rewrite(c, call, ExprKind.CallTo(callee.copy(), [], passed, sig.c_name.copy()))
     return sig.ret.copy()
 
@@ -4064,6 +4094,29 @@ manual fn check_arg_as_written(tables: &mut Tables, c: &mut Checker, arg: ExprId
 # How one argument uses its variable: 0 read, 1 borrowed, 2 borrowed with `&mut`, 3 moved.
 manual fn conflicts(a: i32, b: i32) -> bool:
     return a == 2 or b == 2 or (a == 3 and b == 1) or (a == 1 and b == 3)
+
+# Fails if a value lent to a call was moved by an argument after it, `f(&x, x)`: the call would be
+# lent a variable left empty.
+manual fn check_lent_held(tables: &Tables, c: &mut Checker, pre: &Optional[Pre], ordered: &vector[Optional[ExprId]]) raises Located:
+    mut lent: vector[ExprId] = []
+    const receiver: Optional[Pre] = pre.copy()
+    if receiver is not None and receiver.borrowed is not None:
+        lent.push(receiver.id)
+    for slot in ordered:
+        const arg: Optional[ExprId] = slot
+        if arg is None:
+            continue
+        match expr_kind(tables, c, arg):
+            case ExprKind.AddrOf(_, inner):
+                lent.push(inner)
+            case _:
+                if f"{c.file}:{arg.at}" in c.lent:
+                    lent.push(arg)
+    for id in &lent:
+        const place: Optional[Place] = place_of(tables, c, id)
+        if place is not None and place.var in c.moved:
+            const root: str = place.text.split(".")[0].split("[")[0]
+            check check_not_moved(tables, c, place.var, &root, expr_span(tables, c, id))
 
 # Within one call, a value borrowed with `&mut` cannot be used by any other argument, and a
 # moved value cannot also be borrowed; separate fields of a struct are separate values. A method that changes its receiver may still be given
@@ -4647,6 +4700,16 @@ manual fn method_sig(ty: &Type, name: &str) -> Optional[MethodSig]:
 
 # `x.len()`, `v.push(x)`, `"...".to_c()` and the other methods of `str` and `vector`.
 manual fn check_builtin_method(tables: &mut Tables, c: &mut Checker, call: ExprId, receiver: ExprId, ty: &Type, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
+    mut holders: vector[str] = []
+    expr_names(tables, c, receiver, &mut holders)
+    const result: Type = check check_method_of(tables, c, call, receiver, ty, name, args, span)
+    # `x.items.push(f(x))`: the arguments are computed before the method changes its value.
+    # `t.join()` takes `t` itself.
+    if ty.kind != Kind.Thread:
+        check check_still_held(tables, c, &holders, expr_span(tables, c, receiver))
+    return result
+
+manual fn check_method_of(tables: &mut Tables, c: &mut Checker, call: ExprId, receiver: ExprId, ty: &Type, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
     mut with_receiver: vector[ExprId] = [receiver]
     for arg in args:
         with_receiver.push(arg)
@@ -6335,6 +6398,7 @@ manual fn check_value_call(tables: &mut Tables, c: &mut Checker, call: ExprId, c
         check check_arg(tables, c, args[i], &function.args[i])
         ordered.push(args[i])
     check check_call_conflicts(tables, c, &None, &ordered, before)
+    check check_lent_held(tables, c, &None, &ordered)
     note_run(c, callee)
     rewrite(c, call, ExprKind.CallValue(function_node(tables, c, callee, span), args.copy()))
     return function.args[count].copy()
@@ -7106,23 +7170,28 @@ manual fn outside_write(c: &Checker, place: &str, span: Span) raises Located:
 
 # Whether a value of `ty` holds a `shared` value somewhere.
 manual fn contains_shared(tables: &Tables, ty: &Type) -> bool:
-    mut seen: vector[size] = []
+    mut seen: set[str] = set()
     return holds_shared(tables, ty, &mut seen)
 
-manual fn holds_shared(tables: &Tables, ty: &Type, seen: &mut vector[size]) -> bool:
+# `seen`: the structs and enums already looked into, which may hold themselves.
+manual fn holds_shared(tables: &Tables, ty: &Type, seen: &mut set[str]) -> bool:
     match ty.kind:
         case Kind.Shared:
             return True
         case Kind.Struct:
-            for id in seen:
-                if id == ty.id:
-                    return False
-            seen.push(ty.id)
+            const key: str = f"struct {ty.id}"
+            if key in seen:
+                return False
+            seen.add(key)
             for f in &tables.types.structs[ty.id].fields:
                 if holds_shared(tables, &f.ty, seen):
                     return True
             return False
         case Kind.Enum:
+            const key: str = f"enum {ty.id}"
+            if key in seen:
+                return False
+            seen.add(key)
             for v in &tables.types.enums[ty.id].variants:
                 for f in &v.fields:
                     if holds_shared(tables, &f.ty, seen):

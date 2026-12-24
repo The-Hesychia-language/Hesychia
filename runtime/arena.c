@@ -65,6 +65,12 @@ uint8_t* hsy_arena_new(size_t page) {
     a->generation = hsy_arena_next_generation();
     return (uint8_t*)a;
 }
+/* Where the next bytes of `page` go: an address that is a multiple of `align`, which may be more
+   than the page itself is aligned to. */
+static size_t hsy_page_next(const hsy_page* page, size_t align) {
+    uintptr_t base = (uintptr_t)page;
+    return (size_t)(((base + page->used + align - 1) & ~(uintptr_t)(align - 1)) - base);
+}
 uint8_t* hsy_arena_bytes(uint8_t* arena, size_t count, size_t align);
 uint8_t* hsy_arena_bytes(uint8_t* arena, size_t count, size_t align) {
     hsy_arena* a = (hsy_arena*)arena;
@@ -73,7 +79,7 @@ uint8_t* hsy_arena_bytes(uint8_t* arena, size_t count, size_t align) {
     }
     if (count > (size_t)-1 / 4 || align > (size_t)-1 / 4) hsy_panic("mem: more bytes asked for than there can be");
     hsy_page* page = a->pages;
-    size_t at = (page->used + align - 1) & ~(align - 1);
+    size_t at = hsy_page_next(page, align);
     if (at + count > page->size || at < page->used) {
         /* A new page, large enough for this request when it is larger than a page. */
         size_t need = sizeof(hsy_page) + align + count;
@@ -82,7 +88,7 @@ uint8_t* hsy_arena_bytes(uint8_t* arena, size_t count, size_t align) {
         fresh->next = a->pages;
         a->pages = fresh;
         page = fresh;
-        at = (page->used + align - 1) & ~(align - 1);
+        at = hsy_page_next(page, align);
     }
     page->used = at + count;
     return (uint8_t*)page + at;

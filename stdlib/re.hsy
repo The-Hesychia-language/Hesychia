@@ -541,6 +541,19 @@ priv manual fn emit(prog: &mut Program, owned i: Inst) -> size raises PatternErr
     prog.insts.push(i)
     return len(prog.insts) - 1
 
+# The parts of `abc` or `a|b|c`, whose node holds all but the last on its left, in order. They are
+# listed rather than reached by recursion: a pattern may be longer than the stack is deep.
+priv manual fn chain(p: &Parsed, index: size) -> vector[size]:
+    const kind: u8 = p.nodes[index].kind
+    mut parts: vector[size] = []
+    mut at: size = index
+    while p.nodes[at].kind == kind:
+        parts.push(p.nodes[at].right)
+        at = p.nodes[at].left
+    parts.push(at)
+    parts.reverse()
+    return parts
+
 priv manual fn compile_node(p: &Parsed, index: size, prog: &mut Program) raises PatternError:
     const kind: u8 = p.nodes[index].kind
     const code: u32 = p.nodes[index].code
@@ -553,16 +566,20 @@ priv manual fn compile_node(p: &Parsed, index: size, prog: &mut Program) raises 
         i.negated = p.nodes[index].negated
         check emit(prog, i)
     elif kind == CONCAT:
-        check compile_node(p, left, prog)
-        check compile_node(p, right, prog)
+        for part in chain(p, index):
+            check compile_node(p, part, prog)
     elif kind == ALT:
-        const split: size = check emit(prog, inst(SPLIT, 0, 0, 0))
-        prog.insts[split].x = len(prog.insts)
-        check compile_node(p, left, prog)
-        const jump: size = check emit(prog, inst(JUMP, 0, 0, 0))
-        prog.insts[split].y = len(prog.insts)
-        check compile_node(p, right, prog)
-        prog.insts[jump].x = len(prog.insts)
+        const options: vector[size] = chain(p, index)
+        mut jumps: vector[size] = []
+        for i in range(len(options) - 1):
+            const split: size = check emit(prog, inst(SPLIT, 0, 0, 0))
+            prog.insts[split].x = len(prog.insts)
+            check compile_node(p, options[i], prog)
+            jumps.push(check emit(prog, inst(JUMP, 0, 0, 0)))
+            prog.insts[split].y = len(prog.insts)
+        check compile_node(p, options[len(options) - 1], prog)
+        for jump in jumps:
+            prog.insts[jump].x = len(prog.insts)
     elif kind == GROUP:
         if code > 0:
             check emit(prog, inst(SAVE, code * 2, 0, 0))

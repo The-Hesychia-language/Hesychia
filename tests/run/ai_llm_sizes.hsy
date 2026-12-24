@@ -1,0 +1,33 @@
+from io import print, IoError
+from ai import embed, llm
+import fs
+
+# A model file whose parts do not go together is refused when it is loaded: the kernels go through
+# its tensors by address.
+
+# Writes the fixture with the bytes at `offset` after the text `after` set to `byte`.
+managed fn altered(after: str, offset: i64, byte: u8):
+    data = embed_bytes("lib/tiny_embed.gguf")
+    word = after.bytes()
+    for at in range(len(data) - len(word)):
+        if data[at] == word[0] and data[at:at + len(word)] == word:
+            data[at + len(word) + offset] = byte
+            break
+    fs.write_bytes("hsy-ai-sizes.gguf", data)
+    try:
+        embed.load("hsy-ai-sizes.gguf")
+        print("loaded")
+    except llm.LlmError as e:
+        print(e.reason)
+    except IoError as e:
+        print(e.reason)
+
+managed fn main():
+    # A name is followed by the number of dimensions, then by each; a setting by its type.
+    altered("blk.0.attn_q_norm.weight", 4, 1)
+    altered("blk.1.attn_k_norm.weight", 4, 7)
+    altered("qwen3.attention.head_count_kv", 4, 3)
+    fs.remove("hsy-ai-sizes.gguf")
+# expect: layer 0: `attn_q_norm.weight` has 1 numbers, where 8 were expected
+# expect: layer 1: `attn_k_norm.weight` has 7 numbers, where 8 were expected
+# expect: 4 heads cannot share 3 key-value heads

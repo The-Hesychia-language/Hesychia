@@ -1,0 +1,52 @@
+from io import print, read, File, IoError
+from thread import scope, spawn
+import net
+
+# Both ends of a TLS connection written by a thread while another reads it.
+
+manual fn write_lines(c: &File, count: i32):
+    for i in range(count):
+        print(f"line {i} of a text long enough to fill a few records", to=c)
+    print("end", to=c)
+
+manual fn count_lines(c: &File) -> i32:
+    mut n: i32 = 0
+    try:
+        while True:
+            const line: Optional[str] = check read(c)
+            if line is None or line == "end":
+                break
+            n += 1
+    except e:
+        print(e.reason)
+    return n
+
+manual fn talk(c: &File) -> i32:
+    mut n: i32 = 0
+    with scope() as s:
+        s.spawn(write_lines, c, 500)
+        n = count_lines(c)
+    return n
+
+manual fn serve(owned listener: net.Listener) -> i32:
+    try:
+        return talk(&check net.accept(&listener))
+    except e:
+        print(e.reason)
+    return -1
+
+manual fn run() raises IoError:
+    const made: net.Certificate = check net.certificate("localhost")
+    const listener: net.Listener = check net.listen_tls("127.0.0.1", 47219, &made, timeout=20.0)
+    const server: thread[i32] = spawn(serve, listener)
+    const c: File = check net.connect_tls("127.0.0.1", 47219, timeout=20.0, verify=False)
+    print(f"{talk(&c)}")
+    print(f"{server.join()}")
+
+manual fn main():
+    try:
+        check run()
+    except e:
+        print(e.reason)
+# expect: 500
+# expect: 500
