@@ -255,6 +255,8 @@ An error raised in the middle of an expression releases what the expression had 
 
 Values that own memory (`str`, `vector`, `heap`, and anything containing them) are released when their variable goes out of scope, including on `return`, `break` and `continue`. Assigning a new value releases the old one. Moving a value out of a variable leaves it empty in the generated C, so it is never released twice; the checker refuses any later use of it. A struct without `Drop` whose fields are all copied (numbers, `bool`, `char`, plain enums, references, and other such structs) is copied like a number: it is passed and assigned without `&` or `owned`, and stays usable. `x.take()` moves a `str`, `vector`, `Optional`, `dict` or `set` out of a field, leaving an empty one in its place. A value made on the spot, `&s.rest()` or `&f"{a}{b}"`, is lent to the call that borrows it, then released.
 
+A value that holds others of its type, through a `heap` or a `vector`, is released and copied however deep it goes: past 200 levels, what is left waits for the levels above to be done, so a `drop` that deep runs after those of the values around it. `==`, f-strings and your own recursive functions go down level by level, and need the stack for it.
+
 ```python
 from io import print
 

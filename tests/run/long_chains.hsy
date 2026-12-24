@@ -1,0 +1,90 @@
+from io import print
+
+# Values that hold others of their type are released, copied and visited however deep they go,
+# without running out of stack.
+
+manual struct Link:
+    name: str
+    next: Optional[heap[Link]]
+
+manual enum Tree:
+    Leaf(text: str)
+    Node(kids: vector[Tree], tag: (str, i32))
+
+manual struct Step(Drop):
+    at: i32
+    count: ptr[i32]
+    rest: vector[(i32, Step)]
+
+    method drop(&mut self):
+        self.count[0] += 1
+
+manual fn chain(length: i32) -> Link:
+    mut head: Link = Link(name="first".upper(), next=None)
+    for i in range(length):
+        head = Link(name=f"{i}", next=allocate(head))
+    return head
+
+manual fn tree(depth: i32) -> Tree:
+    mut t: Tree = Tree.Leaf("end".upper())
+    for i in range(depth):
+        t = Tree.Node([Tree.Leaf(f"{i}"), t, Tree.Leaf("side".upper())], ("tag".upper(), i))
+    return t
+
+# Walks down by moving each part out of the one before.
+manual fn last_name(owned head: Link) -> str:
+    mut at: Link = head
+    while True:
+        const next: Optional[heap[Link]] = at.next.take()
+        if next is None:
+            return at.name.copy()
+        at = deallocate(next)
+
+manual fn leaves(owned t: Tree) -> i32:
+    mut count: i32 = 0
+    mut left: vector[Tree] = [t]
+    while len(left) > 0:
+        const next: Optional[Tree] = left.pop()
+        if next is not None:
+            match next:
+                case Tree.Leaf(_):
+                    count += 1
+                case Tree.Node(kids, _):
+                    left.extend(kids)
+    return count
+
+manual fn in_manual():
+    const head: Link = chain(100000)
+    const second: Link = head.copy()
+    print(f"{head.name} {last_name(second)}")
+    const t: Tree = tree(50000)
+    print(f"{leaves(t.copy())}")
+    # Each `drop` runs once.
+    mut drops: i32 = 0
+    mut step: Step = Step(at=0, count=ptr(&mut drops), rest=[])
+    for i in range(50000):
+        step = Step(at=i, count=ptr(&mut drops), rest=[(i, step)])
+    drops = 0
+    step = Step(at=0, count=ptr(&mut drops), rest=[])
+    print(f"{drops}")
+
+managed struct Item:
+    owner: Optional[shared[Item]]
+    parts: vector[Item]
+
+# A `shared` value that holds a deep one, in a cycle the collector has to walk.
+managed fn in_managed():
+    top = shared(Item(owner=None, parts=[]))
+    for _ in range(50000):
+        inner = Item(owner=top, parts=[])
+        inner.parts = top.parts.take()
+        top.parts.push(inner)
+    print(f"{len(top.parts)} {len(top.parts[0].parts)}")
+
+managed fn main():
+    in_manual()
+    in_managed()
+# expect: 99999 FIRST
+# expect: 100001
+# expect: 50001
+# expect: 1 1

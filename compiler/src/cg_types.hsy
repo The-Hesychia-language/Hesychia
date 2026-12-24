@@ -5,7 +5,7 @@
 # a type anywhere; full definitions follow in dependency order.
 
 from types import Type, Kind, TypeTable, FieldDef, typed, simple, int_type, shown, bits, signed
-from cg_runtime import runtime_alloc, runtime_str, runtime_shared, runtime_shared_header, runtime_channel, runtime_scope_header, runtime_scope, runtime_parallel, runtime_select, runtime_conn_stub, runtime_net, runtime_tls, runtime_crypto, runtime_access, runtime_sandbox, runtime_arena, runtime_map, runtime_process, runtime_term, runtime_gpu, runtime_dots, runtime_pairs, runtime_case, vector_functions_text
+from cg_runtime import runtime_alloc, runtime_deep, runtime_str, runtime_shared, runtime_shared_header, runtime_channel, runtime_scope_header, runtime_scope, runtime_parallel, runtime_select, runtime_conn_stub, runtime_net, runtime_tls, runtime_crypto, runtime_access, runtime_sandbox, runtime_arena, runtime_map, runtime_process, runtime_term, runtime_gpu, runtime_dots, runtime_pairs, runtime_case, vector_functions_text
 
 manual struct TypeRegistry:
     table: TypeTable
@@ -27,6 +27,7 @@ manual struct TypeRegistry:
     # The drop, copy... functions already made, by key.
     made: dict[str, str]
     uses_alloc: bool
+    uses_deep: bool
     uses_str: bool
     uses_shared: bool
     uses_threads: bool
@@ -52,7 +53,7 @@ manual struct TypeRegistry:
     panic_handler: Optional[str]
 
 manual fn new_registry(owned table: TypeTable, owned panic_handler: Optional[str]) -> TypeRegistry:
-    return TypeRegistry(table=table, names=dict[str, str](), defined=dict[str, bool](), defining=0, waiting_vectors=[], waiting_blocks=[], forwards="", definitions="", prototypes="", functions="", made=dict[str, str](), uses_alloc=False, uses_str=False, uses_shared=False, uses_threads=False, uses_channels=False, uses_scope=False, uses_parallel=False, uses_select=False, uses_net=False, uses_arena=False, uses_map=False, uses_process=False, uses_term=False, uses_gpu=False, uses_dots=False, uses_pairs=False, uses_tls=False, uses_crypto=False, uses_access=False, uses_sandbox=False, uses_case=False, blocks="", panic_handler=panic_handler)
+    return TypeRegistry(table=table, names=dict[str, str](), defined=dict[str, bool](), defining=0, waiting_vectors=[], waiting_blocks=[], forwards="", definitions="", prototypes="", functions="", made=dict[str, str](), uses_alloc=False, uses_deep=False, uses_str=False, uses_shared=False, uses_threads=False, uses_channels=False, uses_scope=False, uses_parallel=False, uses_select=False, uses_net=False, uses_arena=False, uses_map=False, uses_process=False, uses_term=False, uses_gpu=False, uses_dots=False, uses_pairs=False, uses_tls=False, uses_crypto=False, uses_access=False, uses_sandbox=False, uses_case=False, blocks="", panic_handler=panic_handler)
 
 # --- integer types ---
 
@@ -452,6 +453,8 @@ manual fn render(r: &TypeRegistry) -> str:
         out += f"#define HSY_PANIC_HANDLER {handler}\nHSY_UNUSED static void {handler}(hsy_str* message);\n\n"
     if r.uses_alloc:
         out += runtime_alloc()
+    if r.uses_deep:
+        out += runtime_deep()
     if r.uses_shared:
         out += runtime_shared()
     if r.uses_channels:
@@ -555,11 +558,61 @@ manual fn release_fn(r: &mut TypeRegistry, ty: &Type) -> Optional[str]:
     r.functions += f"static void {name}(void* v) {{\n    {drop}(({c}*)v);\n}}\n\n"
     return name
 
+# Whether a value of `ty` may hold another through a `heap` or a `vector`, so that nothing bounds
+# how deep it goes. A `shared` value on the way counts its own depth (`runtime/shared.c`).
+manual fn holds_itself(r: &TypeRegistry, ty: &Type) -> bool:
+    mut seen: set[str] = set()
+    return reaches(r, ty, &type_key(ty), &mut seen)
+
+# Whether a part of `ty`, at any depth, is of the type of key `wanted`.
+manual fn reaches(r: &TypeRegistry, ty: &Type, wanted: &str, seen: &mut set[str]) -> bool:
+    mut parts: vector[Type] = []
+    match ty.kind:
+        case Kind.Struct:
+            for f in &r.table.structs[ty.id].fields:
+                parts.push(f.ty.copy())
+        case Kind.Enum:
+            for v in &r.table.enums[ty.id].variants:
+                for f in &v.fields:
+                    parts.push(f.ty.copy())
+        case Kind.Tuple | Kind.Errors | Kind.Array | Kind.Optional | Kind.Vector | Kind.Heap | Kind.Mutex:
+            parts = ty.args.copy()
+        case _:
+            return False
+    for part in &parts:
+        const key: str = type_key(part)
+        if key == wanted:
+            return True
+        if key not in seen:
+            seen.add(key)
+            if reaches(r, part, wanted, seen):
+                return True
+    return False
+
+# The function `hsy_deep_do` runs on a block of items of type `item`, for `what`: `each` for every
+# one of them, then `after`.
+manual fn deep_fn(r: &mut TypeRegistry, what: &str, item: &Type, each: &str, after: &str) -> str:
+    r.uses_alloc = True
+    r.uses_deep = True
+    const c: str = c_type(r, item)
+    const key: str = f"deep {what} {type_key(item)}"
+    const known: Optional[str] = r.made.get(&key)
+    if known is not None:
+        return known
+    const name: str = f"hsy_deep_{what}_{len(r.made)}"
+    r.made[key] = name.copy()
+    r.prototypes += f"static void {name}(void* items, void* out, size_t n);\n"
+    r.functions += f"static void {name}(void* items, void* out, size_t n) {{\n    {c}* from = items;\n    (void)out;\n    for (size_t i = 0; i < n; i++) {each}\n    {after}\n}}\n\n"
+    return name
+
 manual fn drop_body(r: &mut TypeRegistry, ty: &Type) -> str:
     mut out: str = ""
     match ty.kind:
         case Kind.Vector:
             const d: Optional[str] = drop_fn(r, &ty.args[0])
+            if d is not None and holds_itself(r, &ty.args[0]):
+                const items: str = deep_fn(r, "drop", &ty.args[0], &f"{d}(&from[i]);", "free(from);")
+                return indented(f"if (v->data) {{ HSY_HELD(v->data, v->cap * sizeof *v->data); hsy_deep_do(&hsy_deep_drops, {items}, v->data, NULL, v->len); }}")
             if d is not None:
                 out += indented(f"for (size_t i = 0; i < v->len; i++) {d}(&v->data[i]);")
             out += indented("HSY_HELD(v->data, v->cap * sizeof *v->data);")
@@ -589,6 +642,9 @@ manual fn drop_body(r: &mut TypeRegistry, ty: &Type) -> str:
         case Kind.Heap:
             mut inner_drop: str = ""
             const d: Optional[str] = drop_fn(r, &ty.args[0])
+            if d is not None and holds_itself(r, &ty.args[0]):
+                const items: str = deep_fn(r, "drop", &ty.args[0], &f"{d}(&from[i]);", "free(from);")
+                return indented(f"if (*v) {{ HSY_HELD(*v, sizeof **v); hsy_deep_do(&hsy_deep_drops, {items}, *v, NULL, 1); }}")
             if d is not None:
                 inner_drop = f"{d}(*v); "
             out += indented(f"if (*v) {{ HSY_HELD(*v, sizeof **v); {inner_drop}free(*v); }}")
@@ -685,9 +741,15 @@ manual fn copy_body(r: &mut TypeRegistry, ty: &Type) -> str:
             const item_c: str = c_type(r, &ty.args[0])
             out += indented("r.cap = v->len;")
             out += indented(f"r.data = hsy_alloc(v->len * sizeof({item_c}));")
+            if r.table.needs_drop(&ty.args[0]) and holds_itself(r, &ty.args[0]):
+                const items: str = deep_fn(r, "copy", &ty.args[0], &f"(({item_c}*)out)[i] = {copy_fn(r, &ty.args[0])}(&from[i]);", "")
+                return out + indented(f"if (v->len) hsy_deep_do(&hsy_deep_copies, {items}, v->data, r.data, v->len);")
             const value: str = copied(r, "data[i]", &ty.args[0])
             out += indented(f"for (size_t i = 0; i < v->len; i++) r.data[i] = {value};")
         case Kind.Heap:
+            if r.table.needs_drop(&ty.args[0]) and holds_itself(r, &ty.args[0]):
+                const items: str = deep_fn(r, "copy", &ty.args[0], &f"(({c_type(r, &ty.args[0])}*)out)[i] = {copy_fn(r, &ty.args[0])}(&from[i]);", "")
+                return indented(f"if (*v) {{ r = hsy_alloc(sizeof **v); hsy_deep_do(&hsy_deep_copies, {items}, *v, r, 1); }}")
             mut value: str = "**v"
             if r.table.needs_drop(&ty.args[0]):
                 value = f"{copy_fn(r, &ty.args[0])}(*v)"
@@ -929,18 +991,25 @@ manual fn visit_fn(r: &mut TypeRegistry, ty: &Type) -> Optional[str]:
     r.functions += f"static void {name}({c}* v, void (*f)(hsy_rc*)) {{\n{body}}}\n\n"
     return name
 
+manual fn visit_items(r: &mut TypeRegistry, item: &Type, visit: &str) -> str:
+    return deep_fn(r, "visit", item, &f"{visit}(&from[i], (void (*)(hsy_rc*))out);", "")
+
 manual fn visit_body(r: &mut TypeRegistry, ty: &Type) -> str:
     match ty.kind:
         case Kind.Shared:
             return "    if (*v) f(&(*v)->rc);\n"
         case Kind.Vector:
             const v: str = visit_of(r, &ty.args[0])
+            if holds_itself(r, &ty.args[0]):
+                return f"    if (v->len) hsy_deep_do(&hsy_deep_visits, {visit_items(r, &ty.args[0], &v)}, v->data, (void*)f, v->len);\n"
             return f"    for (size_t i = 0; i < v->len; i++) {v}(&v->data[i], f);\n"
         case Kind.Array:
             const v: str = visit_of(r, &ty.args[0])
             return f"    for (size_t i = 0; i < {ty.n}; i++) {v}(&v->items[i], f);\n"
         case Kind.Heap:
             const v: str = visit_of(r, &ty.args[0])
+            if holds_itself(r, &ty.args[0]):
+                return f"    if (*v) hsy_deep_do(&hsy_deep_visits, {visit_items(r, &ty.args[0], &v)}, *v, (void*)f, 1);\n"
             return f"    if (*v) {v}(*v, f);\n"
         case Kind.Optional:
             const v: str = visit_of(r, &ty.args[0])
