@@ -205,6 +205,32 @@ static int hsy_process_pipe(int ends[2]) {
     return 0;
 }
 
+/* `write` to the program's input, which may have ended without reading it all: that gives an
+   error, and must not send this program the SIGPIPE that would end it. What a signal does is
+   set for all the threads at once, so it is held back in this one instead. */
+static ssize_t hsy_process_write(int fd, const uint8_t* data, size_t n) {
+#ifdef F_SETNOSIGPIPE
+    /* macOS: set on the pipe itself, when it is made. */
+    return write(fd, data, n);
+#else
+    /* On Linux `sigprocmask` is for the calling thread alone, and asks for no thread library. */
+    sigset_t pipe_signal, before, waiting;
+    sigemptyset(&pipe_signal);
+    sigaddset(&pipe_signal, SIGPIPE);
+    sigpending(&waiting);
+    sigprocmask(SIG_BLOCK, &pipe_signal, &before);
+    ssize_t put = write(fd, data, n);
+    int reason = errno;
+    if (put < 0 && reason == EPIPE && !sigismember(&waiting, SIGPIPE)) {
+        struct timespec now = { 0, 0 };
+        while (sigtimedwait(&pipe_signal, NULL, &now) < 0 && errno == EINTR) {}
+    }
+    sigprocmask(SIG_SETMASK, &before, NULL);
+    errno = reason;
+    return put;
+#endif
+}
+
 /* Writes `input` to the program's input `in` and reads its output and errors as it writes them,
    so that no pipe fills while another waits; any of the three may be -1. The input is closed
    once written, or when the program stops reading it. */
@@ -221,7 +247,7 @@ static void hsy_process_drain(int in, const uint8_t* input, size_t length, int o
             hsy_panic("the process could not be followed to its end");
         }
         if (ends[2].fd >= 0 && ends[2].revents) {
-            ssize_t put = write(ends[2].fd, input + done, length - done > 65536 ? 65536 : length - done);
+            ssize_t put = hsy_process_write(ends[2].fd, input + done, length - done > 65536 ? 65536 : length - done);
             if (put > 0) done += (size_t)put;
             if (done == length || (put < 0 && errno != EINTR && errno != EAGAIN)) {
                 close(ends[2].fd);
@@ -276,6 +302,9 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
     if (has_input) {
         close(in[0]);
         fcntl(in[1], F_SETFL, fcntl(in[1], F_GETFL) | O_NONBLOCK);
+#ifdef F_SETNOSIGPIPE
+        fcntl(in[1], F_SETNOSIGPIPE, 1);
+#endif
     }
     int failed[2];
     ssize_t got;
@@ -292,15 +321,7 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
             : failed[0] == 3 ? "the sandbox could not be applied" : strerror(failed[1]);
         return (uint8_t*)p;
     }
-    if (capture || has_input) {
-        /* A program that ends without reading all its input must not end this one. */
-        struct sigaction ignore, before;
-        memset(&ignore, 0, sizeof ignore);
-        ignore.sa_handler = SIG_IGN;
-        sigaction(SIGPIPE, &ignore, &before);
-        hsy_process_drain(in[1], input, input_length, out[0], err[0], p);
-        sigaction(SIGPIPE, &before, NULL);
-    }
+    if (capture || has_input) hsy_process_drain(in[1], input, input_length, out[0], err[0], p);
     int status = 0;
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) hsy_panic("the process could not be followed to its end");

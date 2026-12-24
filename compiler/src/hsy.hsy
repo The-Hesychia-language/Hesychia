@@ -316,7 +316,9 @@ manual fn env_folder(source: &Optional[str]) -> str raises Failure:
 manual fn build_and_run(input: &Input, options: &BuildOptions, name: &str, words: &vector[str]) -> i32 raises Failure:
     const start: time.Instant = time.now()
     status("Compiling", &input.label)
-    const job: CJob = check prepare(input, options, &host(), True)
+    mut checked: BuildOptions = options.copy()
+    checked.emit_c = False
+    const job: CJob = check prepare(input, &checked, &host(), True)
     # A binary with attached files is built each time: the cache knows only its C.
     mut kept: Optional[str] = None
     if len(input.attach) == 0:

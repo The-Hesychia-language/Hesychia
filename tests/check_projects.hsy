@@ -362,7 +362,21 @@ manual fn check_projects(c: &mut Check):
     several_binaries(c)
     attached_files(c)
     a_library_is_tested(c)
+    a_refused_enum_keeps_its_c(c)
     a_package_offers_names_of_its_modules(c)
+
+# An enum that names a case twice is refused; `--emit-c` still writes the C, with a warning above
+# the enum, and builds no program.
+manual fn a_refused_enum_keeps_its_c(c: &mut Check):
+    const dir: str = workspace(c, "projects/refused_enum")
+    const said: str = "error: case `Circle` is defined twice in `Shape`"
+    write(&fs.join(&dir, "main.hsy"), "from io import print\n\nmanual enum Shape:\n    Circle(radius: f64)\n    Square\n    Circle(width: i32)\n\nmanual fn main():\n    const s: Shape = Shape.Circle(1.0)\n    print(f\"{s}\")\n")
+    const refused: Ran = hsy(c, &dir, &["build", "main.hsy", "-o", "out"])
+    c.expect(not refused.ok() and refused.err.contains(&said) and not fs.exists(&fs.join(&dir, "out.c")), &f"a case defined twice gave:\n{refused.err}")
+    const kept: Ran = hsy(c, &dir, &["build", "main.hsy", "-o", "out", "--emit-c"])
+    c.expect(not kept.ok() and kept.err.contains(&said) and not fs.exists(&program(&fs.join(&dir, "out"))), &f"a case defined twice, with --emit-c, gave:\n{kept.err}")
+    const code: str = unix(&read(&fs.join(&dir, "out.c")))
+    c.expect(code.contains("both named `Circle`: only the first can be reached.\n   Give each its own name in the Hesychia source. */\nstruct hsy_m0_Shape {"), "the C has no warning above the enum")
 
 # `hsy test` runs the tests of a package without a program, those of `src/` and of `tests/`.
 manual fn a_library_is_tested(c: &mut Check):

@@ -615,7 +615,7 @@ hsy build examples/milestone.hsy --release -o milestone
 | `hsy build <file.hsy> --release` | Optimized for speed (`-O2`), unused code removed, symbols stripped, no file names or lines in the binary |
 | `hsy build ... --debug` | A debug build in a project whose `[settings] release = true` makes release builds the default, for programs too slow without optimization, such as those that run a language model. `hsy test` always makes debug builds |
 | `hsy build ... -o <path>` | Output path (default: the file name without extension) |
-| `hsy build ... --emit-c` | Keeps the generated C file next to the binary; built by hand, it takes `-fopenmp-simd` as `hsy` gives it |
+| `hsy build ... --emit-c` | Keeps the generated C file next to the binary; built by hand, it takes `-fopenmp-simd` as `hsy` gives it. An enum that names a case or a field twice is an error, and builds no program, but its C is still written, with a warning above the enum |
 | `hsy run <file.hsy> [--release \| --debug]` | Builds and runs the program; the words after `--` go to the program, `hsy run -- verify`. The binary is kept in a cache and run again while the generated C and the C compiler's command are unchanged, so only the translation to C is done again (see [Cache](#cache)) |
 | `hsy test [<file.hsy>] [<name>]` | Runs the `@test` functions of the file, or of a project's `src/` and `tests/`, those whose name holds `<name>` |
 | `hsy cache clean [<days>]` | Removes the programs of the cache unused for `<days>` days, 30 by default; `0` empties it |

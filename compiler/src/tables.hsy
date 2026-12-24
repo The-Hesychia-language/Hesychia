@@ -230,6 +230,10 @@ manual struct Tables:
     # The signature of each function and method.
     fns: vector[FnSig]
     globals: vector[Global]
+    # The enum names defined twice, kept rather than raised when `keeps_repeated`: the C of the
+    # program is still wanted.
+    keeps_repeated: bool
+    repeated: vector[Located]
     # Methods the standard library adds to a built-in type, `str.find`, with the module and the
     # function behind each.
     extensions: dict[str, (size, str)]

@@ -4,7 +4,7 @@
 # Every aggregate gets a typedef'd struct. Forward declarations come first, so pointers can name
 # a type anywhere; full definitions follow in dependency order.
 
-from types import Type, Kind, TypeTable, FieldDef, typed, simple, int_type, shown, bits, signed
+from types import Type, Kind, TypeTable, FieldDef, EnumDef, typed, simple, int_type, shown, bits, signed
 from cg_runtime import runtime_alloc, runtime_deep, runtime_str, runtime_shared, runtime_shared_header, runtime_channel, runtime_thread_header, runtime_thread, runtime_scope_header, runtime_scope, runtime_parallel, runtime_select, runtime_conn_stub, runtime_net, runtime_tls, runtime_crypto, runtime_access, runtime_sandbox, runtime_arena, runtime_map, runtime_process, runtime_term, runtime_gpu, runtime_dots, runtime_pairs, runtime_case, vector_functions_text
 
 manual struct TypeRegistry:
@@ -382,7 +382,27 @@ manual fn define(r: &mut TypeRegistry, ty: &Type, name: &str):
         const align: Optional[u64] = r.table.structs[ty.id].align
         if align is not None:
             attributes += f" __attribute__((aligned({align})))"
+    if ty.kind == Kind.Enum:
+        r.definitions += repeated_names(&r.table.enums[ty.id])
     r.definitions += f"struct{attributes} {name} {{\n{body}}};\n\n"
+
+# The comment above an enum that names a case, or a field of one, twice. Such a program is
+# refused: its C is only written by `--emit-c`, to be read.
+manual fn repeated_names(e: &EnumDef) -> str:
+    mut out: str = ""
+    for i in range(len(e.variants)):
+        for j in range(i):
+            if e.variants[j].name == e.variants[i].name:
+                out += f"   - cases {j + 1} and {i + 1} are both named `{e.variants[i].name}`: only the first can be reached.\n"
+                break
+        for k in range(len(e.variants[i].fields)):
+            for j in range(k):
+                if e.variants[i].fields[j].name == e.variants[i].fields[k].name:
+                    out += f"   - case `{e.variants[i].name}` has two fields named `{e.variants[i].fields[k].name}`.\n"
+                    break
+    if byte_len(out) == 0:
+        return out
+    return f"/* WARNING: Hesychia refuses the enum `{e.name}` below, and C may too (duplicate member):\n{out}   Give each its own name in the Hesychia source. */\n"
 
 # `uint32_t tag;` then a union with one struct per variant that has fields.
 manual fn enum_members(r: &mut TypeRegistry, id: size) -> vector[(str, str)]:
