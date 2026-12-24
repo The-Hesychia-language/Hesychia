@@ -5,6 +5,10 @@
 manual fn runtime_alloc() -> str:
     return embed("../../runtime/alloc.c")
 
+# Releasing, copying and visiting values of a type that holds itself, however deep they are.
+manual fn runtime_deep() -> str:
+    return embed("../../runtime/deep.c")
+
 # `str`: UTF-8 bytes, always followed by a zero byte. `cap == 0` marks a literal.
 manual fn runtime_str() -> str:
     return embed("../../runtime/str.c")
@@ -20,6 +24,14 @@ manual fn runtime_shared_header() -> str:
 # Channels: a queue of moved values behind a lock.
 manual fn runtime_channel() -> str:
     return embed("../../runtime/channel.c")
+
+# The block a `thread[T]` points to: its header, declared with the other types, and what waits
+# for it.
+manual fn runtime_thread_header() -> str:
+    return embed("../../runtime/thread.h")
+
+manual fn runtime_thread() -> str:
+    return embed("../../runtime/thread.c")
 
 # The threads of a `with scope()` block, waited for at its end.
 manual fn runtime_scope_header() -> str:

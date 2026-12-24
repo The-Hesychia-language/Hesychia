@@ -1,0 +1,18 @@
+from io import print, IoError
+from thread import spawn
+from defsec import integrity
+
+# What a thread reads of a file's permissions is released with it.
+managed fn entries(folder: str) -> i64:
+    try:
+        return len(integrity.snapshot(folder).entries)
+    except IoError as _:
+        return -1
+
+managed fn main():
+    for _ in range(3):
+        t = spawn(entries, "tests/run/lib")
+        print(f"{t.join() > 0}")
+# expect: True
+# expect: True
+# expect: True

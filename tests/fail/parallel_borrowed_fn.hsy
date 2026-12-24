@@ -1,0 +1,7 @@
+manual fn go(f: &fn(i32) -> i32):
+    parallel for i in range(20):
+        _ = f(i)
+
+manual fn main():
+    go(lambda (x: i32) -> i32: x)
+# error: `f` may capture values that cannot go to another thread

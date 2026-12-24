@@ -1,0 +1,15 @@
+from io import print
+from thread import scope
+
+# What `managed` lends to a thread by itself: values made on the spot, and the items of a loop.
+managed fn first(texts: vector[str], n: i64) -> str:
+    return texts[n]
+
+managed fn main():
+    words = ["x", "y"]
+    with scope() as s:
+        t = s.spawn(first, [words[0] + "1", words[1] + "2"], 1)
+        for word in words:
+            s.spawn(first, [word], 0)
+        print(t.join())
+# expect: y2

@@ -1,0 +1,22 @@
+from io import print
+
+manual struct Pair:
+    name: str
+    words: vector[str]
+
+# A text added to itself is read where it went when it grows.
+manual fn grown() -> str:
+    mut p: Pair = Pair(name="x".upper(), words=["q".upper()])
+    p.name += p.name
+    p.words[0] += p.words[0]
+    p.words[0] += p.name
+    return p.words[0].copy()
+
+managed fn main():
+    s = "abcdefghijklmnopqrstuvwxyz" + "0123456789"
+    s += s
+    s += s
+    print(f"{len(s)} {s[70:75]}")
+    print(grown())
+# expect: 144 89abc
+# expect: QQXX

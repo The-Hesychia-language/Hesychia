@@ -473,6 +473,9 @@ size_t hsy_gpu_pipeline(uint8_t* handle, const uint32_t* code, size_t words, uin
     if (r == 0) r = g->vkCreateComputePipelines(g->device, (uint64_t)0, 1, &pipeline, NULL, &p.pipeline);
     if (r != 0) {
         hsy_gpu_fail("making a compute pipeline", r);
+        if (p.layout) g->vkDestroyPipelineLayout(g->device, p.layout, NULL);
+        if (p.set_layout) g->vkDestroyDescriptorSetLayout(g->device, p.set_layout, NULL);
+        if (p.module) g->vkDestroyShaderModule(g->device, p.module, NULL);
         return 0;
     }
     if (g->pipeline_count == g->pipeline_cap) {

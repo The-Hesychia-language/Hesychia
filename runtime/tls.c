@@ -6,10 +6,17 @@
 #include <openssl/x509v3.h>
 #include <openssl/pem.h>
 #include <openssl/bn.h>
+#include <pthread.h>
 
+/* OpenSSL's sessions are for one thread at a time, while a connection may be read by a thread and
+   written by another, as `offsec.tube` does: `lock` is held for each use of `ssl`, and not while
+   a read waits for the other side to write. */
 typedef struct hsy_tls {
     SSL_CTX* ctx;
     SSL* ssl;
+    hsy_sock sock;
+    double seconds;    /* the limit of each read, 0 for none */
+    pthread_mutex_t lock;
 } hsy_tls;
 
 /* Keeps the reason of a TLS failure: the certificate check, the library's, or the system's. */
@@ -37,22 +44,33 @@ static void hsy_tls_failed(SSL* ssl, int result, const char* doing) {
 }
 
 static long hsy_tls_recv(void* tls, uint8_t* out, size_t n) {
-    SSL* ssl = ((hsy_tls*)tls)->ssl;
-    int got = SSL_read(ssl, out, n > 65536 ? 65536 : (int)n);
-    if (got > 0) return got;
-    if (SSL_get_error(ssl, got) == SSL_ERROR_ZERO_RETURN) return 0;
-    hsy_tls_failed(ssl, got, "read");
-    return -1;
+    hsy_tls* t = tls;
+    for (;;) {
+        pthread_mutex_lock(&t->lock);
+        bool waiting = SSL_has_pending(t->ssl) == 1;
+        pthread_mutex_unlock(&t->lock);
+        if (!waiting && !hsy_net_ready(t->sock, t->seconds, false)) return -1;
+        pthread_mutex_lock(&t->lock);
+        long result = -1;
+        int got = SSL_read(t->ssl, out, n > 65536 ? 65536 : (int)n);
+        int kind = got > 0 ? SSL_ERROR_NONE : SSL_get_error(t->ssl, got);
+        if (got > 0) result = got;
+        else if (kind == SSL_ERROR_ZERO_RETURN) result = 0;
+        else if (kind != SSL_ERROR_WANT_READ) hsy_tls_failed(t->ssl, got, "read");
+        pthread_mutex_unlock(&t->lock);
+        /* What came was for TLS itself, such as a session ticket: waits for more. */
+        if (kind != SSL_ERROR_WANT_READ) return result;
+    }
 }
 
 static long hsy_tls_send(void* tls, const uint8_t* data, size_t n) {
-    SSL* ssl = ((hsy_tls*)tls)->ssl;
+    hsy_tls* t = tls;
     while (n > 0) {
-        int sent = SSL_write(ssl, data, n > 65536 ? 65536 : (int)n);
-        if (sent <= 0) {
-            hsy_tls_failed(ssl, sent, "write");
-            return -1;
-        }
+        pthread_mutex_lock(&t->lock);
+        int sent = SSL_write(t->ssl, data, n > 65536 ? 65536 : (int)n);
+        if (sent <= 0) hsy_tls_failed(t->ssl, sent, "write");
+        pthread_mutex_unlock(&t->lock);
+        if (sent <= 0) return -1;
         data += sent;
         n -= (size_t)sent;
     }
@@ -64,8 +82,44 @@ static void hsy_tls_close(void* tls) {
     SSL_shutdown(t->ssl);
     SSL_free(t->ssl);
     SSL_CTX_free(t->ctx);
+    pthread_mutex_destroy(&t->lock);
     free(t);
     ERR_clear_error();
+}
+
+/* The time limit `hsy_net_limit` gave to the reads of `s`, in seconds. */
+static double hsy_tls_seconds(hsy_sock s) {
+#ifdef _WIN32
+    DWORD limit = 0;
+#else
+    struct timeval limit = {0};
+#endif
+    socklen_t size = sizeof limit;
+    if (getsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char*)&limit, &size) != 0) return 0;
+#ifdef _WIN32
+    return (double)limit / 1000.0;
+#else
+    return (double)limit.tv_sec + (double)limit.tv_usec / 1e6;
+#endif
+}
+
+/* The connection of a session whose handshake is done. */
+static uint8_t* hsy_tls_connection(int64_t s, SSL_CTX* ctx, SSL* ssl) {
+    /* A read gives back control once it has handled what came, rather than wait for more with
+       the lock held. */
+    SSL_clear_mode(ssl, SSL_MODE_AUTO_RETRY);
+    hsy_tls* t = hsy_alloc(sizeof *t);
+    t->ctx = ctx;
+    t->ssl = ssl;
+    t->sock = (hsy_sock)s;
+    t->seconds = hsy_tls_seconds(t->sock);
+    pthread_mutex_init(&t->lock, NULL);
+    hsy_conn* c = (hsy_conn*)hsy_net_wrap(s);
+    c->tls = t;
+    c->tls_recv = hsy_tls_recv;
+    c->tls_send = hsy_tls_send;
+    c->tls_close = hsy_tls_close;
+    return (uint8_t*)c;
 }
 
 static X509* hsy_tls_read_cert(const char* pem) {
@@ -133,15 +187,7 @@ uint8_t* hsy_tls_wrap(int64_t s, const char* host, int32_t verify, const char* a
         hsy_sock_close((hsy_sock)s);
         return NULL;
     }
-    hsy_tls* t = hsy_alloc(sizeof *t);
-    t->ctx = ctx;
-    t->ssl = ssl;
-    hsy_conn* c = (hsy_conn*)hsy_net_wrap(s);
-    c->tls = t;
-    c->tls_recv = hsy_tls_recv;
-    c->tls_send = hsy_tls_send;
-    c->tls_close = hsy_tls_close;
-    return (uint8_t*)c;
+    return hsy_tls_connection(s, ctx, ssl);
 failed:
     hsy_tls_failed(NULL, 0, "setup");
     if (ssl) SSL_free(ssl);
@@ -192,16 +238,8 @@ static uint8_t* hsy_tls_accept(int64_t s, uint8_t* context) {
         hsy_sock_close((hsy_sock)s);
         return NULL;
     }
-    hsy_tls* t = hsy_alloc(sizeof *t);
     SSL_CTX_up_ref((SSL_CTX*)context);
-    t->ctx = (SSL_CTX*)context;
-    t->ssl = ssl;
-    hsy_conn* c = (hsy_conn*)hsy_net_wrap(s);
-    c->tls = t;
-    c->tls_recv = hsy_tls_recv;
-    c->tls_send = hsy_tls_send;
-    c->tls_close = hsy_tls_close;
-    return (uint8_t*)c;
+    return hsy_tls_connection(s, (SSL_CTX*)context, ssl);
 }
 
 static void hsy_tls_free_context(uint8_t* context) { SSL_CTX_free((SSL_CTX*)context); }

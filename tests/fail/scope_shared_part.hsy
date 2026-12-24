@@ -1,0 +1,15 @@
+from thread import scope
+
+managed struct Node:
+    name: str
+
+managed fn size_of(text: str) -> i64:
+    return len(text)
+
+managed fn main():
+    n = shared(Node(name="a"))
+    other = n
+    with scope() as s:
+        s.spawn(size_of, n.name)
+        other.name = "b"
+# error: `n.name` is a part of a `shared` value, which stays in one thread

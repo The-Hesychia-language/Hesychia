@@ -1,0 +1,17 @@
+from io import print
+from thread import channel
+
+# A message may hold a sender of the channel it is in: left in the queue, it goes with it.
+manual struct Job:
+    reply: sender[Job]
+    n: i32
+
+manual fn main():
+    const (tx, rx): (sender[Job], receiver[Job]) = channel[Job]()
+    for n in range(3):
+        tx.send(Job(reply=tx.copy(), n=n))
+    const first: Optional[Job] = rx.receive()
+    if first is not None:
+        first.reply.send(Job(reply=tx.copy(), n=10))
+        print(f"{first.n}")
+# expect: 0

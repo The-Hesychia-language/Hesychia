@@ -318,8 +318,9 @@ manual fn from_here(path: &str, here: &str) -> str:
         return path.copy()
     return path.copy()
 
-# Runs the front end and code generator, printing warnings as they come.
-manual fn compile_to_c(input: &Input, options: &BuildOptions, platform: &Platform) -> str raises Failure:
+# Runs the front end and code generator, printing warnings as they come. Gives what `checked_c`
+# gives.
+manual fn compile_to_c(input: &Input, options: &BuildOptions, platform: &Platform) -> (str, bool) raises Failure:
     const text: str = check read_text(&input.entry)
     mut program: Program = Program(modules=[], files=[], sources=[], module_files=[])
     try:
@@ -333,8 +334,9 @@ manual fn compile_to_c(input: &Input, options: &BuildOptions, platform: &Platfor
     except Unsupported as u:
         raise Failure(message=f"the self-hosted compiler does not build this program yet: {u.what}")
 
-# Resolves, checks and generates the loaded program.
-manual fn checked_c(program: &mut Program, input: &Input, options: &BuildOptions, platform: &Platform) -> str raises Located | Unsupported:
+# Resolves, checks and generates the loaded program: its C, and whether it is only to be read, an
+# enum of the program being refused.
+manual fn checked_c(program: &mut Program, input: &Input, options: &BuildOptions, platform: &Platform) -> (str, bool) raises Located | Unsupported:
     mut stdlib: vector[bool] = []
     for m in &program.modules:
         stdlib.push(m.stdlib)
@@ -353,7 +355,10 @@ manual fn checked_c(program: &mut Program, input: &Input, options: &BuildOptions
         named.tables.module_files.push(m.path.copy())
         named.tables.module_keys.push(m.key.copy())
     mut items: vector[vector[Item]] = named.items.take()
+    named.tables.keeps_repeated = options.emit_c
     check sign_all(&mut named.tables, &mut items)
+    for each in &named.tables.repeated:
+        print(render_located(program, "error", each), end="", to=stderr)
     check check_main(&named.tables)
     mut checked: Checked = check check_program(&mut named.tables, &items, &stdlib)
     if not options.quiet:
@@ -376,7 +381,8 @@ manual fn checked_c(program: &mut Program, input: &Input, options: &BuildOptions
     if at is not None:
         handler = named.tables.fns[at].c_name.copy()
     const cg_options: Options = Options(debug=not options.release, file_names=file_names, module_files=program.module_files.copy(), test=options.test.copy())
-    return generate(checked.modules.take(), named.tables.types.copy(), signatures(&named.tables), handler, cg_options)
+    const refused: bool = len(named.tables.repeated) > 0
+    return (generate(checked.modules.take(), named.tables.types.copy(), signatures(&named.tables), handler, cg_options), refused)
 
 # Parameter, return and error types of every function, by C name.
 manual fn signatures(tables: &Tables) -> dict[str, Signature]:
@@ -396,13 +402,15 @@ manual struct CJob:
     compiler: str
     code: str
     flags: CFlags
+    # The program is refused, and its C only written to be read, for `--emit-c`.
+    refused: bool = False
 
 # Translates the program to C, and finds the C compiler and the flags it needs.
 manual fn prepare(input: &Input, options: &BuildOptions, platform: &Platform, only: bool) -> CJob raises Failure:
     const compiler: str = check c_compiler(platform, only)
-    const c_code: str = check compile_to_c(input, options, platform)
+    const (c_code, refused): (str, bool) = check compile_to_c(input, options, platform)
     const flags: CFlags = CFlags(release=options.release, intel_asm=has_line(&c_code, "__asm__ volatile"), threads=has_line(&c_code, "#include <pthread.h>"), net=has_line(&c_code, "#include <winsock2.h>"), tls=has_line(&c_code, "#include <openssl/ssl.h>"), crypto=has_line(&c_code, "#include <openssl/evp.h>"), security=has_line(&c_code, "#include <aclapi.h>"), libraries=has_line(&c_code, "#include <dlfcn.h>"), links=input.project.links.copy(), attached="")
-    return CJob(compiler=compiler, code=c_code, flags=flags)
+    return CJob(compiler=compiler, code=c_code, flags=flags, refused=refused)
 
 manual fn build(input: &Input, options: &BuildOptions, platform: &Platform, only: bool) -> str raises Failure:
     const job: CJob = check prepare(input, options, platform, only)
@@ -419,6 +427,12 @@ manual fn build(input: &Input, options: &BuildOptions, platform: &Platform, only
     mut c_path: str = temp_path(&f"hsy-{input.name}") + ".c"
     if options.emit_c:
         c_path = with_extension(&output, "c")
+    if job.refused:
+        try:
+            check fs.write_bytes(&c_path, &job.code.bytes())
+        except IoError as e:
+            raise Failure(message=f"cannot write {c_path}: {e.reason}")
+        raise Failure(message=f"no program was built: `{c_path}` holds its C, with a warning above each enum refused")
     if len(input.attach) == 0:
         check compile_job(&job, platform, &c_path, &output, not options.emit_c)
         return output

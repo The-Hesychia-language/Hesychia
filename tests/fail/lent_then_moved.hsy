@@ -1,0 +1,10 @@
+manual struct Box:
+    held: heap[vector[str]]
+
+manual fn both(a: &Box, owned b: Box) -> size:
+    return len(a.held)
+
+manual fn main():
+    const b: Box = Box(held=allocate(["a"]))
+    _ = both(&b, b)
+# error: `b` was moved away on line

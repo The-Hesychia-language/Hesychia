@@ -1,0 +1,26 @@
+from io import print
+from thread import atomic
+
+managed fn one(i: i32) -> i32:
+    return 1
+
+manual fn twice(i: i32) -> i32:
+    return i * 2
+
+# What an `atomic` is given may be computed by a call: the atomic itself changes, not a copy.
+manual fn change(t: &atomic[i32]):
+    t.add(twice(5))
+    print(f"{t.exchange(twice(20))} {t.compare_exchange(twice(20), twice(20) + 1)} {t.load()}")
+    t.store(twice(4) + 1)
+    t.sub(twice(1))
+
+managed fn main():
+    total = atomic(0)
+    parallel for i in range(1000):
+        total.add(one(i))
+    print(f"{total.load()}")
+    change(total)
+    print(f"{total.load()}")
+# expect: 1000
+# expect: 1010 True 41
+# expect: 7

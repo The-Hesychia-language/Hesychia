@@ -1,0 +1,32 @@
+from io import print
+from thread import scope
+import os
+
+# Variables set while other threads read them.
+manual fn setter(k: i32) -> i32:
+    for i in range(1000):
+        try:
+            check os.set_env(&f"VAR_{k}_{i}", &f"value {i}")
+        except _e:
+            return 0
+    return 1
+
+manual fn reader() -> size:
+    mut found: size = 0
+    for i in range(10000):
+        if os.env("VAR_NOT_THERE") is not None:
+            found += 1
+    return found
+
+manual fn main():
+    with scope() as s:
+        s.spawn(setter, 1)
+        const a: thread[size] = s.spawn(reader)
+        s.spawn(setter, 2)
+        const b: thread[size] = s.spawn(reader)
+        print(f"{a.join() + b.join()}")
+    const last: Optional[str] = os.env("VAR_2_999")
+    if last is not None:
+        print(last)
+# expect: 0
+# expect: value 999

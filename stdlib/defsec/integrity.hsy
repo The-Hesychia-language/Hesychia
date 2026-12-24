@@ -34,6 +34,8 @@ priv extern fn access_owner() -> ptr[u8]
 priv extern fn access_permissions() -> ptr[u8]
 @symbol("hsy_access_target")
 priv extern fn access_target() -> ptr[u8]
+@symbol("hsy_access_end")
+priv extern fn access_end()
 
 # A snapshot that cannot be loaded: its signature does not match, or it does not read.
 manual struct IntegrityError:
@@ -131,9 +133,11 @@ priv manual fn walk(folder: &str, relative: &str, out: &mut vector[Entry]) raise
             raise IoError(path=full.copy(), reason="its owner and permissions cannot be read")
         const owner: str = str.from_c(access_owner())
         const permissions: str = str.from_c(access_permissions())
+        const target: str = str.from_c(access_target())
+        access_end()
         match info.kind:
             case fs.Kind.Link:
-                out.push(Entry(path=path, kind=Kind.Link, size=0, digest="", target=str.from_c(access_target()), owner=owner, permissions=permissions))
+                out.push(Entry(path=path, kind=Kind.Link, size=0, digest="", target=target, owner=owner, permissions=permissions))
             case fs.Kind.Dir:
                 out.push(Entry(path=path.copy(), kind=Kind.Dir, size=0, digest="", target="", owner=owner, permissions=permissions))
                 check walk(full, &path, out)

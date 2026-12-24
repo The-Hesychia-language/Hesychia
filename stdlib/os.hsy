@@ -10,12 +10,17 @@ priv extern fn arg(i: size) -> ptr[u8]
 priv extern fn c_getenv(name: ptr[u8]) -> Optional[ptr[u8]]
 @symbol("getcwd")
 priv extern fn c_getcwd(buffer: ptr[u8], length: size) -> Optional[ptr[u8]]
+# Held while a variable is read: another thread may set one.
+@symbol("hsy_env_lock")
+priv extern fn lock_env()
+@symbol("hsy_env_unlock")
+priv extern fn unlock_env()
 @symbol("hsy_set_env")
 priv extern fn c_set_env(name: ptr[u8], value: ptr[u8]) -> i32
 @symbol("hsy_unset_env")
 priv extern fn c_unset_env(name: ptr[u8]) -> i32
-@symbol("hsy_wipe")
-priv extern fn wipe(at: ptr[u8], count: size)
+@symbol("hsy_wipe_text")
+priv extern fn wipe_text(at: ptr[u8])
 @symbol("hsy_process_run")
 priv extern fn c_process_run(argv: ptr[Optional[ptr[u8]]], cwd: Optional[ptr[u8]], capture: i32, input: ptr[u8], input_length: size, has_input: i32) -> ptr[u8]
 @symbol("hsy_process_code")
@@ -50,10 +55,13 @@ manual fn args() -> vector[str]:
 manual fn env(name: &str) -> Optional[str]:
     if name.contains("\0"):
         return None
+    lock_env()
     const value: Optional[ptr[u8]] = c_getenv(name.to_c())
-    if value is None:
-        return None
-    return str.from_c(value)
+    mut text: Optional[str] = None
+    if value is not None:
+        text = str.from_c(value)
+    unlock_env()
+    return text
 
 # An environment variable holding a key, a token or a password, as a `Secret`: shown `***`,
 # wiped when released. By default it is then taken out of the environment: its text there is
@@ -63,13 +71,17 @@ manual fn env(name: &str) -> Optional[str]:
 manual fn secret(name: &str, keep: bool = False) -> Optional[Secret[str]]:
     if name.contains("\0"):
         return None
+    lock_env()
     const value: Optional[ptr[u8]] = c_getenv(name.to_c())
     if value is None:
+        unlock_env()
         return None
     const text: str = str.from_c(value)
     if not keep:
-        wipe(value, byte_len(text))
+        # Up to its own end: `text` is longer when the value holds bytes that are not UTF-8.
+        wipe_text(value)
         _ = c_unset_env(name.to_c())
+    unlock_env()
     return Secret(text)
 
 # Sets an environment variable, for this program and the programs it runs from then on.

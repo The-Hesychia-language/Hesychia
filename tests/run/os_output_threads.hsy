@@ -1,0 +1,27 @@
+from io import print, IoError
+from thread import scope
+import os
+
+# Programs that end without reading their input, run from several threads: the broken pipe is an
+# error of that write, not a signal that ends this program.
+manual fn feed(n: i32) -> i32:
+    mut text: str = ""
+    for i in range(300000):
+        text += "x"
+    mut fine: i32 = 0
+    for i in range(100):
+        try:
+            const o: os.Output = check os.output(&["git", "--version"], input=&text)
+            fine += 1
+        except IoError as e:
+            print(e.reason)
+    return fine
+
+manual fn main():
+    with scope() as s:
+        const a: thread[i32] = s.spawn(feed, 1)
+        const b: thread[i32] = s.spawn(feed, 2)
+        const c: thread[i32] = s.spawn(feed, 3)
+        const d: thread[i32] = s.spawn(feed, 4)
+        print(f"{a.join() + b.join() + c.join() + d.join()}")
+# expect: 400

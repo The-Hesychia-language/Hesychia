@@ -1,0 +1,10 @@
+from io import print
+
+# What is read before a nested function that changes it is read first.
+manual fn main():
+    mut v: vector[str] = ["a", "b"]
+    manual fn empty [&mut v] () -> str:
+        v = []
+        return "z".upper()
+    print(v[0] + empty())
+# expect: aZ

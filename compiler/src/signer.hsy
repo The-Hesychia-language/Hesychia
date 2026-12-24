@@ -538,6 +538,13 @@ manual struct Signer:
 # The fields of every struct and enum, then every signature; then each type's traits are
 # checked, and no struct may hold itself.
 manual fn sign_all(tables: &mut Tables, items: &mut vector[vector[Item]]) raises Located:
+    for module in range(len(items)):
+        for item in &items[module]:
+            match item:
+                case Item.Enum(e):
+                    check check_enum_names(tables, module, e)
+                case _:
+                    pass
     check sign_traits(tables, items)
     check attach_traits(tables, items)
     mut externs: dict[str, size] = dict[str, size]()
@@ -667,6 +674,24 @@ manual fn sign_struct_fields(tables: &mut Tables, signer: &mut Signer, s: &Struc
         fields.push(FieldDef(name=field.name.copy(), ty=ty, private=field.private, default=default, doc=field.doc.copy(), decorators=field.decorators.copy()))
     tables.types.structs[id].fields = fields
     signer.self_type = None
+
+# Each case of an enum has its own name, and so has each field of a case.
+manual fn check_enum_names(tables: &mut Tables, module: size, e: &EnumDecl) raises Located:
+    for i in range(len(e.variants)):
+        for j in range(i):
+            if e.variants[j].name == e.variants[i].name:
+                check refuse_name(tables, error(module, e.variants[i].span, f"case `{e.variants[i].name}` is defined twice in `{e.name}`", "give each case its own name"))
+                break
+        for k in range(len(e.variants[i].fields)):
+            for j in range(k):
+                if e.variants[i].fields[j].name == e.variants[i].fields[k].name:
+                    check refuse_name(tables, error(module, e.variants[i].fields[k].span, f"field `{e.variants[i].fields[k].name}` is defined twice in case `{e.variants[i].name}`", "give each field its own name"))
+                    break
+
+manual fn refuse_name(tables: &mut Tables, owned found: Located) raises Located:
+    if not tables.keeps_repeated:
+        raise found
+    tables.repeated.push(found)
 
 manual fn sign_enum_variants(tables: &mut Tables, signer: &mut Signer, e: &EnumDecl) raises Located:
     const module: size = signer.module

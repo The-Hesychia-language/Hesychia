@@ -1,0 +1,17 @@
+from thread import scope
+
+managed struct Node:
+    name: str
+
+managed fn size_of(text: str) -> i64:
+    return len(text)
+
+managed fn go(text: str, n: shared[Node]):
+    with scope() as s:
+        s.spawn(size_of, text)
+        n.name = "b"
+
+managed fn main():
+    n = shared(Node(name="a"))
+    go(n.name, n)
+# error: `text` may be a part of a `shared` value, which this function reaches through its parameters

@@ -1,0 +1,14 @@
+from thread import spawn, channel
+from time import sleep
+
+manual fn relay(owned rx: receiver[thread]):
+    const t: Optional[thread] = rx.receive()
+    if t is not None:
+        t.join()
+
+manual fn main():
+    const (tx, rx): (sender[thread], receiver[thread]) = channel[thread]()
+    const t: thread = spawn(relay, rx)
+    tx.send(t)
+    sleep(5)
+# stderr: a thread cannot wait for itself

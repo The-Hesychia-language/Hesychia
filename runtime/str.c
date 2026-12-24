@@ -8,10 +8,14 @@ HSY_UNUSED static void hsy_str_append(hsy_str* s, const char* p, size_t n) {
     if (s->cap < need) {
         size_t cap = s->cap ? s->cap : 16;
         while (cap < need) cap *= 2;
+        /* `s += s` adds the very text that growing moves: it is found again where it went. */
+        size_t at = (size_t)((uintptr_t)p - (uintptr_t)s->data);
+        bool itself = s->cap && at < s->cap;
         char* data = s->cap ? hsy_realloc(s->data, cap) : hsy_alloc(cap);
         if (!s->cap && s->len) memcpy(data, s->data, s->len);
         s->data = data;
         s->cap = cap;
+        if (itself) p = data + at;
     }
     if (n) memcpy(s->data + s->len, p, n);
     s->len += n;

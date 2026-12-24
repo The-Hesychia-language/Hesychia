@@ -434,6 +434,9 @@ manual fn emit_assign(e: &mut Emitter, target: ExprId, op: Optional[BinOp], valu
     mut appends: bool = False
     if op is not None:
         appends = ty.kind == Kind.Str and op == BinOp.Add and not read_too_late(e, target, value)
+    if checks(e, target) > 0:
+        assign_to_fallible(e, target, op, value, appends)
+        return
     mut undo: vector[(ExprId, ExprKind)] = []
     if op is not None:
         # `v[f()] += x` calls `f` once, before `x`.
@@ -445,6 +448,35 @@ manual fn emit_assign(e: &mut Emitter, target: ExprId, op: Optional[BinOp], valu
             put_back(e, &undo)
             return
     assign_settled(e, target, op, value, appends)
+
+# `v[check at(k)] = x`: finding the place may fail, so what is computed before it is kept in
+# variables, released then: the value, which comes first, and the parts of the place itself.
+manual fn assign_to_fallible(e: &mut Emitter, target: ExprId, op: Optional[BinOp], value: ExprId, appends: bool):
+    line(e, "{")
+    e.indent += 1
+    open_scope(e, False)
+    mut given: ExprId = value
+    if op is None:
+        const ty: Type = ety(e, value)
+        e.temps += 1
+        const name: str = f"hsy_assigned{e.temps}"
+        const code: str = emit_expr(e, value)
+        line(e, &f"{c_type(&mut e.types, &ty)} {c_ident(&name)} = {code};")
+        own(e, &c_ident(&name), &ty)
+        given = add_node(e, ExprKind.Name(name.copy()), espan(e, value), &ty)
+        if e.types.table.needs_drop(&ty):
+            given = add_node(e, ExprKind.Move(given, name.copy()), espan(e, value), &ty)
+    hoist_parts(e, target)
+    mut undo: vector[(ExprId, ExprKind)] = []
+    if op is not None:
+        const setup: str = settle(e, target, &mut undo)
+        if byte_len(setup) > 0:
+            line(e, &setup.strip(side=Side.End))
+    assign_settled(e, target, op, given, appends)
+    put_back(e, &undo)
+    close_scope(e, False)
+    e.indent -= 1
+    line(e, "}")
 
 manual fn assign_settled(e: &mut Emitter, target: ExprId, op: Optional[BinOp], value: ExprId, appends: bool):
     const ty: Type = ety(e, target)
@@ -505,6 +537,10 @@ manual fn emit_var(e: &mut Emitter, names: &vector[str], tuple: bool, value: Exp
 manual fn emit_if(e: &mut Emitter, branches: &vector[Branch], otherwise: &Optional[vector[StmtId]]):
     const lone: bool = len(branches) == 1
     for i in range(len(branches)):
+        const total: size = checks(e, branches[i].cond)
+        if i > 0 and total > 0 and needs_hoisting(e, branches[i].cond, total):
+            emit_late_if(e, &branches[i:], otherwise)
+            return
         const cond: str = emit_condition(e, branches[i].cond)
         if i == 0:
             line(e, &f"if ({cond}) {{")
@@ -520,6 +556,21 @@ manual fn emit_if(e: &mut Emitter, branches: &vector[Branch], otherwise: &Option
         const after: Optional[Fact] = fact_of(e, branches[0].cond, False)
         if after is not None:
             e.facts.push(after)
+
+# An `elif` whose condition computes values before a fallible call: it becomes an `if` of its own
+# in the `else` of the ones before it, where those values have their variables.
+manual fn emit_late_if(e: &mut Emitter, branches: &vector[Branch], otherwise: &Optional[vector[StmtId]]):
+    line(e, "} else {")
+    e.indent += 1
+    open_scope(e, False)
+    const facts: size = len(e.facts)
+    _ = hoist_expr(e, branches[0].cond)
+    emit_if(e, branches, otherwise)
+    while len(e.facts) > facts:
+        _ = e.facts.pop()
+    close_scope(e, False)
+    e.indent -= 1
+    line(e, "}")
 
 # A branch written knowing what `cond` shows, when `knows`: true, or false with `holds` False.
 manual fn emit_knowing(e: &mut Emitter, body: &vector[StmtId], knows: bool, cond: ExprId, holds: bool):
@@ -943,6 +994,13 @@ manual fn hoist(e: &mut Emitter, id: StmtId):
 # Declares the early values of `root` in the current block, and takes them out of it.
 # Returns whether there were any.
 manual fn hoist_expr(e: &mut Emitter, root: ExprId) -> bool:
+    const any: bool = hoist_parts(e, root)
+    if checks(e, root) > 0 or any:
+        own_part(e, root)
+    return any
+
+# The same for the parts of `root` alone, which stays the place it is.
+manual fn hoist_parts(e: &mut Emitter, root: ExprId) -> bool:
     const total: size = checks(e, root)
     if total == 0:
         return False
@@ -951,7 +1009,6 @@ manual fn hoist_expr(e: &mut Emitter, root: ExprId) -> bool:
         return False
     mut walk: Walk = Walk(total=total, seen=0, next=e.temps, dry=False, hoisted=[], count=0)
     walk_children(e, &mut walk, root)
-    own_part(e, root)
     e.temps = walk.next
     const any: bool = len(walk.hoisted) > 0
     for taken in &walk.hoisted:
@@ -1053,8 +1110,38 @@ manual fn fails_here(e: &Emitter, id: ExprId) -> bool:
         # A branch, run only when chosen, fails in its own block: the whole counts once.
         case ExprKind.TernaryOf(_, yes, no, _):
             return checks(e, yes) + checks(e, no) > 0
+        # So does the loop that fills a collection.
+        case ExprKind.ComprehensionOf(_, _, _, _, _, built) | ExprKind.CollectionOf(_, _, built):
+            const kept: Optional[(str, StmtId)] = built.copy()
+            return kept is not None and filling_fails(e, kept[1])
         case _:
             return False
+
+# Whether a statement of those the checker fills a collection with holds a fallible call.
+manual fn filling_fails(e: &Emitter, id: StmtId) -> bool:
+    match st(e, id):
+        case StmtKind.Expr(value) | StmtKind.Var(_, _, _, _, value):
+            return checks(e, value) > 0
+        case StmtKind.Assign(target, _, value):
+            return checks(e, target) + checks(e, value) > 0
+        case StmtKind.For(_, iter, body):
+            return checks(e, iter) > 0 or any_filling_fails(e, &body)
+        case StmtKind.Block(body):
+            return any_filling_fails(e, &body)
+        case StmtKind.If(branches, otherwise):
+            for branch in &branches:
+                if checks(e, branch.cond) > 0 or any_filling_fails(e, &branch.body):
+                    return True
+            const rest: Optional[vector[StmtId]] = otherwise.copy()
+            return rest is not None and any_filling_fails(e, &rest)
+        case _:
+            return False
+
+manual fn any_filling_fails(e: &Emitter, body: &vector[StmtId]) -> bool:
+    for id in body:
+        if filling_fails(e, id):
+            return True
+    return False
 
 # Whether the order of evaluation can be kept: no part evaluated only sometimes (the right side
 # of `and` / `or`) may come before the last fallible call.
@@ -1314,7 +1401,9 @@ manual fn exprs_keep_length(e: &Emitter, ids: &vector[ExprId], vector: &str) -> 
 manual fn expr_keeps_length(e: &Emitter, id: ExprId, vector: &str) -> bool:
     match ex(e, id):
         case ExprKind.Name(name):
-            return name != vector
+            # A function that captures may capture `vector`, and change it.
+            const ty: Type = ety(e, id)
+            return name != vector and not (ty.kind == Kind.Ref and ty.args[0].kind == Kind.Fn)
         case ExprKind.Index(base, index):
             const name: Optional[str] = vector_name(e, base)
             if name is None or name != vector:

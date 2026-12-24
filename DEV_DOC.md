@@ -43,7 +43,7 @@ bootstrap/hsy run examples/milestone.hsy
 - `for x in &v` over a vector (items by value if copied implicitly, through `&` otherwise), `for x in &mut v` (items changed through `&mut`), and in `manual` `for x in v`, which moves `v` and each item into `x`; `managed` borrows by itself, with `&mut` when the body changes what an item holds (`p.x = 1`), while another value given to the variable (`x = x * 2`) stays in the turn; a `managed` loop that changes the vector it reads iterates on a copy. `for c in text` gives each character of a text as a `char` (`for c in &text` in `manual`, where a text in a variable is not moved into the loop; a temporary, `for c in s.upper()`, is owned by the loop)
 - Tuples (`pair[0]`, by a position written in the code), `array[T, N]`, `vector[T]` (`len(v)`, push, pop, insert, remove, clear), bounds-checked indexing
 - `str` (`r"\d+"` keeps its backslashes as written, `template.format({"name": "Ann"})` fills `{name}` in a template known only when the program runs (`{{` and `}}` write braces; a name with no value or a lone brace raises `FormatError`), `s.quoted()` writes `s` as a literal that reads back as it (`"a\n\"b\""`), `len(s)` in characters, `byte_len(s)` in bytes, `+`, `+=`, `==`, f-strings, `to_c()`, `str.from_c()`, `s.byte(i)` checked against the length, `str.from_bytes(&v)` from a `vector[u8]`, `None` unless it is UTF-8, `str.from_any_bytes(&v)` from any bytes, each byte that is not part of a UTF-8 character becoming `�` (U+FFFD); `str.from_c` does the same, so an argument, a variable or a file's name is always a text), `print(text, end="\n", to=stdout)` from `io`; f-strings write structs, enums, tuples, lists and `Optional` values as Python does: `Point(x=1, y=2.0)`, `Shape.Circle(radius=1.5)`, `[1, 2]`, `None`, with text quoted inside them (`Person(name='Ann')`)
-- Threads (module `thread`): `spawn(f, args...)` gives a `thread[T]`, `t.join()` its result; arguments are moved, and nothing holding a reference or a `shared` value goes to another thread; a thread not joined is waited for when its handle goes away; a `managed` function given to `spawn` owns its parameters; `thread` alone when the function returns nothing; `channel[T]()` gives `(sender[T], receiver[T])`: `tx.send(x)` moves `x`, `tx.copy()` adds a sender, `rx.receive()` waits and gives `None` once every sender is gone; `atomic(x)` gives an `atomic[T]` (integer or `bool`) with `load`, `store`, `exchange`, `compare_exchange`, and `add`, `sub` for integers, usable through `&`; `with scope() as s:` starts threads with `s.spawn(f, args...)` that may borrow (`&x`, `&mut x`, or a lambda that captures) what lives outside the block: the block waits for them at its end, and a value lent with `&mut` cannot be used meanwhile, nor one lent with `&` be changed; `parallel for` and `select` (below)
+- Threads (module `thread`): `spawn(f, args...)` gives a `thread[T]`, `t.join()` its result; arguments are moved, and nothing holding a reference or a `shared` value goes to another thread; a thread not joined is waited for when its handle goes away; a `managed` function given to `spawn` owns its parameters; `thread` alone when the function returns nothing; `channel[T]()` gives `(sender[T], receiver[T])`: `tx.send(x)` moves `x`, `tx.copy()` adds a sender, `rx.receive()` waits and gives `None` once every sender is gone; `atomic(x)` gives an `atomic[T]` (integer or `bool`) with `load`, `store`, `exchange`, `compare_exchange`, and `add`, `sub` for integers, usable through `&`; `with scope() as s:` starts threads with `s.spawn(f, args...)` that may borrow (`&x`, `&mut x`, or a lambda that captures) what lives outside the block: the block waits for them at its end, and a value lent with `&mut` cannot be used meanwhile, nor one lent with `&` be changed. That holds from one turn of a loop to the next, and for what a lent loop item or `match` name is a part of; the parts of a `shared` value, the value of a locked `mutex` and a `&fn(...)` parameter are not lent to a thread. A value made on the spot, `&f"{a}"`, is kept until its thread ends, and a handle may outlive the block and be joined after it; `parallel for` and `select` (below)
 - Ownership: moves, `&` / `&mut` borrows, `.copy()`, `heap[T]` with `allocate()`, automatic release
 - Errors: `raises A | B`, `raise`, `check f(...)`, `try` / `except` with patterns, `panic(message)`
 - Traits with default methods; `Equal`, `Add`/`Sub`/`Mul`/`Div`/`Mod`, `Drop`; generated `==`
@@ -120,7 +120,7 @@ managed fn main():
     bob.name = "robert"       # alice.friends[0].name is "robert"
 ```
 
-What a loop, a call or a `match` is using of a `shared` value stays in place while it does: a change that would release it, made through any owner, stops the program with a message. Each thread has `shared` values of its own, and collects their cycles.
+What a loop, a call or a `match` is using of a `shared` value stays in place while it does: a change that would release it, made through any owner, stops the program with a message. Each thread has `shared` values of its own, and collects their cycles. An f-string writes `...` for a value met again inside itself.
 
 ### Threads
 
@@ -220,7 +220,7 @@ manual fn main():
         seen.push(x)
 ```
 
-`fn(A) -> R` is a plain function pointer, compatible with C. A lambda (one expression) or a nested function that captures, by reference only, is a borrowed function: it is called in its block or passed to a `&fn(...)` parameter, and lives only as long as its block.
+`fn(A) -> R` is a plain function pointer, compatible with C. A lambda (one expression) or a nested function that captures, by reference only, is a borrowed function: it is called in its block or passed to a `&fn(...)` parameter, and lives only as long as its block. Calling a nested function, or passing it on, counts as using what it captures, and as changing it when it captures with `&mut`; it cannot be captured itself.
 
 ### Errors
 
@@ -254,6 +254,8 @@ An error raised in the middle of an expression releases what the expression had 
 ### Ownership
 
 Values that own memory (`str`, `vector`, `heap`, and anything containing them) are released when their variable goes out of scope, including on `return`, `break` and `continue`. Assigning a new value releases the old one. Moving a value out of a variable leaves it empty in the generated C, so it is never released twice; the checker refuses any later use of it. A struct without `Drop` whose fields are all copied (numbers, `bool`, `char`, plain enums, references, and other such structs) is copied like a number: it is passed and assigned without `&` or `owned`, and stays usable. `x.take()` moves a `str`, `vector`, `Optional`, `dict` or `set` out of a field, leaving an empty one in its place. A value made on the spot, `&s.rest()` or `&f"{a}{b}"`, is lent to the call that borrows it, then released.
+
+A value that holds others of its type, through a `heap` or a `vector`, is released and copied however deep it goes: past 200 levels, what is left waits for the levels above to be done, so a `drop` that deep runs after those of the values around it. `==`, f-strings and your own recursive functions go down level by level, and need the stack for it.
 
 ```python
 from io import print
@@ -448,7 +450,7 @@ Reads the rows of an SQL export (`pg_dump`, `mysqldump`, SQLite's `.dump`), with
 
 `connect(host, port)` for a TCP connection, an `io.File` read with `io.read` and written with `print(text, to=conn)`; `connect_tls(host, port, timeout=0.0, verify=True)` for one encrypted with TLS (1.2 at least, through OpenSSL), the same `io.File`: the server must show a certificate the system trusts for `host` (a name or an IP address), and a failure raises `IoError` with the reason (`certificate rejected: hostname mismatch`); `verify=False` takes any certificate, for test and self-signed servers, still encrypted but open to anyone on the way posing as the server. `authority=ca` trusts that certificate authority alone: only certificates it signed are taken (a lab, an internal service).
 
-`listen_tls(host, port, certificate)` takes TLS clients as `listen` takes others, and `accept` gives their connections the same way; a client failing the handshake makes that `accept` raise, and the listener stays open.
+`listen_tls(host, port, certificate)` takes TLS clients as `listen` takes others, and `accept` gives their connections the same way; a client failing the handshake makes that `accept` raise, and the listener stays open. A thread may read a TLS connection while another writes to it, as with a plain one.
 
 `certificate(name)` makes a `Certificate` (`cert` and `key`, PEM bytes, written with `fs.write_bytes`) with a new key: valid for `name` and `names=["127.0.0.1", ...]` (host names or IP addresses), signed by `signer=ca`, or by itself without one; `authority=True` makes a certificate authority, which signs others (give its `cert` to clients, keep its `key`); `days=30`; `key=net.Key.Ecdsa` (P-256), or `Key.Rsa` (3072 bits) for old clients. `load_certificate(cert_path, key_path)` reads PEM files and checks that the key goes with the certificate.
 
@@ -613,7 +615,7 @@ hsy build examples/milestone.hsy --release -o milestone
 | `hsy build <file.hsy> --release` | Optimized for speed (`-O2`), unused code removed, symbols stripped, no file names or lines in the binary |
 | `hsy build ... --debug` | A debug build in a project whose `[settings] release = true` makes release builds the default, for programs too slow without optimization, such as those that run a language model. `hsy test` always makes debug builds |
 | `hsy build ... -o <path>` | Output path (default: the file name without extension) |
-| `hsy build ... --emit-c` | Keeps the generated C file next to the binary; built by hand, it takes `-fopenmp-simd` as `hsy` gives it |
+| `hsy build ... --emit-c` | Keeps the generated C file next to the binary; built by hand, it takes `-fopenmp-simd` as `hsy` gives it. An enum that names a case or a field twice is an error, and builds no program, but its C is still written, with a warning above the enum |
 | `hsy run <file.hsy> [--release \| --debug]` | Builds and runs the program; the words after `--` go to the program, `hsy run -- verify`. The binary is kept in a cache and run again while the generated C and the C compiler's command are unchanged, so only the translation to C is done again (see [Cache](#cache)) |
 | `hsy test [<file.hsy>] [<name>]` | Runs the `@test` functions of the file, or of a project's `src/` and `tests/`, those whose name holds `<name>` |
 | `hsy cache clean [<days>]` | Removes the programs of the cache unused for `<days>` days, 30 by default; `0` empties it |

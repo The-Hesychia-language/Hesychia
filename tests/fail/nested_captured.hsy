@@ -1,0 +1,9 @@
+manual fn main():
+    mut n: i32 = 0
+    manual fn add [&mut n] ():
+        n += 1
+    manual fn twice [&add] ():
+        add()
+        add()
+    twice()
+# error: `add` captures variables, and cannot be captured itself

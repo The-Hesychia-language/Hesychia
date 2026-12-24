@@ -1,0 +1,12 @@
+from io import print
+
+manual struct Box:
+    held: heap[vector[str]]
+
+manual fn eat(owned b: Box) -> str:
+    return "x"
+
+manual fn main():
+    const b: Box = Box(held=allocate(["a"]))
+    print(b.held[0], end=eat(b))
+# error: `b` was moved away on line

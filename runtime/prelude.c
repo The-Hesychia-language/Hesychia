@@ -28,9 +28,9 @@ __attribute__((noreturn, cold, noinline)) HSY_UNUSED static void hsy_out_of_rang
 }
 
 /* Where the program is, in a debug build or under `hsy test`: the file and line of the
-   statement of the program's own code that runs, which a panic or an uncaught error names. */
-HSY_UNUSED static int hsy_where_line;
-HSY_UNUSED static const char* hsy_where_file = "";
+   statement of the program's own code that this thread runs, which a panic or an uncaught error names. */
+HSY_UNUSED static _Thread_local int hsy_where_line;
+HSY_UNUSED static _Thread_local const char* hsy_where_file = "";
 HSY_UNUSED static void hsy_where(void) {
     if (hsy_where_line) fprintf(stderr, "at %s:%d\n", hsy_where_file, hsy_where_line);
 }
@@ -325,17 +325,33 @@ int hsy_move_new(const char* from, const char* to) {
 uint8_t* hsy_real_path(const char* path) { return (uint8_t*)realpath(path, NULL); }
 #endif
 
+/* The environment, one thread at a time: C lets a variable be set only while no other thread
+   reads one, and moves the table they are in. */
+static char hsy_env_busy;
+void hsy_env_lock(void);
+void hsy_env_unlock(void);
+void hsy_env_lock(void) { while (__atomic_test_and_set(&hsy_env_busy, __ATOMIC_ACQUIRE)) {} }
+void hsy_env_unlock(void) { __atomic_clear(&hsy_env_busy, __ATOMIC_RELEASE); }
+
 /* Sets an environment variable for this program and the programs it starts, for `os.set_env`;
    0 when it succeeds. */
 int hsy_set_env(const char* name, const char* value);
 #ifdef _WIN32
-int hsy_set_env(const char* name, const char* value) { return _putenv_s(name, value) == 0 ? 0 : -1; }
+#define HSY_SET_ENV(name, value) (_putenv_s(name, value) == 0 ? 0 : -1)
 #else
-int hsy_set_env(const char* name, const char* value) { return setenv(name, value, 1); }
+#define HSY_SET_ENV(name, value) setenv(name, value, 1)
 #endif
+int hsy_set_env(const char* name, const char* value) {
+    hsy_env_lock();
+    int done = HSY_SET_ENV(name, value);
+    int reason = errno;
+    hsy_env_unlock();
+    errno = reason;
+    return done;
+}
 
 /* Removes an environment variable from this program and the programs it starts, for
-   `os.secret`; 0 when it succeeds. */
+   `os.secret`, which holds the lock; 0 when it succeeds. */
 int hsy_unset_env(const char* name);
 #ifdef _WIN32
 int hsy_unset_env(const char* name) { return _putenv_s(name, "") == 0 ? 0 : -1; }
@@ -387,6 +403,10 @@ void hsy_wipe(uint8_t* p, size_t n) {
     for (size_t i = 0; i < n; i++) v[i] = 0;
     __asm__ __volatile__("" : : "r"(p) : "memory");
 }
+
+/* The same for a C text, up to its end: for a variable of the environment, in place. */
+void hsy_wipe_text(char* text);
+void hsy_wipe_text(char* text) { hsy_wipe((uint8_t*)text, strlen(text)); }
 
 /* Whether `n` bytes are the same, in a time that depends on `n` alone and not on where they
    differ: for `crypto.equal` and `Secret`'s `==`. */

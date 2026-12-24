@@ -1,0 +1,9 @@
+managed struct Node:
+    name: str
+
+managed fn main():
+    n = shared(Node(name="a"))
+    ns = [n, n]
+    parallel for x in ns:
+        y = x
+# error: the items hold `shared` values, which stay on one thread

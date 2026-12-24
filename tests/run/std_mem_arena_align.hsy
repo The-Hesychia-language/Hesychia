@@ -1,0 +1,15 @@
+from io import print
+import mem
+
+# An alignment larger than the system's pages holds in every page of the arena.
+manual fn main():
+    mut a: mem.Arena = mem.arena()
+    const first: mem.Ref[u8] = a.bytes(100, align=65536)
+    mut same: bool = True
+    for _ in range(6):
+        const r: mem.Ref[u8] = a.bytes(100, align=65536)
+        a[r, 99] = 1
+        if (ptr(&mut a[r, 0]) - ptr(&mut a[first, 0])) % 65536 != 0:
+            same = False
+    print(f"{same} {a.reserved() >= a.used()}")
+# expect: True True

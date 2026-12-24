@@ -1,0 +1,29 @@
+from io import print
+from thread import channel, spawn
+
+# An enum that holds itself goes to another thread as any value does.
+manual enum Tree:
+    Leaf(text: str)
+    Node(kids: vector[Tree], name: Optional[str])
+
+manual fn build(depth: i32) -> Tree:
+    if depth == 0:
+        return Tree.Leaf("leaf".upper())
+    return Tree.Node([build(depth - 1), build(depth - 1)], f"{depth}")
+
+manual fn count(owned tree: Tree) -> i32:
+    match tree:
+        case Tree.Leaf(_):
+            return 1
+        case Tree.Node(kids, _):
+            mut total: i32 = 0
+            for kid in kids:
+                total += count(kid)
+            return total
+
+manual fn main():
+    const (tx, rx): (sender[Tree], receiver[Tree]) = channel[Tree]()
+    tx.send(build(1))
+    const t: thread[i32] = spawn(count, build(4))
+    print(f"{t.join()} {rx.receive()}")
+# expect: 16 Tree.Node(kids=[Tree.Leaf(text='LEAF'), Tree.Leaf(text='LEAF')], name='1')

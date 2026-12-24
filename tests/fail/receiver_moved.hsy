@@ -1,0 +1,10 @@
+manual struct Box:
+    held: heap[vector[str]]
+
+manual fn eat(owned b: Box) -> str:
+    return "x"
+
+manual fn main():
+    mut b: Box = Box(held=allocate(["a"]))
+    b.held.push(eat(b))
+# error: `b` was moved away on line
