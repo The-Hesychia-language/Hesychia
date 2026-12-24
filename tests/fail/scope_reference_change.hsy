@@ -1,0 +1,14 @@
+from thread import scope
+
+manual fn count(v: &vector[i32]) -> size:
+    return len(v)
+
+manual fn go(v: &mut vector[i32]):
+    with scope() as s:
+        s.spawn(count, v)
+        v.push(1)
+
+manual fn main():
+    mut v: vector[i32] = []
+    go(&mut v)
+# error: this value is lent to a thread until the end of the `scope`, and cannot change meanwhile

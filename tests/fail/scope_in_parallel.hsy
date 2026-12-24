@@ -1,0 +1,10 @@
+from thread import scope
+
+manual fn one(x: i32) -> i32:
+    return x
+
+manual fn main():
+    with scope() as s:
+        parallel for i in range(20):
+            s.spawn(one, i)
+# error: `s` starts threads from the thread that opened it only

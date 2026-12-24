@@ -1,0 +1,12 @@
+from thread import scope
+
+manual fn apply(f: &fn() -> size) -> size:
+    return f()
+
+manual fn go(f: &fn() -> size):
+    with scope() as s:
+        s.spawn(apply, f)
+
+manual fn main():
+    go(lambda () -> size: 1)
+# error: `f` may capture values that cannot go to another thread

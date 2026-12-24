@@ -1,0 +1,11 @@
+from thread import scope, mutex
+
+manual fn add(v: &mut vector[i32]):
+    v.push(1)
+
+manual fn main():
+    const m: mutex[vector[i32]] = mutex([1])
+    with scope() as s:
+        with m as v:
+            s.spawn(add, v)
+# error: `v` is read only while its mutex is locked

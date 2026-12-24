@@ -1,0 +1,12 @@
+from io import print
+
+manual fn show(text: &str, f: &fn()):
+    f()
+    print(text)
+
+manual fn main():
+    mut v: vector[str] = ["a", "b"]
+    manual fn empty [&mut v] ():
+        v = []
+    show(&v[0], empty)
+# error: `empty` captures `v`, already used by this call

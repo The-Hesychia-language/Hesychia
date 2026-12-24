@@ -1,0 +1,12 @@
+from thread import scope
+
+manual fn count(v: &vector[i32]) -> size:
+    return len(v)
+
+manual fn main():
+    mut v: vector[i32] = []
+    with scope() as s:
+        for i in range(3):
+            v.push(1)
+            s.spawn(count, &v)
+# error: `v` is changed in this loop, while the thread of the turn before may still read it

@@ -254,7 +254,9 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
     hsy_spawn_hook* hook = hsy_next_spawn;
     hsy_next_spawn = NULL;
     fflush(NULL);
+    hsy_env_lock(); /* the child takes the environment as it is now */
     pid_t pid = fork();
+    if (pid != 0) hsy_env_unlock();
     if (pid < 0) hsy_panic("the process could not be started");
     if (pid == 0) {
         /* The child: on a failure it writes which step failed and `errno` to `report`, which

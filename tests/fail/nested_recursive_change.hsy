@@ -1,0 +1,13 @@
+from io import print
+
+manual fn main():
+    mut v: vector[str] = ["a", "b"]
+    manual fn go [&mut v] (n: i32):
+        if n == 0:
+            v = []
+            return
+        for text in &v:
+            go(n - 1)
+            print(text)
+    go(1)
+# error: this loop changes the vector it iterates

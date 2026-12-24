@@ -1,0 +1,11 @@
+from thread import scope
+
+manual fn count(text: &str) -> size:
+    return len(text)
+
+manual fn main():
+    with scope() as s:
+        const v: vector[str] = ["a", "b"]
+        for text in &v:
+            s.spawn(count, text)
+# error: `v` is declared inside the `with` block, and goes away before its threads end

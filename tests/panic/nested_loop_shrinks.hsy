@@ -1,0 +1,11 @@
+from io import print
+
+# `v[i]` keeps its check when the body calls a function that captures `v`.
+manual fn main():
+    mut v: vector[str] = ["a", "b", "c"]
+    manual fn empty [&mut v] ():
+        v.clear()
+    for i in range(len(v)):
+        empty()
+        print(v[i])
+# stderr: index 0 is out of range: the length is 0

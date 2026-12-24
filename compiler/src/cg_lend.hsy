@@ -167,6 +167,9 @@ manual fn may_change(e: &Emitter, id: ExprId, name: &str) -> bool:
             return may_change(e, inner, name)
         case ExprKind.Name(n):
             const ty: Type = ety(e, id)
+            # A function that captures may capture `name`.
+            if ty.kind == Kind.Ref and ty.args[0].kind == Kind.Fn:
+                return True
             return n == name and ty.kind == Kind.Ref and ty.flag
         case ExprKind.LambdaOf(_, _, _, _, _):
             return mentions(e, id, name)

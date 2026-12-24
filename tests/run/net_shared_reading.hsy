@@ -1,0 +1,42 @@
+from io import print, File, IoError
+from thread import scope
+import io
+import net
+
+# Several threads reading one connection: each byte is given once.
+manual fn count(f: &File) -> size:
+    mut total: size = 0
+    try:
+        while True:
+            const part: vector[u8] = check io.sys_read(f, 100000)
+            if len(part) == 0:
+                return total
+            total += len(part)
+    except _e:
+        print("read error")
+    return total
+
+manual fn feed(owned f: File):
+    mut data: vector[u8] = []
+    for i in range(1000):
+        data.push(65)
+    try:
+        for i in range(5000):
+            _ = check io.sys_write(&f, &data)
+    except _e:
+        print("write error")
+
+manual fn main():
+    try:
+        const listener: net.Listener = check net.listen("127.0.0.1", 27431, timeout=10.0)
+        const out: File = check net.connect("127.0.0.1", 27431, timeout=10.0)
+        const f: File = check net.accept(&listener)
+        with scope() as s:
+            const a: thread[size] = s.spawn(count, &f)
+            const b: thread[size] = s.spawn(count, &f)
+            const c: thread[size] = s.spawn(count, &f)
+            s.spawn(feed, out)
+            print(f"{a.join() + b.join() + c.join()}")
+    except IoError as e:
+        print(e.reason)
+# expect: 5000000

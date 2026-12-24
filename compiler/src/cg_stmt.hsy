@@ -1401,7 +1401,9 @@ manual fn exprs_keep_length(e: &Emitter, ids: &vector[ExprId], vector: &str) -> 
 manual fn expr_keeps_length(e: &Emitter, id: ExprId, vector: &str) -> bool:
     match ex(e, id):
         case ExprKind.Name(name):
-            return name != vector
+            # A function that captures may capture `vector`, and change it.
+            const ty: Type = ety(e, id)
+            return name != vector and not (ty.kind == Kind.Ref and ty.args[0].kind == Kind.Fn)
         case ExprKind.Index(base, index):
             const name: Optional[str] = vector_name(e, base)
             if name is None or name != vector:

@@ -5,7 +5,7 @@
 # a type anywhere; full definitions follow in dependency order.
 
 from types import Type, Kind, TypeTable, FieldDef, typed, simple, int_type, shown, bits, signed
-from cg_runtime import runtime_alloc, runtime_deep, runtime_str, runtime_shared, runtime_shared_header, runtime_channel, runtime_scope_header, runtime_scope, runtime_parallel, runtime_select, runtime_conn_stub, runtime_net, runtime_tls, runtime_crypto, runtime_access, runtime_sandbox, runtime_arena, runtime_map, runtime_process, runtime_term, runtime_gpu, runtime_dots, runtime_pairs, runtime_case, vector_functions_text
+from cg_runtime import runtime_alloc, runtime_deep, runtime_str, runtime_shared, runtime_shared_header, runtime_channel, runtime_thread_header, runtime_thread, runtime_scope_header, runtime_scope, runtime_parallel, runtime_select, runtime_conn_stub, runtime_net, runtime_tls, runtime_crypto, runtime_access, runtime_sandbox, runtime_arena, runtime_map, runtime_process, runtime_term, runtime_gpu, runtime_dots, runtime_pairs, runtime_case, vector_functions_text
 
 manual struct TypeRegistry:
     table: TypeTable
@@ -32,6 +32,7 @@ manual struct TypeRegistry:
     uses_shared: bool
     uses_threads: bool
     uses_channels: bool
+    uses_handles: bool
     uses_scope: bool
     uses_parallel: bool
     uses_select: bool
@@ -53,7 +54,7 @@ manual struct TypeRegistry:
     panic_handler: Optional[str]
 
 manual fn new_registry(owned table: TypeTable, owned panic_handler: Optional[str]) -> TypeRegistry:
-    return TypeRegistry(table=table, names=dict[str, str](), defined=dict[str, bool](), defining=0, waiting_vectors=[], waiting_blocks=[], forwards="", definitions="", prototypes="", functions="", made=dict[str, str](), uses_alloc=False, uses_deep=False, uses_str=False, uses_shared=False, uses_threads=False, uses_channels=False, uses_scope=False, uses_parallel=False, uses_select=False, uses_net=False, uses_arena=False, uses_map=False, uses_process=False, uses_term=False, uses_gpu=False, uses_dots=False, uses_pairs=False, uses_tls=False, uses_crypto=False, uses_access=False, uses_sandbox=False, uses_case=False, blocks="", panic_handler=panic_handler)
+    return TypeRegistry(table=table, names=dict[str, str](), defined=dict[str, bool](), defining=0, waiting_vectors=[], waiting_blocks=[], forwards="", definitions="", prototypes="", functions="", made=dict[str, str](), uses_alloc=False, uses_deep=False, uses_str=False, uses_shared=False, uses_threads=False, uses_channels=False, uses_handles=False, uses_scope=False, uses_parallel=False, uses_select=False, uses_net=False, uses_arena=False, uses_map=False, uses_process=False, uses_term=False, uses_gpu=False, uses_dots=False, uses_pairs=False, uses_tls=False, uses_crypto=False, uses_access=False, uses_sandbox=False, uses_case=False, blocks="", panic_handler=panic_handler)
 
 # --- integer types ---
 
@@ -438,6 +439,8 @@ manual fn render(r: &TypeRegistry) -> str:
         threads = runtime_scope_header()
     elif r.uses_threads:
         threads = "#include <pthread.h>\n\n"
+    if r.uses_handles:
+        threads += runtime_thread_header()
     mut header: str = ""
     if r.uses_net:
         # Before `windows.h`, which the threads and other parts of the runtime include.
@@ -459,6 +462,8 @@ manual fn render(r: &TypeRegistry) -> str:
         out += runtime_shared()
     if r.uses_channels:
         out += runtime_channel()
+    if r.uses_handles:
+        out += runtime_thread()
     if r.uses_scope:
         out += runtime_scope()
     if r.uses_parallel:
@@ -633,12 +638,12 @@ manual fn drop_body(r: &mut TypeRegistry, ty: &Type) -> str:
         case Kind.Receiver:
             out += indented("if (*v) hsy_chan_drop_receiver(*v);")
         case Kind.Thread:
-            # A thread not joined is waited for when its handle goes away.
+            # A thread not joined is waited for when its handle goes away, or by its scope.
             mut release: str = ""
             const d: Optional[str] = drop_fn(r, &ty.args[0])
             if d is not None:
-                release = f"{d}(&(*v)->result); "
-            out += indented(f"if (*v && !(*v)->scoped) {{ pthread_join((*v)->id, NULL); {release}free(*v); }}")
+                release = f"if (!(*v)->base.taken) {d}(&(*v)->result); "
+            out += indented(f"if (*v) {{ if (!(*v)->base.scoped) hsy_thread_wait(&(*v)->base); if (hsy_thread_leave(&(*v)->base)) {{ {release}free(*v); }} }}")
         case Kind.Heap:
             mut inner_drop: str = ""
             const d: Optional[str] = drop_fn(r, &ty.args[0])
@@ -1038,9 +1043,10 @@ manual fn visit_body(r: &mut TypeRegistry, ty: &Type) -> str:
 
 # --- `thread[T]` ---
 
-# `struct hsy_thread_N { pthread_t id; R result; bool scoped; bool joined; }`
+# `struct hsy_thread_N { hsy_thread base; R result; }`
 manual fn thread_block(r: &mut TypeRegistry, result: &Type) -> str:
     r.uses_threads = True
+    r.uses_handles = True
     r.uses_alloc = True
     const key: str = "thread " + type_key(result)
     const known: Optional[str] = r.made.get(&key)
@@ -1052,7 +1058,7 @@ manual fn thread_block(r: &mut TypeRegistry, result: &Type) -> str:
     mut value: str = ""
     if result.kind != Kind.Void:
         value = f"    {c_type(r, result)} result;\n"
-    r.blocks += f"struct {name} {{\n    pthread_t id;\n{value}    bool scoped;\n    bool joined;\n}};\n\n"
+    r.blocks += f"struct {name} {{\n    hsy_thread base;\n{value}}};\n\n"
     return name
 
 # --- values written in f-strings, as Python writes them ---

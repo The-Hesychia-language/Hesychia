@@ -1,0 +1,80 @@
+from io import print
+from thread import scope
+
+# What is lent to a thread of a scope, and what its handle gives, last as long as they are used.
+manual fn shout(x: i32) -> str:
+    return f"number {x}".upper()
+
+manual fn add(x: i32) -> i32:
+    return x + 1
+
+manual fn apply(f: &fn(i32) -> i32, x: i32) -> i32:
+    mut last: i32 = 0
+    for i in range(1000):
+        last = f(x)
+    return last
+
+manual fn lengths(a: &vector[str], b: &str) -> size:
+    mut total: size = 0
+    for i in range(1000):
+        total = len(a) + len(b)
+    return total
+
+manual fn names() -> vector[str]:
+    return ["a".upper(), "b".upper()]
+
+manual fn number(text: &str) -> size raises ParseError:
+    return check size(text)
+
+manual fn extend(text: &mut str):
+    text += "!"
+
+manual fn show(text: &str, n: size):
+    print(f"{text} {n}")
+
+manual fn checked(text: &str) raises ParseError:
+    with scope() as s:
+        s.spawn(show, &"early".upper(), check number(text))
+
+manual fn main():
+    # Handles that outlive the scope: joined later, or never.
+    mut kept: vector[thread[str]] = []
+    mut other: Optional[thread[str]] = None
+    with scope() as s:
+        for i in range(3):
+            kept.push(s.spawn(shout, i))
+        other = s.spawn(shout, 9)
+        # Joined by another thread, while the scope waits too.
+        s.spawn(relay, s.spawn(shout, 5))
+    print(kept.remove(1).join())
+    if other is not None:
+        print("kept")
+    # Values made on the spot.
+    const k: i32 = 10
+    with scope() as s:
+        const a: thread[i32] = s.spawn(apply, add, 3)
+        const b: thread[i32] = s.spawn(apply, lambda [&k] (x: i32) -> i32: x + k, 3)
+        const c: thread[size] = s.spawn(lengths, &names(), &f"text {k}")
+        print(f"{a.join()} {b.join()} {c.join()}")
+    try:
+        check checked("4")
+        check checked("four")
+    except ParseError as _e:
+        print("not a number")
+    # Each item to a thread of its own.
+    mut texts: vector[str] = names()
+    with scope() as s:
+        for text in &mut texts:
+            text += "?"
+            s.spawn(extend, text)
+    print(f"{texts}")
+
+manual fn relay(owned t: thread[str]):
+    print(t.join())
+# expect: NUMBER 5
+# expect: NUMBER 1
+# expect: kept
+# expect: 4 13 9
+# expect: EARLY 4
+# expect: not a number
+# expect: ['A?!', 'B?!']

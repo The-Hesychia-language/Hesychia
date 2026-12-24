@@ -1,0 +1,12 @@
+from thread import scope
+
+manual fn count(text: &str) -> size:
+    return len(text)
+
+manual fn main():
+    mut v: vector[str] = ["a", "b"]
+    with scope() as s:
+        for text in &v:
+            s.spawn(count, text)
+        v.clear()
+# error: this value is lent to a thread until the end of the `scope`, and cannot change meanwhile

@@ -1,11 +1,13 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <pthread.h>
 typedef SOCKET hsy_sock;
 #define HSY_NO_SOCKET INVALID_SOCKET
 #define hsy_sock_close closesocket
 #define HSY_NO_SIGNAL 0
 #else
+#include <pthread.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -311,6 +313,7 @@ void hsy_net_close(int64_t s) { hsy_sock_close((hsy_sock)s); }
    programs that open TLS connections, and only they are linked with the TLS library. */
 typedef struct hsy_conn {
     hsy_sock sock;
+    pthread_mutex_t reading; /* held while the buffer is read or filled: `&f` may go to several threads */
     size_t len, pos;
     bool failed;
     void* tls;
@@ -323,6 +326,7 @@ typedef struct hsy_conn {
 uint8_t* hsy_net_wrap(int64_t s) {
     hsy_conn* c = hsy_alloc(sizeof *c);
     c->sock = (hsy_sock)s;
+    pthread_mutex_init(&c->reading, NULL);
     c->len = c->pos = 0;
     c->failed = false;
     c->tls = NULL;
@@ -390,20 +394,33 @@ void hsy_conn_shutdown(uint8_t* conn);
 
 int hsy_conn_getc(uint8_t* conn) {
     hsy_conn* c = (hsy_conn*)conn;
-    return hsy_conn_fill(c) ? c->data[c->pos++] : -1;
+    pthread_mutex_lock(&c->reading);
+    int byte = hsy_conn_fill(c) ? c->data[c->pos++] : -1;
+    pthread_mutex_unlock(&c->reading);
+    return byte;
 }
 
 /* What the buffer holds, or what one wait brings, up to `count` bytes; 0 at the end. */
 size_t hsy_conn_read(uint8_t* out, size_t count, uint8_t* conn) {
     hsy_conn* c = (hsy_conn*)conn;
-    if (!hsy_conn_fill(c)) return 0;
-    size_t n = c->len - c->pos < count ? c->len - c->pos : count;
-    memcpy(out, c->data + c->pos, n);
-    c->pos += n;
+    pthread_mutex_lock(&c->reading);
+    size_t n = 0;
+    if (hsy_conn_fill(c)) {
+        n = c->len - c->pos < count ? c->len - c->pos : count;
+        memcpy(out, c->data + c->pos, n);
+        c->pos += n;
+    }
+    pthread_mutex_unlock(&c->reading);
     return n;
 }
 
-int hsy_conn_failed(uint8_t* conn) { return ((hsy_conn*)conn)->failed; }
+int hsy_conn_failed(uint8_t* conn) {
+    hsy_conn* c = (hsy_conn*)conn;
+    pthread_mutex_lock(&c->reading);
+    int failed = c->failed;
+    pthread_mutex_unlock(&c->reading);
+    return failed;
+}
 
 int hsy_conn_write(uint8_t* conn, const uint8_t* data, size_t n) {
     hsy_conn* c = (hsy_conn*)conn;
@@ -427,6 +444,7 @@ void hsy_conn_close(uint8_t* conn) {
     hsy_conn* c = (hsy_conn*)conn;
     if (c->tls) c->tls_close(c->tls);
     hsy_sock_close(c->sock);
+    pthread_mutex_destroy(&c->reading);
     free(c);
 }
 

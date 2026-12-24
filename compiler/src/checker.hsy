@@ -36,8 +36,9 @@ manual struct Var:
     constant: Optional[Value] = None
     # A `managed` value too large for the stack, kept on the heap and read through it.
     boxed: bool = False
-    # The variables a nested function captures with `&mut`: using it may change them.
-    changes: vector[(size, str)] = []
+    # The variables a nested function captures, and whether with `&mut`: using it reads them, or
+    # may change them.
+    captures: vector[(size, str, bool)] = []
 
 # A rewrite of a node, recorded beside the node it applies to: a
 # reference read as its target, an `Optional` known to hold a value read as that value.
@@ -145,7 +146,17 @@ manual struct Checker:
     allocated: dict[str, bool]
     # Each open `with scope()` block: how many variable scopes were open around it, and the
     # variables its threads borrow, with whether by `&mut` and where.
-    lending: vector[(size, dict[size, (bool, Span)])]
+    lending: vector[Lending]
+    # The loops open here, by number, innermost last; the loops made so far; and, for each
+    # variable, the loops that were open where it is changed.
+    open_loops: vector[size]
+    loops: size
+    changed_in: dict[size, vector[size]]
+    # What the references a loop, a `match` or a `with` declares point into.
+    origins: dict[size, Origin]
+    # Whether the function reaches `shared` values through its parameters: what another one
+    # borrows may then be a part of them.
+    shared_params: bool
     # A change to a value lent to a thread, noticed while checking a statement.
     lend_error: Optional[Located]
     # The mutexes locked by the `with` blocks around, as written.
@@ -208,6 +219,22 @@ manual struct Checker:
     # The changes made to nodes and their tables, for `restore`.
     journal: vector[Undo]
 
+# `scopes`, `loops`: how many variable scopes and loops were open around the block.
+manual struct Lending:
+    scopes: size
+    loops: size
+    lent: dict[size, (bool, Span)]
+
+# `root`: the variable a reference points into, None when a thread may not borrow from it, for
+# the reason `why`. `loops`: how many loops were open where `root` was read; `item`: the
+# reference is the item of a loop, another one on each turn.
+manual struct Origin:
+    root: Optional[size]
+    name: str
+    why: str
+    loops: size
+    item: bool
+
 manual struct Inside:
     var: size
     text: str
@@ -224,7 +251,7 @@ manual struct Checked:
 
 # Checks every body of the program. `items` are the modules' items after resolution.
 manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdlib: &vector[bool]) -> Checked raises Located | Unsupported:
-    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], emptied=[], turns=[], loop_empties=dict[str, bool](), ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), reassigned=dict[size, Span](), param_conflicts=dict[size, Located](), spawned=dict[size, bool](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), lambda_bounds=[], comprehensions=0, heaped=dict[str, bool](), allocated=dict[str, bool](), lending=[], lend_error=None, locked=[], parallel_reads=[], workers=0, modes_forced=False, values=[], tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), matched=dict[size, Inside](), changes=[], mut_loops=dict[str, bool](), loop_names=dict[size, str](), own_loops=dict[str, bool](), loop_copies=dict[size, (str, Span)](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[], rewrites=[], out=[], methods_open=False, operator_call=ExprId(at=0), caught=Catch.All(""), lambdas=0, journal=[])
+    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], emptied=[], turns=[], loop_empties=dict[str, bool](), ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), reassigned=dict[size, Span](), param_conflicts=dict[size, Located](), spawned=dict[size, bool](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), lambda_bounds=[], comprehensions=0, heaped=dict[str, bool](), allocated=dict[str, bool](), lending=[], open_loops=[], loops=0, changed_in=dict[size, vector[size]](), origins=dict[size, Origin](), shared_params=False, lend_error=None, locked=[], parallel_reads=[], workers=0, modes_forced=False, values=[], tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), matched=dict[size, Inside](), changes=[], mut_loops=dict[str, bool](), loop_names=dict[size, str](), own_loops=dict[str, bool](), loop_copies=dict[size, (str, Span)](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[], rewrites=[], out=[], methods_open=False, operator_call=ExprId(at=0), caught=Catch.All(""), lambdas=0, journal=[])
     for _ in range(len(items)):
         c.types.push(dict[size, Type]())
         c.marks.push(dict[size, Mark]())
@@ -581,10 +608,21 @@ manual fn check_body_once(tables: &mut Tables, c: &mut Checker, f: &FnDecl, inde
     c.copied = dict[size, Span]()
     c.moved_into = dict[size, (str, Span)]()
     c.matched = dict[size, Inside]()
+    c.lending = []
+    c.open_loops = []
+    c.changed_in = dict[size, vector[size]]()
+    c.origins = dict[size, Origin]()
     c.changes = []
     c.probe_vars = dict[size, (size, i32, Optional[Span])]()
     const depth: size = len(c.scopes)
     const probed: vector[(size, Type)] = c.probe_params.copy()
+    c.shared_params = False
+    for p in &sig.params:
+        mut held: Type = p.ty.copy()
+        if p.ty.kind == Kind.Ref:
+            held = p.ty.args[0].copy()
+        if contains_shared(tables, &held) or held.kind == Kind.Fn and p.ty.kind == Kind.Ref:
+            c.shared_params = True
     try:
         push_scope(c)
         for position in range(len(sig.params)):
@@ -833,11 +871,18 @@ manual fn mark_used(c: &mut Checker, name: &str):
 
 # Records that a nested function is called, or lent to a call: what it captures with `&mut` may
 # have changed after it.
-manual fn note_run(c: &mut Checker, name: &str):
+manual fn note_run(c: &mut Checker, name: &str, at: Span):
     const var: Optional[Var] = local(c, name)
-    if var is not None:
-        for each in &var.changes:
+    if var is None:
+        return
+    for each in &var.captures:
+        if each[2]:
+            c.changes.push((each[0], each[1].copy(), at, c.loop_depth))
             forget_value(c, each[0], &each[1], False)
+            continue
+        const lent: Optional[(bool, Span)] = lent_with(c, each[0])
+        if lent is not None and lent[0] and c.lend_error is None:
+            c.lend_error = error(c.file, at, f"`{name}` reads `{each[1]}`, which is lent to a thread with `&mut` until the end of the `scope`", "use it after the `with` block")
 
 # --- names bound inside a matched place ---
 
@@ -1371,7 +1416,8 @@ manual fn forget_value(c: &mut Checker, var: size, text: &str, inside: bool):
     const at: Optional[Span] = c.copied.remove(&var)
     if at is not None:
         c.warnings.push(error(c.file, at, "this copy does not see the changes made afterwards to the original", "to keep one value with several owners, create it with `shared(...)`"))
-    const lent: Optional[(bool, Span)] = lent_to(c, var)
+    note_change(c, var, len(c.open_loops))
+    const lent: Optional[(bool, Span)] = lent_with(c, var)
     if lent is not None and c.lend_error is None:
         c.lend_error = error(c.file, lent[1], "this value is lent to a thread until the end of the `scope`, and cannot change meanwhile", "change it before the threads start, or after the `with` block")
 
@@ -1640,6 +1686,8 @@ manual fn check_for(tables: &mut Tables, c: &mut Checker, var: &str, iter: ExprI
         c.loop_names[decl.id] = f"{span.line}:{span.col}"
     if iterated is not None:
         c.iterating.push((iterated, False))
+        if decl.ty.kind == Kind.Ref:
+            note_origin(c, decl.id, &iterated_from(tables, c, iter), True)
     mut failed: Optional[Located] = None
     try:
         check declare(tables, c, var, decl)
@@ -1942,6 +1990,8 @@ manual fn check_range(tables: &mut Tables, c: &mut Checker, iter: ExprId) -> Typ
 # end of the body, and the function is then checked again.
 manual fn check_loop_body(tables: &mut Tables, c: &mut Checker, cond: Optional[ExprId], body: &vector[StmtId]) raises Located | Unsupported:
     c.loop_depth += 1
+    c.loops += 1
+    c.open_loops.push(c.loops)
     const leaves: Optional[size] = c.leaves_to
     c.leaves_to = None
     const first: Span = stmt_span(tables, c, body[0])
@@ -1997,6 +2047,7 @@ manual fn close_loop(c: &mut Checker, leaves: Optional[size], open: size):
         _ = c.turns.pop()
     c.leaves_to = leaves
     c.loop_depth -= 1
+    _ = c.open_loops.pop()
 
 # Whether the statements give the place written `text`, or one it is in, another value.
 manual fn gives_value(tables: &Tables, c: &Checker, stmts: &vector[StmtId], text: &str) -> bool:
@@ -2529,7 +2580,7 @@ manual fn check_name(tables: &mut Tables, c: &mut Checker, id: ExprId, name: &st
                 set_mark(c, id.at, Mark.Constant)
             return var.ty.copy()
         check check_not_moved(tables, c, var.id, name, span)
-        const lent: Optional[(bool, Span)] = lent_to(c, var.id)
+        const lent: Optional[(bool, Span)] = lent_with(c, var.id)
         if lent is not None and lent[0]:
             raise error(c.file, span, f"`{name}` is lent to a thread with `&mut` until the end of the `scope`", "use it after the `with` block")
         if var.ty.kind == Kind.Optional and is_narrowed(c, var.id, name):
@@ -4031,7 +4082,7 @@ manual fn check_arg_as_written(tables: &mut Tables, c: &mut Checker, arg: ExprId
                     # Passed as it is, even when an earlier look read it through `Deref`.
                     _ = remove_rewrite(c, arg.at)
                     set_type(c, arg, &var.ty)
-                    note_run(c, &name)
+                    note_run(c, &name, expr_span(tables, c, arg))
                     if mutable:
                         forget_narrowing(c, var.id, &name, expr_span(tables, c, arg))
                         forget_value(c, var.id, &name, False)
@@ -4122,7 +4173,8 @@ manual fn check_lent_held(tables: &Tables, c: &mut Checker, pre: &Optional[Pre],
 # moved value cannot also be borrowed; separate fields of a struct are separate values. A method that changes its receiver may still be given
 # numbers and other copied values of it, `self.place(self.filled)`: they are read before it runs.
 # `before` is how many changes there were before the arguments.
-manual fn check_call_conflicts(tables: &Tables, c: &Checker, pre: &Optional[Pre], ordered: &vector[Optional[ExprId]], before: size) raises Located:
+# `runs`: the nested function called, `call` being the call, which uses what it captures.
+manual fn check_call_conflicts(tables: &Tables, c: &Checker, pre: &Optional[Pre], ordered: &vector[Optional[ExprId]], before: size, runs: &str = "", call: Optional[ExprId] = None) raises Located:
     # Each argument: the expression naming its place, how it uses it, and where it is.
     mut taken: vector[(ExprId, i32, ExprId)] = []
     # Whether the first use is that of a receiver the method changes.
@@ -4148,6 +4200,8 @@ manual fn check_call_conflicts(tables: &Tables, c: &Checker, pre: &Optional[Pre]
                 # Captures are borrows, seen against the arguments before them.
                 check note_captures(tables, c, &taken, &captures)
                 taken.push((arg, -1, arg))
+            case ExprKind.Name(name) if captures_some(c, &name):
+                taken.push((arg, -1, arg))
             case ExprKind.AddrOf(m, inner):
                 if m:
                     taken.push((inner, 2, arg))
@@ -4171,9 +4225,24 @@ manual fn check_call_conflicts(tables: &Tables, c: &Checker, pre: &Optional[Pre]
     # The places the names given are inside of: read by the call for as long as it runs.
     mut inside: vector[(size, str, str)] = []
     mut lent_mut: vector[(size, str, ExprId)] = []
+    const called: Optional[ExprId] = call
+    if called is not None and captures_some(c, runs):
+        for each in captures_of(c, runs):
+            uses.push((each[0], each[1].copy(), each[2]))
+            if each[2] == 2:
+                lent_mut.push((each[0], each[1].copy(), called))
+    const by_callee: size = len(uses)
     for entry in &taken:
         if entry[1] < 0:
             match expr_kind(tables, c, entry[0]):
+                case ExprKind.Name(name):
+                    for each in captures_of(c, &name):
+                        for used in &uses:
+                            if used[0] == each[0] and conflicts(each[2], used[2]):
+                                raise error(c.file, expr_span(tables, c, entry[2]), f"`{name}` captures `{each[1]}`, already used by this call", "a value captured with `&mut` cannot be used elsewhere in the same call")
+                        uses.push((each[0], each[1].copy(), each[2]))
+                        if each[2] == 2:
+                            lent_mut.push((each[0], each[1].copy(), entry[2]))
                 case ExprKind.Lambda(captures, _, _, _):
                     for capture in &captures:
                         const var: Optional[Var] = local(c, &capture.name)
@@ -4192,6 +4261,9 @@ manual fn check_call_conflicts(tables: &Tables, c: &Checker, pre: &Optional[Pre]
         for i in range(len(uses)):
             if i == 0 and read_before:
                 continue
+            # A number given to the function called is read before it runs.
+            if i < by_callee and entry[1] == 0 and type_of(c, entry[0]).kind != Kind.Ref:
+                continue
             if uses[i][0] == place.var and overlap(&uses[i][1], &place.text) and conflicts(entry[1], uses[i][2]):
                 raise error(c.file, expr_span(tables, c, entry[2]), f"`{place.text}` is already used by another argument", "a value borrowed with `&mut` cannot be used elsewhere in the same call")
         uses.push((place.var, place.text.copy(), entry[1]))
@@ -4208,6 +4280,22 @@ manual fn check_call_conflicts(tables: &Tables, c: &Checker, pre: &Optional[Pre]
             const change: (size, str, Span, size) = c.changes[i].copy()
             if change[0] == part[0] and overlap(&change[1], &part[1]):
                 raise error(c.file, change[2], f"`{part[2]}`, another argument, is a part of `{part[1]}`, changed here", f"give a copy of it, `{part[2]}.copy()`")
+
+# What a nested function captures, and how it uses it, as an argument does: 1 or 2.
+manual fn captures_of(c: &Checker, name: &str) -> vector[(size, str, i32)]:
+    mut out: vector[(size, str, i32)] = []
+    const var: Optional[Var] = local(c, name)
+    if var is not None:
+        for each in &var.captures:
+            mut kind: i32 = 1
+            if each[2]:
+                kind = 2
+            out.push((each[0], each[1].copy(), kind))
+    return out
+
+manual fn captures_some(c: &Checker, name: &str) -> bool:
+    const var: Optional[Var] = local(c, name)
+    return var is not None and len(var.captures) > 0
 
 # Puts positional then named arguments into parameter order. A parameter left to its default
 # is None: its value is known to fit.
@@ -4821,6 +4909,7 @@ manual fn check_match(tables: &mut Tables, c: &mut Checker, stmt: StmtId, subjec
             pass
     const ty: Type = check check_expr(tables, c, target, None)
     const matched: Optional[Place] = place_of(tables, c, target)
+    const matched_from: Optional[(size, str, bool)] = read_from(tables, c, target)
     if explicit != 0:
         check check_matched_place(tables, c, target, explicit == 2)
     const mark: Optional[Mark] = c.marks[c.file].get(&target.at)
@@ -4884,6 +4973,7 @@ manual fn check_match(tables: &mut Tables, c: &mut Checker, stmt: StmtId, subjec
             var.used = guard is not None
             if b[1].kind == Kind.Ref:
                 bind_inside(c, var.id, &b[0], &matched)
+                note_origin(c, var.id, &matched_from, False)
             check declare(tables, c, &b[0], var)
         check check_block(tables, c, &cases[i].body)
         pop_scope(c)
@@ -6397,9 +6487,9 @@ manual fn check_value_call(tables: &mut Tables, c: &mut Checker, call: ExprId, c
                 pass
         check check_arg(tables, c, args[i], &function.args[i])
         ordered.push(args[i])
-    check check_call_conflicts(tables, c, &None, &ordered, before)
+    check check_call_conflicts(tables, c, &None, &ordered, before, callee, call)
     check check_lent_held(tables, c, &None, &ordered)
-    note_run(c, callee)
+    note_run(c, callee, span)
     rewrite(c, call, ExprKind.CallValue(function_node(tables, c, callee, span), args.copy()))
     return function.args[count].copy()
 
@@ -6427,6 +6517,7 @@ manual fn check_fn_arg(tables: &mut Tables, c: &mut Checker, arg: ExprId, ty: &T
             if var is not None and var.ty == ty:
                 _ = check function_value(tables, c, &name, expr_span(tables, c, arg))
                 set_type(c, arg, ty)
+                note_run(c, &name, expr_span(tables, c, arg))
                 return
         case _:
             pass
@@ -6549,6 +6640,8 @@ manual fn check_captures(tables: &Tables, c: &mut Checker, captures: &vector[Cap
         check check_not_moved(tables, c, var.id, &capture.name, capture.span)
         mut target: Type = var.ty.copy()
         mut writable: bool = var.mutable
+        if var.ty.kind == Kind.Ref and var.ty.args[0].kind == Kind.Fn:
+            raise error(c.file, capture.span, f"`{capture.name}` captures variables, and cannot be captured itself", "pass it as a `&fn(...)` parameter")
         if var.ty.kind == Kind.Ref:
             target = var.ty.args[0].copy()
             writable = var.ty.flag
@@ -6609,11 +6702,13 @@ manual fn check_nested_with(tables: &mut Tables, c: &mut Checker, name: &str, ca
     if len(captures) > 0:
         value_ty = typed(Kind.Ref, [value_ty], "", 0, 0, False)
     const captured: vector[(str, Type)] = check check_captures(tables, c, captures)
-    mut changes: vector[(size, str)] = []
+    mut outside: vector[(size, str, bool)] = []
     for capture in captures:
         const taken: Optional[Var] = local(c, &capture.name)
-        if capture.mutable and taken is not None:
-            changes.push((taken.id, capture.name.copy()))
+        if taken is not None:
+            outside.push((taken.id, capture.name.copy(), capture.mutable))
+    # The same variables as the body names them, for when it calls itself.
+    mut inside: vector[(size, str, bool)] = []
     const lowered: vector[Capture] = lowered_captures(c, captures)
     c.lambdas += 1
     const c_name: str = f"hsy_m{c.module}_{name}_nested_{c.lambdas}"
@@ -6622,9 +6717,11 @@ manual fn check_nested_with(tables: &mut Tables, c: &mut Checker, name: &str, ca
     try:
         for each in &captured:
             const var: Var = new_var(c, each[1].copy(), False, span)
+            inside.push((var.id, each[0].copy(), each[1].flag))
             check declare(tables, c, &each[0], var)
         mut itself: Var = new_var(c, value_ty.copy(), False, span)
         itself.used = True
+        itself.captures = inside.copy()
         check declare(tables, c, name, itself)
         for p in &params:
             const var: Var = new_var(c, p.ty.copy(), False, span)
@@ -6641,7 +6738,7 @@ manual fn check_nested_with(tables: &mut Tables, c: &mut Checker, name: &str, ca
         raise error(c.file, span, f"function `{name}` can end without returning a value")
     tables.fns.push(FnSig(params=params, ret=ret, errors=[], generics=[], values=[], variadic=False, c_name=c_name.copy(), receiver=None))
     mut var: Var = new_var(c, value_ty, False, span)
-    var.changes = changes
+    var.captures = outside
     check declare(tables, c, name, var)
     return (c_name, lowered)
 
@@ -7154,10 +7251,88 @@ manual fn check_arena_put(tables: &mut Tables, c: &mut Checker, call: ExprId, re
 # How a variable is lent to a thread of an open scope, by `&mut` or not, and where.
 manual fn lent_to(c: &Checker, var: size) -> Optional[(bool, Span)]:
     for each in &c.lending:
-        const found: Optional[(bool, Span)] = each[1].get(&var)
+        const found: Optional[(bool, Span)] = each.lent.get(&var)
         if found is not None:
             return found
     return None
+
+# The same for a variable or, when it is a reference, for what it points into.
+manual fn lent_with(c: &Checker, var: size) -> Optional[(bool, Span)]:
+    mut at: size = var
+    while True:
+        const found: Optional[(bool, Span)] = lent_to(c, at)
+        if found is not None:
+            return found
+        const origin: Optional[Origin] = c.origins.get(&at)
+        if origin is None:
+            return None
+        const root: Optional[size] = origin.root
+        if root is None:
+            return None
+        at = root
+
+# Records that a variable is changed inside the first `loops` open loops, and with it what it
+# points into.
+manual fn note_change(c: &mut Checker, var: size, loops: size):
+    if loops == 0:
+        return
+    mut seen: vector[size] = []
+    const before: Optional[vector[size]] = c.changed_in.get(&var)
+    if before is not None:
+        seen = before
+    for i in range(loops):
+        const number: size = c.open_loops[i]
+        if number not in seen:
+            seen.push(number)
+    c.changed_in[var] = seen
+    const origin: Optional[Origin] = c.origins.get(&var)
+    if origin is not None:
+        const root: Optional[size] = origin.root
+        if root is not None:
+            note_change(c, root, origin.loops)
+
+# What the reference `id` points into: the variable `source` names, unless that is behind a
+# `shared` value, or a value no variable holds.
+manual fn note_origin(c: &mut Checker, id: size, source: &Optional[(size, str, bool)], item: bool):
+    const given: Optional[(size, str, bool)] = source.copy()
+    mut origin: Origin = Origin(root=None, name="", why="is a part of a value no variable holds, which goes away before the threads end", loops=len(c.open_loops), item=item)
+    if given is not None:
+        if given[2]:
+            origin.why = "is a part of a `shared` value, which stays in one thread"
+        elif given[0] == GLOBAL:
+            return
+        else:
+            origin.root = given[0]
+            origin.name = given[1].copy()
+    c.origins[id] = origin
+
+# The place an expression reads, as `note_origin` takes it.
+manual fn read_from(tables: &Tables, c: &Checker, id: ExprId) -> Optional[(size, str, bool)]:
+    const place: Optional[Place] = place_of(tables, c, id)
+    if place is None:
+        return None
+    return (place.var, place.text.copy(), in_shared(tables, c, id))
+
+# What a `for` borrows its items from.
+manual fn iterated_from(tables: &Tables, c: &Checker, iter: ExprId) -> Optional[(size, str, bool)]:
+    match expr_kind(tables, c, iter):
+        case ExprKind.AddrOf(_, inner):
+            return read_from(tables, c, inner)
+        case _:
+            return read_from(tables, c, iter)
+
+# Whether a place is read through a `shared` value.
+manual fn in_shared(tables: &Tables, c: &Checker, id: ExprId) -> bool:
+    const through: Optional[bool] = c.heaped.get(&f"{c.file}:{id.at}")
+    if through is not None and through:
+        return True
+    match expr_kind(tables, c, id):
+        case ExprKind.Field(base, _) | ExprKind.Index(base, _):
+            return type_of(c, base).kind == Kind.Shared or in_shared(tables, c, base)
+        case ExprKind.AddrOf(_, inner):
+            return in_shared(tables, c, inner)
+        case _:
+            return False
 
 # Writing to `place`, refused when it starts from a variable a `parallel for` only reads.
 manual fn outside_write(c: &Checker, place: &str, span: Span) raises Located:
@@ -7197,7 +7372,7 @@ manual fn holds_shared(tables: &Tables, ty: &Type, seen: &mut set[str]) -> bool:
                     if holds_shared(tables, &f.ty, seen):
                         return True
             return False
-        case Kind.Tuple | Kind.Errors | Kind.Array | Kind.Optional | Kind.Vector | Kind.Heap:
+        case Kind.Tuple | Kind.Errors | Kind.Array | Kind.Optional | Kind.Vector | Kind.Heap | Kind.Mutex | Kind.Thread | Kind.Sender | Kind.Receiver:
             for item in &ty.args:
                 if holds_shared(tables, item, seen):
                     return True
@@ -7221,6 +7396,8 @@ manual fn holds_reference(ty: &Type) -> bool:
 manual fn check_sendable(tables: &Tables, c: &Checker, ty: &Type, span: Span) raises Located:
     if contains_shared(tables, ty):
         raise error(c.file, span, f"`{shown(ty)}` holds a `shared` value, which stays in one thread", "send the value itself, or a copy of it")
+    if ty.kind == Kind.Scope:
+        raise error(c.file, span, "a scope starts threads from the thread that opened it only")
     if holds_reference(ty):
         raise error(c.file, span, f"`{shown(ty)}` is a reference, which cannot go to another thread", "move the value, or lend it inside a `scope`")
 
@@ -7357,7 +7534,7 @@ manual fn check_with(tables: &mut Tables, c: &mut Checker, value: ExprId, name: 
         return
     if ty.kind != Kind.Scope:
         raise error(c.file, expr_span(tables, c, value), f"`with` takes a `scope()` or a `mutex`, found `{shown(&ty)}`", "from thread import scope; with scope() as s:")
-    c.lending.push((len(c.scopes), dict[size, (bool, Span)]()))
+    c.lending.push(Lending(scopes=len(c.scopes), loops=len(c.open_loops), lent=dict[size, (bool, Span)]()))
     const depth: size = len(c.scopes)
     push_scope(c)
     try:
@@ -7386,6 +7563,7 @@ manual fn check_locked(tables: &mut Tables, c: &mut Checker, value: ExprId, owne
     push_scope(c)
     try:
         const var: Var = new_var(c, typed(Kind.Ref, [item], "", 0, 0, True), False, span)
+        c.origins[var.id] = Origin(root=None, name="", why="is read only while its mutex is locked, and the threads may outlive the lock", loops=len(c.open_loops), item=False)
         check declare(tables, c, name, var)
         check check_block(tables, c, body)
     except Located as e:
@@ -7412,15 +7590,7 @@ manual fn check_scoped_spawn(tables: &mut Tables, c: &mut Checker, name: &str, a
         case ExprKind.Lambda(captures, _, _, _):
             found = check check_lambda(tables, c, function, True)
             set_type(c, function, &found)
-            for capture in &captures:
-                const var: Optional[Var] = local(c, &capture.name)
-                if var is None:
-                    panic("a captured local")
-                mut target: Type = var.ty.copy()
-                if var.ty.kind == Kind.Ref:
-                    target = var.ty.args[0].copy()
-                check check_sendable(tables, c, &target, capture.span)
-                lends.push((var.id, capture.name.copy(), capture.mutable, capture.span))
+            check lend_captures(tables, c, &captures, &mut lends)
         case _:
             found = check check_expr(tables, c, function, None)
     mut function_ty: Type = found.copy()
@@ -7437,13 +7607,15 @@ manual fn check_scoped_spawn(tables: &mut Tables, c: &mut Checker, name: &str, a
         if param.kind == Kind.Ref:
             check check_sendable(tables, c, &param.args[0], expr_span(tables, c, arg))
             check check_arg(tables, c, arg, &param)
+            const at: Span = expr_span(tables, c, arg)
             match expr_kind(tables, c, arg):
+                case ExprKind.Lambda(captures, _, _, _):
+                    check lend_captures(tables, c, &captures, &mut lends)
                 case ExprKind.AddrOf(_, inner):
-                    const place: Optional[Place] = place_of(tables, c, inner)
-                    if place is not None:
-                        lends.push((place.var, place.text.copy(), param.flag, expr_span(tables, c, arg)))
+                    check lend_place(tables, c, inner, param.flag, at, &mut lends)
                 case _:
-                    pass
+                    # A reference held by a variable, or a place `managed` lends by itself.
+                    check lend_place(tables, c, arg, param.flag, at, &mut lends)
         else:
             check check_sendable(tables, c, &param, expr_span(tables, c, arg))
             check check_value(tables, c, arg, &param)
@@ -7453,18 +7625,88 @@ manual fn check_scoped_spawn(tables: &mut Tables, c: &mut Checker, name: &str, a
         check lend(c, each[0], &each[1], each[2], each[3])
     return typed(Kind.Thread, [ret])
 
+# The variables a lambda run by a thread captures.
+manual fn lend_captures(tables: &Tables, c: &Checker, captures: &vector[Capture], lends: &mut vector[(size, str, bool, Span)]) raises Located:
+    for capture in captures:
+        const var: Optional[Var] = local(c, &capture.name)
+        if var is None:
+            panic("a captured local")
+        mut target: Type = var.ty.copy()
+        if var.ty.kind == Kind.Ref:
+            target = var.ty.args[0].copy()
+            check check_captures_known(c, &target, &capture.name, capture.span)
+        check check_sendable(tables, c, &target, capture.span)
+        lends.push((var.id, capture.name.copy(), capture.mutable, capture.span))
+
+manual fn lend_place(tables: &Tables, c: &Checker, id: ExprId, mutable: bool, span: Span, lends: &mut vector[(size, str, bool, Span)]) raises Located:
+    match expr_kind(tables, c, id):
+        case ExprKind.Name(name):
+            const var: Optional[Var] = local(c, &name)
+            if var is not None and var.ty.kind == Kind.Ref:
+                check check_captures_known(c, &var.ty.args[0], &name, span)
+        case _:
+            pass
+    const place: Optional[Place] = place_of(tables, c, id)
+    if place is None or place.var == GLOBAL:
+        return
+    if in_shared(tables, c, id):
+        raise error(c.file, span, f"`{place.text}` is a part of a `shared` value, which stays in one thread", "lend a copy of it, made with `.copy()`")
+    lends.push((place.var, place.text.copy(), mutable, span))
+
+# A borrowed function may capture anything, which its type does not say.
+manual fn check_captures_known(c: &Checker, ty: &Type, name: &str, span: Span) raises Located:
+    if ty.kind == Kind.Fn:
+        raise error(c.file, span, f"`{name}` may capture values that cannot go to another thread", "give the thread a plain function, `fn(...)`, or write the lambda in the call to `spawn`")
+
 # Lends a variable to a thread of the innermost scope, until the end of its block.
 manual fn lend(c: &mut Checker, id: size, name: &str, mutable: bool, span: Span) raises Located:
+    check lend_in(c, id, name, mutable, span, len(c.open_loops))
+
+manual fn is_reference(c: &Checker, id: size) -> bool:
+    for scope in &c.scopes:
+        for entry in &scope:
+            if entry[1].id == id:
+                return entry[1].ty.kind == Kind.Ref
+    return False
+
+# `loops`: how many of the open loops lend it on each of their turns.
+manual fn lend_in(c: &mut Checker, id: size, name: &str, mutable: bool, span: Span, loops: size) raises Located:
     const last: size = len(c.lending) - 1
-    const outside: size = c.lending[last][0]
-    for i in range(outside, len(c.scopes)):
+    mut inside: bool = False
+    for i in range(c.lending[last].scopes, len(c.scopes)):
         for entry in &c.scopes[i]:
             if entry[1].id == id:
-                raise error(c.file, span, f"`{name}` is declared inside the `with` block, and goes away before its threads end", "declare it before `with scope() as s:`")
+                inside = True
+    # The loops around where the variable comes from: it is another one on each of their turns.
+    mut around: size = c.lending[last].loops
+    const origin: Optional[Origin] = c.origins.get(&id)
+    if origin is not None:
+        const root: Optional[size] = origin.root
+        if root is None and inside:
+            raise error(c.file, span, f"`{name}` {origin.why}", f"give the thread a copy of its own, `{name}.copy()`")
+        if root is not None and (inside or not origin.item):
+            mut turns: size = origin.loops
+            if loops < turns:
+                turns = loops
+            check lend_in(c, root, &origin.name, mutable, span, turns)
+        if inside:
+            around = origin.loops
+            if origin.item:
+                around += 1
+    elif inside:
+        raise error(c.file, span, f"`{name}` is declared inside the `with` block, and goes away before its threads end", "declare it before `with scope() as s:`")
+    elif c.shared_params and is_reference(c, id):
+        raise error(c.file, span, f"`{name}` may be a part of a `shared` value, which this function reaches through its parameters", "take it as `owned`, or lend a copy of it, made with `.copy()`")
     const earlier: Optional[(bool, Span)] = lent_to(c, id)
     if earlier is not None and (earlier[0] or mutable):
         raise error(c.file, span, f"`{name}` is already lent to another thread", "a value lent with `&mut` goes to one thread only; `&` may go to several")
-    c.lending[last][1][id] = (mutable, span)
+    if loops > around:
+        if mutable:
+            raise error(c.file, span, f"`{name}` is lent with `&mut` again on each turn of the loop, while the thread of the turn before may still use it", "a value lent with `&mut` goes to one thread only; lend each thread a value of its own, or share a `mutex`")
+        const changed: Optional[vector[size]] = c.changed_in.get(&id)
+        if changed is not None and c.open_loops[around] in changed:
+            raise error(c.file, span, f"`{name}` is changed in this loop, while the thread of the turn before may still read it", "put the loop around `with scope() as s:`, or give each thread a copy")
+    c.lending[last].lent[id] = (mutable, span)
 
 # --- select ---
 
@@ -7642,6 +7884,8 @@ manual fn check_parallel_for(tables: &mut Tables, c: &mut Checker, stmt: StmtId,
     const taken: (Type, Optional[size]) = check check_iterable(tables, c, iter, span)
     if not range and taken[1] is None:
         raise error(c.file, expr_span(tables, c, iter), "a `parallel for` goes over a vector in a variable")
+    if contains_shared(tables, &taken[0]) or (taken[0].kind == Kind.Ref and contains_shared(tables, &taken[0].args[0])):
+        raise error(c.file, expr_span(tables, c, iter), "the items hold `shared` values, which stay on one thread", "go over them in a plain `for`")
     mut names: vector[str] = []
     for stmt in body:
         stmt_names(tables, c, stmt, &mut names)
@@ -7673,6 +7917,10 @@ manual fn check_parallel_for(tables: &mut Tables, c: &mut Checker, stmt: StmtId,
             held = found.ty.args[0].copy()
         if contains_shared(tables, &held):
             raise error(c.file, span, f"`{name}` holds a `shared` value, which stays on one thread")
+        if held.kind == Kind.Scope:
+            raise error(c.file, span, f"`{name}` starts threads from the thread that opened it only", "start them in a plain `for`")
+        if held.kind == Kind.Fn and found.ty.kind == Kind.Ref:
+            raise error(c.file, span, f"`{name}` may capture values that cannot go to another thread", "take a plain function, `fn(...)`, or call it in a plain `for`")
         captures.push(Capture(name=name.copy(), mutable=False, span=span))
     c.workers += 1
     const worker: str = f"hsy_parallel_{c.lambdas + 1}"

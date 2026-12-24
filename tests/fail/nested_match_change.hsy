@@ -1,0 +1,11 @@
+from io import print
+
+manual fn main():
+    mut v: vector[str] = ["a", "b"]
+    manual fn empty [&mut v] ():
+        v = []
+    match &v[0]:
+        case first:
+            empty()
+            print(first)
+# error: `first` is a part of `v[...]`, which was changed on line 9
