@@ -6,7 +6,7 @@ For every project, the agent must build a README.md and a DEV_DOC.md. The README
 
 ## COMMITS
 
-Every commit made by the agent must follow the commit convention, found here: https://www.conventionalcommits.org/fr/v1.0.0-beta.3/
+Every commit made by the agent must follow the commit convention, found here: https://www.conventionalcommits.org/en/v1.0.0/
 
 ## Depth logic
 
