@@ -2,11 +2,11 @@
 
 ## README
 
-For every project, the agent must built a README.md and a DEV_DOC.md. The README.md file must be short and easy to read, containing installations commands and other useful things to know. Anything technical must be move to the DEV_DOC.md. The README must be a short introduction to the project, with images when possible to illustrate how the tool works. The DEV_DOC is where the details and specificity leaves. 
+For every project, the agent must build a README.md and a DEV_DOC.md. The README.md file must be short and easy to read, containing installation commands and other useful things to know. Anything technical must be moved to the DEV_DOC.md. The README must be a short introduction to the project, with images when possible to illustrate how the tool works. The DEV_DOC is where the details and specifics live.
 
 ## COMMITS
 
-Every commits done by the agent must follow the commit convention, found here : https://www.conventionalcommits.org/fr/v1.0.0-beta.3/
+Every commit made by the agent must follow the commit convention, found here: https://www.conventionalcommits.org/en/v1.0.0/
 
 ## Depth logic
 
