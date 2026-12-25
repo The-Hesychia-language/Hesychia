@@ -3,6 +3,9 @@
 # Loaded with every program; its public names are known in every module.
 comptime PRELUDE: str = "prelude"
 
+# The modules `stdlib_source` gives, but the prelude: what a mistyped `import` is compared to.
+comptime MODULES: str = "io fs math u256 time os mem defsec defsec.integrity defsec.sandbox defsec.signature crypto random scan csv sql json thread testing net re url html http args binary elf term toml ai.llm ai.weights ai.classes ai.tokenizer ai.schema ai.matrix ai.kernels ai.transformer ai.shaders ai.gpu ai.embed offsec.cyclic offsec.encode offsec.fmt offsec.payload offsec.quine offsec.rop offsec.shellcode offsec.tube"
+
 # The source of a standard module, or None when there is none of that name.
 manual fn stdlib_source(name: &str) -> Optional[str]:
     if name == "prelude":

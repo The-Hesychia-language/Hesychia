@@ -2316,30 +2316,148 @@ error: `P` has no field `nme`
   |
 8 |     print(p.nme)
   |            ^
+  = hint: did you mean `name`?
+== tests/mistakes/typo_field_named.hsy
+error: `Person` has no parameter named `nme`
+ --> tests/mistakes/typo_field_named.hsy:5:16
+  |
+5 |     p = Person(nme="a")
+  |                ^
+  = hint: did you mean `name`?
 == tests/mistakes/typo_function.hsy
 error: unknown function `compte`
  --> tests/mistakes/typo_function.hsy:7:14
   |
 7 |     print(f"{compte(2)}")
   |              ^
+  = hint: did you mean `compute`?
+== tests/mistakes/typo_given_argument.hsy
+error: `f` has no parameter named `sise`
+ --> tests/mistakes/typo_given_argument.hsy:6:15
+  |
+6 |     f(size=1, sise=2)
+  |               ^
+== tests/mistakes/typo_keyword_return.hsy
+error: expected end of line, found a number
+ --> tests/mistakes/typo_keyword_return.hsy:2:12
+  |
+2 |     retrun 1
+  |            ^
+  = hint: did you mean `return`?
+== tests/mistakes/typo_keyword_while.hsy
+error: expected end of line, found `True`
+ --> tests/mistakes/typo_keyword_while.hsy:2:10
+  |
+2 |     whle True:
+  |          ^
+  = hint: did you mean `while`?
 == tests/mistakes/typo_method.hsy
 error: `str` has no method `uper`
  --> tests/mistakes/typo_method.hsy:5:12
   |
 5 |     print(s.uper())
   |            ^
+  = hint: did you mean `upper`?
+== tests/mistakes/typo_method_own.hsy
+error: `Person` has no method `helo`
+ --> tests/mistakes/typo_method_own.hsy:9:6
+  |
+9 |     p.helo()
+  |      ^
+  = hint: did you mean `hello`?
+== tests/mistakes/typo_module.hsy
+error: module `tim` not found
+ --> tests/mistakes/typo_module.hsy:1:1
+  |
+1 | import tim
+  | ^
+  = hint: did you mean `time`? If not, expected the file `tests/mistakes/tim.hsy`, or a dependency named `tim`
+== tests/mistakes/typo_module_dotted.hsy
+error: module `ai.matrx` not found
+ --> tests/mistakes/typo_module_dotted.hsy:1:1
+  |
+1 | import ai.matrx
+  | ^
+  = hint: did you mean `ai.matrix`? If not, expected the file `tests/mistakes/ai/matrx.hsy`, or a dependency named `ai`
+== tests/mistakes/typo_module_item.hsy
+error: module `time` has no item `slep`
+ --> tests/mistakes/typo_module_item.hsy:4:9
+  |
+4 |     time.slep(1)
+  |         ^
+  = hint: did you mean `sleep`?
+== tests/mistakes/typo_module_used.hsy
+error: unknown variable `tme`
+ --> tests/mistakes/typo_module_used.hsy:4:5
+  |
+4 |     tme.sleep(1)
+  |     ^
+  = hint: did you mean `time`?
+== tests/mistakes/typo_named_argument.hsy
+error: `f` has no parameter named `sise`
+ --> tests/mistakes/typo_named_argument.hsy:5:7
+  |
+5 |     f(sise=1)
+  |       ^
+  = hint: did you mean `size`?
+== tests/mistakes/typo_out_of_scope.hsy
+error: unknown variable `conter`
+ --> tests/mistakes/typo_out_of_scope.hsy:6:9
+  |
+6 |     x = conter
+  |         ^
+== tests/mistakes/typo_private.hsy
+error: `Counts` has no method `take_al`
+ --> tests/mistakes/typo_private.hsy:6:6
+  |
+6 |     b.take_al()
+  |      ^
+== tests/mistakes/typo_short.hsy
+error: unknown variable `ac`
+ --> tests/mistakes/typo_short.hsy:4:9
+  |
+4 |     x = ac
+  |         ^
+== tests/mistakes/typo_tie.hsy
+error: unknown variable `cap`
+ --> tests/mistakes/typo_tie.hsy:5:9
+  |
+5 |     x = cap
+  |         ^
 == tests/mistakes/typo_type.hsy
 error: unknown type `strng`
  --> tests/mistakes/typo_type.hsy:3:17
   |
 3 | managed fn f(x: strng) -> i64:
   |                 ^
+== tests/mistakes/typo_type_own.hsy
+error: unknown type `Persn`
+ --> tests/mistakes/typo_type_own.hsy:4:20
+  |
+4 | managed fn show(p: Persn):
+  |                    ^
+  = hint: did you mean `Person`?
 == tests/mistakes/typo_variable.hsy
 error: unknown variable `conter`
  --> tests/mistakes/typo_variable.hsy:5:14
   |
 5 |     print(f"{conter}")
   |              ^
+  = hint: did you mean `counter`?
+== tests/mistakes/typo_variant.hsy
+error: `Color` has no variant `Rde`
+ --> tests/mistakes/typo_variant.hsy:6:14
+  |
+6 |     c = Color.Rde
+  |              ^
+  = hint: did you mean `Red`?
+== tests/mistakes/typo_variant_case.hsy
+error: `Color` has no variant `Gren`
+ --> tests/mistakes/typo_variant_case.hsy:8:14
+  |
+8 |         case Color.Gren:
+  |              ^
+  = hint: did you mean `Green`?
 == tests/mistakes/unclosed_string.hsy
 error: unterminated string
  --> tests/mistakes/unclosed_string.hsy:4:11
@@ -2352,6 +2470,7 @@ error: module `io` has no item `prnt`
   |
 1 | from io import prnt
   | ^
+  = hint: did you mean `print`?
 == tests/mistakes/unknown_module.hsy
 error: module `ox` not found
  --> tests/mistakes/unknown_module.hsy:3:1

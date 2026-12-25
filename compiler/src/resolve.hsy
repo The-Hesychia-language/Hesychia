@@ -24,7 +24,7 @@ manual fn names(modules: &mut vector[Module]) -> Named raises Located:
 # `names`, recording for the editor what each name leads to, with `sources` the source of each
 # module; what was recorded before an error is left in `kept_refs`.
 manual fn names_with(modules: &mut vector[Module], recording: bool, sources: &vector[size], kept_refs: &mut vector[Ref]) -> Named raises Located:
-    mut tables: Tables = Tables(asts=[], files=[], module_files=[], module_keys=[], keeps_repeated=False, repeated=[], fns=[], globals=[], extensions=dict[str, (size, str)](), consts=[], types=TypeTable(structs=[], enums=[]), traits=[], struct_templates=[], enum_templates=[], made=[], unused=dict[size, MethodInstance](), pending=[], generic_methods=dict[size, GenericMethod](), managed_fns=set[size](), inferred=dict[size, vector[(size, Type)]](), panic_handler=None, impls=dict[size, vector[size]](), enum_impls=dict[size, vector[size]](), methods=dict[str, size](), enum_methods=dict[str, size](), exports=[], passed_on=[], namespaces=[], module_paths=[], comptime_fns=[], computed=[], fields_known=False, os=target.os, arch=target.arch, env=target.env, refs=[], fn_spans=dict[size, Where](), module_sources=sources.copy(), recording=recording)
+    mut tables: Tables = Tables(asts=[], files=[], module_files=[], module_keys=[], keeps_repeated=False, repeated=[], fns=[], globals=[], extensions=dict[str, (size, str)](), consts=[], types=TypeTable(structs=[], enums=[]), traits=[], struct_templates=[], enum_templates=[], made=[], unused=dict[size, MethodInstance](), pending=[], generic_methods=dict[size, GenericMethod](), managed_fns=set[size](), inferred=dict[size, vector[(size, Type)]](), panic_handler=None, impls=dict[size, vector[size]](), enum_impls=dict[size, vector[size]](), methods=dict[str, size](), enum_methods=dict[str, size](), private_methods=set[size](), exports=[], passed_on=[], namespaces=[], module_paths=[], comptime_fns=[], computed=[], fields_known=False, os=target.os, arch=target.arch, env=target.env, refs=[], fn_spans=dict[size, Where](), module_sources=sources.copy(), recording=recording)
     tables.traits = builtin_traits()
     for m in modules:
         tables.asts.push(Ast(exprs=m.file.ast.exprs.take(), stmts=m.file.ast.stmts.take(), types=m.file.ast.types.take()))
@@ -171,6 +171,8 @@ manual fn register(tables: &mut Tables, module: size, item: &Item) raises Locate
                 if key in tables.enum_methods:
                     raise error(module, meth.span, f"method `{meth.name}` is defined twice")
                 tables.enum_methods[key] = index
+                if meth.private:
+                    tables.private_methods.add(index)
             check export(tables, module, &e.name, Symbol.Enum(id), e.private, e.span)
         case Item.Global(g):
             tables.globals.push(Global(module=module, name=g.name.copy(), known=None, ty=simple(Kind.Void)))
@@ -196,6 +198,8 @@ manual fn register_struct(tables: &mut Tables, module: size, s: &StructDecl) rai
         if key in tables.methods:
             raise error(module, meth.span, f"method `{meth.name}` is defined twice")
         tables.methods[key] = index
+        if meth.private:
+            tables.private_methods.add(index)
     check export(tables, module, &s.name, Symbol.Struct(id), s.private, s.span)
 
 # `@packed` and `@align(N)`, for `manual` structs.

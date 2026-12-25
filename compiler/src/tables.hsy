@@ -4,8 +4,9 @@
 
 from diag import Span, Diagnostic
 from ast import Ast, ExprId, TypeId, StmtId, ExprKind, TypeKind, StmtKind, UnOp, BinOp, FnDecl, StructDecl, EnumDecl, Receiver, binop_text
-from types import Value, Type, Kind, typed, TypeTable, StructDef, EnumDef, simple, wrapping, named_type, scalar, shown, fits, wrapper_kind, item_of, has_param
+from types import Value, Type, Kind, typed, TypeTable, StructDef, EnumDef, simple, wrapping, named_type, scalar, shown, fits, wrapper_kind, item_of, has_param, SCALARS, WRAPPERS
 from text import decode, char_text
+from suggest import Closest, closest
 
 # Statements one call may run, its inner calls included, before the compiler gives up.
 comptime STEPS: u64 = 1000000
@@ -260,6 +261,8 @@ manual struct Tables:
     # The methods of each struct and enum: `id.name`.
     methods: dict[str, size]
     enum_methods: dict[str, size]
+    # Those written `priv`, by signature index.
+    private_methods: set[size]
     exports: vector[dict[str, Export]]
     # The names each module takes from others of its package with `from`, reachable through it
     # too: the module and the name each comes from.
@@ -320,10 +323,23 @@ manual struct Tables:
         const source: (size, str) = self.source_of_name(module, name)
         const export: Optional[Export] = self.exports[source[0]].get(&source[1])
         if export is None:
-            raise Diagnostic(span=span, message=f"module `{path}` has no item `{name}`")
+            raise Diagnostic(span=span, message=f"module `{path}` has no item `{name}`", hint=self.closest_item(module, name))
         if export.private:
             raise Diagnostic(span=span, message=f"`{name}` is private to module `{path}`")
         return export.symbol.copy()
+
+    # A public item of `module` whose name is close to `name`.
+    method closest_item(&self, module: size, name: &str) -> Optional[str]:
+        mut near: Closest = closest(name)
+        for each in self.exports[module].keys():
+            if not self.exports[module][each].private:
+                near.offer(&each)
+        for each in self.passed_on[module].keys():
+            const source: (size, str) = self.source_of_name(module, &each)
+            const export: Optional[Export] = self.exports[source[0]].get(&source[1])
+            if export is not None and not export.private:
+                near.offer(&each)
+        return near.hint()
 
     # The struct or enum made from a template for `args`, if it was.
     method made_id(&self, is_enum: bool, template: size, args: &vector[Type]) -> Optional[size]:
@@ -712,7 +728,14 @@ manual fn variant_value(tables: &Tables, module: size, file: size, owner: &str, 
             if len(def.variants[index].fields) > 0:
                 raise error(file, span, f"`{whole}` has fields, it is not a compile-time constant")
             return Value.Variant(named_type(Kind.Enum, id, &def.name, def.plain), index)
-    raise error(file, span, f"`{owner}` has no variant `{variant}`")
+    raise error(file, span, f"`{owner}` has no variant `{variant}`", closest_variant(&def, variant))
+
+# A case of the enum whose name is close to `variant`.
+manual fn closest_variant(def: &EnumDef, variant: &str) -> Optional[str]:
+    mut near: Closest = closest(variant)
+    for v in &def.variants:
+        near.offer(&v.name)
+    return near.hint()
 
 # The type an expression read as a type names: type-valued locals are type names here.
 manual fn type_of(tables: &Tables, frame: &Frame, run: &mut Run, texpr: &TExpr) -> Type raises Located:
@@ -1408,7 +1431,25 @@ manual fn resolve_in(tables: &Tables, module: size, texpr: &TExpr, extra: &vecto
     if len(args) == 0:
         note_user_type(tables, run, module, &name, span)
         return check user_type(tables, module, file, &name, span)
-    raise error(file, span, f"unknown type `{name}`", foreign_type(&name))
+    raise error(file, span, f"unknown type `{name}`", type_hint(tables, module, &name))
+
+# What to write in place of an unknown type: the form of another language's, or a known type
+# with a name close to it.
+manual fn type_hint(tables: &Tables, module: size, name: &str) -> Optional[str]:
+    const foreign: Optional[str] = foreign_type(name)
+    if foreign is not None:
+        return foreign
+    mut near: Closest = closest(name)
+    for each in f"{SCALARS} {WRAPPERS} str array SIMD".split(" "):
+        near.offer(&each)
+    if module < len(tables.namespaces):
+        for each in tables.namespaces[module].keys():
+            match tables.symbol(module, &each):
+                case Symbol.Struct(_) | Symbol.Enum(_) | Symbol.GenericStruct(_) | Symbol.GenericEnum(_):
+                    near.offer(&each)
+                case _:
+                    pass
+    return near.hint()
 
 # How a type of other languages is written.
 manual fn foreign_type(name: &str) -> Optional[str]:
@@ -1632,4 +1673,4 @@ manual fn user_type(tables: &Tables, module: size, file: size, name: &str, span:
         case Symbol.Enum(id):
             return named_type(Kind.Enum, id, name, tables.types.enums[id].plain)
         case _:
-            raise error(file, span, f"unknown type `{name}`", foreign_type(name))
+            raise error(file, span, f"unknown type `{name}`", type_hint(tables, module, name))

@@ -114,6 +114,8 @@ manual fn instantiate_now(tables: &mut Tables, template: size, owned args: vecto
         tables.fns.push(sig)
         const index: size = len(tables.fns) - 1
         tables.methods[f"{id}.{m.name}"] = index
+        if m.private:
+            tables.private_methods.add(index)
         if len(m.generics) > 0:
             tables.generic_methods[index] = GenericMethod(module=module, decl=m.copy(), bindings=bindings.copy(), owner=owner.copy())
         elif concrete:

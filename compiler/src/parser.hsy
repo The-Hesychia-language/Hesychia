@@ -3,6 +3,7 @@
 
 from diag import Span, Diagnostic
 from token import Kw, Sym, FormatPart, Tok, Token, keywords, symbols
+from suggest import Closest, closest
 from lexer import lex
 from format_spec import parse_spec
 from ast import Ast, ExprId, StmtId, TypeId, ParsedFile, Import, Level, Item, ItemBranch, Receiver, FnDecl, Decorator, ExternFn, Param, StructDecl, ExtendDecl, GenericParam, Capture, TraitDecl, TraitMethod, FieldDecl, EnumDecl, VariantDecl, GlobalDecl, ComptimeConst, ComptimeAssert, TypeKind, StmtKind, Branch, AsmKind, AsmOperand, SelectCase, Handler, Catch, Case, Pattern, ExprKind, UnOp, BinOp, FormatSpec
@@ -854,9 +855,24 @@ manual struct Parser:
             kind = StmtKind.Raise(check self.parse_expr())
         else:
             check self.refuse_foreign()
+            const start: size = self.pos
             kind = check self.parse_expr_or_assign()
+            # `whle True:`: a name, then something else than the end of the line.
+            if self.pos == start + 1 and not self.at_newline():
+                raise self.unexpected("end of line", self.closest_keyword(start))
         check self.expect_newline()
         return self.ast.add_stmt(kind, span)
+
+    # A keyword that starts a statement, close to the name at `at`.
+    method closest_keyword(&self, at: size) -> Optional[str]:
+        match &self.tokens[at].tok:
+            case Tok.Ident(name):
+                mut near: Closest = closest(name)
+                for each in "if elif else while for match case try except with return raise const mut managed manual comptime check".split(" "):
+                    near.offer(&each)
+                return near.hint()
+            case _:
+                return None
 
     # `let x = 1`, `var x = 1` and `def f():`, of other languages.
     method refuse_foreign(&self) raises Diagnostic:
