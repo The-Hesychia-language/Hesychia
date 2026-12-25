@@ -1126,6 +1126,7 @@ error: `Other` is never raised in this `try`
    |
 14 |     except Other as o:
    |     ^
+   = hint: this `try` can raise `E`
 == tests/fail/no_type.hsy
 error: `x` needs an explicit type in a `manual` function
  --> tests/fail/no_type.hsy:2:5
@@ -1786,12 +1787,12 @@ error: cannot assign to `b.value`
   |      ^
   = hint: its variable must be `mut`, or reached through `&mut`
 == tests/mistakes/and_symbols.hsy
-error: comparisons cannot be chained
- --> tests/mistakes/and_symbols.hsy:5:19
+error: `&&` is not an operator
+ --> tests/mistakes/and_symbols.hsy:5:14
   |
 5 |     if x > 0 && x < 3:
-  |                   ^
-  = hint: write `a < b and b < c`
+  |              ^
+  = hint: write `and`
 == tests/mistakes/append.hsy
 error: `vector[i32]` has no method `append`
  --> tests/mistakes/append.hsy:5:6
@@ -1816,6 +1817,13 @@ error: expected `:`, found `{`
   |
 3 | managed fn main() {
   |                   ^
+== tests/mistakes/chained_comparison.hsy
+error: comparisons cannot be chained
+ --> tests/mistakes/chained_comparison.hsy:5:14
+  |
+5 |     if a < 1 < 3:
+  |              ^
+  = hint: write `a < b and b < c`
 == tests/mistakes/class_declaration.hsy
 error: expected a declaration, found `class`
  --> tests/mistakes/class_declaration.hsy:3:1
@@ -1951,11 +1959,19 @@ error: expected `&vector[i32]`, found `vector[i32]`
   |          ^
   = hint: borrow it with `&...`
 == tests/mistakes/no_import_module.hsy
-error: unknown variable `os`
+error: module `os` is not imported
  --> tests/mistakes/no_import_module.hsy:4:11
   |
 4 |     print(os.cwd())
   |           ^
+  = hint: add `import os` at the top of the file
+== tests/mistakes/no_import_submodule.hsy
+error: module `ai.matrix` is not imported
+ --> tests/mistakes/no_import_submodule.hsy:4:11
+  |
+4 |     print(ai.matrix.nope)
+  |           ^
+  = hint: add `import ai.matrix` at the top of the file
 == tests/mistakes/no_main.hsy
 error: the program has no `main` function
  --> tests/mistakes/no_main.hsy:1:1
@@ -1969,11 +1985,26 @@ error: function `f` can end without returning a value
 3 | managed fn f(x: i64) -> i64:
   | ^
 == tests/mistakes/no_type_manual.hsy
-error: unknown variable `x`
+error: `x` is not declared
  --> tests/mistakes/no_type_manual.hsy:4:5
   |
 4 |     x = 1
   |     ^
+  = hint: write `const x: i32 = ...`, or `mut x: i32 = ...` if it changes
+== tests/mistakes/no_type_manual_none.hsy
+error: `s` is not declared
+ --> tests/mistakes/no_type_manual_none.hsy:4:5
+  |
+4 |     s = None
+  |     ^
+  = hint: write `const s: <type> = ...`, or `mut s: <type> = ...` if it changes
+== tests/mistakes/no_type_manual_text.hsy
+error: `s` is not declared
+ --> tests/mistakes/no_type_manual_text.hsy:4:5
+  |
+4 |     s = "a".upper()
+  |     ^
+  = hint: write `const s: str = ...`, or `mut s: str = ...` if it changes
 == tests/mistakes/none_compare.hsy
 error: `None` needs an `Optional` type here
  --> tests/mistakes/none_compare.hsy:5:13
@@ -1999,6 +2030,13 @@ error: `Optional[str]` has no method `upper`
   |
 6 |     print(v.upper())
   |            ^
+== tests/mistakes/or_symbols.hsy
+error: `||` is not an operator
+ --> tests/mistakes/or_symbols.hsy:6:10
+  |
+6 |     if a || b:
+  |          ^
+  = hint: write `or`
 == tests/mistakes/print_int.hsy
 error: expected a `str`, found `i32`
  --> tests/mistakes/print_int.hsy:5:11
@@ -2067,6 +2105,14 @@ error: `Exception` is never raised in this `try`
   |
 9 |     except Exception as e:
   |     ^
+  = hint: this `try` can raise `IoError`
+== tests/mistakes/try_unknown_errors.hsy
+error: `Bad` is never raised in this `try`
+  --> tests/mistakes/try_unknown_errors.hsy:10:5
+   |
+10 |     except Bad as e:
+   |     ^
+   = hint: this `try` can raise `ParseError` or `OtherError`
 == tests/mistakes/tuple_count.hsy
 error: this tuple has 3 items, 2 names given
  --> tests/mistakes/tuple_count.hsy:4:5

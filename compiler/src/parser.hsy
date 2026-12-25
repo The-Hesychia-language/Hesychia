@@ -1150,12 +1150,30 @@ manual struct Parser:
             const op: Optional[BinOp] = self.binary_here(level)
             if op is not None:
                 const span: Span = self.span()
+                check self.refuse_doubled(op)
                 self.skip()
                 const right: ExprId = check self.parse_binary(level + 1)
                 left = self.ast.add_expr(ExprKind.Binary(op, left, right), span)
                 continue
             break
         return left
+
+    # `&&` and `||`, of other languages, would be read as `&` or `|`, then something else.
+    method refuse_doubled(&self, op: BinOp) raises Diagnostic:
+        mut sym: Sym = Sym.Amp
+        mut text: str = "&&"
+        mut word: str = "and"
+        if op == BinOp.BitOr:
+            sym = Sym.Pipe
+            text = "||"
+            word = "or"
+        elif op != BinOp.BitAnd:
+            return
+        const at: Span = self.span()
+        if self.sym_at(self.pos + 1, sym):
+            const next: Span = self.tokens[self.pos + 1].span
+            if next.line == at.line and next.col == at.col + 1:
+                raise Diagnostic(span=at, message=f"`{text}` is not an operator", hint=f"write `{word}`")
 
     method binary_here(&self, level: size) -> Optional[BinOp]:
         const sym: Optional[Sym] = self.sym_here()

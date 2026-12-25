@@ -9,6 +9,7 @@ from diag import Span
 from ast import Ast, Item, FnDecl, Stmt, Capture, SelectCase, AsmKind, AsmOperand, TypeKind, GlobalDecl, FormatSpec, ComptimeConst, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, UnOp, BinOp, Level, Receiver, Builtin, CastKind, MatchBy, binop_text
 from types import Value, Type, Kind, FieldDef, VariantDef, typed, substitute, simple, wrapping, shown, fits, int_type, scalar, bits, signed
 from paths import parent, join
+from stdlib import stdlib_source
 import fs
 from text import float_text
 from tables import type_call as tables_type_call
@@ -1507,7 +1508,7 @@ manual fn check_assign(tables: &mut Tables, c: &mut Checker, target: ExprId, op:
         c.narrowed = others
     match expr_kind(tables, c, target):
         case ExprKind.Name(name):
-            ty = check assign_to_variable(tables, c, target, &name, op is not None)
+            ty = check assign_to_variable(tables, c, target, &name, op is not None, value)
             if op is None:
                 const var: Optional[Var] = local(c, &name)
                 if var is not None:
@@ -1561,8 +1562,24 @@ manual fn check_assigned(tables: &mut Tables, c: &mut Checker, op: Optional[BinO
         check expect_type(c, &found, ty, expr_span(tables, c, value))
     check consume(tables, c, value)
 
+# `x = value` in a `manual` function that does not declare `x`. The hint names the type `value`
+# has, when it is known by itself.
+manual fn undeclared(tables: &mut Tables, c: &mut Checker, name: &str, value: ExprId, span: Span) -> Located:
+    mut written: str = "<type>"
+    try:
+        mut ty: Type = check check_expr(tables, c, value, None)
+        if ty.kind == Kind.Ref:
+            ty = ty.args[0].copy()
+        if ty.kind != Kind.Void:
+            written = shown(&ty)
+    except Located as _:
+        pass
+    except Unsupported as _:
+        pass
+    return error(c.file, span, f"`{name}` is not declared", f"write `const {name}: {written} = ...`, or `mut {name}: {written} = ...` if it changes")
+
 # `x = ...` reinitializes `x`; through a `&mut` reference it writes the target.
-manual fn assign_to_variable(tables: &mut Tables, c: &mut Checker, target: ExprId, name: &str, reads: bool) -> Type raises Located | Unsupported:
+manual fn assign_to_variable(tables: &mut Tables, c: &mut Checker, target: ExprId, name: &str, reads: bool, value: ExprId) -> Type raises Located | Unsupported:
     const span: Span = expr_span(tables, c, target)
     const var: Optional[Var] = local(c, name)
     if var is None:
@@ -1574,6 +1591,8 @@ manual fn assign_to_variable(tables: &mut Tables, c: &mut Checker, target: ExprI
                 pass
         if constant:
             raise error(c.file, span, f"`{name}` is a constant: it cannot be changed")
+        if not reads and tables.symbol(c.module, name) is None:
+            raise undeclared(tables, c, name, value, span)
         raise error(c.file, span, f"unknown variable `{name}`")
     if reads:
         mark_used(c, name)
@@ -3120,6 +3139,26 @@ manual fn type_path(tables: &Tables, c: &Checker, id: ExprId) -> Optional[Symbol
         case _:
             return None
 
+# Fails when `base`, in `base.name`, is a module of the standard library that is not imported.
+manual fn refuse_unimported(tables: &Tables, c: &Checker, base: ExprId) raises Located:
+    mut names: vector[str] = []
+    mut at: ExprId = base
+    while True:
+        match expr_kind(tables, c, at):
+            case ExprKind.Field(inner, name):
+                names.insert(0, name)
+                at = inner
+            case ExprKind.Name(name):
+                if find(c, &name) is not None or tables.symbol(c.module, &name) is not None:
+                    return
+                names.insert(0, name)
+                break
+            case _:
+                return
+    const module: str = ".".join(&names)
+    if module != "prelude" and stdlib_source(&module) is not None:
+        raise error(c.file, expr_span(tables, c, at), f"module `{module}` is not imported", f"add `import {module}` at the top of the file")
+
 # `module.CONSTANT`, `Enum.Variant` or `value.field`.
 manual fn check_field(tables: &mut Tables, c: &mut Checker, id: ExprId, owned expected: Optional[Type]) -> Type raises Located | Unsupported:
     const span: Span = expr_span(tables, c, id)
@@ -3152,6 +3191,7 @@ manual fn check_field(tables: &mut Tables, c: &mut Checker, id: ExprId, owned ex
                 return ty
             case _:
                 raise error(c.file, span, f"`{name}` is not a constant")
+    check refuse_unimported(tables, c, base)
     const path: Optional[Symbol] = check type_path(tables, c, base)
     if path is not None:
         note_type(tables, c, base, &path)
@@ -4473,6 +4513,7 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
     if module is not None:
         note_module(tables, c, receiver, module)
         return check check_module_call(tables, c, id, module, &name, &type_args, &args, span, &expected)
+    check refuse_unimported(tables, c, receiver)
     const path: Optional[Symbol] = check type_path(tables, c, receiver)
     if path is not None:
         note_type(tables, c, receiver, &path)
@@ -5603,7 +5644,14 @@ manual fn caught_type(c: &Checker, path: &vector[str], reached: &vector[Type], s
         if (ty.kind == Kind.Struct or ty.kind == Kind.Enum) and ty.name.split("[")[0] == name:
             return i
     const written: str = ".".join(path)
-    raise error(c.file, span, f"`{written}` is never raised in this `try`")
+    mut can: str = ""
+    for i in range(len(reached)):
+        if i > 0 and i == len(reached) - 1:
+            can += " or "
+        elif i > 0:
+            can += ", "
+        can += f"`{shown(&reached[i])}`"
+    raise error(c.file, span, f"`{written}` is never raised in this `try`", f"this `try` can raise {can}")
 
 # --- generics ---
 
