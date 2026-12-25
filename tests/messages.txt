@@ -1,0 +1,2150 @@
+== tests/fail/align_power.hsy
+error: `@align(N)` takes a power of two, such as `@align(16)`
+ --> tests/fail/align_power.hsy:1:1
+  |
+1 | @align(12)
+  | ^
+== tests/fail/arena_put_const.hsy
+error: cannot put into `a`: it is not `mut`
+ --> tests/fail/arena_put_const.hsy:5:29
+  |
+5 |     const p: mem.Ref[i64] = a.put(1)
+  |                             ^
+== tests/fail/arena_put_managed.hsy
+error: `put` is only for `manual` code
+ --> tests/fail/arena_put_managed.hsy:5:10
+  |
+5 |     p = a.put(1)
+  |          ^
+== tests/fail/arena_put_moved.hsy
+error: `s` was moved away on line 6
+ --> tests/fail/arena_put_moved.hsy:7:20
+  |
+7 |     const t: str = s
+  |                    ^
+  = hint: pass a copy there with `s.copy()`, or borrow it with `&s`
+== tests/fail/arena_write_const.hsy
+error: cannot assign to `b[...]`
+ --> tests/fail/arena_write_const.hsy:7:6
+  |
+7 |     b[r] = 2
+  |      ^
+  = hint: its variable must be `mut`, or reached through `&mut`
+== tests/fail/args_enum_data.hsy
+error: args reads an enum whose cases carry no data
+  --> <stdlib>/args.hsy:54:13
+   |
+54 |             comptime assert(False, "args reads an enum whose cases carry no data")
+   |             ^
+== tests/fail/assign_to_moved.hsy
+error: `b` was moved away on line 9
+ --> tests/fail/assign_to_moved.hsy:9:11
+  |
+9 |     b.held[0] = eat(b)
+  |           ^
+  = hint: pass a copy there with `b.copy()`, or borrow it with `&b`
+== tests/fail/bare_param.hsy
+error: `b` must be borrowed or owned
+ --> tests/fail/bare_param.hsy:4:16
+  |
+4 | manual fn show(b: Box):
+  |                ^
+  = hint: write `b: &Box`, `b: &mut Box` or `owned b: Box`
+== tests/fail/borrow_conflict.hsy
+error: `x` is already used by another argument
+ --> tests/fail/borrow_conflict.hsy:9:18
+  |
+9 |     both(&mut x, &x)
+  |                  ^
+  = hint: a value borrowed with `&mut` cannot be used elsewhere in the same call
+== tests/fail/borrow_immutable.hsy
+error: cannot borrow `x` with `&mut`
+ --> tests/fail/borrow_immutable.hsy:9:17
+  |
+9 |     change(&mut x)
+  |                 ^
+  = hint: its variable must be `mut`, or reached through `&mut`
+== tests/fail/builtin_method_no_type_args.hsy
+error: `copy` does not take type arguments
+ --> tests/fail/builtin_method_no_type_args.hsy:9:29
+  |
+9 |     const n: i32 = i32(len(v.copy[i32]()))
+  |                             ^
+== tests/fail/call_drop.hsy
+error: `drop` runs by itself when a `F` goes away
+ --> tests/fail/call_drop.hsy:9:6
+  |
+9 |     f.drop()
+  |      ^
+  = hint: let the value go out of scope instead
+== tests/fail/call_part_and_whole.hsy
+error: `p` is already used by another argument
+  --> tests/fail/call_part_and_whole.hsy:10:20
+   |
+10 |     fill(&mut p.a, &p)
+   |                    ^
+   = hint: a value borrowed with `&mut` cannot be used elsewhere in the same call
+== tests/fail/call_same_part.hsy
+error: `p.a` is already used by another argument
+  --> tests/fail/call_same_part.hsy:11:20
+   |
+11 |     join(&mut p.a, &p.a)
+   |                    ^
+   = hint: a value borrowed with `&mut` cannot be used elsewhere in the same call
+== tests/fail/call_two_items.hsy
+error: `v[...]` is already used by another argument
+ --> tests/fail/call_two_items.hsy:6:21
+  |
+6 |     swap(&mut v[0], &mut v[1])
+  |                     ^
+  = hint: a value borrowed with `&mut` cannot be used elsewhere in the same call
+== tests/fail/capture_conflict.hsy
+error: `v` is already used by another argument
+ --> tests/fail/capture_conflict.hsy:6:21
+  |
+6 |     run(&v, lambda [&mut v] (): v.push(1))
+  |                     ^
+  = hint: a value borrowed with `&mut` cannot be used elsewhere in the same call
+== tests/fail/capture_mut_const.hsy
+error: cannot capture `v` with `&mut`
+ --> tests/fail/capture_mut_const.hsy:6:17
+  |
+6 |     run(lambda [&mut v] (): v.push(1))
+  |                 ^
+  = hint: its variable must be `mut`, or reached through `&mut`
+== tests/fail/capture_owned.hsy
+error: lambdas capture by reference: write `&name` or `&mut name`
+ --> tests/fail/capture_owned.hsy:3:36
+  |
+3 |     const f: fn() -> i32 = lambda [n] () -> i32: n
+  |                                    ^
+== tests/fail/capture_return.hsy
+error: functions cannot return references
+ --> tests/fail/capture_return.hsy:1:29
+  |
+1 | manual fn keep(f: &fn()) -> &fn():
+  |                             ^
+  = hint: return the value itself
+== tests/fail/capture_stored.hsy
+error: a lambda that captures can only be passed directly as an argument
+ --> tests/fail/capture_stored.hsy:3:28
+  |
+3 |     const f: fn() -> i32 = lambda [&n] () -> i32: n
+  |                            ^
+  = hint: the parameter must be a borrowed function: `f: &fn(...)`
+== tests/fail/chained.hsy
+error: comparisons cannot be chained
+ --> tests/fail/chained.hsy:2:27
+  |
+2 |     const a: bool = 1 < 2 < 3
+  |                           ^
+  = hint: write `a < b and b < c`
+== tests/fail/char_literal_not_code_point.hsy
+error: 55296 is not a Unicode code point
+ --> tests/fail/char_literal_not_code_point.hsy:2:14
+  |
+2 |     c = char(0xD800)
+  |              ^
+  = hint: a `char` is 0 to 0x10FFFF, without the surrogates 0xD800 to 0xDFFF
+== tests/fail/char_truncate.hsy
+error: `truncate` does not convert a `char`
+ --> tests/fail/char_truncate.hsy:2:25
+  |
+2 |     const x: char = char.truncate(65)
+  |                         ^
+  = hint: a `char` is a code point: `char(n)` stops on an invalid one, `char.checked(n)` gives `None`
+== tests/fail/comptime_assert.hsy
+error: u32 is not 8 bytes
+ --> tests/fail/comptime_assert.hsy:1:1
+  |
+1 | comptime assert(size_of[u32]() == 8, "u32 is not 8 bytes")
+  | ^
+== tests/fail/comptime_fn_deep.hsy
+error: this `comptime fn` calls itself too deeply
+ --> tests/fail/comptime_fn_deep.hsy:4:19
+  |
+4 | comptime N: i64 = forever(0)
+  |                   ^
+  = hint: a recursion probably never ends
+== tests/fail/comptime_fn_loop.hsy
+error: this `comptime fn` runs too long
+ --> tests/fail/comptime_fn_loop.hsy:3:9
+  |
+3 |         n += 1
+  |         ^
+  = hint: a loop or a recursion probably never ends
+== tests/fail/comptime_fn_type_value.hsy
+error: this gives the type `i32`, not a value
+ --> tests/fail/comptime_fn_type_value.hsy:5:9
+  |
+5 |     x = pick(i32)
+  |         ^
+== tests/fail/comptime_for_not_struct.hsy
+error: `i64` is not a struct: it has no fields to go over
+ --> tests/fail/comptime_for_not_struct.hsy:3:30
+  |
+3 |     comptime for f in fields(T):
+  |                              ^
+== tests/fail/comptime_shift_overflow.hsy
+error: this compile-time computation overflows
+ --> tests/fail/comptime_shift_overflow.hsy:3:25
+  |
+3 | comptime BIG: i64 = 255 << 120 >> 120
+  |                         ^
+== tests/fail/comptime_size_of_struct.hsy
+error: the size of `Point` is known once its fields are, after the module-level `comptime` code
+ --> tests/fail/comptime_size_of_struct.hsy:5:31
+  |
+5 | comptime SIZE: size = size_of[Point]()
+  |                               ^
+  = hint: ask for it inside a function, where every field is known
+== tests/fail/comptime_text_assigned.hsy
+error: `NAME` is a constant: it cannot be changed
+ --> tests/fail/comptime_text_assigned.hsy:3:5
+  |
+3 |     NAME = "y"
+  |     ^
+== tests/fail/comptime_text_moved.hsy
+error: `NAME` is a module constant: it cannot be moved
+ --> tests/fail/comptime_text_moved.hsy:3:20
+  |
+3 |     const s: str = NAME
+  |                    ^
+  = hint: own a copy with `NAME.copy()`, or lend it with `&`
+== tests/fail/comptime_text_not_text.hsy
+error: `N` is a `str`: give it a text
+ --> tests/fail/comptime_text_not_text.hsy:1:19
+  |
+1 | comptime N: str = 3
+  |                   ^
+== tests/fail/comptime_unknown_above.hsy
+error: `LOCK` is not a compile-time constant
+ --> tests/fail/comptime_unknown_above.hsy:1:23
+  |
+1 | comptime HALF: size = LOCK // 2
+  |                       ^
+== tests/fail/const_assign.hsy
+error: cannot assign twice to `x`
+ --> tests/fail/const_assign.hsy:3:5
+  |
+3 |     x = 2
+  |     ^
+  = hint: declare it with `mut x` to make it changeable
+== tests/fail/copy_drop.hsy
+error: `F` implements `Drop` and cannot be copied
+ --> tests/fail/copy_drop.hsy:9:19
+  |
+9 |     const g: F = f.copy()
+  |                   ^
+  = hint: move it, or borrow it with `&`
+== tests/fail/copy_struct_with_drop.hsy
+error: `a` was moved away on line 10
+  --> tests/fail/copy_struct_with_drop.hsy:11:22
+   |
+11 |     const c: Guard = a
+   |                      ^
+   = hint: pass a copy there with `a.copy()`, or borrow it with `&a`
+== tests/fail/copy_struct_with_text.hsy
+error: `n` must be borrowed or owned
+ --> tests/fail/copy_struct_with_text.hsy:6:16
+  |
+6 | manual fn show(n: Named):
+  |                ^
+  = hint: write `n: &Named`, `n: &mut Named` or `owned n: Named`
+== tests/fail/csv_load_kind.hsy
+error: csv: read each row as a `vector`, a `dict` or a struct
+ --> tests/fail/csv_load_kind.hsy:6:15
+  |
+6 |     rows = csv.load[i32](f)
+  |               ^
+== tests/fail/deallocate_value.hsy
+error: expected a `heap` value, found `i32`
+ --> tests/fail/deallocate_value.hsy:2:31
+  |
+2 |     const n: i32 = deallocate(3)
+  |                               ^
+== tests/fail/default_braces_wrong_type.hsy
+error: `{}` is an empty `dict` or `set`, not a `vector[i32]`
+ --> tests/fail/default_braces_wrong_type.hsy:1:31
+  |
+1 | manual fn f(x: &vector[i32] = {}) -> i32:
+  |                               ^
+== tests/fail/default_empty_wrong_type.hsy
+error: `[]` is an empty `vector`, not a `str`
+ --> tests/fail/default_empty_wrong_type.hsy:1:23
+  |
+1 | manual fn f(x: &str = []) -> i32:
+  |                       ^
+== tests/fail/default_text_wrong_type.hsy
+error: this value does not fit in `i64`
+ --> tests/fail/default_text_wrong_type.hsy:2:20
+  |
+2 |     retries: i64 = "3"
+  |                    ^
+== tests/fail/dict_literal_missing_value.hsy
+error: expected `:`, found `}`
+ --> tests/fail/dict_literal_missing_value.hsy:2:21
+  |
+2 |     d = {"a": 1, "b"}
+  |                     ^
+== tests/fail/dict_literal_mixed_keys.hsy
+error: expected `str`, found `i32`
+ --> tests/fail/dict_literal_mixed_keys.hsy:2:18
+  |
+2 |     d = {"a": 1, 2: 3}
+  |                  ^
+== tests/fail/discard_read.hsy
+error: `_` discards a value: it cannot be read
+ --> tests/fail/discard_read.hsy:4:14
+  |
+4 |     print(f"{_}")
+  |              ^
+  = hint: give the value a name
+== tests/fail/embed_missing_file.hsy
+error: cannot read `tests/fail/lib/missing.txt`: No such file or directory
+ --> tests/fail/embed_missing_file.hsy:2:20
+  |
+2 |     const t: str = embed("lib/missing.txt")
+  |                    ^
+  = hint: the path starts from the folder of this file
+== tests/fail/embed_not_text.hsy
+error: this file is not UTF-8 text
+ --> tests/fail/embed_not_text.hsy:2:20
+  |
+2 |     const t: str = embed("lib/not_text.bin")
+  |                    ^
+  = hint: read its bytes with `embed_bytes`
+== tests/fail/embed_path_not_literal.hsy
+error: `embed` takes a path written as a text
+ --> tests/fail/embed_path_not_literal.hsy:3:26
+  |
+3 |     const t: str = embed(p)
+  |                          ^
+  = hint: `embed("data/help.txt")`, from the folder of this file
+== tests/fail/empty_braces_untyped.hsy
+error: the type of an empty `{}` cannot be inferred
+ --> tests/fail/empty_braces_untyped.hsy:2:9
+  |
+2 |     d = {}
+  |         ^
+  = hint: write `dict[K, V]()`, or give the variable a type
+== tests/fail/empty_try.hsy
+error: nothing in this `try` can raise
+  --> tests/fail/empty_try.hsy:12:5
+   |
+12 |     try:
+   |     ^
+== tests/fail/enum_bound.hsy
+error: `Plain` does not implement `Order`, required by `T` of `Tree`
+ --> tests/fail/enum_bound.hsy:9:14
+  |
+9 |     const t: Tree[Plain] = Tree.Leaf
+  |              ^
+== tests/fail/enum_case_twice.hsy
+error: case `Red` is defined twice in `Color`
+ --> tests/fail/enum_case_twice.hsy:4:5
+  |
+4 |     Red
+  |     ^
+  = hint: give each case its own name
+== tests/fail/enum_field_twice.hsy
+error: field `x` is defined twice in case `Both`
+ --> tests/fail/enum_field_twice.hsy:2:18
+  |
+2 |     Both(x: i32, x: i32)
+  |                  ^
+  = hint: give each field its own name
+== tests/fail/error_inside_open_call.hsy
+error: expected `,`, found a number
+ --> tests/fail/error_inside_open_call.hsy:5:13
+  |
+5 |           2 3)
+  |             ^
+== tests/fail/except_union_copy.hsy
+error: a caught error cannot be copied
+  --> tests/fail/except_union_copy.hsy:16:16
+   |
+16 |         raise e.copy()
+   |                ^
+   = hint: raise it again with `raise e`
+== tests/fail/except_unnamed.hsy
+error: name the caught error: `except E as e:`
+  --> tests/fail/except_unnamed.hsy:14:5
+   |
+14 |     except E:
+   |     ^
+== tests/fail/extend_outside_stdlib.hsy
+error: only the standard library can `extend` a built-in type
+ --> tests/fail/extend_outside_stdlib.hsy:1:1
+  |
+1 | extend str:
+  | ^
+  = hint: write a function that takes the value
+== tests/fail/family_as_type.hsy
+error: `R` is `dict`, which needs its type arguments here
+ --> tests/fail/family_as_type.hsy:3:18
+  |
+3 |         const x: R = 1
+  |                  ^
+== tests/fail/field_decorator_unknown.hsy
+error: a field takes no `@shrot`
+ --> tests/fail/field_decorator_unknown.hsy:2:5
+  |
+2 |     @shrot("v")
+  |     ^
+  = hint: a field takes `@short("v")`, the one-letter option of `args`
+== tests/fail/field_short_help.hsy
+error: `@short("h")` is not one letter or digit other than `h`
+ --> tests/fail/field_short_help.hsy:3:5
+  |
+3 |     a: bool = False
+  |     ^
+  = hint: `-h` shows the help
+== tests/fail/field_short_text.hsy
+error: write `@short("...")`
+ --> tests/fail/field_short_text.hsy:2:5
+  |
+2 |     @short(1)
+  |     ^
+== tests/fail/field_short_twice.hsy
+error: `-a` is given to two fields
+ --> tests/fail/field_short_twice.hsy:5:5
+  |
+5 |     b: bool = False
+  |     ^
+== tests/fail/floor_div_param.hsy
+error: `//` does not apply to `T`, which may be a float
+ --> tests/fail/floor_div_param.hsy:2:14
+  |
+2 |     return a // b
+  |              ^
+  = hint: write `/`: it truncates integers
+== tests/fail/fn_value_mismatch.hsy
+error: expected `fn(i32) -> i32`, found `fn() -> i32`
+ --> tests/fail/fn_value_mismatch.hsy:5:31
+  |
+5 |     const f: fn(i32) -> i32 = one
+  |                               ^
+== tests/fail/fn_value_raises.hsy
+error: `risky` cannot be used as a value yet
+ --> tests/fail/fn_value_raises.hsy:8:28
+  |
+8 |     const f: fn() -> i32 = risky
+  |                            ^
+  = hint: only functions without type parameters, `raises` or `...` can
+== tests/fail/for_changes_vector.hsy
+error: this loop changes the vector it iterates
+ --> tests/fail/for_changes_vector.hsy:3:14
+  |
+3 |     for x in &v:
+  |              ^
+  = hint: copy it into a variable first, or use a `range` loop
+== tests/fail/for_mut_changes_vector.hsy
+error: this loop changes the vector whose items it changes
+ --> tests/fail/for_mut_changes_vector.hsy:3:14
+  |
+3 |     for x in &mut values:
+  |              ^
+  = hint: use a `range` loop and `v[i]`
+== tests/fail/for_owned_reuse.hsy
+error: `values` was moved away on line 3
+ --> tests/fail/for_owned_reuse.hsy:5:25
+  |
+5 |     const n: size = len(values)
+  |                         ^
+  = hint: pass a copy there with `values.copy()`, or borrow it with `&values`
+== tests/fail/format_kind.hsy
+error: the format `f` writes a number, not a `str`
+ --> tests/fail/format_kind.hsy:5:14
+  |
+5 |     print(f"{name:.2f}")
+  |              ^
+== tests/fail/format_struct.hsy
+error: a `Counter` value cannot be written in an f-string
+ --> tests/fail/format_struct.hsy:8:26
+  |
+8 |     const text: str = f"{c}"
+  |                          ^
+  = hint: numbers, text, structs, enums, tuples, lists and `Optional` values can
+== tests/fail/format_unknown.hsy
+error: unknown format `q`: it is one of `d x X b o f e %`
+ --> tests/fail/format_unknown.hsy:4:13
+  |
+4 |     print(f"{3:5q}")
+  |             ^
+== tests/fail/generic_enum_infer.hsy
+error: cannot infer `T` in `Maybe.Nothing`
+ --> tests/fail/generic_enum_infer.hsy:7:16
+  |
+7 |     match Maybe.Nothing:
+  |                ^
+  = hint: give the variable its type: `Maybe[i32]`
+== tests/fail/generic_enum_managed.hsy
+error: a `managed` enum cannot have type parameters: write it in `manual`, and `managed` code can use it
+ --> tests/fail/generic_enum_managed.hsy:1:1
+  |
+1 | managed enum Box[T]:
+  | ^
+== tests/fail/generic_infer.hsy
+error: cannot infer `T` in this call to `make`
+ --> tests/fail/generic_infer.hsy:5:20
+  |
+5 |     const x: i32 = make()
+  |                    ^
+  = hint: write it: `make[i32](...)`
+== tests/fail/generic_method.hsy
+error: no bound of `T` has a method `size`
+ --> tests/fail/generic_method.hsy:2:13
+  |
+2 |     return x.size()
+  |             ^
+== tests/fail/generic_method_bound.hsy
+error: `+` on `T` needs the bound `Add`
+ --> tests/fail/generic_method_bound.hsy:5:18
+  |
+5 |         return x + y
+  |                  ^
+  = hint: write `[T: Add]`
+== tests/fail/generic_no_bound.hsy
+error: `+` on `T` needs the bound `Add`
+ --> tests/fail/generic_no_bound.hsy:2:14
+  |
+2 |     return a + b
+  |              ^
+  = hint: write `[T: Add]`
+== tests/fail/generic_struct_args.hsy
+error: `Pair` takes 1 type argument(s)
+ --> tests/fail/generic_struct_args.hsy:6:14
+  |
+6 |     const p: Pair[i32, i32] = Pair(1, 2)
+  |              ^
+== tests/fail/generic_struct_bound.hsy
+error: `bool` does not implement `Add`, required by `T` of `Pair`
+ --> tests/fail/generic_struct_bound.hsy:5:14
+  |
+5 |     const p: Pair[bool] = Pair(True)
+  |              ^
+== tests/fail/generic_struct_infer.hsy
+error: cannot infer `T` in `Box(...)`
+ --> tests/fail/generic_struct_infer.hsy:7:24
+  |
+7 |     const y: i32 = len(Box([]).items)
+  |                        ^
+  = hint: write it: `Box[i32](...)`
+== tests/fail/generic_struct_mismatch.hsy
+error: expected `i32`, found `bool`
+ --> tests/fail/generic_struct_mismatch.hsy:6:34
+  |
+6 |     const p: Pair[i32] = Pair(1, True)
+  |                                  ^
+== tests/fail/generic_struct_trait_missing.hsy
+error: `Pair[i32]` implements `Equal` but has no method `equal`
+ --> tests/fail/generic_struct_trait_missing.hsy:5:14
+  |
+5 |     const p: Pair[i32] = Pair(1)
+  |              ^
+  = hint: define `method equal(&self, p0: &Pair[i32]) -> bool`
+== tests/fail/generic_unsatisfied.hsy
+error: `P` does not implement `Add`, required by `T` of `add`
+ --> tests/fail/generic_unsatisfied.hsy:8:18
+  |
+8 |     const p: P = add(&P(1), &P(2))
+  |                  ^
+== tests/fail/hash_outside_dict.hsy
+error: `hash` only places the keys of a `dict` or a `set`, and changes at each run
+  --> tests/fail/hash_outside_dict.hsy:11:19
+   |
+11 |     print(f"{"abc".hash()}")
+   |                   ^
+   = hint: for a digest, use `crypto.hash`; `hash` can be called in a `hash` method and in generic code
+== tests/fail/import_conflict.hsy
+error: `visible` is already defined in this module
+ --> tests/fail/import_conflict.hsy:1:1
+  |
+1 | from lib.secret import visible
+  | ^
+  = hint: rename the import with `as`
+== tests/fail/import_no_submodule.hsy
+error: module `offsec` not found
+ --> tests/fail/import_no_submodule.hsy:1:1
+  |
+1 | from offsec import nothing
+  | ^
+  = hint: expected the file `tests/fail/offsec.hsy`, or a dependency named `offsec`
+== tests/fail/import_prelude.hsy
+error: the prelude is known in every module: no need to import it
+ --> tests/fail/import_prelude.hsy:1:1
+  |
+1 | import prelude
+  | ^
+  = hint: a module of your own cannot be named `prelude`
+== tests/fail/in_without_contains.hsy
+error: `in` does not apply to `Box`
+ --> tests/fail/in_without_contains.hsy:6:27
+  |
+6 |     const found: bool = 1 in b
+  |                           ^
+  = hint: a struct gets `in` from the trait `Contains`
+== tests/fail/index_assign_const.hsy
+error: cannot assign to `m[...]`
+  --> tests/fail/index_assign_const.hsy:45:6
+   |
+45 |     m["a"] += 1
+   |      ^
+   = hint: its variable must be `mut`, or reached through `&mut`
+== tests/fail/index_bounds.hsy
+error: index 3 is out of bounds for `array[i32, 3]`
+ --> tests/fail/index_bounds.hsy:6:22
+  |
+6 |     const b: i32 = a[3]
+  |                      ^
+== tests/fail/index_move_out.hsy
+error: cannot move `m[...]` out of its owner
+  --> tests/fail/index_move_out.hsy:46:21
+   |
+46 |     const v: str = m["a"]
+   |                     ^
+   = hint: copy it with `m[...].copy()`
+== tests/fail/index_moves_base.hsy
+error: `b` was moved away on line 11
+  --> tests/fail/index_moves_base.hsy:11:20
+   |
+11 |     print(f"{b.held[eat(b)]}")
+   |                    ^
+   = hint: pass a copy there with `b.copy()`, or borrow it with `&b`
+== tests/fail/index_trait_mismatch.hsy
+error: `Box.index` does not match the trait `Index`
+ --> tests/fail/index_trait_mismatch.hsy:4:5
+  |
+4 |     method index(&self, key: &i32) -> i32:
+  |     ^
+  = hint: expected `method index(&self, p0: &_) -> ptr[_]`
+== tests/fail/is_plain.hsy
+error: a `i32` value is never `None`
+ --> tests/fail/is_plain.hsy:3:23
+  |
+3 |     const b: bool = n is None
+  |                       ^
+== tests/fail/iterate_dict_changed.hsy
+error: this loop changes the dict it iterates
+ --> tests/fail/iterate_dict_changed.hsy:5:14
+  |
+5 |     for k in &d:
+  |              ^
+  = hint: copy it into a variable first, or use a `range` loop
+== tests/fail/iterate_dict_moved.hsy
+error: a `dict` is iterated through a borrow
+ --> tests/fail/iterate_dict_moved.hsy:4:14
+  |
+4 |     for k in d:
+  |              ^
+  = hint: write `for x in &d`
+== tests/fail/iterate_dict_mut.hsy
+error: what a `set` holds cannot be changed through a loop
+ --> tests/fail/iterate_dict_mut.hsy:8:14
+  |
+8 |     for p in s:
+  |              ^
+  = hint: go over a copy, `list = d.keys()` or `s.values()`
+== tests/fail/json_unreadable_type.hsy
+error: json reads texts, numbers, `bool`, structs, enums, `vector`, `dict`, `Optional` and `Value`
+   --> <stdlib>/json.hsy:394:9
+    |
+394 |         comptime assert(False, "json reads texts, numbers, `bool`, structs, enums, `vector`, `dict`, `Optional` and `Value`")
+    |         ^
+== tests/fail/lambda_capture.hsy
+error: this lambda uses `n`, a variable from outside
+ --> tests/fail/lambda_capture.hsy:3:46
+  |
+3 |     const f: fn() -> i32 = lambda () -> i32: n
+  |                                              ^
+  = hint: capture it: `[&n]`, or pass it as a parameter
+== tests/fail/lent_then_moved.hsy
+error: `b` was moved away on line 9
+ --> tests/fail/lent_then_moved.hsy:9:15
+  |
+9 |     _ = both(&b, b)
+  |               ^
+  = hint: pass a copy there with `b.copy()`, or borrow it with `&b`
+== tests/fail/line_takes_nothing.hsy
+error: this is written `line()`
+ --> tests/fail/line_takes_nothing.hsy:2:20
+  |
+2 |     const n: i64 = line(3)
+  |                    ^
+== tests/fail/literal_range.hsy
+error: the value 256 does not fit in `u8`
+ --> tests/fail/literal_range.hsy:2:19
+  |
+2 |     const a: u8 = 256
+  |                   ^
+  = hint: use a wider type such as `i64`
+== tests/fail/main_raises.hsy
+error: `main` cannot raise
+  --> tests/fail/main_raises.hsy:11:1
+   |
+11 | manual fn main() raises E:
+   | ^
+   = hint: catch its errors with `try` / `except`
+== tests/fail/managed_asm.hsy
+error: `asm` is only for `manual` code
+ --> tests/fail/managed_asm.hsy:2:5
+  |
+2 |     asm(clobber("rax")):
+  |     ^
+== tests/fail/managed_drop_reuse.hsy
+error: `f` was moved away on line 12
+  --> tests/fail/managed_drop_reuse.hsy:13:11
+   |
+13 |     close(f)
+   |           ^
+   = hint: it implements `Drop`, so it is never copied; use it before the move
+== tests/fail/managed_error_after_change.hsy
+error: `u16(...)` takes exactly one value
+ --> tests/fail/managed_error_after_change.hsy:7:9
+  |
+7 |     v = u16(n, 2)
+  |         ^
+== tests/fail/managed_generic_fn.hsy
+error: a `managed` function cannot have type parameters: write it in `manual`, and `managed` code can use it
+ --> tests/fail/managed_generic_fn.hsy:1:1
+  |
+1 | managed fn first[T](items: vector[T]) -> size:
+  | ^
+== tests/fail/managed_generic_method.hsy
+error: a `managed` method cannot have type parameters: write it in `manual`, and `managed` code can use it
+ --> tests/fail/managed_generic_method.hsy:4:5
+  |
+4 |     method apply[T](self, x: T) -> i32:
+  |     ^
+== tests/fail/managed_generic_struct.hsy
+error: a `managed` struct cannot have type parameters: write it in `manual`, and `managed` code can use it
+ --> tests/fail/managed_generic_struct.hsy:1:1
+  |
+1 | managed struct Box[T]:
+  | ^
+== tests/fail/managed_keeps_drop.hsy
+error: `f` was moved away on line 16
+  --> tests/fail/managed_keeps_drop.hsy:17:20
+   |
+17 |     store(archive, f)
+   |                    ^
+   = hint: `store` takes ownership of it: it keeps the value on line 11 of its module
+== tests/fail/managed_loop_both.hsy
+error: this loop gives `v` another value, and also changes what it holds
+ --> tests/fail/managed_loop_both.hsy:4:5
+  |
+4 |     for v in vs:
+  |     ^
+  = hint: keep the new value in a variable of its own
+== tests/fail/managed_no_widen.hsy
+error: no type holds both `u64` and `i64`
+ --> tests/fail/managed_no_widen.hsy:2:16
+  |
+2 |     return a + b
+  |                ^
+  = hint: convert one side explicitly
+== tests/fail/managed_param_both.hsy
+error: `v` is given another value here, while the function also changes what the caller gave it
+ --> tests/fail/managed_param_both.hsy:5:9
+  |
+5 |         v = []
+  |         ^
+  = hint: keep the new value in a variable of its own
+== tests/fail/managed_payload.hsy
+error: `managed` enums cannot carry data
+ --> tests/fail/managed_payload.hsy:2:5
+  |
+2 |     Number(value: i64)
+  |     ^
+  = hint: declare a `manual enum` for variants with fields
+== tests/fail/managed_pointer.hsy
+error: `ptr(&x)` is only for `manual` code
+ --> tests/fail/managed_pointer.hsy:3:9
+  |
+3 |     p = ptr(&x)
+  |         ^
+== tests/fail/managed_traits.hsy
+error: `managed` structs do not implement traits
+ --> tests/fail/managed_traits.hsy:1:1
+  |
+1 | managed struct V(Equal):
+  | ^
+  = hint: declare a `manual struct` to implement traits
+== tests/fail/managed_widen_loop.hsy
+error: expected `i64`, found `str`
+  --> tests/fail/managed_widen_loop.hsy:10:12
+   |
+10 |     return text
+   |            ^
+== tests/fail/manual_calls_managed.hsy
+error: `manual` code cannot call `helper`, a `managed` function
+ --> tests/fail/manual_calls_managed.hsy:5:20
+  |
+5 |     const x: i32 = helper()
+  |                    ^
+  = hint: make the caller `managed`, or the callee `manual`
+== tests/fail/manual_comprehension.hsy
+error: list comprehensions are only for `managed` code
+ --> tests/fail/manual_comprehension.hsy:3:28
+  |
+3 |     const w: vector[i32] = [x for x in &v]
+  |                            ^
+  = hint: they allocate a vector without showing it; write the loop
+== tests/fail/manual_literal_too_large.hsy
+error: the value 5000000000 does not fit in `i32`
+ --> tests/fail/manual_literal_too_large.hsy:3:10
+  |
+3 |     n += 5000000000
+  |          ^
+  = hint: use a wider type such as `i64`
+== tests/fail/manual_shared.hsy
+error: `shared` is only for `managed` code
+ --> tests/fail/manual_shared.hsy:2:28
+  |
+2 |     const x: shared[i32] = shared(1)
+  |                            ^
+  = hint: give the value one owner, and borrow it
+== tests/fail/match_changed_in_loop.hsy
+error: `s` is a part of `v`, changed here, and the next turn of the loop reads it
+  --> tests/fail/match_changed_in_loop.hsy:13:17
+   |
+13 |                 v = Value.Number(5)
+   |                 ^
+   = hint: make a copy first, with `s.copy()`
+== tests/fail/match_changed_then_read.hsy
+error: `s` is a part of `v`, which was changed on line 11
+  --> tests/fail/match_changed_then_read.hsy:12:19
+   |
+12 |             print(s)
+   |                   ^
+   = hint: use it before the change, or make a copy first with `s.copy()`
+== tests/fail/match_error_missing.hsy
+error: this `match` does not cover `Denied`
+  --> tests/fail/match_error_missing.hsy:16:9
+   |
+16 |         match e:
+   |         ^
+   = hint: add the missing cases, or `case _:`
+== tests/fail/match_guard_not_exhaustive.hsy
+error: this `match` does not cover every other value
+ --> tests/fail/match_guard_not_exhaustive.hsy:2:5
+  |
+2 |     match n:
+  |     ^
+  = hint: add the missing cases, or `case _:`
+== tests/fail/match_int.hsy
+error: this `match` does not cover every other value
+ --> tests/fail/match_int.hsy:3:5
+  |
+3 |     match n:
+  |     ^
+  = hint: add the missing cases, or `case _:`
+== tests/fail/match_missing.hsy
+error: this `match` does not cover `Shape.Square`
+ --> tests/fail/match_missing.hsy:8:5
+  |
+8 |     match s:
+  |     ^
+  = hint: add the missing cases, or `case _:`
+== tests/fail/match_mut_const.hsy
+error: `match &mut` changes `e`, which is not mutable
+ --> tests/fail/match_mut_const.hsy:6:16
+  |
+6 |     match &mut e:
+  |                ^
+  = hint: declare the variable with `mut`
+== tests/fail/match_nested_missing.hsy
+error: this `match` does not cover `Outer.Wrap`
+  --> tests/fail/match_nested_missing.hsy:11:5
+   |
+11 |     match o:
+   |     ^
+   = hint: add the missing cases, or `case _:`
+== tests/fail/match_part_changed_beside.hsy
+error: `s`, another argument, is a part of `v`, changed here
+  --> tests/fail/match_part_changed_beside.hsy:18:32
+   |
+18 |             show(s, clear(&mut v))
+   |                                ^
+   = hint: give a copy of it, `s.copy()`
+== tests/fail/match_part_with_whole.hsy
+error: `s`, another argument, is a part of `v`
+  --> tests/fail/match_part_with_whole.hsy:15:19
+   |
+15 |             clear(&mut v, s)
+   |                   ^
+   = hint: give a copy of it, `s.copy()`
+== tests/fail/method_no_type_args.hsy
+error: `get` does not take type arguments
+ --> tests/fail/method_no_type_args.hsy:9:21
+  |
+9 |     const n: i32 = c.get[i32]()
+  |                     ^
+== tests/fail/mismatch.hsy
+error: mismatched types `i32` and `i64`
+ --> tests/fail/mismatch.hsy:4:24
+  |
+4 |     const c: i64 = a + b
+  |                        ^
+  = hint: convert one side explicitly with `i32(...)` or `i64(...)`
+== tests/fail/missing_arg.hsy
+error: missing argument `b` for `add`
+ --> tests/fail/missing_arg.hsy:8:20
+  |
+8 |     const x: i32 = add(1)
+  |                    ^
+== tests/fail/missing_check.hsy
+error: `risky` can raise; mark the call with `check`
+  --> tests/fail/missing_check.hsy:12:20
+   |
+12 |     const x: i32 = risky()
+   |                    ^
+   = hint: write `check risky(...)`
+== tests/fail/missing_module.hsy
+error: module `lib.nowhere` not found
+ --> tests/fail/missing_module.hsy:1:1
+  |
+1 | import lib.nowhere
+  | ^
+  = hint: expected the file `tests/fail/lib/nowhere.hsy`, or a dependency named `lib`
+== tests/fail/missing_return.hsy
+error: function `f` can end without returning a value
+ --> tests/fail/missing_return.hsy:1:1
+  |
+1 | manual fn f(x: i32) -> i32:
+  | ^
+== tests/fail/mixed_indent.hsy
+error: mixed tabs and spaces in indentation
+ --> tests/fail/mixed_indent.hsy:4:1
+  |
+4 | 	pass
+  | ^
+  = hint: indent the whole file with either tabs or spaces
+== tests/fail/module_const.hsy
+error: module constants are declared with `comptime`
+ --> tests/fail/module_const.hsy:1:1
+  |
+1 | const LIMIT: i32 = 3
+  | ^
+  = hint: write `comptime NAME: T = ...`
+== tests/fail/move_field.hsy
+error: cannot move `p.left` out of its owner
+  --> tests/fail/move_field.hsy:10:21
+   |
+10 |     const b: Box = p.left
+   |                     ^
+   = hint: copy it with `p.left.copy()`
+== tests/fail/move_from_vector.hsy
+error: cannot move `names[...]` out of its owner
+ --> tests/fail/move_from_vector.hsy:3:29
+  |
+3 |     const first: str = names[0]
+  |                             ^
+  = hint: copy it with `names[...].copy()`
+== tests/fail/move_in_loop.hsy
+error: `a` would be moved again on the next iteration
+  --> tests/fail/move_in_loop.hsy:10:14
+   |
+10 |         take(a)
+   |              ^
+   = hint: move a copy with `a.copy()`
+== tests/fail/move_in_loop_before_return.hsy
+error: `text` would be moved again on the next iteration
+ --> tests/fail/move_in_loop_before_return.hsy:7:14
+  |
+7 |         keep(text)
+  |              ^
+  = hint: move a copy with `text.copy()`
+== tests/fail/move_then_continue.hsy
+error: `text` would be moved again on the next iteration
+ --> tests/fail/move_then_continue.hsy:9:14
+  |
+9 |         keep(text)
+  |              ^
+  = hint: move a copy with `text.copy()`
+== tests/fail/move_then_inner_break.hsy
+error: `text` would be moved again on the next iteration
+ --> tests/fail/move_then_inner_break.hsy:8:18
+  |
+8 |             keep(text)
+  |                  ^
+  = hint: move a copy with `text.copy()`
+== tests/fail/moved_branch.hsy
+error: `a` was moved away on line 10
+  --> tests/fail/moved_branch.hsy:11:10
+   |
+11 |     take(a)
+   |          ^
+   = hint: pass a copy there with `a.copy()`, or borrow it with `&a`
+== tests/fail/moved_in_condition.hsy
+error: `name` was moved away on line 6
+ --> tests/fail/moved_in_condition.hsy:7:15
+  |
+7 |         print(name)
+  |               ^
+  = hint: pass a copy there with `name.copy()`, or borrow it with `&name`
+== tests/fail/moved_in_while_condition.hsy
+error: `name` would be moved again on the next iteration
+ --> tests/fail/moved_in_while_condition.hsy:6:22
+  |
+6 |     while take(["x", name]) != 0 and i < 2:
+  |                      ^
+  = hint: move a copy with `name.copy()`
+== tests/fail/mutex_direct.hsy
+error: mismatched types `mutex[i32]` and `i32`
+ --> tests/fail/mutex_direct.hsy:5:13
+  |
+5 |     n = m + 1
+  |             ^
+  = hint: convert one side explicitly with `mutex[i32](...)` or `i32(...)`
+== tests/fail/mutex_twice.hsy
+error: `m` is already locked by the `with` around
+ --> tests/fail/mutex_twice.hsy:6:14
+  |
+6 |         with m as b:
+  |              ^
+  = hint: locking it again would wait forever
+== tests/fail/narrow_after_loop.hsy
+error: expected `i32`, found `Optional[i32]`
+ --> tests/fail/narrow_after_loop.hsy:6:20
+  |
+6 |     const y: i32 = x
+  |                    ^
+== tests/fail/narrowed_emptied_after_loop.hsy
+error: expected `i32`, found `Optional[i32]`
+  --> tests/fail/narrowed_emptied_after_loop.hsy:11:24
+   |
+11 |     const total: i32 = x
+   |                        ^
+== tests/fail/narrowed_emptied_by_method.hsy
+error: expected `i32`, found `Optional[i32]`
+  --> tests/fail/narrowed_emptied_by_method.hsy:11:31
+   |
+11 |         const total: i32 = box.held
+   |                               ^
+== tests/fail/narrowed_emptied_by_nested.hsy
+error: expected `i32`, found `Optional[i32]`
+  --> tests/fail/narrowed_emptied_by_nested.hsy:12:28
+   |
+12 |         const total: i32 = x
+   |                            ^
+== tests/fail/narrowed_emptied_in_branch.hsy
+error: expected `i32`, found `Optional[i32]`
+  --> tests/fail/narrowed_emptied_in_branch.hsy:10:17
+   |
+10 |         total = x
+   |                 ^
+== tests/fail/narrowed_emptied_in_loop.hsy
+error: expected `i32`, found `Optional[i32]`
+ --> tests/fail/narrowed_emptied_in_loop.hsy:9:21
+  |
+9 |             total = x
+  |                     ^
+== tests/fail/narrowed_emptied_in_match.hsy
+error: expected `i32`, found `Optional[i32]`
+  --> tests/fail/narrowed_emptied_in_match.hsy:12:28
+   |
+12 |         const total: i32 = x
+   |                            ^
+== tests/fail/narrowed_emptied_in_try.hsy
+error: expected `i32`, found `Optional[i32]`
+  --> tests/fail/narrowed_emptied_in_try.hsy:11:32
+   |
+11 |             const total: i32 = x
+   |                                ^
+== tests/fail/needless_check.hsy
+error: `safe` cannot raise; remove `check`
+  --> tests/fail/needless_check.hsy:15:26
+   |
+15 |     const x: i32 = check safe()
+   |                          ^
+== tests/fail/nested_argument_change.hsy
+error: `empty` captures `v`, already used by this call
+  --> tests/fail/nested_argument_change.hsy:11:17
+   |
+11 |     show(&v[0], empty)
+   |                 ^
+   = hint: a value captured with `&mut` cannot be used elsewhere in the same call
+== tests/fail/nested_captured.hsy
+error: `add` captures variables, and cannot be captured itself
+ --> tests/fail/nested_captured.hsy:5:22
+  |
+5 |     manual fn twice [&add] ():
+  |                      ^
+  = hint: pass it as a `&fn(...)` parameter
+== tests/fail/nested_check_outer.hsy
+error: `outer` cannot raise; remove `check`
+  --> tests/fail/nested_check_outer.hsy:14:19
+   |
+14 |         _ = check outer(check inner(1))
+   |                   ^
+== tests/fail/nested_match_change.hsy
+error: `first` is a part of `v[...]`, which was changed on line 9
+  --> tests/fail/nested_match_change.hsy:10:19
+   |
+10 |             print(first)
+   |                   ^
+   = hint: use it before the change, or make a copy first with `first.copy()`
+== tests/fail/nested_own_argument.hsy
+error: `v[...]` is already used by another argument
+ --> tests/fail/nested_own_argument.hsy:8:10
+  |
+8 |     show(&v[0])
+  |          ^
+  = hint: a value borrowed with `&mut` cannot be used elsewhere in the same call
+== tests/fail/nested_pattern_not_exhaustive.hsy
+error: this `match` does not cover `Tok.Sym`
+  --> tests/fail/nested_pattern_not_exhaustive.hsy:11:5
+   |
+11 |     match t:
+   |     ^
+   = hint: add the missing cases, or `case _:`
+== tests/fail/nested_recursive_change.hsy
+error: this loop changes the vector it iterates
+ --> tests/fail/nested_recursive_change.hsy:9:21
+  |
+9 |         for text in &v:
+  |                     ^
+  = hint: copy it into a variable first, or use a `range` loop
+== tests/fail/nested_stored.hsy
+error: `add` captures variables; it can only be called or passed as `&fn(...)`
+ --> tests/fail/nested_stored.hsy:7:24
+  |
+7 |     const f: fn(i32) = add
+  |                        ^
+== tests/fail/nested_uncaptured.hsy
+error: this lambda uses `n`, a variable from outside
+ --> tests/fail/nested_uncaptured.hsy:5:16
+  |
+5 |         return n
+  |                ^
+  = hint: capture it: `[&n]`, or pass it as a parameter
+== tests/fail/never_raised.hsy
+error: `Other` is never raised in this `try`
+  --> tests/fail/never_raised.hsy:14:5
+   |
+14 |     except Other as o:
+   |     ^
+== tests/fail/no_type.hsy
+error: `x` needs an explicit type in a `manual` function
+ --> tests/fail/no_type.hsy:2:5
+  |
+2 |     mut x = 1
+  |     ^
+  = hint: write `mut x: <type> = ...`
+== tests/fail/none_plain.hsy
+error: `None` needs an `Optional` type here
+ --> tests/fail/none_plain.hsy:2:20
+  |
+2 |     const n: i32 = None
+  |                    ^
+  = hint: declare the variable as `Optional[T]`
+== tests/fail/operator_missing.hsy
+error: `V` does not implement `Add`, needed by `+`
+ --> tests/fail/operator_missing.hsy:5:23
+  |
+5 |     const v: V = V(1) + V(2)
+  |                       ^
+  = hint: write `struct V(Add)` and define `method add(&self, other: &V) -> V`
+== tests/fail/optional_not_exhaustive.hsy
+error: this `match` does not cover `None`
+ --> tests/fail/optional_not_exhaustive.hsy:6:5
+  |
+6 |     match c:
+  |     ^
+  = hint: add the missing cases, or `case _:`
+== tests/fail/optional_unchecked.hsy
+error: mismatched types `Optional[i32]` and `i32`
+ --> tests/fail/optional_unchecked.hsy:3:24
+  |
+3 |     const b: i32 = a + 1
+  |                        ^
+  = hint: check the value first with `if x is not None:`
+== tests/fail/or_binding.hsy
+error: each option of a `|` pattern binds the same names, of the same types
+  --> tests/fail/or_binding.hsy:10:32
+   |
+10 |         case Shape.Circle(r) | Shape.Count(r):
+   |                                ^
+== tests/fail/or_pattern_binds.hsy
+error: each option of a `|` pattern binds the same names, of the same types
+ --> tests/fail/or_pattern_binds.hsy:7:27
+  |
+7 |         case Tok.Int(v) | Tok.Float(_):
+  |                           ^
+== tests/fail/or_pattern_nested.hsy
+error: a `|` inside another one binds no names: write its options side by side
+ --> tests/fail/or_pattern_nested.hsy:8:23
+  |
+8 |         case E.A(n) | E.B(n | n):
+  |                       ^
+== tests/fail/order_missing.hsy
+error: `Card` does not implement `Order`, needed by `<`
+ --> tests/fail/order_missing.hsy:5:31
+  |
+5 |     const low: bool = Card(1) < Card(2)
+  |                               ^
+  = hint: write `(Order)` on the type and define `method compare(&self, other: &Card) -> i32`
+== tests/fail/panic_handler_shape.hsy
+error: a panic handler is `manual fn name(message: &str)`
+ --> tests/fail/panic_handler_shape.hsy:1:1
+  |
+1 | @panic_handler
+  | ^
+  = hint: it takes the message, returns nothing and raises nothing
+== tests/fail/parallel_borrowed_fn.hsy
+error: `f` may capture values that cannot go to another thread
+ --> tests/fail/parallel_borrowed_fn.hsy:2:5
+  |
+2 |     parallel for i in range(20):
+  |     ^
+  = hint: take a plain function, `fn(...)`, or call it in a plain `for`
+== tests/fail/parallel_break.hsy
+error: a `parallel for` cannot `break`: its items run apart
+ --> tests/fail/parallel_break.hsy:5:13
+  |
+5 |             break
+  |             ^
+== tests/fail/parallel_lent.hsy
+error: `v` is lent item by item to this loop
+ --> tests/fail/parallel_lent.hsy:3:5
+  |
+3 |     parallel for x in &mut v:
+  |     ^
+  = hint: change each item through `x`
+== tests/fail/parallel_raise.hsy
+error: `ParseError` cannot leave a `parallel for`: its items run apart
+ --> tests/fail/parallel_raise.hsy:4:13
+  |
+4 |         n = i64(s)
+  |             ^
+  = hint: catch it with `try` / `except` inside the loop
+== tests/fail/parallel_reassign.hsy
+error: giving `v` another value does not change the vector
+ --> tests/fail/parallel_reassign.hsy:4:5
+  |
+4 |     parallel for v in vs:
+  |     ^
+  = hint: write `parallel for v in &mut ...` to change its items
+== tests/fail/parallel_shared_items.hsy
+error: the items hold `shared` values, which stay on one thread
+ --> tests/fail/parallel_shared_items.hsy:7:23
+  |
+7 |     parallel for x in ns:
+  |                       ^
+  = hint: go over them in a plain `for`
+== tests/fail/parallel_write.hsy
+error: a `parallel for` only reads `total`, which is outside it
+ --> tests/fail/parallel_write.hsy:7:9
+  |
+7 |         total += x
+  |         ^
+  = hint: change the item, or count through an `atomic`
+== tests/fail/param_redeclared.hsy
+error: `a` is already defined in this block
+ --> tests/fail/param_redeclared.hsy:2:5
+  |
+2 |     const a: i32 = 2
+  |     ^
+== tests/fail/parse_base_float.hsy
+error: `base=` reads a text as a whole number
+ --> tests/fail/parse_base_float.hsy:2:20
+  |
+2 |     x = f64("1.5", base=16)
+  |                    ^
+== tests/fail/parse_without_check.hsy
+error: `i64` can raise; mark the call with `check`
+ --> tests/fail/parse_without_check.hsy:2:20
+  |
+2 |     const n: i64 = i64("4")
+  |                    ^
+  = hint: write `check i64(...)`
+== tests/fail/part_drop_looped.hsy
+error: `vector[File]` implements `Drop` and cannot be taken out of a value that no variable holds
+  --> tests/fail/part_drop_looped.hsy:16:31
+   |
+16 |     for file in open_archive().files:
+   |                               ^
+   = hint: store that value in a variable first, and use it from there
+== tests/fail/part_drop_read.hsy
+error: `File` implements `Drop` and cannot be taken out of a value that no variable holds
+  --> tests/fail/part_drop_read.hsy:16:25
+   |
+16 |     print(open_archive().file.name)
+   |                         ^
+   = hint: store that value in a variable first, and use it from there
+== tests/fail/part_drop_taken.hsy
+error: `File` implements `Drop` and cannot be taken out of a value that no variable holds
+  --> tests/fail/part_drop_taken.hsy:16:38
+   |
+16 |     const file: File = open_archive().file
+   |                                      ^
+   = hint: store that value in a variable first, and use it from there
+== tests/fail/part_drop_tuple.hsy
+error: `File` implements `Drop` and cannot be taken out of a value that no variable holds
+  --> tests/fail/part_drop_tuple.hsy:16:26
+   |
+16 |     file = open_archive()[0]
+   |                          ^
+   = hint: store that value in a variable first, and use it from there
+== tests/fail/partial_except.hsy
+error: `E` can be raised here, but `main` does not declare it
+  --> tests/fail/partial_except.hsy:12:5
+   |
+12 |     try:
+   |     ^
+   = hint: add `raises E` to the signature, or catch it with `try` / `except`
+== tests/fail/print_moved.hsy
+error: `b` was moved away on line 11
+  --> tests/fail/print_moved.hsy:11:17
+   |
+11 |     print(b.held[0], end=eat(b))
+   |                 ^
+   = hint: pass a copy there with `b.copy()`, or borrow it with `&b`
+== tests/fail/print_number.hsy
+error: expected a `str`, found `i32`
+ --> tests/fail/print_number.hsy:4:11
+  |
+4 |     print(3)
+  |           ^
+  = hint: build one with an f-string: `f"{value}"`
+== tests/fail/print_unimported.hsy
+error: unknown function `print`
+ --> tests/fail/print_unimported.hsy:2:5
+  |
+2 |     print("hi")
+  |     ^
+  = hint: import it with `from io import print`
+== tests/fail/private_field.hsy
+error: `Hidden` has private fields and can only be built in its module
+ --> tests/fail/private_field.hsy:4:23
+  |
+4 |     const h: Hidden = Hidden(1, 2)
+  |                       ^
+== tests/fail/private_import.hsy
+error: `hidden` is private to module `lib.secret`
+ --> tests/fail/private_import.hsy:1:1
+  |
+1 | from lib.secret import hidden
+  | ^
+== tests/fail/program_source_outside_stdlib.hsy
+error: `program_source` is for the standard library
+ --> tests/fail/program_source_outside_stdlib.hsy:2:20
+  |
+2 |     const t: str = program_source()
+  |                    ^
+  = hint: use `offsec.quine.source()`
+== tests/fail/push_immutable.hsy
+error: `push` changes `v`, which is not mutable
+ --> tests/fail/push_immutable.hsy:3:5
+  |
+3 |     v.push(1)
+  |     ^
+  = hint: declare the variable with `mut`
+== tests/fail/qualified_private_type.hsy
+error: `Internal` is private to module `lib.secret`
+ --> tests/fail/qualified_private_type.hsy:4:23
+  |
+4 |     const x: Optional[secret.Internal] = None
+  |                       ^
+== tests/fail/qualified_type_not_a_type.hsy
+error: `fs.join` is not a type
+ --> tests/fail/qualified_type_not_a_type.hsy:4:14
+  |
+4 |     const x: fs.join = 1
+  |              ^
+== tests/fail/raise_number.hsy
+error: `i32` cannot be raised; errors are structs or enums
+  --> tests/fail/raise_number.hsy:12:11
+   |
+12 |     raise 3
+   |           ^
+== tests/fail/range_zero_step.hsy
+error: the step of a `range` cannot be zero
+ --> tests/fail/range_zero_step.hsy:2:27
+  |
+2 |     for i in range(0, 10, 0):
+  |                           ^
+== tests/fail/raw_string_unterminated.hsy
+error: unterminated string
+ --> tests/fail/raw_string_unterminated.hsy:2:20
+  |
+2 |     const s: str = r"abc
+  |                    ^
+== tests/fail/receiver_lent.hsy
+error: `c` is already used by another argument
+  --> tests/fail/receiver_lent.hsy:13:17
+   |
+13 |     c.take(c.n, &c)
+   |                 ^
+   = hint: a value borrowed with `&mut` cannot be used elsewhere in the same call
+== tests/fail/receiver_moved.hsy
+error: `b` was moved away on line 9
+ --> tests/fail/receiver_moved.hsy:9:6
+  |
+9 |     b.held.push(eat(b))
+  |      ^
+  = hint: pass a copy there with `b.copy()`, or borrow it with `&b`
+== tests/fail/receiver_name.hsy
+error: expected a name, found `&`
+ --> tests/fail/receiver_name.hsy:4:17
+  |
+4 |     method drop(&mut slf):
+  |                 ^
+== tests/fail/receiver_part_lent.hsy
+error: `c.names` is already used by another argument
+  --> tests/fail/receiver_part_lent.hsy:13:12
+   |
+13 |     c.look(&c.names)
+   |            ^
+   = hint: a value borrowed with `&mut` cannot be used elsewhere in the same call
+== tests/fail/recursive_struct.hsy
+error: `Node` contains itself
+ --> tests/fail/recursive_struct.hsy:4:1
+  |
+4 | manual struct Node:
+  | ^
+  = hint: store the inner value on the heap with `heap[T]`
+== tests/fail/recursive_struct_inner.hsy
+error: `Node` contains itself
+ --> tests/fail/recursive_struct_inner.hsy:5:1
+  |
+5 | manual struct Node:
+  | ^
+  = hint: store the inner value on the heap with `heap[T]`
+== tests/fail/ref_field.hsy
+error: a field cannot hold a reference
+ --> tests/fail/ref_field.hsy:5:12
+  |
+5 |     inner: &Box
+  |            ^
+  = hint: store the value itself, or an index into a collection
+== tests/fail/reinterpret_size.hsy
+error: `f64` and `u32` do not have the same size
+ --> tests/fail/reinterpret_size.hsy:3:23
+  |
+3 |     const y: u32 = u32.reinterpret(x)
+  |                       ^
+  = hint: `reinterpret` keeps the bits, so both types must have the same size
+== tests/fail/return_ref.hsy
+error: functions cannot return references
+ --> tests/fail/return_ref.hsy:4:27
+  |
+4 | manual fn get(b: &Box) -> &Box:
+  |                           ^
+  = hint: return the value itself
+== tests/fail/scope_borrowed_fn.hsy
+error: `f` may capture values that cannot go to another thread
+ --> tests/fail/scope_borrowed_fn.hsy:8:24
+  |
+8 |         s.spawn(apply, f)
+  |                        ^
+  = hint: give the thread a plain function, `fn(...)`, or write the lambda in the call to `spawn`
+== tests/fail/scope_in_parallel.hsy
+error: `s` starts threads from the thread that opened it only
+ --> tests/fail/scope_in_parallel.hsy:8:9
+  |
+8 |         parallel for i in range(20):
+  |         ^
+  = hint: start them in a plain `for`
+== tests/fail/scope_inner_variable.hsy
+error: `values` is declared inside the `with` block, and goes away before its threads end
+ --> tests/fail/scope_inner_variable.hsy:9:24
+  |
+9 |         s.spawn(count, &values)
+  |                        ^
+  = hint: declare it before `with scope() as s:`
+== tests/fail/scope_item_change.hsy
+error: this value is lent to a thread until the end of the `scope`, and cannot change meanwhile
+  --> tests/fail/scope_item_change.hsy:10:28
+   |
+10 |             s.spawn(count, text)
+   |                            ^
+   = hint: change it before the threads start, or after the `with` block
+== tests/fail/scope_item_inside.hsy
+error: `v` is declared inside the `with` block, and goes away before its threads end
+  --> tests/fail/scope_item_inside.hsy:10:28
+   |
+10 |             s.spawn(count, text)
+   |                            ^
+   = hint: declare it before `with scope() as s:`
+== tests/fail/scope_lambda_captures.hsy
+error: this value is lent to a thread until the end of the `scope`, and cannot change meanwhile
+ --> tests/fail/scope_lambda_captures.hsy:9:32
+  |
+9 |         s.spawn(apply, lambda [&v] () -> size: len(v))
+  |                                ^
+  = hint: change it before the threads start, or after the `with` block
+== tests/fail/scope_lent_change.hsy
+error: this value is lent to a thread until the end of the `scope`, and cannot change meanwhile
+ --> tests/fail/scope_lent_change.hsy:9:24
+  |
+9 |         s.spawn(count, &values)
+  |                        ^
+  = hint: change it before the threads start, or after the `with` block
+== tests/fail/scope_lent_mut_read.hsy
+error: `values` is lent to a thread with `&mut` until the end of the `scope`
+  --> tests/fail/scope_lent_mut_read.hsy:10:29
+   |
+10 |         const n: size = len(values)
+   |                             ^
+   = hint: use it after the `with` block
+== tests/fail/scope_locked.hsy
+error: `v` is read only while its mutex is locked, and the threads may outlive the lock
+  --> tests/fail/scope_locked.hsy:10:26
+   |
+10 |             s.spawn(add, v)
+   |                          ^
+   = hint: give the thread a copy of its own, `v.copy()`
+== tests/fail/scope_loop_change.hsy
+error: `v` is changed in this loop, while the thread of the turn before may still read it
+  --> tests/fail/scope_loop_change.hsy:11:28
+   |
+11 |             s.spawn(count, &v)
+   |                            ^
+   = hint: put the loop around `with scope() as s:`, or give each thread a copy
+== tests/fail/scope_loop_mut.hsy
+error: `v` is lent with `&mut` again on each turn of the loop, while the thread of the turn before may still use it
+  --> tests/fail/scope_loop_mut.hsy:10:26
+   |
+10 |             s.spawn(add, &mut v)
+   |                          ^
+   = hint: a value lent with `&mut` goes to one thread only; lend each thread a value of its own, or share a `mutex`
+== tests/fail/scope_nested_read.hsy
+error: `count` reads `v`, which is lent to a thread with `&mut` until the end of the `scope`
+  --> tests/fail/scope_nested_read.hsy:12:13
+   |
+12 |         _ = count()
+   |             ^
+   = hint: use it after the `with` block
+== tests/fail/scope_reference_change.hsy
+error: this value is lent to a thread until the end of the `scope`, and cannot change meanwhile
+ --> tests/fail/scope_reference_change.hsy:8:24
+  |
+8 |         s.spawn(count, v)
+  |                        ^
+  = hint: change it before the threads start, or after the `with` block
+== tests/fail/scope_shared_param.hsy
+error: `text` may be a part of a `shared` value, which this function reaches through its parameters
+  --> tests/fail/scope_shared_param.hsy:11:26
+   |
+11 |         s.spawn(size_of, text)
+   |                          ^
+   = hint: take it as `owned`, or lend a copy of it, made with `.copy()`
+== tests/fail/scope_shared_part.hsy
+error: `n.name` is a part of a `shared` value, which stays in one thread
+  --> tests/fail/scope_shared_part.hsy:13:27
+   |
+13 |         s.spawn(size_of, n.name)
+   |                           ^
+   = hint: lend a copy of it, made with `.copy()`
+== tests/fail/scope_twice_mut.hsy
+error: `values` is lent to a thread with `&mut` until the end of the `scope`
+  --> tests/fail/scope_twice_mut.hsy:10:28
+   |
+10 |         s.spawn(grow, &mut values)
+   |                            ^
+   = hint: use it after the `with` block
+== tests/fail/secret_type.hsy
+error: a `Secret` holds a `str` or a `vector[u8]`
+    --> <stdlib>/prelude.hsy:1264:13
+     |
+1264 |             comptime assert(False, "a `Secret` holds a `str` or a `vector[u8]`")
+     |             ^
+== tests/fail/select_limit_else.hsy
+error: a `select` with `else` does not wait
+ --> tests/fail/select_limit_else.hsy:7:9
+  |
+7 |         case rx.receive():
+  |         ^
+  = hint: keep the time limit or the `else`, not both
+== tests/fail/simd_convert_lanes.hsy
+error: `SIMD[i32, 4]` has 4 lanes, `SIMD[f32, 8]` 8
+ --> tests/fail/simd_convert_lanes.hsy:3:29
+  |
+3 |     const b: SIMD[f32, 8] = SIMD[f32, 8](a)
+  |                             ^
+  = hint: a conversion keeps the number of lanes
+== tests/fail/simd_float_shift.hsy
+error: shifts need an integer, found `SIMD[f32, 4]`
+ --> tests/fail/simd_float_shift.hsy:3:29
+  |
+3 |     const b: SIMD[f32, 4] = a >> 1
+  |                             ^
+  = hint: a SIMD of integers shifts each lane
+== tests/fail/simd_lanes.hsy
+error: `SIMD[T, N]` takes a number type and a power of two
+ --> tests/fail/simd_lanes.hsy:2:14
+  |
+2 |     const v: SIMD[f32, 3] = SIMD[f32, 3](1.0)
+  |              ^
+  = hint: for example `SIMD[f32, 4]`
+== tests/fail/simd_pairs_type.hsy
+error: `multiply_pairs` takes a `SIMD[i16, N]` of an even `N`, found `SIMD[i32, 4]`
+ --> tests/fail/simd_pairs_type.hsy:3:44
+  |
+3 |     const r: SIMD[i32, 2] = multiply_pairs(a, a)
+  |                                            ^
+== tests/fail/slice_without_trait.hsy
+error: `Box` cannot be sliced
+ --> tests/fail/slice_without_trait.hsy:6:24
+  |
+6 |     const part: Box = b[0:1]
+  |                        ^
+  = hint: a struct gets `c[a:b]` from the trait `Slice`
+== tests/fail/spawn_reference.hsy
+error: `&vector[i32]` is a reference, which cannot go to another thread
+ --> tests/fail/spawn_reference.hsy:8:42
+  |
+8 |     const t: thread[size] = spawn(count, &values)
+  |                                          ^
+  = hint: move the value, or lend it inside a `scope`
+== tests/fail/spawn_shared.hsy
+error: `shared[i32]` holds a `shared` value, which stays in one thread
+ --> tests/fail/spawn_shared.hsy:8:21
+  |
+8 |     t = spawn(read, box)
+  |                     ^
+  = hint: send the value itself, or a copy of it
+== tests/fail/static_on_value.hsy
+error: `zero` has no `self`; call it as `Counter.zero(...)`
+  --> tests/fail/static_on_value.hsy:12:25
+   |
+12 |     const d: Counter = c.zero()
+   |                         ^
+== tests/fail/str_moved.hsy
+error: `s` was moved away on line 8
+ --> tests/fail/str_moved.hsy:9:11
+  |
+9 |     print(s)
+  |           ^
+  = hint: pass a copy there with `s.copy()`, or borrow it with `&s`
+== tests/fail/strip_side_text.hsy
+error: expected `Side`, found `str`
+ --> tests/fail/strip_side_text.hsy:4:29
+  |
+4 |     print("  a ".strip(side="start"))
+  |                             ^
+== tests/fail/table_is_constant.hsy
+error: cannot assign to `T[...]`
+ --> tests/fail/table_is_constant.hsy:3:6
+  |
+3 |     T[0] = 5
+  |      ^
+  = hint: its variable must be `mut`, or reached through `&mut`
+== tests/fail/table_item_not_constant.hsy
+error: the items of a table are values known when compiling
+ --> tests/fail/table_item_not_constant.hsy:3:33
+  |
+3 | comptime T: array[i32, 2] = [1, one()]
+  |                                 ^
+  = hint: numbers, texts, `comptime` constants, and what is computed from them
+== tests/fail/ternary_branch_types.hsy
+error: expected `i32`, found `str`
+ --> tests/fail/ternary_branch_types.hsy:5:36
+  |
+5 |     const x: i32 = n if n > 0 else "none"
+  |                                    ^
+== tests/fail/ternary_moves.hsy
+error: `s` was moved away on line 6
+ --> tests/fail/ternary_moves.hsy:8:11
+  |
+8 |     print(s)
+  |           ^
+  = hint: pass a copy there with `s.copy()`, or borrow it with `&s`
+== tests/fail/ternary_no_else.hsy
+error: expected `else` after the condition, found end of line
+ --> tests/fail/ternary_no_else.hsy:4:18
+  |
+4 |     x = 1 if True
+  |                  ^
+  = hint: a conditional expression is written `yes if cond else no`
+== tests/fail/text_for_moved.hsy
+error: a text in a variable is iterated through `&` in `manual`
+ --> tests/fail/text_for_moved.hsy:5:14
+  |
+5 |     for c in word:
+  |              ^
+  = hint: write `for c in &word`
+== tests/fail/text_for_mut.hsy
+error: the characters of a text cannot be changed through a loop
+ --> tests/fail/text_for_mut.hsy:5:14
+  |
+5 |     for c in &mut word:
+  |              ^
+  = hint: build a new text, or change the variable that holds it
+== tests/fail/time_unit_not_a_number.hsy
+error: expected `Unit`, found `i32`
+ --> tests/fail/time_unit_not_a_number.hsy:4:24
+  |
+4 |     time.sleep(1, unit=1000)
+  |                        ^
+== tests/fail/top_level_capture.hsy
+error: only a function defined inside another one can capture
+ --> tests/fail/top_level_capture.hsy:1:18
+  |
+1 | manual fn helper[&x]():
+  |                  ^
+== tests/fail/trait_missing_method.hsy
+error: `A` implements `Named` but has no method `name`
+ --> tests/fail/trait_missing_method.hsy:4:1
+  |
+4 | manual struct A(Named):
+  | ^
+  = hint: define `method name(&self) -> str`
+== tests/fail/trait_wrong_signature.hsy
+error: `A.name` does not match the trait `Named`
+ --> tests/fail/trait_wrong_signature.hsy:7:5
+  |
+7 |     method name(&self) -> i32:
+  |     ^
+  = hint: expected `method name(&self) -> str`
+== tests/fail/tuple_index_not_literal.hsy
+error: a tuple is indexed by a number written here: `pair[0]`
+ --> tests/fail/tuple_index_not_literal.hsy:4:23
+  |
+4 |     const _x: i32 = p[i]
+  |                       ^
+== tests/fail/tuple_index_out_of_bounds.hsy
+error: index 2 is out of bounds for `(i32, bool)`
+ --> tests/fail/tuple_index_out_of_bounds.hsy:3:24
+  |
+3 |     const _x: bool = p[2]
+  |                        ^
+== tests/fail/unclosed_bracket_at_end.hsy
+error: `[` is never closed
+ --> tests/fail/unclosed_bracket_at_end.hsy:2:9
+  |
+2 |     x = [1, 2
+  |         ^
+  = hint: it is still open on line 4, where a new statement starts
+== tests/fail/unclosed_paren.hsy
+error: `(` is never closed
+ --> tests/fail/unclosed_paren.hsy:5:10
+  |
+5 |     print(f"{x}"
+  |          ^
+  = hint: it is still open on line 7, where a new statement starts
+== tests/fail/undeclared_raise.hsy
+error: `E` can be raised here, but `caller` does not declare it
+  --> tests/fail/undeclared_raise.hsy:12:12
+   |
+12 |     return check risky()
+   |            ^
+   = hint: add `raises E` to the signature, or catch it with `try` / `except`
+== tests/fail/unknown_trait.hsy
+error: unknown trait `Printable`
+ --> tests/fail/unknown_trait.hsy:1:17
+  |
+1 | manual struct V(Printable):
+  |                 ^
+== tests/fail/unknown_variant.hsy
+error: `Shape` has no variant `Triangle`
+ --> tests/fail/unknown_variant.hsy:7:27
+  |
+7 |     const s: Shape = Shape.Triangle(1.0)
+  |                           ^
+== tests/fail/use_after_move.hsy
+error: `a` was moved away on line 6
+ --> tests/fail/use_after_move.hsy:7:20
+  |
+7 |     const c: Box = a
+  |                    ^
+  = hint: pass a copy there with `a.copy()`, or borrow it with `&a`
+== tests/fail/value_param_infer.hsy
+error: cannot infer `N` in this call to `make`
+ --> tests/fail/value_param_infer.hsy:5:20
+  |
+5 |     const x: i32 = make()
+  |                    ^
+  = hint: write it: `make[i32](...)`
+== tests/fail/value_param_range.hsy
+error: 300 does not fit in `u8`
+ --> tests/fail/value_param_range.hsy:5:26
+  |
+5 |     const x: i32 = small[300]()
+  |                          ^
+== tests/fail/variadic_lambda.hsy
+error: a lambda that captures can only be passed directly as an argument
+ --> tests/fail/variadic_lambda.hsy:5:25
+  |
+5 |     printf("%p".to_c(), lambda [&n] (x: i64) -> i64: x * n)
+  |                         ^
+  = hint: the parameter must be a borrowed function: `f: &fn(...)`
+== tests/fail/while_true_break.hsy
+error: function `f` can end without returning a value
+ --> tests/fail/while_true_break.hsy:1:1
+  |
+1 | manual fn f(n: i32) -> i32:
+  | ^
+== tests/fail/write_shared.hsy
+error: cannot assign to `b.value`
+ --> tests/fail/write_shared.hsy:5:6
+  |
+5 |     b.value = 2
+  |      ^
+  = hint: its variable must be `mut`, or reached through `&mut`
+== tests/mistakes/and_symbols.hsy
+error: comparisons cannot be chained
+ --> tests/mistakes/and_symbols.hsy:5:19
+  |
+5 |     if x > 0 && x < 3:
+  |                   ^
+  = hint: write `a < b and b < c`
+== tests/mistakes/append.hsy
+error: `vector[i32]` has no method `append`
+ --> tests/mistakes/append.hsy:5:6
+  |
+5 |     v.append(3)
+  |      ^
+== tests/mistakes/assign_in_if.hsy
+error: expected `:`, found `=`
+ --> tests/mistakes/assign_in_if.hsy:5:10
+  |
+5 |     if x = 1:
+  |          ^
+== tests/mistakes/bad_indent.hsy
+error: expected an expression, found an indented block
+ --> tests/mistakes/bad_indent.hsy:5:1
+  |
+5 |       print("a")
+  | ^
+== tests/mistakes/braces.hsy
+error: expected `:`, found `{`
+ --> tests/mistakes/braces.hsy:3:19
+  |
+3 | managed fn main() {
+  |                   ^
+== tests/mistakes/class_declaration.hsy
+error: expected a declaration, found `class`
+ --> tests/mistakes/class_declaration.hsy:3:1
+  |
+3 | class P:
+  | ^
+== tests/mistakes/def_instead_of_fn.hsy
+error: expected a declaration, found `def`
+ --> tests/mistakes/def_instead_of_fn.hsy:3:1
+  |
+3 | def main():
+  | ^
+== tests/mistakes/else_if.hsy
+error: expected `:`, found `if`
+ --> tests/mistakes/else_if.hsy:7:10
+  |
+7 |     else if x > 0:
+  |          ^
+== tests/mistakes/float_to_int.hsy
+warning: this value is `f64`; it is converted to `i64`, and stops the program if it does not fit
+ --> tests/mistakes/float_to_int.hsy:7:16
+  |
+7 |     print(f"{f(1.5)}")
+  |                ^
+  = hint: consider making the destination `f64`
+== tests/mistakes/fn_without_level.hsy
+error: expected a declaration, found `fn`
+ --> tests/mistakes/fn_without_level.hsy:3:1
+  |
+3 | fn main():
+  | ^
+== tests/mistakes/i32_i64_mix.hsy
+error: mismatched types `i32` and `i64`
+ --> tests/mistakes/i32_i64_mix.hsy:6:24
+  |
+6 |     const c: i64 = a + b
+  |                        ^
+  = hint: convert one side explicitly with `i32(...)` or `i64(...)`
+== tests/mistakes/if_int.hsy
+error: expected `bool`, found `i32`
+ --> tests/mistakes/if_int.hsy:5:8
+  |
+5 |     if x:
+  |        ^
+== tests/mistakes/immut_manual.hsy
+error: cannot assign twice to `x`
+ --> tests/mistakes/immut_manual.hsy:5:5
+  |
+5 |     x = 2
+  |     ^
+  = hint: declare it with `mut x` to make it changeable
+== tests/mistakes/increment.hsy
+error: expected an expression, found `+`
+ --> tests/mistakes/increment.hsy:5:7
+  |
+5 |     x++
+  |       ^
+== tests/mistakes/int_type.hsy
+error: unknown type `int`
+ --> tests/mistakes/int_type.hsy:3:17
+  |
+3 | managed fn f(x: int) -> int:
+  |                 ^
+== tests/mistakes/iterate_number.hsy
+error: a `i32` cannot be iterated
+ --> tests/mistakes/iterate_number.hsy:4:14
+  |
+4 |     for i in 10:
+  |              ^
+  = hint: iterate a vector, a text, a `dict`, a `set` or a `range`
+== tests/mistakes/lambda_python.hsy
+error: expected `(`, found `x`
+ --> tests/mistakes/lambda_python.hsy:4:16
+  |
+4 |     f = lambda x: x + 1
+  |                ^
+== tests/mistakes/len_method.hsy
+error: `vector[i32]` has no method `len`
+ --> tests/mistakes/len_method.hsy:5:15
+  |
+5 |     print(f"{v.len()}")
+  |               ^
+== tests/mistakes/let_binding.hsy
+error: expected end of line, found `x`
+ --> tests/mistakes/let_binding.hsy:4:9
+  |
+4 |     let x = 1
+  |         ^
+== tests/mistakes/managed_from_manual.hsy
+error: `manual` code cannot call `f`, a `managed` function
+ --> tests/mistakes/managed_from_manual.hsy:7:20
+  |
+7 |     const x: i64 = f()
+  |                    ^
+  = hint: make the caller `managed`, or the callee `manual`
+== tests/mistakes/match_missing.hsy
+error: this `match` does not cover `C.Green`
+ --> tests/mistakes/match_missing.hsy:9:5
+  |
+9 |     match c:
+  |     ^
+  = hint: add the missing cases, or `case _:`
+== tests/mistakes/missing_arg.hsy
+error: missing argument `y` for `f`
+ --> tests/mistakes/missing_arg.hsy:7:14
+  |
+7 |     print(f"{f(1)}")
+  |              ^
+== tests/mistakes/missing_colon.hsy
+error: expected `:`, found end of line
+ --> tests/mistakes/missing_colon.hsy:3:18
+  |
+3 | managed fn main()
+  |                  ^
+== tests/mistakes/missing_paren.hsy
+error: `(` is never closed
+ --> tests/mistakes/missing_paren.hsy:4:10
+  |
+4 |     print("a"
+  |          ^
+  = hint: it is still open on line 5, where a new statement starts
+== tests/mistakes/mixed_list.hsy
+error: expected `i32`, found `str`
+ --> tests/mistakes/mixed_list.hsy:4:13
+  |
+4 |     v = [1, "a"]
+  |             ^
+== tests/mistakes/no_borrow.hsy
+error: expected `&vector[i32]`, found `vector[i32]`
+ --> tests/mistakes/no_borrow.hsy:8:10
+  |
+8 |     show(v)
+  |          ^
+  = hint: borrow it with `&...`
+== tests/mistakes/no_import_module.hsy
+error: unknown variable `os`
+ --> tests/mistakes/no_import_module.hsy:4:11
+  |
+4 |     print(os.cwd())
+  |           ^
+== tests/mistakes/no_main.hsy
+error: the program has no `main` function
+ --> tests/mistakes/no_main.hsy:1:1
+  |
+1 | from io import print
+  | ^
+== tests/mistakes/no_return.hsy
+error: function `f` can end without returning a value
+ --> tests/mistakes/no_return.hsy:3:1
+  |
+3 | managed fn f(x: i64) -> i64:
+  | ^
+== tests/mistakes/no_type_manual.hsy
+error: unknown variable `x`
+ --> tests/mistakes/no_type_manual.hsy:4:5
+  |
+4 |     x = 1
+  |     ^
+== tests/mistakes/none_compare.hsy
+error: `None` needs an `Optional` type here
+ --> tests/mistakes/none_compare.hsy:5:13
+  |
+5 |     if x == None:
+  |             ^
+  = hint: declare the variable as `Optional[T]`
+== tests/mistakes/not_symbol.hsy
+error: unexpected character `!`
+ --> tests/mistakes/not_symbol.hsy:5:8
+  |
+5 |     if !x:
+  |        ^
+== tests/mistakes/null_value.hsy
+error: expected end of line, found `:`
+ --> tests/mistakes/null_value.hsy:4:6
+  |
+4 |     x: Optional[i64] = null
+  |      ^
+== tests/mistakes/optional_use.hsy
+error: `Optional[str]` has no method `upper`
+ --> tests/mistakes/optional_use.hsy:6:12
+  |
+6 |     print(v.upper())
+  |            ^
+== tests/mistakes/print_int.hsy
+error: expected a `str`, found `i32`
+ --> tests/mistakes/print_int.hsy:5:11
+  |
+5 |     print(x)
+  |           ^
+  = hint: build one with an f-string: `f"{value}"`
+== tests/mistakes/return_wrong.hsy
+error: expected `str`, found `i32`
+ --> tests/mistakes/return_wrong.hsy:4:12
+  |
+4 |     return 5
+  |            ^
+== tests/mistakes/self_missing.hsy
+error: `hi` has no `self`; call it as `P.hi(...)`
+  --> tests/mistakes/self_missing.hsy:10:6
+   |
+10 |     p.hi()
+   |      ^
+== tests/mistakes/semicolon.hsy
+error: unexpected character `;`
+ --> tests/mistakes/semicolon.hsy:4:10
+  |
+4 |     x = 1;
+  |          ^
+== tests/mistakes/str_plus_int.hsy
+error: mismatched types `str` and `i32`
+ --> tests/mistakes/str_plus_int.hsy:5:20
+  |
+5 |     print("n = " + x)
+  |                    ^
+  = hint: convert one side explicitly with `str(...)` or `i32(...)`
+== tests/mistakes/str_quotes.hsy
+error: character literal must contain exactly one character
+ --> tests/mistakes/str_quotes.hsy:4:11
+  |
+4 |     print('abc')
+  |           ^
+== tests/mistakes/string_index_assign.hsy
+error: `str` cannot be indexed
+ --> tests/mistakes/string_index_assign.hsy:5:6
+  |
+5 |     s[0] = "x"
+  |      ^
+== tests/mistakes/string_type.hsy
+error: unknown type `string`
+ --> tests/mistakes/string_type.hsy:3:17
+  |
+3 | managed fn f(x: string) -> i64:
+  |                 ^
+== tests/mistakes/too_many_args.hsy
+error: `f` takes 1 argument(s)
+ --> tests/mistakes/too_many_args.hsy:7:19
+  |
+7 |     print(f"{f(1, 2)}")
+  |                   ^
+== tests/mistakes/true_lowercase.hsy
+error: unknown variable `true`
+ --> tests/mistakes/true_lowercase.hsy:4:9
+  |
+4 |     x = true
+  |         ^
+== tests/mistakes/try_unknown_error.hsy
+error: `Exception` is never raised in this `try`
+ --> tests/mistakes/try_unknown_error.hsy:9:5
+  |
+9 |     except Exception as e:
+  |     ^
+== tests/mistakes/tuple_count.hsy
+error: this tuple has 3 items, 2 names given
+ --> tests/mistakes/tuple_count.hsy:4:5
+  |
+4 |     a, b = (1, 2, 3)
+  |     ^
+== tests/mistakes/two_errors.hsy
+error: unknown variable `aaa`
+ --> tests/mistakes/two_errors.hsy:4:11
+  |
+4 |     print(aaa)
+  |           ^
+== tests/mistakes/typo_field.hsy
+error: `P` has no field `nme`
+ --> tests/mistakes/typo_field.hsy:8:12
+  |
+8 |     print(p.nme)
+  |            ^
+== tests/mistakes/typo_function.hsy
+error: unknown function `compte`
+ --> tests/mistakes/typo_function.hsy:7:14
+  |
+7 |     print(f"{compte(2)}")
+  |              ^
+== tests/mistakes/typo_method.hsy
+error: `str` has no method `uper`
+ --> tests/mistakes/typo_method.hsy:5:12
+  |
+5 |     print(s.uper())
+  |            ^
+== tests/mistakes/typo_type.hsy
+error: unknown type `strng`
+ --> tests/mistakes/typo_type.hsy:3:17
+  |
+3 | managed fn f(x: strng) -> i64:
+  |                 ^
+== tests/mistakes/typo_variable.hsy
+error: unknown variable `conter`
+ --> tests/mistakes/typo_variable.hsy:5:14
+  |
+5 |     print(f"{conter}")
+  |              ^
+== tests/mistakes/unclosed_string.hsy
+error: unterminated string
+ --> tests/mistakes/unclosed_string.hsy:4:11
+  |
+4 |     print("abc)
+  |           ^
+== tests/mistakes/unknown_import_item.hsy
+error: module `io` has no item `prnt`
+ --> tests/mistakes/unknown_import_item.hsy:1:1
+  |
+1 | from io import prnt
+  | ^
+== tests/mistakes/unknown_module.hsy
+error: module `ox` not found
+ --> tests/mistakes/unknown_module.hsy:3:1
+  |
+3 | import ox
+  | ^
+  = hint: expected the file `tests/mistakes/ox.hsy`, or a dependency named `ox`
+== tests/mistakes/unused_manual.hsy
+warning: unused variable `x`
+ --> tests/mistakes/unused_manual.hsy:4:5
+  |
+4 |     const x: i32 = 1
+  |     ^
+  = hint: remove it, or name it `_x` if that is intended
+== tests/mistakes/use_after_move.hsy
+error: `s` was moved away on line 8
+ --> tests/mistakes/use_after_move.hsy:9:11
+  |
+9 |     print(s)
+  |           ^
+  = hint: pass a copy there with `s.copy()`, or borrow it with `&s`
+== tests/mistakes/wrong_arg_type.hsy
+error: expected `i64`, found `str`
+ --> tests/mistakes/wrong_arg_type.hsy:7:16
+  |
+7 |     print(f"{f("a")}")
+  |                ^
