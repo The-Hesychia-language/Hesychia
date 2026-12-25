@@ -94,7 +94,7 @@ manual fn build_refused(c: &mut Check, name: &str, tmp: &str) -> Ran:
 # progress, and with paths from the repository's folder, written with `/`.
 manual fn said(c: &Check, built: &Ran) -> str:
     mut text: str = unix(&built.err).replace(&(c.root + "/"), "").replace(&(c.root + "\\"), "")
-    for folder in ["tests/", "fail/", "mistakes/", "lib/"]:
+    for folder in ["tests/", "fail/", "mistakes/", "lib/", "ai/"]:
         text = text.replace(&folder.replace("/", "\\"), &folder)
     mut out: str = ""
     for line in lines(&text):
