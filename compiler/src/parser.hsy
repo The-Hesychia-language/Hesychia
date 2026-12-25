@@ -157,7 +157,12 @@ manual struct Parser:
             return check self.parse_comptime_item(private)
         if self.at_kw(Kw.Const):
             return Item.Global(check self.parse_global(private))
-        raise self.unexpected("a declaration")
+        mut hint: Optional[str] = None
+        if self.at_ident("def") or self.at_kw(Kw.Fn):
+            hint = "write `managed fn` or `manual fn`"
+        elif self.at_ident("class"):
+            hint = "write `managed struct` or `manual struct`"
+        raise self.unexpected("a declaration", hint)
 
     # `manual` or `managed`, followed by `fn`, `struct` or `enum`.
     method parse_leveled(&mut self, private: bool, doc: &str, decorators: &vector[Decorator]) -> Item raises Diagnostic:
@@ -234,7 +239,7 @@ manual struct Parser:
         return Item.Comptime(check self.parse_comptime_const(private, span))
 
     method parse_item_block(&mut self) -> vector[Item] raises Diagnostic:
-        check self.expect_sym(Sym.Colon)
+        check self.expect_block()
         check self.expect_newline()
         check self.expect_indent()
         mut items: vector[Item] = []
@@ -429,7 +434,7 @@ manual struct Parser:
         return VariantDecl(name=name, fields=fields, doc=doc, span=span)
 
     method open_body(&mut self) raises Diagnostic:
-        check self.expect_sym(Sym.Colon)
+        check self.expect_block()
         check self.expect_newline()
         check self.expect_indent()
 
@@ -668,8 +673,19 @@ manual struct Parser:
     # --- statements ---
 
     # Parses `:` followed by an indented block, or a single statement on the same line.
-    method parse_block(&mut self) -> vector[StmtId] raises Diagnostic:
+    # The `:` that opens a block.
+    method expect_block(&mut self) raises Diagnostic:
+        if self.at_sym(Sym.LBrace):
+            raise self.unexpected("`:`", "a block starts with `:` and is indented")
         check self.expect_sym(Sym.Colon)
+
+    # `if x = 1:`, after the condition.
+    method refuse_assignment(&self) raises Diagnostic:
+        if self.at_sym(Sym.Assign):
+            raise self.unexpected("`:`", "compare with `==`")
+
+    method parse_block(&mut self) -> vector[StmtId] raises Diagnostic:
+        check self.expect_block()
         if not self.eat_newline():
             return [check self.parse_simple_stmt()]
         check self.expect_indent()
@@ -733,7 +749,7 @@ manual struct Parser:
     # `select:` then `case [name =] call:` blocks and an optional `else:`.
     method parse_select(&mut self) -> StmtKind raises Diagnostic:
         self.skip()
-        check self.expect_sym(Sym.Colon)
+        check self.expect_block()
         check self.expect_newline()
         check self.expect_indent()
         mut cases: vector[SelectCase] = []
@@ -833,9 +849,23 @@ manual struct Parser:
         elif self.eat_kw(Kw.Raise):
             kind = StmtKind.Raise(check self.parse_expr())
         else:
+            check self.refuse_let()
             kind = check self.parse_expr_or_assign()
         check self.expect_newline()
         return self.ast.add_stmt(kind, span)
+
+    # `let x = 1`, of other languages.
+    method refuse_let(&self) raises Diagnostic:
+        if not self.at_ident("let"):
+            return
+        mut named: bool = self.kw_at(self.pos + 1, Kw.Mut)
+        match &self.tokens[self.pos + 1].tok:
+            case Tok.Ident(_):
+                named = True
+            case _:
+                pass
+        if named:
+            raise Diagnostic(span=self.span(), message="`let` does not declare a variable", hint="write `const` or `mut`")
 
     method parse_var(&mut self) -> StmtKind raises Diagnostic:
         const mutable: bool = self.eat_kw(Kw.Mut)
@@ -889,12 +919,16 @@ manual struct Parser:
     # The branches of an `if`, after its keyword: `cond: body`, then `elif` and `else`.
     method parse_branches(&mut self) -> (vector[Branch], Optional[vector[StmtId]]) raises Diagnostic:
         const first: ExprId = check self.parse_expr()
+        check self.refuse_assignment()
         mut branches: vector[Branch] = [Branch(cond=first, body=check self.parse_block())]
         while self.eat_kw(Kw.Elif):
             const cond: ExprId = check self.parse_expr()
+            check self.refuse_assignment()
             branches.push(Branch(cond=cond, body=check self.parse_block()))
         mut otherwise: Optional[vector[StmtId]] = None
         if self.eat_kw(Kw.Else):
+            if self.at_kw(Kw.If):
+                raise self.unexpected("`:`", "write `elif`")
             otherwise = check self.parse_block()
         return (branches, otherwise)
 
@@ -938,6 +972,7 @@ manual struct Parser:
     method parse_while(&mut self) -> StmtKind raises Diagnostic:
         self.skip()
         const cond: ExprId = check self.parse_expr()
+        check self.refuse_assignment()
         return StmtKind.While(cond, check self.parse_block())
 
     # --- match, patterns and try ---
@@ -946,7 +981,7 @@ manual struct Parser:
     method parse_match(&mut self) -> StmtKind raises Diagnostic:
         self.skip()
         const subject: ExprId = check self.parse_expr()
-        check self.expect_sym(Sym.Colon)
+        check self.expect_block()
         check self.expect_newline()
         check self.expect_indent()
         mut cases: vector[Case] = []
@@ -1151,6 +1186,7 @@ manual struct Parser:
             if op is not None:
                 const span: Span = self.span()
                 check self.refuse_doubled(op)
+                check self.refuse_increment(left)
                 self.skip()
                 const right: ExprId = check self.parse_binary(level + 1)
                 left = self.ast.add_expr(ExprKind.Binary(op, left, right), span)
@@ -1174,6 +1210,25 @@ manual struct Parser:
             const next: Span = self.tokens[self.pos + 1].span
             if next.line == at.line and next.col == at.col + 1:
                 raise Diagnostic(span=at, message=f"`{text}` is not an operator", hint=f"write `{word}`")
+
+    # `x++`, at the end of a line.
+    method refuse_increment(&self, left: ExprId) raises Diagnostic:
+        const at: Span = self.span()
+        if not self.at_sym(Sym.Plus) or not self.sym_at(self.pos + 1, Sym.Plus):
+            return
+        const next: Span = self.tokens[self.pos + 1].span
+        if next.line != at.line or next.col != at.col + 1:
+            return
+        match &self.tokens[self.pos + 2].tok:
+            case Tok.Newline:
+                pass
+            case _:
+                return
+        mut name: str = "..."
+        const written: Optional[str] = self.plain_name(left)
+        if written is not None:
+            name = written
+        raise Diagnostic(span=at, message="`++` is not an operator", hint=f"write `{name} += 1`")
 
     method binary_here(&self, level: size) -> Optional[BinOp]:
         const sym: Optional[Sym] = self.sym_here()
@@ -1670,9 +1725,9 @@ manual struct Parser:
         self.skip()
         return text
 
-    method unexpected(&self, expected: &str) -> Diagnostic:
+    method unexpected(&self, expected: &str, owned hint: Optional[str] = None) -> Diagnostic:
         const here: Tok = self.tokens[self.pos].tok.copy()
-        return Diagnostic(span=self.span(), message=f"expected {expected}, found {self.describe(&here)}")
+        return Diagnostic(span=self.span(), message=f"expected {expected}, found {self.describe(&here)}", hint=hint)
 
     # A token as error messages name it.
     method describe(&self, tok: &Tok) -> str:

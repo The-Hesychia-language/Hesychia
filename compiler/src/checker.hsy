@@ -2648,7 +2648,17 @@ manual fn check_name(tables: &mut Tables, c: &mut Checker, id: ExprId, name: &st
                 return param[0].copy()
             if name == "_":
                 raise error(c.file, span, "`_` discards a value: it cannot be read", "give the value a name")
-            raise error(c.file, span, f"unknown variable `{name}`")
+            raise error(c.file, span, f"unknown variable `{name}`", foreign_constant(name))
+
+# How a constant of other languages is written.
+manual fn foreign_constant(name: &str) -> Optional[str]:
+    if name == "true":
+        return "write `True`"
+    if name == "false":
+        return "write `False`"
+    if name == "null":
+        return "write `None`"
+    return None
 
 # A constant read in code takes the place of its name.
 manual fn use_constant(tables: &mut Tables, c: &mut Checker, id: ExprId, constant: &Value) raises Unsupported:
@@ -4838,6 +4848,21 @@ manual fn check_builtin_method(tables: &mut Tables, c: &mut Checker, call: ExprI
         check check_still_held(tables, c, &holders, expr_span(tables, c, receiver))
     return result
 
+# How a method of other languages is written: `v.append(x)` is `v.push(x)`, and `v.len()` is
+# `len(v)`.
+manual fn foreign_method(tables: &Tables, c: &Checker, receiver: ExprId, ty: &Type, name: &str) -> Optional[str]:
+    mut value: str = ""
+    const place: Optional[Place] = place_of(tables, c, receiver)
+    if place is not None:
+        value = place.text.copy()
+    if name == "append" and ty.kind == Kind.Vector:
+        return f"write `{value}.push(...)`"
+    if name == "len" and (ty.kind == Kind.Vector or ty.kind == Kind.Str):
+        if byte_len(value) == 0:
+            value = "..."
+        return f"write `len({value})`"
+    return None
+
 manual fn check_method_of(tables: &mut Tables, c: &mut Checker, call: ExprId, receiver: ExprId, ty: &Type, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
     mut with_receiver: vector[ExprId] = [receiver]
     for arg in args:
@@ -4881,7 +4906,7 @@ manual fn check_method_of(tables: &mut Tables, c: &mut Checker, call: ExprId, re
         return ty.args[0].copy()
     const found: Optional[MethodSig] = method_sig(ty, name)
     if found is None:
-        raise error(c.file, span, f"`{shown(ty)}` has no method `{name}`")
+        raise error(c.file, span, f"`{shown(ty)}` has no method `{name}`", foreign_method(tables, c, receiver, ty, name))
     const sig: MethodSig = found
     if len(args) != len(sig.params):
         raise error(c.file, span, f"`{name}` takes {len(sig.params)} value(s), {len(args)} given")

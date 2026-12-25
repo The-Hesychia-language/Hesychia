@@ -1620,4 +1620,9 @@ manual fn user_type(tables: &Tables, module: size, file: size, name: &str, span:
         case Symbol.Enum(id):
             return named_type(Kind.Enum, id, name, tables.types.enums[id].plain)
         case _:
-            raise error(file, span, f"unknown type `{name}`")
+            mut hint: Optional[str] = None
+            if name == "int":
+                hint = "write `i64`"
+            elif name == "string":
+                hint = "write `str`"
+            raise error(file, span, f"unknown type `{name}`", hint)
