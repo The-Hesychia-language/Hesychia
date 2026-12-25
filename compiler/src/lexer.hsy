@@ -345,7 +345,10 @@ manual struct Lexer:
         elif c != END and c != 39 and c != 10:
             self.advance()
         else:
-            raise Diagnostic(span=span, message="empty character literal")
+            mut hint: Optional[str] = None
+            if c == 39:
+                hint = "write an empty text with `\"\"`"
+            raise Diagnostic(span=span, message="empty character literal", hint=hint)
         if self.peek() != 39:
             raise Diagnostic(span=span, message="character literal must contain exactly one character", hint="write a text with `\"`")
         self.advance()

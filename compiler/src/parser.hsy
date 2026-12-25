@@ -162,6 +162,10 @@ manual struct Parser:
             hint = "write `managed fn` or `manual fn`"
         elif self.at_ident("class"):
             hint = "write `managed struct` or `manual struct`"
+        elif self.at_kw(Kw.Struct):
+            hint = "write `managed struct` or `manual struct`"
+        elif self.at_kw(Kw.Enum):
+            hint = "write `managed enum` or `manual enum`"
         raise self.unexpected("a declaration", hint)
 
     # `manual` or `managed`, followed by `fn`, `struct` or `enum`.
@@ -849,23 +853,27 @@ manual struct Parser:
         elif self.eat_kw(Kw.Raise):
             kind = StmtKind.Raise(check self.parse_expr())
         else:
-            check self.refuse_let()
+            check self.refuse_foreign()
             kind = check self.parse_expr_or_assign()
         check self.expect_newline()
         return self.ast.add_stmt(kind, span)
 
-    # `let x = 1`, of other languages.
-    method refuse_let(&self) raises Diagnostic:
-        if not self.at_ident("let"):
+    # `let x = 1`, `var x = 1` and `def f():`, of other languages.
+    method refuse_foreign(&self) raises Diagnostic:
+        const word: Optional[str] = self.ident_here()
+        if word is None or not (word == "let" or word == "var" or word == "def"):
             return
-        mut named: bool = self.kw_at(self.pos + 1, Kw.Mut)
+        mut named: bool = word != "def" and self.kw_at(self.pos + 1, Kw.Mut)
         match &self.tokens[self.pos + 1].tok:
             case Tok.Ident(_):
                 named = True
             case _:
                 pass
-        if named:
-            raise Diagnostic(span=self.span(), message="`let` does not declare a variable", hint="write `const` or `mut`")
+        if not named:
+            return
+        if word == "def":
+            raise Diagnostic(span=self.span(), message="`def` does not declare a function", hint="write `managed fn` or `manual fn`")
+        raise Diagnostic(span=self.span(), message=f"`{word}` does not declare a variable", hint="write `const` or `mut`")
 
     method parse_var(&mut self) -> StmtKind raises Diagnostic:
         const mutable: bool = self.eat_kw(Kw.Mut)
@@ -897,6 +905,9 @@ manual struct Parser:
             check self.expect_sym(Sym.Assign)
             const value: ExprId = check self.parse_expr()
             return StmtKind.Var(True, names, True, None, value)
+        # `x: T = value`, as in Python.
+        if first is not None and self.at_sym(Sym.Colon) and not self.newline_after():
+            raise Diagnostic(span=self.ast.exprs[target.at].span, message="a variable with a type starts with `const` or `mut`", hint=f"write `mut {first}: ...`")
         const sym: Optional[Sym] = self.sym_here()
         if sym is None or not is_assignment(sym):
             return StmtKind.Expr(target)
@@ -1211,10 +1222,15 @@ manual struct Parser:
             if next.line == at.line and next.col == at.col + 1:
                 raise Diagnostic(span=at, message=f"`{text}` is not an operator", hint=f"write `{word}`")
 
-    # `x++`, at the end of a line.
+    # `x++` and `x--`, at the end of a line.
     method refuse_increment(&self, left: ExprId) raises Diagnostic:
         const at: Span = self.span()
-        if not self.at_sym(Sym.Plus) or not self.sym_at(self.pos + 1, Sym.Plus):
+        mut sym: Sym = Sym.Plus
+        mut sign: str = "+"
+        if self.at_sym(Sym.Minus):
+            sym = Sym.Minus
+            sign = "-"
+        if not self.at_sym(sym) or not self.sym_at(self.pos + 1, sym):
             return
         const next: Span = self.tokens[self.pos + 1].span
         if next.line != at.line or next.col != at.col + 1:
@@ -1228,7 +1244,7 @@ manual struct Parser:
         const written: Optional[str] = self.plain_name(left)
         if written is not None:
             name = written
-        raise Diagnostic(span=at, message="`++` is not an operator", hint=f"write `{name} += 1`")
+        raise Diagnostic(span=at, message=f"`{sign}{sign}` is not an operator", hint=f"write `{name} {sign}= 1`")
 
     method binary_here(&self, level: size) -> Optional[BinOp]:
         const sym: Optional[Sym] = self.sym_here()
@@ -1511,9 +1527,19 @@ manual struct Parser:
 
     # One expression of an f-string, parsed from its own tokens in place of the file's.
     method parse_embedded(&mut self, source: &str, at: Span, spec: &Optional[str]) -> ExprId raises Diagnostic:
-        mut tokens: vector[Token] = check lex(source)
+        mut tokens: vector[Token] = []
+        try:
+            tokens = check lex(source)
+        except Diagnostic as e:
+            raise Diagnostic(span=Span(line=at.line, col=at.col + e.span.col), message=e.message.copy(), hint=e.hint.copy())
         for token in &mut tokens:
             token.span = Span(line=at.line, col=at.col + token.span.col)
+            # The expressions of an f-string inside this one.
+            match &mut token.tok:
+                case Tok.Format(parts):
+                    parts = moved_parts(parts, at)
+                case _:
+                    pass
         const outer: vector[Token] = self.tokens.take()
         const (pos, discards): (size, size) = (self.pos, self.discards)
         self.tokens = tokens
@@ -1622,6 +1648,13 @@ manual struct Parser:
     method at_ident(&self, word: &str) -> bool:
         const name: Optional[str] = self.ident_here()
         return name is not None and name == word
+
+    method newline_after(&self) -> bool:
+        match &self.tokens[self.pos + 1].tok:
+            case Tok.Newline:
+                return True
+            case _:
+                return False
 
     method at_newline(&self) -> bool:
         match &self.tokens[self.pos].tok:
@@ -1764,6 +1797,17 @@ manual struct Parser:
             if entry[1] == sym:
                 return entry[0].copy()
         return "?"
+
+# The parts of an f-string written in an expression of another, which starts at `at`.
+manual fn moved_parts(parts: &vector[FormatPart], at: Span) -> vector[FormatPart]:
+    mut out: vector[FormatPart] = []
+    for part in parts:
+        match part:
+            case FormatPart.Expr(source, start, spec):
+                out.push(FormatPart.Expr(source.copy(), Span(line=at.line, col=at.col + start.col), spec.copy()))
+            case FormatPart.Text(text):
+                out.push(FormatPart.Text(text.copy()))
+    return out
 
 # The decorators are `@symbol(...)` alone, which an `extern fn` takes.
 manual fn takes_symbol(decorators: &vector[Decorator]) -> bool:

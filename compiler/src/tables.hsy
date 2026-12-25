@@ -1408,7 +1408,19 @@ manual fn resolve_in(tables: &Tables, module: size, texpr: &TExpr, extra: &vecto
     if len(args) == 0:
         note_user_type(tables, run, module, &name, span)
         return check user_type(tables, module, file, &name, span)
-    raise error(file, span, f"unknown type `{name}`")
+    raise error(file, span, f"unknown type `{name}`", foreign_type(&name))
+
+# How a type of other languages is written.
+manual fn foreign_type(name: &str) -> Optional[str]:
+    if name == "int":
+        return "write `i64`"
+    if name == "float":
+        return "write `f64`"
+    if name == "string":
+        return "write `str`"
+    if name == "list":
+        return "write `vector`"
+    return None
 
 manual fn note_user_type(tables: &Tables, run: &mut Run, module: size, name: &str, span: Span):
     match tables.symbol(module, name):
@@ -1620,9 +1632,4 @@ manual fn user_type(tables: &Tables, module: size, file: size, name: &str, span:
         case Symbol.Enum(id):
             return named_type(Kind.Enum, id, name, tables.types.enums[id].plain)
         case _:
-            mut hint: Optional[str] = None
-            if name == "int":
-                hint = "write `i64`"
-            elif name == "string":
-                hint = "write `str`"
-            raise error(file, span, f"unknown type `{name}`", hint)
+            raise error(file, span, f"unknown type `{name}`", foreign_type(name))
