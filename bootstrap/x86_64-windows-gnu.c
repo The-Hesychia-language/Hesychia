@@ -8671,7 +8671,7 @@ HSY_UNUSED static void hsy_m34_note_fn(hsy_m16_Tables* tables, hsy_m15_Span span
 HSY_UNUSED static void hsy_m34_note_module(hsy_m16_Tables* tables, hsy_m34_Checker* c, hsy_m26_ExprId id, size_t module);
 HSY_UNUSED static void hsy_m34_note_type(hsy_m16_Tables* tables, hsy_m34_Checker* c, hsy_m26_ExprId id, hsy_m16_Symbol* symbol);
 HSY_UNUSED static hsy_result_685 hsy_m34_check_name(hsy_m16_Tables* tables, hsy_m34_Checker* c, hsy_m26_ExprId id, hsy_str* name);
-HSY_UNUSED static void hsy_m34_offer_locals(hsy_m34_Checker* c, hsy_m37_Closest* near);
+HSY_UNUSED static void hsy_m34_offer_locals(hsy_m34_Checker* c, hsy_m37_Closest* near_);
 HSY_UNUSED static hsy_optional_1 hsy_m34_closest_local(hsy_m34_Checker* c, hsy_str* name);
 HSY_UNUSED static hsy_optional_1 hsy_m34_value_hint(hsy_m16_Tables* tables, hsy_m34_Checker* c, hsy_m26_ExprId id, hsy_str* name);
 HSY_UNUSED static hsy_optional_1 hsy_m34_closest_function(hsy_m16_Tables* tables, hsy_m34_Checker* c, hsy_str* callee);
@@ -37262,8 +37262,8 @@ HSY_UNUSED static hsy_result_495 hsy_m16_Tables_export(hsy_m16_Tables* self, siz
 
 HSY_UNUSED static hsy_optional_1 hsy_m16_Tables_closest_item(hsy_m16_Tables* self, size_t module, hsy_str* name) {
     (void)self; (void)module; (void)name;
-    hsy_m37_Closest near = hsy_m37_closest(name);
-    HSY_UNUSED hsy_m37_Closest* hsy_v3896_owned = &near;
+    hsy_m37_Closest near_ = hsy_m37_closest(name);
+    HSY_UNUSED hsy_m37_Closest* hsy_v3896_owned = &near_;
     {
         hsy_vector_0 hsy_v3899_vector = hsy_m1_dict__166_keys((&(*self).exports.data[hsy_index((uint64_t)(module), (*self).exports.len)]));
         hsy_vector_0* hsy_v3897_items = &hsy_v3899_vector;
@@ -37273,7 +37273,7 @@ HSY_UNUSED static hsy_optional_1 hsy_m16_Tables_closest_item(hsy_m16_Tables* sel
             memset(&hsy_v3897_items->data[hsy_v3898_i], 0, sizeof hsy_v3897_items->data[hsy_v3898_i]);
             HSY_UNUSED hsy_str* hsy_v3901_owned = &each;
             if (!(hsy_m1_dict__166_index((&(*self).exports.data[hsy_index((uint64_t)(module), (*self).exports.len)]), (&each))[((size_t)0LL)]).private) {
-                hsy_m37_Closest_offer((&near), (&each));
+                hsy_m37_Closest_offer((&near_), (&each));
             }
             hsy_str_drop(&(*hsy_v3901_owned));
         }
@@ -37292,13 +37292,13 @@ HSY_UNUSED static hsy_optional_1 hsy_m16_Tables_closest_item(hsy_m16_Tables* sel
             hsy_optional_236 export = hsy_m1_dict__166_get((&(*self).exports.data[hsy_index((uint64_t)(source.f0), (*self).exports.len)]), (&source.f1));
             HSY_UNUSED hsy_optional_236* hsy_v3908_owned = &export;
             if ((export.has) && (!export.value.private)) {
-                hsy_m37_Closest_offer((&near), (&each));
+                hsy_m37_Closest_offer((&near_), (&each));
             }
             hsy_drop_392(&(*hsy_v3908_owned)); hsy_drop_209(&(*hsy_v3907_owned)); hsy_str_drop(&(*hsy_v3906_owned));
         }
         hsy_drop_1(&(*hsy_v3905_owned));
     }
-    { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near));
+    { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near_));
     hsy_drop_394(&(*hsy_v3896_owned));
     return hsy_result; }
 }
@@ -38084,16 +38084,16 @@ HSY_UNUSED static hsy_result_506 hsy_m16_variant_value(hsy_m16_Tables* tables, s
 
 HSY_UNUSED static hsy_optional_1 hsy_m16_closest_variant(hsy_m35_EnumDef* def, hsy_str* variant) {
     (void)def; (void)variant;
-    hsy_m37_Closest near = hsy_m37_closest(variant);
-    HSY_UNUSED hsy_m37_Closest* hsy_v4196_owned = &near;
+    hsy_m37_Closest near_ = hsy_m37_closest(variant);
+    HSY_UNUSED hsy_m37_Closest* hsy_v4196_owned = &near_;
     {
         hsy_vector_457* hsy_v4197_items = (&(*def).variants);
         for (size_t hsy_v4198_i = 0; hsy_v4198_i < hsy_v4197_items->len; hsy_v4198_i++) {
             hsy_m35_VariantDef* v = &hsy_v4197_items->data[hsy_v4198_i];
-            hsy_m37_Closest_offer((&near), (&(*v).name));
+            hsy_m37_Closest_offer((&near_), (&(*v).name));
         }
     }
-    { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near));
+    { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near_));
     hsy_drop_394(&(*hsy_v4196_owned));
     return hsy_result; }
 }
@@ -39433,8 +39433,8 @@ HSY_UNUSED static hsy_optional_1 hsy_m16_type_hint(hsy_m16_Tables* tables, size_
         hsy_drop_4(&(*hsy_v4661_owned));
         return hsy_result; }
     }
-    hsy_m37_Closest near = hsy_m37_closest(name);
-    HSY_UNUSED hsy_m37_Closest* hsy_v4663_owned = &near;
+    hsy_m37_Closest near_ = hsy_m37_closest(name);
+    HSY_UNUSED hsy_m37_Closest* hsy_v4663_owned = &near_;
     {
         hsy_vector_0 hsy_v4670_vector = ({ hsy_str hsy_v4666_lent = ({ hsy_str hsy_v4667_format = {0}; hsy_str_push_str(&hsy_v4667_format, (&hsy_g35_SCALARS)); hsy_str_append(&hsy_v4667_format, " ", 1); hsy_str_push_str(&hsy_v4667_format, (&hsy_g35_WRAPPERS)); hsy_str_append(&hsy_v4667_format, " str array SIMD", 15); hsy_v4667_format; }); hsy_str hsy_v4668_lent = ((hsy_str){(char*)" ", 1, 0}); __typeof__(hsy_m1_str__split(&hsy_v4666_lent, &hsy_v4668_lent)) hsy_v4669_result = hsy_m1_str__split(&hsy_v4666_lent, &hsy_v4668_lent); hsy_str_drop(&hsy_v4666_lent); hsy_str_drop(&hsy_v4668_lent); hsy_v4669_result; });
         hsy_vector_0* hsy_v4664_items = &hsy_v4670_vector;
@@ -39443,7 +39443,7 @@ HSY_UNUSED static hsy_optional_1 hsy_m16_type_hint(hsy_m16_Tables* tables, size_
             hsy_str each = hsy_v4664_items->data[hsy_v4665_i];
             memset(&hsy_v4664_items->data[hsy_v4665_i], 0, sizeof hsy_v4664_items->data[hsy_v4665_i]);
             HSY_UNUSED hsy_str* hsy_v4672_owned = &each;
-            hsy_m37_Closest_offer((&near), (&each));
+            hsy_m37_Closest_offer((&near_), (&each));
             hsy_str_drop(&(*hsy_v4672_owned));
         }
         hsy_drop_1(&(*hsy_v4671_owned));
@@ -39461,7 +39461,7 @@ HSY_UNUSED static hsy_optional_1 hsy_m16_type_hint(hsy_m16_Tables* tables, size_
                     hsy_optional_239 hsy_v4678_match = hsy_m16_Tables_symbol((&(*tables)), module, (&each));
                     HSY_UNUSED hsy_optional_239* hsy_v4679_owned = &hsy_v4678_match;
                     if ((hsy_v4678_match.has && (hsy_v4678_match.value.tag == 3)) || (hsy_v4678_match.has && (hsy_v4678_match.value.tag == 4)) || (hsy_v4678_match.has && (hsy_v4678_match.value.tag == 6)) || (hsy_v4678_match.has && (hsy_v4678_match.value.tag == 7))) {
-                        hsy_m37_Closest_offer((&near), (&each));
+                        hsy_m37_Closest_offer((&near_), (&each));
                     } else {
                     }
                     hsy_drop_404(&(*hsy_v4679_owned));
@@ -39471,7 +39471,7 @@ HSY_UNUSED static hsy_optional_1 hsy_m16_type_hint(hsy_m16_Tables* tables, size_
             hsy_drop_1(&(*hsy_v4676_owned));
         }
     }
-    { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near));
+    { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near_));
     hsy_drop_394(&(*hsy_v4663_owned)); hsy_drop_4(&(*hsy_v4661_owned));
     return hsy_result; }
 }
@@ -46206,8 +46206,8 @@ HSY_UNUSED static hsy_optional_1 hsy_m28_Parser_closest_keyword(hsy_m28_Parser* 
         hsy_m29_Tok* hsy_v7524_match = &(*self).tokens.data[hsy_index((uint64_t)(at), (*self).tokens.len)].tok;
         if ((*hsy_v7524_match).tag == 0) {
             hsy_str* name = &(*hsy_v7524_match).as.Ident.name;
-            hsy_m37_Closest near = hsy_m37_closest(name);
-            HSY_UNUSED hsy_m37_Closest* hsy_v7525_owned = &near;
+            hsy_m37_Closest near_ = hsy_m37_closest(name);
+            HSY_UNUSED hsy_m37_Closest* hsy_v7525_owned = &near_;
             {
                 hsy_vector_0 hsy_v7531_vector = ({ hsy_str hsy_v7528_lent = ((hsy_str){(char*)"if elif else while for match case try except with return raise const mut managed manual comptime check", 102, 0}); hsy_str hsy_v7529_lent = ((hsy_str){(char*)" ", 1, 0}); __typeof__(hsy_m1_str__split(&hsy_v7528_lent, &hsy_v7529_lent)) hsy_v7530_result = hsy_m1_str__split(&hsy_v7528_lent, &hsy_v7529_lent); hsy_str_drop(&hsy_v7528_lent); hsy_str_drop(&hsy_v7529_lent); hsy_v7530_result; });
                 hsy_vector_0* hsy_v7526_items = &hsy_v7531_vector;
@@ -46216,12 +46216,12 @@ HSY_UNUSED static hsy_optional_1 hsy_m28_Parser_closest_keyword(hsy_m28_Parser* 
                     hsy_str each = hsy_v7526_items->data[hsy_v7527_i];
                     memset(&hsy_v7526_items->data[hsy_v7527_i], 0, sizeof hsy_v7526_items->data[hsy_v7527_i]);
                     HSY_UNUSED hsy_str* hsy_v7533_owned = &each;
-                    hsy_m37_Closest_offer((&near), (&each));
+                    hsy_m37_Closest_offer((&near_), (&each));
                     hsy_str_drop(&(*hsy_v7533_owned));
                 }
                 hsy_drop_1(&(*hsy_v7532_owned));
             }
-            { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near));
+            { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near_));
             hsy_drop_394(&(*hsy_v7525_owned));
             return hsy_result; }
         } else {
@@ -48632,10 +48632,10 @@ HSY_UNUSED static hsy_result_612 hsy_m30_locate(hsy_m10_Project* project, size_t
     if (((&found)->len) == ((size_t)0LL)) {
         hsy_str hint = ({ hsy_str hsy_v8436_format = {0}; hsy_str_append(&hsy_v8436_format, "expected the file `", 19); hsy_str_push_str(&hsy_v8436_format, (&local)); hsy_str_append(&hsy_v8436_format, "`, or a dependency named `", 26); hsy_str_push_str(&hsy_v8436_format, (&(*parts).data[hsy_index((uint64_t)(0), (*parts).len)])); hsy_str_append(&hsy_v8436_format, "`", 1); hsy_v8436_format; });
         HSY_UNUSED hsy_str* hsy_v8437_owned = &hint;
-        hsy_optional_1 near = hsy_m30_closest_module(project, package, parts, (&local));
-        HSY_UNUSED hsy_optional_1* hsy_v8438_owned = &near;
-        if ((near.has)) {
-            { hsy_str hsy_new = ({ hsy_str hsy_v8439_format = {0}; hsy_str_append(&hsy_v8439_format, "did you mean `", 14); hsy_str_push_str(&hsy_v8439_format, (&near.value)); hsy_str_append(&hsy_v8439_format, "`? If not, ", 11); hsy_str_push_str(&hsy_v8439_format, (&hint)); hsy_v8439_format; }); hsy_str_drop(&hint); hint = hsy_new; }
+        hsy_optional_1 near_ = hsy_m30_closest_module(project, package, parts, (&local));
+        HSY_UNUSED hsy_optional_1* hsy_v8438_owned = &near_;
+        if ((near_.has)) {
+            { hsy_str hsy_new = ({ hsy_str hsy_v8439_format = {0}; hsy_str_append(&hsy_v8439_format, "did you mean `", 14); hsy_str_push_str(&hsy_v8439_format, (&near_.value)); hsy_str_append(&hsy_v8439_format, "`? If not, ", 11); hsy_str_push_str(&hsy_v8439_format, (&hint)); hsy_v8439_format; }); hsy_str_drop(&hint); hint = hsy_new; }
         }
         { hsy_result_341 hsy_raised = {.err = 1, .as.e0 = ((hsy_m15_Diagnostic){span, ({ hsy_str hsy_v8440_format = {0}; hsy_str_append(&hsy_v8440_format, "module `", 8); hsy_str_push_str(&hsy_v8440_format, (&name)); hsy_str_append(&hsy_v8440_format, "` not found", 11); hsy_v8440_format; }), ((hsy_optional_1){.has = true, .value = ({ hsy_str hsy_v8441_moved = hint; memset(&hint, 0, sizeof hint); hsy_v8441_moved; })})})}; { hsy_result_612 hsy_out = {0}; switch (hsy_raised.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_raised.as.e0; break; default: break; } hsy_drop_4(&(*hsy_v8438_owned)); hsy_str_drop(&(*hsy_v8437_owned)); hsy_str_drop(&(*hsy_v8412_owned)); hsy_drop_487(&(*hsy_v8411_owned)); hsy_str_drop(&(*hsy_v8408_owned)); return hsy_out; } }
         hsy_drop_4(&(*hsy_v8438_owned)); hsy_str_drop(&(*hsy_v8437_owned));
@@ -48652,8 +48652,8 @@ HSY_UNUSED static hsy_optional_1 hsy_m30_closest_module(hsy_m10_Project* project
     (void)project; (void)package; (void)parts; (void)local;
     hsy_str name = ({ hsy_str hsy_v8444_lent = ((hsy_str){(char*)".", 1, 0}); __typeof__(hsy_m1_str__join(&hsy_v8444_lent, parts)) hsy_v8445_result = hsy_m1_str__join(&hsy_v8444_lent, parts); hsy_str_drop(&hsy_v8444_lent); hsy_v8445_result; });
     HSY_UNUSED hsy_str* hsy_v8446_owned = &name;
-    hsy_m37_Closest near = hsy_m37_closest((&name));
-    HSY_UNUSED hsy_m37_Closest* hsy_v8447_owned = &near;
+    hsy_m37_Closest near_ = hsy_m37_closest((&name));
+    HSY_UNUSED hsy_m37_Closest* hsy_v8447_owned = &near_;
     {
         hsy_vector_0 hsy_v8452_vector = ({ hsy_str hsy_v8450_lent = ((hsy_str){(char*)" ", 1, 0}); __typeof__(hsy_m1_str__split((&hsy_g31_MODULES), &hsy_v8450_lent)) hsy_v8451_result = hsy_m1_str__split((&hsy_g31_MODULES), &hsy_v8450_lent); hsy_str_drop(&hsy_v8450_lent); hsy_v8451_result; });
         hsy_vector_0* hsy_v8448_items = &hsy_v8452_vector;
@@ -48667,7 +48667,7 @@ HSY_UNUSED static hsy_optional_1 hsy_m30_closest_module(hsy_m10_Project* project
                 hsy_str_drop(&(*hsy_v8454_owned)); hsy_drop_1(&(*hsy_v8453_owned)); hsy_drop_394(&(*hsy_v8447_owned)); hsy_str_drop(&(*hsy_v8446_owned));
                 return hsy_result; }
             }
-            hsy_m37_Closest_offer((&near), (&each));
+            hsy_m37_Closest_offer((&near_), (&each));
             hsy_str_drop(&(*hsy_v8454_owned));
         }
         hsy_drop_1(&(*hsy_v8453_owned));
@@ -48681,7 +48681,7 @@ HSY_UNUSED static hsy_optional_1 hsy_m30_closest_module(hsy_m10_Project* project
                 hsy_str each = hsy_v8458_items->data[hsy_v8459_i];
                 memset(&hsy_v8458_items->data[hsy_v8459_i], 0, sizeof hsy_v8458_items->data[hsy_v8459_i]);
                 HSY_UNUSED hsy_str* hsy_v8462_owned = &each;
-                hsy_m37_Closest_offer((&near), (&each));
+                hsy_m37_Closest_offer((&near_), (&each));
                 hsy_str_drop(&(*hsy_v8462_owned));
             }
             hsy_drop_1(&(*hsy_v8461_owned));
@@ -48714,7 +48714,7 @@ HSY_UNUSED static hsy_optional_1 hsy_m30_closest_module(hsy_m10_Project* project
                     memset(&hsy_v8475_items->data[hsy_v8476_i], 0, sizeof hsy_v8475_items->data[hsy_v8476_i]);
                     HSY_UNUSED hsy_str* hsy_v8480_owned = &path;
                     if (({ hsy_str hsy_v8481_lent = ((hsy_str){(char*)".hsy", 4, 0}); __typeof__(hsy_m1_str__ends_with((&path), &hsy_v8481_lent)) hsy_v8482_result = hsy_m1_str__ends_with((&path), &hsy_v8481_lent); hsy_str_drop(&hsy_v8481_lent); hsy_v8482_result; })) {
-                        ({ hsy_str hsy_v8483_lent = ({ hsy_str hsy_v8484_operand = hsy_m8_stem((&path)); hsy_str hsy_v8485_result = hsy_str_concat((&before), (&hsy_v8484_operand)); hsy_str_drop(&hsy_v8484_operand); hsy_v8485_result; }); hsy_m37_Closest* hsy_v8486_arg = (&near); hsy_m37_Closest_offer(hsy_v8486_arg, &hsy_v8483_lent); hsy_str_drop(&hsy_v8483_lent); });
+                        ({ hsy_str hsy_v8483_lent = ({ hsy_str hsy_v8484_operand = hsy_m8_stem((&path)); hsy_str hsy_v8485_result = hsy_str_concat((&before), (&hsy_v8484_operand)); hsy_str_drop(&hsy_v8484_operand); hsy_v8485_result; }); hsy_m37_Closest* hsy_v8486_arg = (&near_); hsy_m37_Closest_offer(hsy_v8486_arg, &hsy_v8483_lent); hsy_str_drop(&hsy_v8483_lent); });
                     }
                     hsy_str_drop(&(*hsy_v8480_owned));
                 }
@@ -48732,7 +48732,7 @@ HSY_UNUSED static hsy_optional_1 hsy_m30_closest_module(hsy_m10_Project* project
         }
         hsy_v8474_done:;
     }
-    { hsy_optional_1 hsy_result = hsy_m37_Closest_name((&near));
+    { hsy_optional_1 hsy_result = hsy_m37_Closest_name((&near_));
     hsy_drop_4(&(*hsy_v8469_owned)); hsy_str_drop(&(*hsy_v8468_owned)); hsy_str_drop(&(*hsy_v8463_owned)); hsy_drop_394(&(*hsy_v8447_owned)); hsy_str_drop(&(*hsy_v8446_owned));
     return hsy_result; }
 }
@@ -56964,8 +56964,8 @@ HSY_UNUSED static hsy_result_685 hsy_m34_check_name(hsy_m16_Tables* tables, hsy_
     __builtin_unreachable();
 }
 
-HSY_UNUSED static void hsy_m34_offer_locals(hsy_m34_Checker* c, hsy_m37_Closest* near) {
-    (void)c; (void)near;
+HSY_UNUSED static void hsy_m34_offer_locals(hsy_m34_Checker* c, hsy_m37_Closest* near_) {
+    (void)c; (void)near_;
     {
         hsy_vector_637* hsy_v12286_items = (&(*c).scopes);
         for (size_t hsy_v12287_i = 0; hsy_v12287_i < hsy_v12286_items->len; hsy_v12287_i++) {
@@ -56974,7 +56974,7 @@ HSY_UNUSED static void hsy_m34_offer_locals(hsy_m34_Checker* c, hsy_m37_Closest*
                 hsy_vector_638* hsy_v12288_items = (&(*scope));
                 for (size_t hsy_v12289_i = 0; hsy_v12289_i < hsy_v12288_items->len; hsy_v12289_i++) {
                     hsy_tuple_666* entry = &hsy_v12288_items->data[hsy_v12289_i];
-                    hsy_m37_Closest_offer((&(*near)), (&(*entry).f0));
+                    hsy_m37_Closest_offer((&(*near_)), (&(*entry).f0));
                 }
             }
         }
@@ -56983,10 +56983,10 @@ HSY_UNUSED static void hsy_m34_offer_locals(hsy_m34_Checker* c, hsy_m37_Closest*
 
 HSY_UNUSED static hsy_optional_1 hsy_m34_closest_local(hsy_m34_Checker* c, hsy_str* name) {
     (void)c; (void)name;
-    hsy_m37_Closest near = hsy_m37_closest(name);
-    HSY_UNUSED hsy_m37_Closest* hsy_v12290_owned = &near;
-    hsy_m34_offer_locals(c, (&near));
-    { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near));
+    hsy_m37_Closest near_ = hsy_m37_closest(name);
+    HSY_UNUSED hsy_m37_Closest* hsy_v12290_owned = &near_;
+    hsy_m34_offer_locals(c, (&near_));
+    { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near_));
     hsy_drop_394(&(*hsy_v12290_owned));
     return hsy_result; }
 }
@@ -57002,9 +57002,9 @@ HSY_UNUSED static hsy_optional_1 hsy_m34_value_hint(hsy_m16_Tables* tables, hsy_
     }
     hsy_optional_78 dotted = (*c).dotted;
     bool before_dot = ((dotted.has) && (dotted.value.at == id.at));
-    hsy_m37_Closest near = hsy_m37_closest(name);
-    HSY_UNUSED hsy_m37_Closest* hsy_v12293_owned = &near;
-    hsy_m34_offer_locals(c, (&near));
+    hsy_m37_Closest near_ = hsy_m37_closest(name);
+    HSY_UNUSED hsy_m37_Closest* hsy_v12293_owned = &near_;
+    hsy_m34_offer_locals(c, (&near_));
     {
         hsy_vector_0 hsy_v12296_vector = hsy_m1_dict__167_keys((&(*tables).namespaces.data[hsy_index((uint64_t)((*c).module), (*tables).namespaces.len)]));
         hsy_vector_0* hsy_v12294_items = &hsy_v12296_vector;
@@ -57017,14 +57017,14 @@ HSY_UNUSED static hsy_optional_1 hsy_m34_value_hint(hsy_m16_Tables* tables, hsy_
                 hsy_optional_239 hsy_v12299_match = hsy_m16_Tables_symbol((&(*tables)), (*c).module, (&each));
                 HSY_UNUSED hsy_optional_239* hsy_v12300_owned = &hsy_v12299_match;
                 if ((hsy_v12299_match.has && (hsy_v12299_match.value.tag == 1)) || (hsy_v12299_match.has && (hsy_v12299_match.value.tag == 9))) {
-                    hsy_m37_Closest_offer((&near), (&each));
+                    hsy_m37_Closest_offer((&near_), (&each));
                 } else if (hsy_v12299_match.has && (hsy_v12299_match.value.tag == 0)) {
                     if (!before_dot) {
-                        hsy_m37_Closest_offer((&near), (&each));
+                        hsy_m37_Closest_offer((&near_), (&each));
                     }
                 } else if ((hsy_v12299_match.has && (hsy_v12299_match.value.tag == 2)) || (hsy_v12299_match.has && (hsy_v12299_match.value.tag == 3)) || (hsy_v12299_match.has && (hsy_v12299_match.value.tag == 4)) || (hsy_v12299_match.has && (hsy_v12299_match.value.tag == 6)) || (hsy_v12299_match.has && (hsy_v12299_match.value.tag == 7))) {
                     if (before_dot) {
-                        hsy_m37_Closest_offer((&near), (&each));
+                        hsy_m37_Closest_offer((&near_), (&each));
                     }
                 } else {
                 }
@@ -57034,15 +57034,15 @@ HSY_UNUSED static hsy_optional_1 hsy_m34_value_hint(hsy_m16_Tables* tables, hsy_
         }
         hsy_drop_1(&(*hsy_v12297_owned));
     }
-    { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near));
+    { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near_));
     hsy_drop_394(&(*hsy_v12293_owned)); hsy_drop_4(&(*hsy_v12291_owned));
     return hsy_result; }
 }
 
 HSY_UNUSED static hsy_optional_1 hsy_m34_closest_function(hsy_m16_Tables* tables, hsy_m34_Checker* c, hsy_str* callee) {
     (void)tables; (void)c; (void)callee;
-    hsy_m37_Closest near = hsy_m37_closest(callee);
-    HSY_UNUSED hsy_m37_Closest* hsy_v12301_owned = &near;
+    hsy_m37_Closest near_ = hsy_m37_closest(callee);
+    HSY_UNUSED hsy_m37_Closest* hsy_v12301_owned = &near_;
     {
         hsy_vector_637* hsy_v12302_items = (&(*c).scopes);
         for (size_t hsy_v12303_i = 0; hsy_v12303_i < hsy_v12302_items->len; hsy_v12303_i++) {
@@ -57054,7 +57054,7 @@ HSY_UNUSED static hsy_optional_1 hsy_m34_closest_function(hsy_m16_Tables* tables
                     hsy_m35_Type ty = ({ hsy_m35_Type hsy_v12306_source = (*entry).f1.ty; hsy_copy_84(&hsy_v12306_source); });
                     HSY_UNUSED hsy_m35_Type* hsy_v12307_owned = &ty;
                     if (({ hsy_m35_Kind hsy_v12308_operand = ((hsy_m35_Kind){.tag = 25}); bool hsy_v12309_result = hsy_m35_Kind_equal((&ty.kind), (&hsy_v12308_operand)); hsy_v12309_result; }) || (({ hsy_m35_Kind hsy_v12310_operand = ((hsy_m35_Kind){.tag = 11}); bool hsy_v12311_result = hsy_m35_Kind_equal((&ty.kind), (&hsy_v12310_operand)); hsy_v12311_result; }) && ({ hsy_m35_Kind hsy_v12312_operand = ((hsy_m35_Kind){.tag = 25}); bool hsy_v12313_result = hsy_m35_Kind_equal((&ty.args.data[hsy_index((uint64_t)(0), ty.args.len)].kind), (&hsy_v12312_operand)); hsy_v12313_result; }))) {
-                        hsy_m37_Closest_offer((&near), (&(*entry).f0));
+                        hsy_m37_Closest_offer((&near_), (&(*entry).f0));
                     }
                     hsy_drop_47(&(*hsy_v12307_owned));
                 }
@@ -57070,7 +57070,7 @@ HSY_UNUSED static hsy_optional_1 hsy_m34_closest_function(hsy_m16_Tables* tables
             memset(&hsy_v12314_items->data[hsy_v12315_i], 0, sizeof hsy_v12314_items->data[hsy_v12315_i]);
             HSY_UNUSED hsy_str* hsy_v12322_owned = &each;
             if (!({ bool hsy_v12323_result = hsy_str_eq((&each), (&((hsy_str){(char*)"bool", 4, 0}))); hsy_v12323_result; })) {
-                hsy_m37_Closest_offer((&near), (&each));
+                hsy_m37_Closest_offer((&near_), (&each));
             }
             hsy_str_drop(&(*hsy_v12322_owned));
         }
@@ -57088,7 +57088,7 @@ HSY_UNUSED static hsy_optional_1 hsy_m34_closest_function(hsy_m16_Tables* tables
                 hsy_optional_239 hsy_v12329_match = hsy_m16_Tables_symbol((&(*tables)), (*c).module, (&each));
                 HSY_UNUSED hsy_optional_239* hsy_v12330_owned = &hsy_v12329_match;
                 if ((hsy_v12329_match.has && (hsy_v12329_match.value.tag == 0)) || (hsy_v12329_match.has && (hsy_v12329_match.value.tag == 10)) || (hsy_v12329_match.has && (hsy_v12329_match.value.tag == 8)) || (hsy_v12329_match.has && (hsy_v12329_match.value.tag == 3)) || (hsy_v12329_match.has && (hsy_v12329_match.value.tag == 6))) {
-                    hsy_m37_Closest_offer((&near), (&each));
+                    hsy_m37_Closest_offer((&near_), (&each));
                 } else {
                 }
                 hsy_drop_404(&(*hsy_v12330_owned));
@@ -57097,33 +57097,33 @@ HSY_UNUSED static hsy_optional_1 hsy_m34_closest_function(hsy_m16_Tables* tables
         }
         hsy_drop_1(&(*hsy_v12327_owned));
     }
-    { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near));
+    { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near_));
     hsy_drop_394(&(*hsy_v12301_owned));
     return hsy_result; }
 }
 
 HSY_UNUSED static hsy_optional_1 hsy_m34_closest_field(hsy_m16_Tables* tables, hsy_m34_Checker* c, size_t id, hsy_str* name) {
     (void)tables; (void)c; (void)id; (void)name;
-    hsy_m37_Closest near = hsy_m37_closest(name);
-    HSY_UNUSED hsy_m37_Closest* hsy_v12331_owned = &near;
+    hsy_m37_Closest near_ = hsy_m37_closest(name);
+    HSY_UNUSED hsy_m37_Closest* hsy_v12331_owned = &near_;
     {
         hsy_vector_459* hsy_v12332_items = (&(*tables).types.structs.data[hsy_index((uint64_t)(id), (*tables).types.structs.len)].fields);
         for (size_t hsy_v12333_i = 0; hsy_v12333_i < hsy_v12332_items->len; hsy_v12333_i++) {
             hsy_m35_FieldDef* f = &hsy_v12332_items->data[hsy_v12333_i];
             if ((!(*f).private) || ((*tables).types.structs.data[hsy_index((uint64_t)(id), (*tables).types.structs.len)].module == (*c).module)) {
-                hsy_m37_Closest_offer((&near), (&(*f).name));
+                hsy_m37_Closest_offer((&near_), (&(*f).name));
             }
         }
     }
-    { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near));
+    { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near_));
     hsy_drop_394(&(*hsy_v12331_owned));
     return hsy_result; }
 }
 
 HSY_UNUSED static hsy_optional_1 hsy_m34_closest_method(hsy_m16_Tables* tables, hsy_m34_Checker* c, size_t id, hsy_str* name, bool is_enum) {
     (void)tables; (void)c; (void)id; (void)name; (void)is_enum;
-    hsy_m37_Closest near = hsy_m37_closest(name);
-    HSY_UNUSED hsy_m37_Closest* hsy_v12334_owned = &near;
+    hsy_m37_Closest near_ = hsy_m37_closest(name);
+    HSY_UNUSED hsy_m37_Closest* hsy_v12334_owned = &near_;
     hsy_str start = ({ hsy_str hsy_v12335_format = {0}; hsy_str_push_uint(&hsy_v12335_format, (unsigned __int128)(id)); hsy_str_append(&hsy_v12335_format, ".", 1); hsy_v12335_format; });
     HSY_UNUSED hsy_str* hsy_v12336_owned = &start;
     if (is_enum) {
@@ -57136,13 +57136,13 @@ HSY_UNUSED static hsy_optional_1 hsy_m34_closest_method(hsy_m16_Tables* tables, 
                 memset(&hsy_v12337_items->data[hsy_v12338_i], 0, sizeof hsy_v12337_items->data[hsy_v12338_i]);
                 HSY_UNUSED hsy_str* hsy_v12341_owned = &key;
                 if (hsy_m1_str__starts_with((&key), (&start)) && ((!({ hsy_m1_set__162* hsy_v12342_arg = (&(*tables).private_methods); size_t* hsy_v12343_arg = (&(hsy_m1_dict__155_index((&(*tables).enum_methods), (&key))[((size_t)0LL)])); __typeof__(hsy_m1_set__162_contains(hsy_v12342_arg, hsy_v12343_arg)) hsy_v12344_result = hsy_m1_set__162_contains(hsy_v12342_arg, hsy_v12343_arg); hsy_v12344_result; })) || ((*tables).types.enums.data[hsy_index((uint64_t)(id), (*tables).types.enums.len)].module == (*c).module))) {
-                    ({ hsy_str hsy_v12345_lent = hsy_m1_str__byte_slice((&key), ({ size_t hsy_v12346_count = hsy_str_bytes((&start)); hsy_v12346_count; }), ({ size_t hsy_v12347_count = hsy_str_bytes((&key)); hsy_v12347_count; })); hsy_m37_Closest* hsy_v12348_arg = (&near); hsy_m37_Closest_offer(hsy_v12348_arg, &hsy_v12345_lent); hsy_str_drop(&hsy_v12345_lent); });
+                    ({ hsy_str hsy_v12345_lent = hsy_m1_str__byte_slice((&key), ({ size_t hsy_v12346_count = hsy_str_bytes((&start)); hsy_v12346_count; }), ({ size_t hsy_v12347_count = hsy_str_bytes((&key)); hsy_v12347_count; })); hsy_m37_Closest* hsy_v12348_arg = (&near_); hsy_m37_Closest_offer(hsy_v12348_arg, &hsy_v12345_lent); hsy_str_drop(&hsy_v12345_lent); });
                 }
                 hsy_str_drop(&(*hsy_v12341_owned));
             }
             hsy_drop_1(&(*hsy_v12340_owned));
         }
-        { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near));
+        { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near_));
         hsy_str_drop(&(*hsy_v12336_owned)); hsy_drop_394(&(*hsy_v12334_owned));
         return hsy_result; }
     }
@@ -57155,21 +57155,21 @@ HSY_UNUSED static hsy_optional_1 hsy_m34_closest_method(hsy_m16_Tables* tables, 
             memset(&hsy_v12349_items->data[hsy_v12350_i], 0, sizeof hsy_v12349_items->data[hsy_v12350_i]);
             HSY_UNUSED hsy_str* hsy_v12353_owned = &key;
             if ((hsy_m1_str__starts_with((&key), (&start)) && (!({ hsy_str hsy_v12355_operand = ({ hsy_str hsy_v12354_format = {0}; hsy_str_push_uint(&hsy_v12354_format, (unsigned __int128)(id)); hsy_str_append(&hsy_v12354_format, ".drop", 5); hsy_v12354_format; }); bool hsy_v12356_result = hsy_str_eq((&key), (&hsy_v12355_operand)); hsy_str_drop(&hsy_v12355_operand); hsy_v12356_result; }))) && ((!({ hsy_m1_set__162* hsy_v12357_arg = (&(*tables).private_methods); size_t* hsy_v12358_arg = (&(hsy_m1_dict__155_index((&(*tables).methods), (&key))[((size_t)0LL)])); __typeof__(hsy_m1_set__162_contains(hsy_v12357_arg, hsy_v12358_arg)) hsy_v12359_result = hsy_m1_set__162_contains(hsy_v12357_arg, hsy_v12358_arg); hsy_v12359_result; })) || ((*tables).types.structs.data[hsy_index((uint64_t)(id), (*tables).types.structs.len)].module == (*c).module))) {
-                ({ hsy_str hsy_v12360_lent = hsy_m1_str__byte_slice((&key), ({ size_t hsy_v12361_count = hsy_str_bytes((&start)); hsy_v12361_count; }), ({ size_t hsy_v12362_count = hsy_str_bytes((&key)); hsy_v12362_count; })); hsy_m37_Closest* hsy_v12363_arg = (&near); hsy_m37_Closest_offer(hsy_v12363_arg, &hsy_v12360_lent); hsy_str_drop(&hsy_v12360_lent); });
+                ({ hsy_str hsy_v12360_lent = hsy_m1_str__byte_slice((&key), ({ size_t hsy_v12361_count = hsy_str_bytes((&start)); hsy_v12361_count; }), ({ size_t hsy_v12362_count = hsy_str_bytes((&key)); hsy_v12362_count; })); hsy_m37_Closest* hsy_v12363_arg = (&near_); hsy_m37_Closest_offer(hsy_v12363_arg, &hsy_v12360_lent); hsy_str_drop(&hsy_v12360_lent); });
             }
             hsy_str_drop(&(*hsy_v12353_owned));
         }
         hsy_drop_1(&(*hsy_v12352_owned));
     }
-    { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near));
+    { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near_));
     hsy_str_drop(&(*hsy_v12336_owned)); hsy_drop_394(&(*hsy_v12334_owned));
     return hsy_result; }
 }
 
 HSY_UNUSED static hsy_optional_1 hsy_m34_closest_builtin_method(hsy_m16_Tables* tables, hsy_m35_Type* ty, hsy_str* name) {
     (void)tables; (void)ty; (void)name;
-    hsy_m37_Closest near = hsy_m37_closest(name);
-    HSY_UNUSED hsy_m37_Closest* hsy_v12364_owned = &near;
+    hsy_m37_Closest near_ = hsy_m37_closest(name);
+    HSY_UNUSED hsy_m37_Closest* hsy_v12364_owned = &near_;
     {
         hsy_vector_0 hsy_v12369_vector = ({ hsy_str hsy_v12367_lent = ((hsy_str){(char*)" ", 1, 0}); __typeof__(hsy_m1_str__split((&hsy_g34_BUILTIN_METHODS), &hsy_v12367_lent)) hsy_v12368_result = hsy_m1_str__split((&hsy_g34_BUILTIN_METHODS), &hsy_v12367_lent); hsy_str_drop(&hsy_v12367_lent); hsy_v12368_result; });
         hsy_vector_0* hsy_v12365_items = &hsy_v12369_vector;
@@ -57179,14 +57179,14 @@ HSY_UNUSED static hsy_optional_1 hsy_m34_closest_builtin_method(hsy_m16_Tables* 
             memset(&hsy_v12365_items->data[hsy_v12366_i], 0, sizeof hsy_v12365_items->data[hsy_v12366_i]);
             HSY_UNUSED hsy_str* hsy_v12371_owned = &each;
             if (({ hsy_optional_692 hsy_v12372_operand = hsy_m34_method_sig(ty, (&each)); bool hsy_v12373_has = (*(&hsy_v12372_operand)).has; hsy_drop_599(&hsy_v12372_operand); hsy_v12373_has; })) {
-                hsy_m37_Closest_offer((&near), (&each));
+                hsy_m37_Closest_offer((&near_), (&each));
             }
             hsy_str_drop(&(*hsy_v12371_owned));
         }
         hsy_drop_1(&(*hsy_v12370_owned));
     }
     if (({ hsy_m35_Kind hsy_v12374_operand = ((hsy_m35_Kind){.tag = 17}); bool hsy_v12375_result = hsy_m35_Kind_equal((&(*ty).kind), (&hsy_v12374_operand)); hsy_v12375_result; })) {
-        ({ hsy_str hsy_v12376_lent = ((hsy_str){(char*)"join", 4, 0}); hsy_m37_Closest_offer((&near), &hsy_v12376_lent); hsy_str_drop(&hsy_v12376_lent); });
+        ({ hsy_str hsy_v12376_lent = ((hsy_str){(char*)"join", 4, 0}); hsy_m37_Closest_offer((&near_), &hsy_v12376_lent); hsy_str_drop(&hsy_v12376_lent); });
     }
     {
         hsy_vector_0 hsy_v12379_vector = hsy_m1_dict__159_keys((&(*tables).extensions));
@@ -57199,13 +57199,13 @@ HSY_UNUSED static hsy_optional_1 hsy_m34_closest_builtin_method(hsy_m16_Tables* 
             hsy_vector_0 parts = ({ hsy_str hsy_v12382_lent = ((hsy_str){(char*)".", 1, 0}); __typeof__(hsy_m1_str__split((&key), &hsy_v12382_lent)) hsy_v12383_result = hsy_m1_str__split((&key), &hsy_v12382_lent); hsy_str_drop(&hsy_v12382_lent); hsy_v12383_result; });
             HSY_UNUSED hsy_vector_0* hsy_v12384_owned = &parts;
             if ((({ bool hsy_v12385_result = hsy_str_eq((&parts.data[hsy_index((uint64_t)(0), parts.len)]), (&((hsy_str){(char*)"str", 3, 0}))); hsy_v12385_result; }) && ({ hsy_m35_Kind hsy_v12386_operand = ((hsy_m35_Kind){.tag = 4}); bool hsy_v12387_result = hsy_m35_Kind_equal((&(*ty).kind), (&hsy_v12386_operand)); hsy_v12387_result; })) || (({ bool hsy_v12388_result = hsy_str_eq((&parts.data[hsy_index((uint64_t)(0), parts.len)]), (&((hsy_str){(char*)"vector", 6, 0}))); hsy_v12388_result; }) && ({ hsy_m35_Kind hsy_v12389_operand = ((hsy_m35_Kind){.tag = 13}); bool hsy_v12390_result = hsy_m35_Kind_equal((&(*ty).kind), (&hsy_v12389_operand)); hsy_v12390_result; }))) {
-                hsy_m37_Closest_offer((&near), (&parts.data[hsy_index((uint64_t)(1), parts.len)]));
+                hsy_m37_Closest_offer((&near_), (&parts.data[hsy_index((uint64_t)(1), parts.len)]));
             }
             hsy_drop_1(&(*hsy_v12384_owned)); hsy_str_drop(&(*hsy_v12381_owned));
         }
         hsy_drop_1(&(*hsy_v12380_owned));
     }
-    { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near));
+    { hsy_optional_1 hsy_result = hsy_m37_Closest_hint((&near_));
     hsy_drop_394(&(*hsy_v12364_owned));
     return hsy_result; }
 }
@@ -60511,17 +60511,17 @@ HSY_UNUSED static hsy_result_702 hsy_m34_order_args(hsy_m16_Tables* tables, hsy_
                         }
                     }
                     if ((!slot.has)) {
-                        hsy_m37_Closest near = hsy_m37_closest((&name));
-                        HSY_UNUSED hsy_m37_Closest* hsy_v14278_owned = &near;
+                        hsy_m37_Closest near_ = hsy_m37_closest((&name));
+                        HSY_UNUSED hsy_m37_Closest* hsy_v14278_owned = &near_;
                         {
                             const size_t hsy_v14279_end = ((&(*params))->len);
                             for (size_t i = ((size_t)0LL); i < hsy_v14279_end; i = i + 1) {
                                 if ((!slots.data[hsy_index((uint64_t)(i), slots.len)].has)) {
-                                    hsy_m37_Closest_offer((&near), (&(*params).data[i].name));
+                                    hsy_m37_Closest_offer((&near_), (&(*params).data[i].name));
                                 }
                             }
                         }
-                        { hsy_result_477 hsy_raised = {.err = 1, .as.e0 = ({ size_t hsy_v14281_arg = (*c).file; hsy_m15_Span hsy_v14282_arg = hsy_m34_expr_span(tables, c, arg); hsy_str hsy_v14284_arg = ({ hsy_str hsy_v14283_format = {0}; hsy_str_append(&hsy_v14283_format, "`", 1); hsy_str_push_str(&hsy_v14283_format, (&(*callee))); hsy_str_append(&hsy_v14283_format, "` has no parameter named `", 26); hsy_str_push_str(&hsy_v14283_format, (&name)); hsy_str_append(&hsy_v14283_format, "`", 1); hsy_v14283_format; }); hsy_optional_1 hsy_v14285_arg = hsy_m37_Closest_hint((&near)); __typeof__(hsy_m16_error(hsy_v14281_arg, hsy_v14282_arg, hsy_v14284_arg, hsy_v14285_arg)) hsy_v14286_result = hsy_m16_error(hsy_v14281_arg, hsy_v14282_arg, hsy_v14284_arg, hsy_v14285_arg); hsy_v14286_result; })}; { hsy_result_702 hsy_out = {0}; switch (hsy_raised.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_raised.as.e0; break; default: break; } hsy_drop_394(&(*hsy_v14278_owned)); hsy_str_drop(&(*hsy_v14274_owned)); hsy_drop_131(&(*hsy_v14273_owned)); hsy_drop_608(&(*hsy_v14267_owned)); return hsy_out; } }
+                        { hsy_result_477 hsy_raised = {.err = 1, .as.e0 = ({ size_t hsy_v14281_arg = (*c).file; hsy_m15_Span hsy_v14282_arg = hsy_m34_expr_span(tables, c, arg); hsy_str hsy_v14284_arg = ({ hsy_str hsy_v14283_format = {0}; hsy_str_append(&hsy_v14283_format, "`", 1); hsy_str_push_str(&hsy_v14283_format, (&(*callee))); hsy_str_append(&hsy_v14283_format, "` has no parameter named `", 26); hsy_str_push_str(&hsy_v14283_format, (&name)); hsy_str_append(&hsy_v14283_format, "`", 1); hsy_v14283_format; }); hsy_optional_1 hsy_v14285_arg = hsy_m37_Closest_hint((&near_)); __typeof__(hsy_m16_error(hsy_v14281_arg, hsy_v14282_arg, hsy_v14284_arg, hsy_v14285_arg)) hsy_v14286_result = hsy_m16_error(hsy_v14281_arg, hsy_v14282_arg, hsy_v14284_arg, hsy_v14285_arg); hsy_v14286_result; })}; { hsy_result_702 hsy_out = {0}; switch (hsy_raised.err) { case 1: hsy_out.err = 1; hsy_out.as.e0 = hsy_raised.as.e0; break; default: break; } hsy_drop_394(&(*hsy_v14278_owned)); hsy_str_drop(&(*hsy_v14274_owned)); hsy_drop_131(&(*hsy_v14273_owned)); hsy_drop_608(&(*hsy_v14267_owned)); return hsy_out; } }
                         hsy_drop_394(&(*hsy_v14278_owned));
                     }
                     if ((slots.data[hsy_index((uint64_t)(slot.value), slots.len)].has)) {
@@ -73734,7 +73734,7 @@ HSY_UNUSED static hsy_str hsy_m43_c_ident(hsy_str* name) {
         hsy_drop_1(&(*hsy_v20444_owned));
     }
     {
-        hsy_vector_0 hsy_v20453_vector = ({ hsy_str hsy_v20450_lent = ((hsy_str){(char*)"stdin stdout stderr errno EOF BUFSIZ FILENAME_MAX FOPEN_MAX TMP_MAX L_tmpnam SEEK_SET SEEK_CUR SEEK_END EXIT_SUCCESS EXIT_FAILURE RAND_MAX MB_CUR_MAX NAN INFINITY HUGE_VAL CHAR_BIT", 180, 0}); hsy_str hsy_v20451_lent = ((hsy_str){(char*)" ", 1, 0}); __typeof__(hsy_m1_str__split(&hsy_v20450_lent, &hsy_v20451_lent)) hsy_v20452_result = hsy_m1_str__split(&hsy_v20450_lent, &hsy_v20451_lent); hsy_str_drop(&hsy_v20450_lent); hsy_str_drop(&hsy_v20451_lent); hsy_v20452_result; });
+        hsy_vector_0 hsy_v20453_vector = ({ hsy_str hsy_v20450_lent = ((hsy_str){(char*)"stdin stdout stderr errno EOF BUFSIZ FILENAME_MAX FOPEN_MAX TMP_MAX L_tmpnam SEEK_SET SEEK_CUR SEEK_END EXIT_SUCCESS EXIT_FAILURE RAND_MAX MB_CUR_MAX NAN INFINITY HUGE_VAL CHAR_BIT near far interface hyper pascal cdecl environ linux unix", 237, 0}); hsy_str hsy_v20451_lent = ((hsy_str){(char*)" ", 1, 0}); __typeof__(hsy_m1_str__split(&hsy_v20450_lent, &hsy_v20451_lent)) hsy_v20452_result = hsy_m1_str__split(&hsy_v20450_lent, &hsy_v20451_lent); hsy_str_drop(&hsy_v20450_lent); hsy_str_drop(&hsy_v20451_lent); hsy_v20452_result; });
         hsy_vector_0* hsy_v20448_items = &hsy_v20453_vector;
         HSY_UNUSED hsy_vector_0* hsy_v20454_owned = &hsy_v20453_vector;
         for (size_t hsy_v20449_i = 0; hsy_v20449_i < hsy_v20448_items->len; hsy_v20449_i++) {

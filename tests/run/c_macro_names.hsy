@@ -1,0 +1,27 @@
+from io import print
+
+# Names the C compiler or the system's headers define as macros, on Windows or on Linux.
+manual struct Range:
+    near: i32
+    far: i32
+    interface: i32
+
+manual enum System:
+    linux(unix: i32)
+    pascal(cdecl: i32)
+
+manual fn sum(near: i32, far: i32, hyper: i32) -> i32:
+    return near + far + hyper
+
+manual fn main():
+    const environ: Range = Range(near=1, far=2, interface=3)
+    const linux: i32 = 4
+    const unix: i32 = 5
+    mut pascal: i32 = sum(environ.near, environ.far, environ.interface)
+    pascal += linux + unix
+    match System.linux(pascal):
+        case System.linux(cdecl):
+            print(f"{cdecl}")
+        case System.pascal(interface):
+            print(f"{interface}")
+# expect: 15
