@@ -11,10 +11,10 @@ from json import Value, JsonError
 from diag import Span
 from tables import Where
 from lsp_analysis import Analysis, Found, analyze
-from lsp_text import uri_to_path, path_to_uri, line_at, from_utf16, to_utf16, same_line, is_word_char
+from mark import mark_at
+from lsp_text import uri_to_path, path_to_uri, line_at, from_utf16, to_utf16, same_line
 from lsp_query import Hit, hit_at, hover, definition
 from lsp_complete import Item, complete
-from text import decode
 
 comptime VERSION: str = "0.1.0"
 
@@ -437,26 +437,17 @@ manual fn publish(uri: &str, a: &Analysis):
         mut severity: u32 = 2
         if d.error:
             severity = 1
-        shown.push(f"{{\"range\":{range_of(&source, span.line, span.col)},\"severity\":{severity},\"source\":\"hsy\",\"message\":{quoted(&message)}}}")
+        shown.push(f"{{\"range\":{range_of(&source, span.line, span.col, d.diagnostic.token and d.file == a.file)},\"severity\":{severity},\"source\":\"hsy\",\"message\":{quoted(&message)}}}")
     const params: str = f"{{\"uri\":{quoted(uri)},\"diagnostics\":[" + ",".join(&shown) + "]}"
     notify("textDocument/publishDiagnostics", &params)
 
-# The word at a place, or its first character.
-manual fn range_of(source: &str, line: u32, col: u32) -> str:
+# What an error at a place underlines, in the protocol's words.
+manual fn range_of(source: &str, line: u32, col: u32, token: bool = False) -> str:
     const line_text: str = line_at(source, line)
-    const chars: vector[u32] = decode(&line_text)
-    mut length: u32 = 0
-    mut i: size = 0
-    if col > 0:
-        i = size(col) - 1
-    while i < len(chars) and is_word_char(chars[i]):
-        length += 1
-        i += 1
-    if length == 0:
-        length = 1
+    const (first, length): (u32, u32) = mark_at(&line_text, col, token)
     mut shown_line: u32 = 0
     if line > 0:
         shown_line = line - 1
-    const start: str = f"{{\"line\":{shown_line},\"character\":{to_utf16(&line_text, col)}}}"
-    const end: str = f"{{\"line\":{shown_line},\"character\":{to_utf16(&line_text, col + length)}}}"
+    const start: str = f"{{\"line\":{shown_line},\"character\":{to_utf16(&line_text, first)}}}"
+    const end: str = f"{{\"line\":{shown_line},\"character\":{to_utf16(&line_text, first + length)}}}"
     return f"{{\"start\":{start},\"end\":{end}}}"

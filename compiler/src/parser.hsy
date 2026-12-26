@@ -180,16 +180,16 @@ manual struct Parser:
         const next: Tok = self.advance()
         match &next:
             case Tok.Kw(Kw.Fn):
-                mut f: FnDecl = check self.parse_fn_rest(level, private, span)
+                mut f: FnDecl = check self.parse_fn_rest(level, private)
                 f.decorators = decorators.copy()
                 return Item.Fn(f)
             case Tok.Kw(Kw.Struct):
-                mut s: StructDecl = check self.parse_struct(level, private, span)
+                mut s: StructDecl = check self.parse_struct(level, private)
                 s.doc = doc.copy()
                 s.decorators = decorators.copy()
                 return Item.Struct(s)
             case Tok.Kw(Kw.Enum):
-                mut e: EnumDecl = check self.parse_enum(level, private, span)
+                mut e: EnumDecl = check self.parse_enum(level, private)
                 e.doc = doc.copy()
                 e.decorators = decorators.copy()
                 return Item.Enum(e)
@@ -197,8 +197,10 @@ manual struct Parser:
                 pass
         raise Diagnostic(span=span, message=f"expected `fn`, `struct` or `enum`, found {self.describe(&next)}")
 
-    # A function after `fn`: name, parameters, return type and body.
-    method parse_fn_rest(&mut self, level: Level, private: bool, span: Span) -> FnDecl raises Diagnostic:
+    # A function after `fn`: name, parameters, return type and body. Like every declaration, it is
+    # placed at its name.
+    method parse_fn_rest(&mut self, level: Level, private: bool) -> FnDecl raises Diagnostic:
+        const span: Span = self.span()
         const name: str = check self.expect_ident()
         mut captures: vector[Capture] = []
         if self.at_captures():
@@ -214,9 +216,9 @@ manual struct Parser:
 
     # `@symbol("sqrt")` above binds an `extern fn` of another name to that C function.
     method parse_extern(&mut self, private: bool, decorators: &vector[Decorator]) -> ExternFn raises Diagnostic:
-        const span: Span = self.span()
         check self.expect_kw(Kw.Extern)
         check self.expect_kw(Kw.Fn)
+        const span: Span = self.span()
         const name: str = check self.expect_ident()
         const (params, variadic): (vector[Param], bool) = check self.parse_params()
         if variadic and len(params) == 0:
@@ -232,7 +234,7 @@ manual struct Parser:
         const span: Span = self.span()
         check self.expect_kw(Kw.Comptime)
         if self.eat_kw(Kw.Fn):
-            return Item.ComptimeFn(check self.parse_fn_rest(Level.Manual, private, span))
+            return Item.ComptimeFn(check self.parse_fn_rest(Level.Manual, private))
         if self.at_kw(Kw.If):
             const item: Item = check self.parse_comptime_if_items()
             check refuse_private(private, span)
@@ -343,7 +345,8 @@ manual struct Parser:
     # --- structs, enums, traits and methods ---
 
     # A struct after `struct`: an indented list of fields and methods.
-    method parse_struct(&mut self, level: Level, private: bool, span: Span) -> StructDecl raises Diagnostic:
+    method parse_struct(&mut self, level: Level, private: bool) -> StructDecl raises Diagnostic:
+        const span: Span = self.span()
         const name: str = check self.expect_ident()
         const generics: vector[GenericParam] = check self.parse_generics()
         const traits: vector[(str, Span)] = check self.parse_trait_list()
@@ -401,8 +404,8 @@ manual struct Parser:
 
     # `trait Name:` followed by method signatures, each with or without a default body.
     method parse_trait(&mut self, private: bool) -> TraitDecl raises Diagnostic:
-        const span: Span = self.span()
         check self.expect_kw(Kw.Trait)
+        const span: Span = self.span()
         const name: str = check self.expect_ident()
         check self.open_body()
         mut methods: vector[TraitMethod] = []
@@ -411,7 +414,8 @@ manual struct Parser:
         return TraitDecl(private=private, name=name, methods=methods, span=span)
 
     # An enum after `enum`: one variant per line, with optional fields.
-    method parse_enum(&mut self, level: Level, private: bool, span: Span) -> EnumDecl raises Diagnostic:
+    method parse_enum(&mut self, level: Level, private: bool) -> EnumDecl raises Diagnostic:
+        const span: Span = self.span()
         const name: str = check self.expect_ident()
         const generics: vector[GenericParam] = check self.parse_generics()
         const traits: vector[(str, Span)] = check self.parse_trait_list()
@@ -484,9 +488,9 @@ manual struct Parser:
 
     # `method name(self-or-params) [-> T]: body`; the method takes the struct's level.
     method parse_method(&mut self, level: Level) -> FnDecl raises Diagnostic:
-        const span: Span = self.span()
         const private: bool = self.eat_kw(Kw.Priv)
         check self.expect_kw(Kw.Method)
+        const span: Span = self.span()
         const name: str = check self.expect_ident()
         const generics: vector[GenericParam] = check self.parse_generics()
         const receiver: Optional[Receiver] = check self.parse_receiver()
@@ -498,8 +502,8 @@ manual struct Parser:
 
     # A trait method: its signature, and its body when it has a default one.
     method parse_method_header(&mut self, level: Level) -> TraitMethod raises Diagnostic:
-        const span: Span = self.span()
         check self.expect_kw(Kw.Method)
+        const span: Span = self.span()
         const name: str = check self.expect_ident()
         const receiver: Optional[Receiver] = check self.parse_receiver()
         const params: vector[Param] = check self.parse_params_after_receiver(receiver is not None)
@@ -702,7 +706,7 @@ manual struct Parser:
         return body
 
     method parse_stmt(&mut self) -> StmtId raises Diagnostic:
-        const span: Span = self.span()
+        mut span: Span = self.span()
         mut kind: StmtKind = StmtKind.Pass
         if self.at_kw(Kw.If):
             self.skip()
@@ -721,7 +725,8 @@ manual struct Parser:
             else:
                 self.skip()
             check self.expect_kw(Kw.Fn)
-            kind = StmtKind.Fn(check self.parse_fn_rest(level, False, span))
+            span = self.span()
+            kind = StmtKind.Fn(check self.parse_fn_rest(level, False))
         elif self.at_kw(Kw.Try):
             kind = check self.parse_try()
         elif self.at_kw(Kw.Asm):
@@ -1778,7 +1783,7 @@ manual struct Parser:
 
     method unexpected(&self, expected: &str, owned hint: Optional[str] = None) -> Diagnostic:
         const here: Tok = self.tokens[self.pos].tok.copy()
-        return Diagnostic(span=self.span(), message=f"expected {expected}, found {self.describe(&here)}", hint=hint)
+        return Diagnostic(span=self.span(), message=f"expected {expected}, found {self.describe(&here)}", hint=hint, token=True)
 
     # A token as error messages name it.
     method describe(&self, tok: &Tok) -> str:

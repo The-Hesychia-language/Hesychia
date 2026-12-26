@@ -21,7 +21,7 @@ The Hesychia compiler, `hsy`, written in Hesychia. `bootstrap/` at the root of t
 | `src/cg_types.hsy`, `src/cg_helpers.hsy`, `src/cg_runtime.hsy` | The C types and the functions made for them (drop, copy, equality, show), the checked-arithmetic helpers, and the C runtime taken in from `runtime/` |
 | `src/lsp.hsy`, `src/lsp_analysis.hsy`, `src/lsp_query.hsy`, `src/lsp_complete.hsy`, `src/lsp_text.hsy`, `src/lsp_builtins.hsy` | `hsy lsp`, the language server: messages read and written, each open file loaded with the editor's text and checked while recording what each name leads to, then hover, go to definition and completion from that look |
 | `src/stdlib.hsy` | The standard library, built in: the files of `stdlib/`, taken in with `embed` |
-| `src/format_spec.hsy`, `src/diag.hsy`, `src/text.hsy` | The format after `:` in an f-string; positions and errors; code points: decoding, building texts, character classes |
+| `src/format_spec.hsy`, `src/diag.hsy`, `src/mark.hsy`, `src/text.hsy` | The format after `:` in an f-string; positions and errors; what an error underlines; code points: decoding, building texts, character classes |
 
 In this folder, `hsy build` builds `target/debug/hsy`, a compiler like any other:
 
