@@ -9,6 +9,7 @@ from token import Token
 from ast import ParsedFile
 from text import decode, char_text
 from lsp_text import lines_of, is_word_char
+from lsp_brackets import Bracket, open_brackets, has_comment
 
 # Past this many wrong lines, the file is not looked at.
 comptime MAX_REPAIRS: i32 = 20
@@ -72,6 +73,10 @@ manual fn repair(lines: &mut vector[str], wrong: &Diagnostic) -> Optional[Repair
     if whole != lines[at]:
         lines[at] = whole
         return Repair(line=u32(at + 1), error=wrong.copy(), opened=False)
+    const closed: str = with_brackets_closed(&lines[at])
+    if closed != lines[at]:
+        lines[at] = closed
+        return Repair(line=u32(at + 1), error=wrong.copy(), opened=False)
     const harmless: str = harmless_line(lines, at)
     if harmless == lines[at]:
         return None
@@ -112,6 +117,28 @@ manual fn without_open_dots(line: &str) -> str:
             continue
         out += char_text(chars[i])
     return out
+
+# `f(a, g(b` → `f(a, g(b))`: what is called can then be asked about. A line whose text or
+# comment is where it ends is left as it is.
+manual fn with_brackets_closed(line: &str) -> str:
+    const open: vector[Bracket] = open_brackets(&[line.copy()])
+    mut closers: str = ""
+    for i in range(len(open)):
+        const kind: u32 = open[len(open) - 1 - i].kind
+        if kind == 40:
+            closers += ")"
+        elif kind == 91:
+            closers += "]"
+        elif kind == 123:
+            closers += "}"
+        else:
+            return line.copy()
+    if byte_len(closers) == 0 or has_comment(line):
+        return line.copy()
+    mut kept: str = line.strip(side=Side.End)
+    while kept.ends_with(","):
+        kept = kept.byte_slice(0, byte_len(kept) - 1).strip(side=Side.End)
+    return kept + closers
 
 manual fn rest_of(chars: &vector[u32], start: size) -> str:
     mut out: str = ""

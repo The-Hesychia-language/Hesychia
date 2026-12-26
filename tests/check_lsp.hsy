@@ -306,6 +306,92 @@ manual fn the_standard_library_opens_without_errors(c: &mut Check, dir: &str):
             return
         c.expect(only_message(&s, shutdown) == "0 diagnostics", &f"{name}.hsy: {only_message(&s, shutdown)}")
 
+# The signature shown for a request, with the parameter the cursor is at between `<` and `>`;
+# "" when nothing is shown.
+manual fn signature(s: &Session, id: size) -> str:
+    const result: Value = s.result(id)
+    const all: Optional[Value] = member(&result, "signatures")
+    if all is None:
+        return ""
+    match &all:
+        case Value.List(signatures):
+            const label: str = text_member(&signatures[0], "label")
+            const active: size = size(number_member(&result, "activeParameter"))
+            const parameters: Optional[Value] = member(&signatures[0], "parameters")
+            if parameters is None:
+                return label
+            return marked(&label, &parameters, active)
+        case _:
+            return "not a list"
+
+manual fn marked(label: &str, parameters: &Value, active: size) -> str:
+    match parameters:
+        case Value.List(items):
+            if active >= len(items):
+                return label.copy()
+            const place: Optional[Value] = member(&items[active], "label")
+            if place is None:
+                return label.copy()
+            match &place:
+                case Value.List(ends):
+                    const (start, end): (size, size) = (offset_of(&ends[0]), offset_of(&ends[1]))
+                    return f"{label[0:start]}<{label[start:end]}>{label[end:len(label)]}"
+                case _:
+                    return "not a place"
+        case _:
+            return "not a list"
+
+manual fn offset_of(value: &Value) -> size:
+    match value:
+        case Value.Number(n):
+            return size(n)
+        case _:
+            return 0
+
+# Asks for the signature with `typed` as a line of `main`, the cursor where its `|` is.
+manual fn signature_at(s: &mut Session, typed: &str) -> size:
+    const cursor: Optional[size] = typed.find("|")
+    if cursor is None:
+        panic("a `|` marks the cursor")
+    s.change(&PROGRAM.replace("    q = p.moved(3)\n", f"    q = p.moved(3)\n    {typed.replace("|", "")}\n"))
+    const above: vector[str] = typed.byte_slice(0, cursor).split("\n")
+    mut character: size = byte_len(above[len(above) - 1])
+    if len(above) == 1:
+        character += 4
+    return s.position("textDocument/signatureHelp", 19 + len(above), character)
+
+manual fn signature_help_follows_the_cursor(c: &mut Check, dir: &str, path: &str):
+    const sum: str = "managed fn twice_sum(<a: i64>, b: i64) -> i64"
+    const second: str = "managed fn twice_sum(a: i64, <b: i64>) -> i64"
+    const cases: vector[(str, str)] = [
+        ("twice_sum(|", sum.copy()),
+        ("twice_sum(|)", sum.copy()),
+        ("twice_sum(1, |", second.copy()),
+        ("twice_sum(b=1, a=|)", sum.copy()),
+        ("twice_sum(a == |", sum.copy()),
+        ("twice_sum(\n        1,\n        |", second.copy()),
+        ("print(twice_sum((1), |", second.copy()),
+        ("print(f\"{twice_sum(1, |)}\")", second.copy()),
+        ("print(\"twice_sum(1, |\")", "print(<value>, end=\"\\n\", to=io.stdout)"),
+        ("print(twice_sum(1, 2), |", "print(value, <end=\"\\n\">, to=io.stdout)"),
+        ("p.moved(1).moved(|", "method moved(self, <dx: i64>) -> Point"),
+        ("Point(1, |", "Point(x: i64, <y: i64>)"),
+        ("[1].push(|", ""),
+        ("x = (1 + |", ""),
+        ("x = twice_sum(1, 2)|", ""),
+        ("# twice_sum(|", ""),
+        ("unknown(|", ""),
+    ]
+    mut s: Session = open(path, &PROGRAM)
+    mut asked: vector[size] = []
+    for each in &cases:
+        asked.push(signature_at(&mut s, &each[0]))
+    if not finish(c, &mut s, dir):
+        return
+    for i in range(len(cases)):
+        const shown: str = signature(&s, asked[i])
+        c.expect(shown == cases[i][1], &f"signature at {cases[i][0]}: {shown}")
+
 manual fn check_lsp(c: &mut Check):
     const dir: str = workspace(c, "lsp")
     const path: str = fs.join(&dir, "main.hsy")
@@ -319,3 +405,4 @@ manual fn check_lsp(c: &mut Check):
     the_standard_library_opens_without_errors(c, &dir)
     every_error_is_shown(c, &dir, &path)
     an_error_has_no_echo(c, &dir, &path)
+    signature_help_follows_the_cursor(c, &dir, &path)

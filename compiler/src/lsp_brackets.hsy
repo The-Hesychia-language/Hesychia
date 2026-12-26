@@ -1,0 +1,112 @@
+# The brackets open at a place of a text that may not parse, texts and comments left out. The
+# `{}` of an f-string hold code; every other text ends with its line at the latest.
+
+from text import decode, char_text
+from lsp_text import is_word_char
+
+# `"`, and what stands for the start of an f-string and of a raw string.
+priv comptime QUOTE: u32 = 34
+priv comptime FORMATTED: u32 = 102
+priv comptime RAW: u32 = 114
+
+# A bracket that is open, or a text the lines end in.
+manual struct Bracket:
+    # The character that opens it, or `QUOTE`, `FORMATTED` or `RAW`.
+    kind: u32
+    # Its line among those read, and its index there in characters.
+    line: size
+    at: size
+    # How many commas are directly in it, and the name of a `name=` since the last one.
+    commas: size = 0
+    named: Optional[str] = None
+
+    method is_text(&self) -> bool:
+        return self.kind == QUOTE or self.kind == FORMATTED or self.kind == RAW
+
+# The brackets open at the end of `lines`, the outermost first. A closing bracket that opens
+# before them is passed over.
+manual fn open_brackets(lines: &vector[str]) -> vector[Bracket]:
+    mut open: vector[Bracket] = []
+    for i in range(len(lines)):
+        # Only the last line may end inside a text.
+        while len(open) > 0 and open[len(open) - 1].is_text():
+            _ = open.pop()
+        read_line(&decode(&lines[i]), i, &mut open)
+    return open
+
+# Whether the line ends in a comment.
+manual fn has_comment(line: &str) -> bool:
+    mut open: vector[Bracket] = []
+    return read_line(&decode(line), 0, &mut open)
+
+# Follows the brackets of a line. Returns whether it ends in a comment.
+priv manual fn read_line(chars: &vector[u32], line: size, open: &mut vector[Bracket]) -> bool:
+    mut i: size = 0
+    while i < len(chars):
+        if len(open) > 0 and open[len(open) - 1].is_text():
+            i = read_in_text(chars, i, line, open)
+            continue
+        if chars[i] == 35:
+            return True
+        read_in_code(chars, i, line, open)
+        i += 1
+    return False
+
+# One step inside a text, from `i`; gives where the next one starts.
+priv manual fn read_in_text(chars: &vector[u32], i: size, line: size, open: &mut vector[Bracket]) -> size:
+    const kind: u32 = open[len(open) - 1].kind
+    if chars[i] == 92 and kind != RAW:
+        return i + 2
+    if chars[i] == QUOTE:
+        _ = open.pop()
+    elif chars[i] == 123 and kind == FORMATTED:
+        if i + 1 < len(chars) and chars[i + 1] == 123:
+            return i + 2
+        open.push(Bracket(kind=123, line=line, at=i))
+    return i + 1
+
+priv manual fn read_in_code(chars: &vector[u32], i: size, line: size, open: &mut vector[Bracket]):
+    const c: u32 = chars[i]
+    if c == QUOTE:
+        open.push(Bracket(kind=text_kind(chars, i), line=line, at=i))
+    elif c == 40 or c == 91 or c == 123:
+        open.push(Bracket(kind=c, line=line, at=i))
+    elif len(open) == 0:
+        return
+    elif c == 41 or c == 93 or c == 125:
+        _ = open.pop()
+    elif c == 44:
+        const last: size = len(open) - 1
+        open[last].commas += 1
+        open[last].named = None
+    elif c == 61 and names_argument(chars, i):
+        const last: size = len(open) - 1
+        open[last].named = word_before(chars, i)
+
+priv manual fn text_kind(chars: &vector[u32], quote: size) -> u32:
+    const prefix: str = word_before(chars, quote)
+    if quote > 0 and prefix == "f" and chars[quote - 1] == FORMATTED:
+        return FORMATTED
+    if quote > 0 and prefix == "r" and chars[quote - 1] == RAW:
+        return RAW
+    return QUOTE
+
+# The `=` at `i` is that of `name=`, not of `==`, `<=`, `>=` or `!=`.
+priv manual fn names_argument(chars: &vector[u32], i: size) -> bool:
+    if i == 0 or (i + 1 < len(chars) and chars[i + 1] == 61):
+        return False
+    const before: u32 = chars[i - 1]
+    return before != 61 and before != 60 and before != 62 and before != 33
+
+# The word that ends before `end`, spaces between them left out; "" when there is none.
+manual fn word_before(chars: &vector[u32], end: size) -> str:
+    mut stop: size = end
+    while stop > 0 and chars[stop - 1] == 32:
+        stop -= 1
+    mut start: size = stop
+    while start > 0 and is_word_char(chars[start - 1]):
+        start -= 1
+    mut word: str = ""
+    for i in range(start, stop):
+        word += char_text(chars[i])
+    return word

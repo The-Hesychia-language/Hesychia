@@ -629,7 +629,7 @@ hsy build examples/milestone.hsy --release -o milestone
 | `... --bin <name>` | Builds or runs only that `[[bin]]`; `hsy run` needs it when the project has several |
 | `hsy build ... --target <triple>` | Builds for another machine: `x86_64-windows-gnu`, `aarch64-linux-gnu`, `x86_64-linux-musl`, `aarch64-macos`... A project puts the binary in `target/<triple>/debug/`; Windows binaries end in `.exe`, are linked statically, and give their main thread 8 MiB of stack, as Linux and macOS do |
 | `... --warn-copies` | Shows each copy that `managed` code inserts, and why |
-| `hsy lsp` | The language server editors start, on standard input and output: errors as you type, hover, go to definition, completion |
+| `hsy lsp` | The language server editors start, on standard input and output: errors as you type, hover, go to definition, completion, the parameters of a call |
 
 The C compiler is `cc` for the host, and the usual cross compiler for another target: `<arch>-w64-mingw32-gcc` for Windows, `<arch>-linux-<env>-gcc` for Linux. `CC_<triple>` (with `_` for `-`, as in `CC_x86_64_windows_gnu`) names another one; so does `CC` when the command builds for a single target. MSVC cannot build the generated C, and macOS needs `CC_<triple>`.
 
@@ -732,11 +732,12 @@ The extension for [Zed](https://zed.dev) lives in its own repository, [Zed-LSP](
 - the compiler's errors and warnings as you type;
 - on hover, the declaration of a function, method, type, field or enum case with the comment above it, the type of a variable, and what a built-in such as `print` does;
 - go to definition, into the standard library too;
-- completion of what a module exports, the fields and methods of a value, the cases of an enum, and the names in scope.
+- completion of what a module exports, the fields and methods of a value, the cases of an enum, and the names in scope;
+- the parameters of the call being typed, the one at the cursor marked: by its place, or by its name after `name=`.
 
 A comment written right above a declaration is what hover shows: document a function there.
 
-Completion, hover and go to definition go on working in a file with errors. A line that does not parse yet, such as `p.`, is left out while the rest of the file is looked at.
+Completion, hover, go to definition and signature help go on working in a file with errors. A line that does not parse yet, such as `p.`, is left out while the rest of the file is looked at.
 
 Every error is shown at once, one per function at most, where `hsy build` stops at the first. Some wait for others to be fixed, since they may only be their echo:
 
@@ -775,11 +776,11 @@ tests/check.sh programs lsp    # some of them
 
 | Suite | What it checks |
 | --- | --- |
-| `programs` | Every program in `tests/run` is built in debug and release, its output compared with its `# expect:` lines (`# expect-debug:` / `# expect-release:` for one mode); its generated C must compile with `-Wall -Wextra -Werror`, and, when `valgrind` is installed, the debug build must free all its memory and touch only valid memory. Programs in `tests/fail` must be rejected with their `# error:` text; `tests/mistakes` holds common mistakes, and the full message of each program of both, with its hint and position, must be the one in `tests/messages.txt`; programs in `tests/panic` must stop at runtime (built in release, or in debug with `# build: debug`), with their `# stderr:` text. Helper modules live in `lib/` subfolders. The `app_*` programs are small whole programs: a word count through files and CSV, a search tree, accounts with errors and JSON, a pipeline of threads |
+| `programs` | Every program in `tests/run` is built in debug and release, its output compared with its `# expect:` lines (`# expect-debug:` / `# expect-release:` for one mode); its generated C must compile with `-Wall -Wextra -Werror`, and, when `valgrind` is installed, the debug build must also end well under it, within 5 minutes, free all its memory and touch only valid memory (`# no-valgrind:` says why a program cannot run there). Programs in `tests/fail` must be rejected with their `# error:` text; `tests/mistakes` holds common mistakes, and the full message of each program of both, with its hint and position, must be the one in `tests/messages.txt`; programs in `tests/panic` must stop at runtime (built in release, or in debug with `# build: debug`), with their `# stderr:` text. Helper modules live in `lib/` subfolders. The `app_*` programs are small whole programs: a word count through files and CSV, a search tree, accounts with errors and JSON, a pipeline of threads |
 | `testing` | `hsy test` on `tests/testing/checks.hsy`: what each test prints, a filter by name, and the tests left out of `hsy run` |
 | `projects` | `hsy new`, path and Git dependencies and the lock, `hsy add`, `remove`, `update` and `list`, `.env` read by `hsy run`, settings (targets, C libraries, `heap_threshold`), `[[bin]]` and its attached files, and a quine of a project, in `target/tmp/projects` |
 | `toml` | The module `toml` on about 800 texts, valid, invalid and damaged: `tests/toml/reader.hsy` must print the values `tests/toml/cases.json` expects, or refuse the text |
-| `lsp` | `hsy lsp`, driven as an editor drives it: hover, go to definition, errors published, all at once and without echoes, completion while a line is typed or in a file with errors, and the standard library's own files |
+| `lsp` | `hsy lsp`, driven as an editor drives it: hover, go to definition, signature help, errors published, all at once and without echoes, completion while a line is typed or in a file with errors, and the standard library's own files |
 | `bootstrap` | The C in `bootstrap/` is what the compiler writes for its own sources, for every target: run `bootstrap/update.sh` after a change to `compiler/` |
 | `fuzz` | Not run by default, long: every test program, damaged in small ways (lines removed, swapped or cut, pieces of the language put in at random), is compiled: the compiler must accept it or reject it with a message, finish within 20 seconds, and write C that compiles. `HSY_FUZZ` sets the damaged copies per program (8 by default), `HSY_FUZZ_SEED` the seed, `HSY_FUZZ_ONLY` a part of the names to keep; what fails stays in `target/tmp/fuzz-<seed>` |
 | `record` | Not run by default: writes `tests/messages.txt` again, after a change to a message; its diff shows each one before and after |

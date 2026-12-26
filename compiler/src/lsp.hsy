@@ -15,6 +15,7 @@ from mark import mark_at
 from lsp_text import uri_to_path, path_to_uri, line_at, from_utf16, to_utf16, same_line
 from lsp_query import Hit, hit_at, hover, definition
 from lsp_complete import Item, complete
+from lsp_signature import Help, signature_help
 
 comptime VERSION: str = "0.2.0"
 
@@ -295,13 +296,15 @@ manual fn answer(server: &Server, id: &Value, asked: &str, params: &Value):
         reply(id, &definition_of(server, params))
     elif asked == "textDocument/completion":
         reply(id, &completion_of(server, params))
+    elif asked == "textDocument/signatureHelp":
+        reply(id, &signature_of(server, params))
     else:
         const message: str = quoted(&f"`{asked}` is not supported")
         send(&f"{{\"jsonrpc\":\"2.0\",\"id\":{json.to_text(id)},\"error\":{{\"code\":-32601,\"message\":{message}}}}}")
 
 manual fn capabilities() -> str:
     const sync: str = "{\"openClose\":true,\"change\":1,\"save\":true}"
-    const provided: str = f"{{\"textDocumentSync\":{sync},\"hoverProvider\":true,\"definitionProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\"]}}}}"
+    const provided: str = f"{{\"textDocumentSync\":{sync},\"hoverProvider\":true,\"definitionProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\"]}},\"signatureHelpProvider\":{{\"triggerCharacters\":[\"(\",\",\"]}}}}"
     return f"{{\"capabilities\":{provided},\"serverInfo\":{{\"name\":\"hsy\",\"version\":{quoted(&VERSION)}}}}}"
 
 # The file and the cursor of a request: its URI, and (line, column) from 1 in characters.
@@ -412,6 +415,32 @@ manual fn add_entries(look: &Analysis, doc: &str, line: u32, col: u32, seen: &mu
         if byte_len(item.doc) > 0:
             entry += f",\"documentation\":{{\"kind\":\"markdown\",\"value\":{quoted(&item.doc)}}}"
         entries.push(entry + "}")
+
+manual fn signature_of(server: &Server, params: &Value) -> str:
+    const at: Optional[(str, u32, u32)] = cursor(server, params)
+    if at is None:
+        return "null"
+    const doc: str = server.docs[at[0]].text.copy()
+    for look in &server.docs[at[0]].now:
+        const found: Optional[Help] = signature_help(look, &doc, at[1], at[2])
+        if found is not None:
+            return help_text(&found)
+    for look in &server.docs[at[0]].good:
+        const found: Optional[Help] = signature_help(look, &doc, at[1], at[2])
+        if found is not None:
+            return help_text(&found)
+    return "null"
+
+manual fn help_text(help: &Help) -> str:
+    mut shown: vector[str] = []
+    for each in &help.parameters:
+        const start: u32 = to_utf16(&help.label, each[0])
+        const end: u32 = to_utf16(&help.label, each[1])
+        shown.push(f"{{\"label\":[{start},{end}]}}")
+    mut signature: str = f"{{\"label\":{quoted(&help.label)},\"parameters\":[" + ",".join(&shown) + "]"
+    if byte_len(help.doc) > 0:
+        signature += f",\"documentation\":{{\"kind\":\"markdown\",\"value\":{quoted(&help.doc)}}}"
+    return f"{{\"signatures\":[{signature}}}],\"activeSignature\":0,\"activeParameter\":{help.active}}}"
 
 # The compiler's errors and warnings for the file; the first error of each other file is shown
 # on the first line.
