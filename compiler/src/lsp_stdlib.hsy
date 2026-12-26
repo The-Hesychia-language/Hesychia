@@ -1,0 +1,106 @@
+# The standard library in the editor: its files written where they can be opened, and known for
+# what they are when they are looked at.
+
+import fs
+from driver import temp_dir
+from paths import ancestors, join, parent, same_place
+from stdlib import PRELUDE, MODULES, stdlib_source
+from lsp_analysis import Analysis
+
+comptime VERSION: str = "0.2.0"
+
+# A standard module open in the editor: its name, the path errors show for it, and the folder
+# that holds the library's files.
+manual struct Standard:
+    name: str
+    shown: str
+    folder: str
+
+# The standard module `path` holds. The library's folder is the one with a `prelude.hsy`: no
+# program can have a module of that name.
+manual fn standard_module(path: &str) -> Optional[Standard]:
+    for folder in ancestors(path):
+        if not fs.kind(&join(&folder, "prelude.hsy"), fs.Kind.File):
+            continue
+        for name in names():
+            if same_place(&join(&folder, &relative(&name)), path):
+                return Standard(name=name.copy(), shown=f"<stdlib>/{name}.hsy", folder=folder.copy())
+        return None
+    return None
+
+manual fn names() -> vector[str]:
+    mut all: vector[str] = MODULES.split(" ")
+    all.push(PRELUDE.copy())
+    return all
+
+# `ai.llm` → `ai/llm.hsy`.
+manual fn relative(name: &str) -> str:
+    return name.replace(".", "/") + ".hsy"
+
+# The library as its folder has it, by the paths errors show, with the open files as they are
+# in the editor. A module missing there is the one built in.
+manual fn standard_texts(standard: &Standard, open: &dict[str, str]) -> dict[str, str]:
+    mut texts: dict[str, str] = dict()
+    for name in names():
+        const path: str = join(&standard.folder, &relative(&name))
+        mut text: Optional[str] = open.get(&path)
+        if text is None:
+            text = read(&path)
+        if text is not None:
+            texts[f"<stdlib>/{name}.hsy"] = text
+    return texts
+
+manual fn read(path: &str) -> Optional[str]:
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(path)
+        return str.from_bytes(&bytes)
+    except fs.IoError as _:
+        return None
+
+# The name of the standard module errors show as `path`.
+manual fn shown_name(path: &str) -> Optional[str]:
+    if not path.starts_with("<stdlib>/") or not path.ends_with(".hsy"):
+        return None
+    return path.byte_slice(9, byte_len(path) - 4)
+
+# The file of the library's folder errors show as `path`; any other path as it is.
+manual fn file_of(standard: &Standard, path: &str) -> str:
+    const name: Optional[str] = shown_name(path)
+    if name is None:
+        return path.copy()
+    const file: str = join(&standard.folder, &relative(&name))
+    if fs.kind(&file, fs.Kind.File):
+        return file
+    return path.copy()
+
+# The path of a source. A file of the standard library is written to a folder of its own the
+# first time, so that the editor can open it, with the prelude that tells what the folder is.
+manual fn on_disk(a: &Analysis, file: size) -> Optional[str]:
+    if file >= len(a.paths):
+        return None
+    const path: str = a.paths[file].copy()
+    const name: Optional[str] = shown_name(&path)
+    if name is None:
+        return path
+    const folder: str = join(&temp_dir(), &f"hsy-{VERSION}-stdlib")
+    const prelude: Optional[str] = stdlib_source(&PRELUDE)
+    if prelude is None or not write(&join(&folder, "prelude.hsy"), &prelude):
+        return None
+    const target: str = join(&folder, &relative(&name))
+    if not write(&target, &a.text(file)):
+        return None
+    return target
+
+# Writes a file unless it already holds `text`. Returns whether it holds it.
+manual fn write(target: &str, text: &str) -> bool:
+    const found: Optional[str] = read(target)
+    if found is not None and found == text:
+        return True
+    try:
+        const folder: Optional[str] = parent(target)
+        if folder is not None:
+            check fs.make_dir(&folder, parents=True)
+        check fs.write_bytes(target, &text.bytes())
+        return True
+    except fs.IoError as _:
+        return False

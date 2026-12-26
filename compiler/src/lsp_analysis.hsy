@@ -12,6 +12,8 @@ from resolve import Named, names_with
 from signer import sign_all
 from checker import Checked, Unsupported, check_program
 from platform import host
+from lsp_recover import Recovered, recovered
+from lsp_stdlib import Standard, standard_module, standard_texts, file_of
 import fs
 
 @derive(Equal)
@@ -58,8 +60,11 @@ manual struct Analysis:
     # The program's sources: their paths and texts, by number.
     paths: vector[str]
     texts: vector[str]
-    # The file being looked at.
+    # The file being looked at, and its module.
     file: size
+    module: size
+    # Its text as it was typed; the one in `texts` may leave out what does not parse.
+    typed: str
     modules: vector[ModuleInfo]
     decls: vector[Decl]
     refs: vector[Ref]
@@ -91,29 +96,47 @@ manual struct Analysis:
         return None
 
 # Loads and checks `path` as the root of its project, with `text` and the other open files in
-# place of what is on disk.
+# place of what is on disk. A file with syntax errors is looked at without the lines they are
+# on, and only the first of them is reported: what is left may miss names those lines gave.
 manual fn analyze(path: &str, text: &str, open: &dict[str, str]) -> Analysis:
-    mut a: Analysis = Analysis(paths=[path.copy()], texts=[text.copy()], file=0, modules=[], decls=[], refs=[], diagnostics=[], checked=False)
-    const project: Project = project_of(path)
+    mut a: Analysis = Analysis(paths=[path.copy()], texts=[text.copy()], file=0, module=0, typed=text.copy(), modules=[], decls=[], refs=[], diagnostics=[], checked=False)
+    const kept: Recovered = recovered(text)
+    const standard: Optional[Standard] = standard_module(path)
+    if standard is None:
+        look(&project_of(path), path, &kept.text, open, &mut a)
+    else:
+        look_at_standard(&standard, &kept.text, open, &mut a)
+    const wrong: Optional[Diagnostic] = kept.error.copy()
+    if wrong is not None:
+        a.diagnostics = [Found(file=a.file, diagnostic=wrong, error=True)]
+        a.checked = False
+    return a
+
+# A file of the standard library, in the folder the editor opened it from: imported by an empty
+# program, as only a standard module may do what it does.
+manual fn look_at_standard(standard: &Standard, text: &str, open: &dict[str, str], a: &mut Analysis):
+    mut texts: dict[str, str] = standard_texts(standard, open)
+    texts[standard.shown.copy()] = text.copy()
+    mut main: str = ""
+    if standard.name != "prelude":
+        main = f"import {standard.name}\n"
+    const path: str = "<editor>/main.hsy"
+    look(&single_file(&path), &path, &main, &texts, a)
+    for i in range(len(a.paths)):
+        if a.paths[i] == standard.shown:
+            a.file = i
+        a.paths[i] = file_of(standard, &a.paths[i])
+    for i in range(len(a.modules)):
+        if a.modules[i].name == standard.name:
+            a.module = i
+
+manual fn look(project: &Project, path: &str, text: &str, open: &dict[str, str], a: &mut Analysis):
     mut program: Program = Program(modules=[], files=[], sources=[], module_files=[])
     try:
-        program = check load(&project, path, text.copy(), &fs.stem(path), None, open.copy())
+        program = check load(project, path, text.copy(), &fs.stem(path), None, open.copy())
     except LoadError as e:
-        mut file: size = 0
-        if e.path != path:
-            a.paths.push(e.path.copy())
-            mut shown: str = ""
-            try:
-                const bytes: vector[u8] = check fs.read_bytes(&e.path)
-                const read: Optional[str] = str.from_bytes(&bytes)
-                if read is not None:
-                    shown = read
-            except fs.IoError as _:
-                pass
-            a.texts.push(shown)
-            file = 1
-        a.diagnostics.push(Found(file=file, diagnostic=e.diagnostic.copy(), error=True))
-        return a
+        note_load_error(a, path, open, &e)
+        return
     a.paths = program.sources.copy()
     a.texts = []
     for _ in range(len(a.paths)):
@@ -121,9 +144,30 @@ manual fn analyze(path: &str, text: &str, open: &dict[str, str]) -> Analysis:
     for i in range(len(program.modules)):
         a.texts[program.module_files[i]] = program.modules[i].text.copy()
     a.file = program.module_files[0]
-    index(&program, &mut a)
-    check_loaded(&mut program, &project, &mut a)
-    return a
+    index(&program, a)
+    check_loaded(&mut program, project, a)
+
+manual fn note_load_error(a: &mut Analysis, path: &str, open: &dict[str, str], e: &LoadError):
+    mut file: size = 0
+    if e.path != path:
+        file = 1
+        a.paths.push(e.path.copy())
+        a.texts.push(text_of(&e.path, open))
+    a.diagnostics.push(Found(file=file, diagnostic=e.diagnostic.copy(), error=True))
+
+# A file's text: the editor's, or the one on disk; "" when it cannot be read.
+manual fn text_of(path: &str, open: &dict[str, str]) -> str:
+    const opened: Optional[str] = open.get(path)
+    if opened is not None:
+        return opened
+    try:
+        const bytes: vector[u8] = check fs.read_bytes(path)
+        const read: Optional[str] = str.from_bytes(&bytes)
+        if read is not None:
+            return read
+    except fs.IoError as _:
+        pass
+    return ""
 
 manual fn project_of(path: &str) -> Project:
     mut dir: str = "."

@@ -74,7 +74,8 @@ manual struct Found:
 # The program whose main file, at `main_path` in the first package of `project`, holds `text`,
 # built as the binary `bin`: its modules, its files, and the methods `@derive` adds. With `test`,
 # the program runs that `@test` function of the main file instead of its `main`. With `open`,
-# for the editor, the files open in it are read from there, and `@test` functions are kept.
+# for the editor, the files open in it are read from there, and `@test` functions are kept; a
+# standard module goes by the path errors show for it, `<stdlib>/name.hsy`.
 manual fn load(project: &Project, main_path: &str, owned text: str, bin: &str, owned test: Optional[str] = None, owned open: Optional[dict[str, str]] = None) -> Program raises LoadError:
     mut graph: Graph = check graph(project, main_path, text, &test, &open)
     mut modules: vector[Module] = graph.modules.take()
@@ -135,9 +136,7 @@ manual fn graph(project: &Project, main_path: &str, owned text: str, test: &Opti
     mut seen: set[str] = set[str]()
     seen.add("main")
     seen.add(PRELUDE.copy())
-    const prelude: Optional[str] = stdlib_source(&PRELUDE)
-    if prelude is None:
-        panic("the prelude is built in")
+    const prelude: str = standard_text(&PRELUDE, open)
     mut queue: vector[Pending] = [Pending(name="main", shown=main_path.copy(), text=text, package=0, source=0), Pending(name=PRELUDE.copy(), shown=stdlib_path(&PRELUDE), text=prelude, package=None, source=1)]
     mut sources: vector[str] = [main_path.copy(), stdlib_path(&PRELUDE)]
     mut module_files: vector[size] = []
@@ -367,17 +366,24 @@ manual fn is_stdlib(name: &str) -> bool:
 manual fn stdlib_path(name: &str) -> str:
     return f"<stdlib>/{name}.hsy"
 
+# The text of a standard module: the editor's, or the one built in.
+manual fn standard_text(name: &str, open: &Optional[dict[str, str]]) -> str:
+    if open is not None:
+        const opened: Optional[str] = open.get(&stdlib_path(name))
+        if opened is not None:
+            return opened
+    const text: Optional[str] = stdlib_source(name)
+    if text is None:
+        panic("a standard module is built in")
+    return text
+
 # The text of the module `found`, named `full`, which `importer` imports at `span`.
 manual fn read(found: &Found, owned full: str, span: Span, importer: &str, open: &Optional[dict[str, str]]) -> Pending raises LoadError:
     const path: Optional[str] = found.path.copy()
     if path is None:
-        const text: Optional[str] = stdlib_source(&full)
-        if text is None:
-            panic("a standard module")
-        return Pending(name=full.copy(), shown=stdlib_path(&full), text=text, package=None)
-    const editor: Optional[dict[str, str]] = open.copy()
-    if editor is not None:
-        const opened: Optional[str] = editor.get(&path)
+        return Pending(name=full.copy(), shown=stdlib_path(&full), text=standard_text(&full, open), package=None)
+    if open is not None:
+        const opened: Optional[str] = open.get(&path)
         if opened is not None:
             return Pending(name=full, shown=path, text=opened, package=found.package)
     mut text: Optional[str] = None

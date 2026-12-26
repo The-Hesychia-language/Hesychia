@@ -16,12 +16,13 @@ from lsp_text import uri_to_path, path_to_uri, line_at, from_utf16, to_utf16, sa
 from lsp_query import Hit, hit_at, hover, definition
 from lsp_complete import Item, complete
 
-comptime VERSION: str = "0.1.0"
+comptime VERSION: str = "0.2.0"
 
 manual struct Doc:
     path: str
     text: str
-    # The latest look at the file, and the latest one without errors: each empty or one.
+    # The latest look at the file that loaded, when it has errors, and the latest one without:
+    # each empty or one.
     now: vector[Analysis]
     good: vector[Analysis]
 
@@ -275,11 +276,12 @@ manual fn analyze_dirty(server: &mut Server):
         const text: str = server.docs[uri].text.copy()
         const found: Analysis = analyze(&path, &text, &open)
         publish(uri, &found)
-        server.docs[uri].now.clear()
         if found.checked:
+            server.docs[uri].now.clear()
             server.docs[uri].good.clear()
             server.docs[uri].good.push(found)
-        else:
+        elif len(found.decls) > 0:
+            server.docs[uri].now.clear()
             server.docs[uri].now.push(found)
 
 manual fn answer(server: &Server, id: &Value, asked: &str, params: &Value):
@@ -334,7 +336,7 @@ manual fn hover_of(server: &Server, params: &Value) -> str:
 
 # The line of a look at the file for the cursor's line, and what is there.
 manual fn hit_in(a: &Analysis, doc: &str, line: u32, col: u32) -> Optional[Hit]:
-    const then: Optional[u32] = same_line(doc, &a.text(a.file), line)
+    const then: Optional[u32] = same_line(doc, &a.typed, line)
     if then is None:
         return None
     return hit_at(a, then, col)
@@ -378,7 +380,7 @@ manual fn definition_by(look: &Analysis, doc: &str, line: u32, col: u32) -> Opti
     mut shown: str = ""
     if place.file == look.file:
         # A place in this file is given where its line is now.
-        const now: Optional[u32] = same_line(&look.text(look.file), doc, place.line)
+        const now: Optional[u32] = same_line(&look.typed, doc, place.line)
         if now is None:
             return None
         shown = range_of(doc, now, place.col)
@@ -391,34 +393,30 @@ manual fn completion_of(server: &Server, params: &Value) -> str:
     if at is None:
         return "[]"
     const doc: str = server.docs[at[0]].text.copy()
-    # While a file is typed it rarely loads: the last look that loaded knows its names.
-    mut found: Optional[str] = completion_in(&server.docs[at[0]].now, &doc, at[1], at[2])
-    if found is None:
-        found = completion_in(&server.docs[at[0]].good, &doc, at[1], at[2])
-    if found is None:
-        return "[]"
-    return found
-
-manual fn completion_in(looks: &vector[Analysis], doc: &str, line: u32, col: u32) -> Optional[str]:
-    if len(looks) == 0:
-        return None
-    return completion_by(&looks[0], doc, line, col)
-
-manual fn completion_by(look: &Analysis, doc: &str, line: u32, col: u32) -> Optional[str]:
-    if len(look.decls) == 0:
-        return None
+    # The latest look first: the last one without errors may know names it missed.
     mut entries: vector[str] = []
+    mut seen: set[str] = set()
+    for look in &server.docs[at[0]].now:
+        add_entries(look, &doc, at[1], at[2], &mut seen, &mut entries)
+    for look in &server.docs[at[0]].good:
+        add_entries(look, &doc, at[1], at[2], &mut seen, &mut entries)
+    return "[" + ",".join(&entries) + "]"
+
+# What a look at the file offers at the cursor, but the names already `seen`.
+manual fn add_entries(look: &Analysis, doc: &str, line: u32, col: u32, seen: &mut set[str], entries: &mut vector[str]):
     for item in complete(look, doc, line, col):
+        if item.label in seen:
+            continue
+        seen.add(item.label.copy())
         mut entry: str = f"{{\"label\":{quoted(&item.label)},\"kind\":{item.kind},\"detail\":{quoted(&item.detail)}"
         if byte_len(item.doc) > 0:
             entry += f",\"documentation\":{{\"kind\":\"markdown\",\"value\":{quoted(&item.doc)}}}"
         entries.push(entry + "}")
-    return "[" + ",".join(&entries) + "]"
 
 # The compiler's errors and warnings for the file; an error in another file is shown on the
 # first line.
 manual fn publish(uri: &str, a: &Analysis):
-    const source: str = a.text(a.file)
+    const source: str = a.typed.copy()
     mut shown: vector[str] = []
     for d in &a.diagnostics:
         if not d.error and d.file != a.file:

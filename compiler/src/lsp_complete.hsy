@@ -29,7 +29,7 @@ manual fn complete(a: &Analysis, now: &str, line: u32, col: u32) -> vector[Item]
         start -= 1
     mut items: vector[Item] = []
     if start > 0 and chars[start - 1] == 46:
-        const then: Optional[u32] = same_line(now, &a.text(a.file), line)
+        const then: Optional[u32] = same_line(now, &a.typed, line)
         mut before: vector[u32] = []
         for i in range(start - 1):
             before.push(chars[i])
@@ -189,7 +189,7 @@ manual fn returned(signature: &str) -> Optional[str]:
 manual fn alias(a: &Analysis, name: &str) -> Optional[size]:
     if len(a.modules) == 0:
         return None
-    for pair in &a.modules[0].aliases:
+    for pair in &a.modules[a.module].aliases:
         if pair[0] == name:
             return a.module_named(&pair[1])
     return None
@@ -229,10 +229,10 @@ manual fn base_type(ty: &str) -> str:
 manual fn names(a: &Analysis, line: u32) -> vector[Item]:
     mut items: vector[Item] = locals(a, line)
     for d in &a.decls:
-        if d.module == 0 and d.owner is None:
+        if d.module == a.module and d.owner is None:
             items.push(item(a, d))
     if len(a.modules) > 0:
-        for each in &a.modules[0].names:
+        for each in &a.modules[a.module].names:
             const module: Optional[size] = a.module_named(&each[1])
             if module is not None:
                 const none: Optional[str] = None
@@ -241,7 +241,7 @@ manual fn names(a: &Analysis, line: u32) -> vector[Item]:
                     mut shown: Item = item(a, &found)
                     shown.label = each[0].copy()
                     items.push(shown)
-        for pair in &a.modules[0].aliases:
+        for pair in &a.modules[a.module].aliases:
             items.push(Item(label=pair[0].copy(), kind=9, detail=f"import {pair[1]}", doc=""))
     const prelude: Optional[size] = a.module_named("prelude")
     if prelude is not None:

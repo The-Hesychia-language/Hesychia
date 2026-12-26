@@ -263,33 +263,23 @@ manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdli
         c.out.push(empty_lowered(""))
     collect_generics(tables, &mut c, items)
     check infer_modes(tables, &mut c, items)
+    mut failed: Optional[Located] = None
     for module in range(len(items)):
         c.module = module
         for item in &items[module]:
             # What a declaration changed is never put back once it is checked.
             c.journal.clear()
-            match item:
-                case Item.Fn(f):
-                    check check_fn(tables, &mut c, f)
-                case Item.Struct(s):
-                    if len(s.generics) == 0:
-                        open_methods(&mut c, &s.name)
-                        check check_methods(tables, &mut c, &s.methods, &s.name)
-                        c.methods_open = False
-                case Item.Enum(e):
-                    if len(e.generics) == 0:
-                        open_methods(&mut c, &e.name)
-                        check check_methods(tables, &mut c, &e.methods, &e.name)
-                        c.methods_open = False
-                case Item.Global(g):
-                    check check_global(tables, &mut c, &g)
-                    export_global(tables, &mut c, &g)
-                case Item.Extern(e):
-                    mut out: vector[Lowered] = c.out.take()
-                    out[module].items.push(LoweredItem.Extern(copy_extern(&tables.asts[module], &mut out[module], e)))
-                    c.out = out
-                case _:
-                    pass
+            try:
+                check check_declaration(tables, &mut c, item)
+            except Located as e:
+                # The editor also asks about the names of the declarations after the error.
+                if not tables.recording:
+                    raise e
+                if failed is None:
+                    failed = e
+                leave_declaration(&mut c)
+    if failed is not None:
+        raise failed
     check check_instances(tables, &mut c)
     # Each warning once, though generic bodies are checked again.
     mut said: vector[Located] = []
@@ -309,6 +299,47 @@ manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdli
         else:
             warnings.push(w.copy())
     return Checked(warnings=warnings, copies=copies, modules=c.out.take())
+
+# Checks a declaration, and copies it into its module's checked program.
+manual fn check_declaration(tables: &mut Tables, c: &mut Checker, item: &Item) raises Located | Unsupported:
+    match item:
+        case Item.Fn(f):
+            check check_fn(tables, c, f)
+        case Item.Struct(s):
+            if len(s.generics) == 0:
+                open_methods(c, &s.name)
+                check check_methods(tables, c, &s.methods, &s.name)
+                c.methods_open = False
+        case Item.Enum(e):
+            if len(e.generics) == 0:
+                open_methods(c, &e.name)
+                check check_methods(tables, c, &e.methods, &e.name)
+                c.methods_open = False
+        case Item.Global(g):
+            check check_global(tables, c, &g)
+            export_global(tables, c, &g)
+        case Item.Extern(e):
+            mut out: vector[Lowered] = c.out.take()
+            out[c.module].items.push(LoweredItem.Extern(copy_extern(&tables.asts[c.module], &mut out[c.module], e)))
+            c.out = out
+        case _:
+            pass
+
+# Forgets what the declaration an error stopped had open, before the next one is checked.
+manual fn leave_declaration(c: &mut Checker):
+    c.methods_open = False
+    c.self_type = None
+    c.type_params = []
+    c.bounds = []
+    c.values = []
+    c.loop_depth = 0
+    c.lambda_bounds = []
+    c.locked = []
+    c.tries = []
+    c.iterating = []
+    c.parallel_reads = []
+    c.checking = None
+    c.checked_raises = None
 
 # The methods of `owner` checked next go together in an item of its module.
 manual fn open_methods(c: &mut Checker, owner: &str):
