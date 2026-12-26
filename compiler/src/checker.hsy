@@ -7,12 +7,14 @@
 
 from diag import Span
 from ast import Ast, Item, FnDecl, Stmt, Capture, SelectCase, AsmKind, AsmOperand, TypeKind, GlobalDecl, FormatSpec, ComptimeConst, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, UnOp, BinOp, Level, Receiver, Builtin, CastKind, MatchBy, binop_text
-from types import Value, Type, Kind, FieldDef, VariantDef, typed, substitute, simple, wrapping, shown, fits, int_type, scalar, bits, signed
+from types import article, counted, SCALARS, Value, Type, Kind, FieldDef, VariantDef, typed, substitute, simple, wrapping, shown, fits, int_type, scalar, bits, signed
 from paths import parent, join
+from stdlib import stdlib_source
+from suggest import Closest, closest
 import fs
 from text import float_text
 from tables import type_call as tables_type_call
-from tables import Where, RefTarget, note_ref, ref_item, here_at, decl_where, source_of, Tables, Symbol, Export, Located, Constant, Frame, Run, Missing, TExpr, TypeForm, eval, start, finish, tree, check_fits, MethodInstance, GenericMethod, display, FnSig, ParamSig, error, note, located, layout_query, target_property
+from tables import closest_variant, Where, RefTarget, note_ref, ref_item, here_at, decl_where, source_of, Tables, Symbol, Export, Located, Constant, Frame, Run, Missing, TExpr, TypeForm, eval, start, finish, tree, check_fits, MethodInstance, GenericMethod, display, FnSig, ParamSig, error, note, located, layout_query, target_property
 from diag import Diagnostic
 from lowered import Lowered, LoweredItem
 from lower import Rewrites, no_rewrites, empty_lowered, copy_fn, copy_global, copy_extern
@@ -154,6 +156,8 @@ manual struct Checker:
     changed_in: dict[size, vector[size]]
     # What the references a loop, a `match` or a `with` declares point into.
     origins: dict[size, Origin]
+    # The last unknown name met before a `.`, as `Colr` in `Colr.Red`.
+    dotted: Optional[ExprId]
     # Whether the function reaches `shared` values through its parameters: what another one
     # borrows may then be a part of them.
     shared_params: bool
@@ -251,7 +255,7 @@ manual struct Checked:
 
 # Checks every body of the program. `items` are the modules' items after resolution.
 manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdlib: &vector[bool]) -> Checked raises Located | Unsupported:
-    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], emptied=[], turns=[], loop_empties=dict[str, bool](), ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), reassigned=dict[size, Span](), param_conflicts=dict[size, Located](), spawned=dict[size, bool](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), lambda_bounds=[], comprehensions=0, heaped=dict[str, bool](), allocated=dict[str, bool](), lending=[], open_loops=[], loops=0, changed_in=dict[size, vector[size]](), origins=dict[size, Origin](), shared_params=False, lend_error=None, locked=[], parallel_reads=[], workers=0, modes_forced=False, values=[], tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), matched=dict[size, Inside](), changes=[], mut_loops=dict[str, bool](), loop_names=dict[size, str](), own_loops=dict[str, bool](), loop_copies=dict[size, (str, Span)](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[], rewrites=[], out=[], methods_open=False, operator_call=ExprId(at=0), caught=Catch.All(""), lambdas=0, journal=[])
+    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], emptied=[], turns=[], loop_empties=dict[str, bool](), ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), reassigned=dict[size, Span](), param_conflicts=dict[size, Located](), spawned=dict[size, bool](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), lambda_bounds=[], comprehensions=0, heaped=dict[str, bool](), allocated=dict[str, bool](), lending=[], open_loops=[], loops=0, changed_in=dict[size, vector[size]](), origins=dict[size, Origin](), dotted=None, shared_params=False, lend_error=None, locked=[], parallel_reads=[], workers=0, modes_forced=False, values=[], tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), matched=dict[size, Inside](), changes=[], mut_loops=dict[str, bool](), loop_names=dict[size, str](), own_loops=dict[str, bool](), loop_copies=dict[size, (str, Span)](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[], rewrites=[], out=[], methods_open=False, operator_call=ExprId(at=0), caught=Catch.All(""), lambdas=0, journal=[])
     for _ in range(len(items)):
         c.types.push(dict[size, Type]())
         c.marks.push(dict[size, Mark]())
@@ -651,7 +655,7 @@ manual fn check_body_once(tables: &mut Tables, c: &mut Checker, f: &FnDecl, inde
             _ = c.scopes.pop()
         raise u
     if c.ret.kind != Kind.Void and not always_returns(tables, c, &f.body):
-        raise error(c.file, f.span, f"function `{f.name}` can end without returning a value")
+        raise error(c.file, f.span, f"function `{f.name}` can end without returning a value", return_hint(tables, c, &f.name, &c.ret, &f.body))
 
 # --- `managed` parameter modes ---
 
@@ -1507,7 +1511,7 @@ manual fn check_assign(tables: &mut Tables, c: &mut Checker, target: ExprId, op:
         c.narrowed = others
     match expr_kind(tables, c, target):
         case ExprKind.Name(name):
-            ty = check assign_to_variable(tables, c, target, &name, op is not None)
+            ty = check assign_to_variable(tables, c, target, &name, op is not None, value)
             if op is None:
                 const var: Optional[Var] = local(c, &name)
                 if var is not None:
@@ -1561,8 +1565,24 @@ manual fn check_assigned(tables: &mut Tables, c: &mut Checker, op: Optional[BinO
         check expect_type(c, &found, ty, expr_span(tables, c, value))
     check consume(tables, c, value)
 
+# `x = value` in a `manual` function that does not declare `x`. The hint names the type `value`
+# has, when it is known by itself.
+manual fn undeclared(tables: &mut Tables, c: &mut Checker, name: &str, value: ExprId, span: Span) -> Located:
+    mut written: str = "<type>"
+    try:
+        mut ty: Type = check check_expr(tables, c, value, None)
+        if ty.kind == Kind.Ref:
+            ty = ty.args[0].copy()
+        if ty.kind != Kind.Void:
+            written = shown(&ty)
+    except Located as _:
+        pass
+    except Unsupported as _:
+        pass
+    return error(c.file, span, f"`{name}` is not declared", f"write `const {name}: {written} = ...`, or `mut {name}: {written} = ...` if it changes")
+
 # `x = ...` reinitializes `x`; through a `&mut` reference it writes the target.
-manual fn assign_to_variable(tables: &mut Tables, c: &mut Checker, target: ExprId, name: &str, reads: bool) -> Type raises Located | Unsupported:
+manual fn assign_to_variable(tables: &mut Tables, c: &mut Checker, target: ExprId, name: &str, reads: bool, value: ExprId) -> Type raises Located | Unsupported:
     const span: Span = expr_span(tables, c, target)
     const var: Optional[Var] = local(c, name)
     if var is None:
@@ -1574,7 +1594,9 @@ manual fn assign_to_variable(tables: &mut Tables, c: &mut Checker, target: ExprI
                 pass
         if constant:
             raise error(c.file, span, f"`{name}` is a constant: it cannot be changed")
-        raise error(c.file, span, f"unknown variable `{name}`")
+        if not reads and tables.symbol(c.module, name) is None:
+            raise undeclared(tables, c, name, value, span)
+        raise error(c.file, span, f"unknown variable `{name}`", closest_local(c, name))
     if reads:
         mark_used(c, name)
         check check_not_moved(tables, c, var.id, name, span)
@@ -2095,7 +2117,19 @@ manual fn written_place(tables: &Tables, c: &Checker, id: ExprId) -> Optional[st
 
 manual fn check_condition(tables: &mut Tables, c: &mut Checker, cond: ExprId) raises Located | Unsupported:
     const found: Type = check check_expr(tables, c, cond, simple(Kind.Bool))
-    check expect_type(c, &found, &simple(Kind.Bool), expr_span(tables, c, cond))
+    check expect_bool(tables, c, &found, cond)
+
+manual fn expect_bool(tables: &Tables, c: &Checker, found: &Type, id: ExprId) raises Located:
+    if is_numeric(found):
+        raise error(c.file, expr_span(tables, c, id), f"expected `bool`, found `{shown(found)}`", f"compare it to have your bool: `{written(tables, c, id)} != 0`")
+    check expect_type(c, found, &simple(Kind.Bool), expr_span(tables, c, id))
+
+# A place as the source names it, for a hint; `...` for another value.
+manual fn written(tables: &Tables, c: &Checker, id: ExprId) -> str:
+    const place: Optional[Place] = place_of(tables, c, id)
+    if place is None or place.text.contains("..."):
+        return "..."
+    return place.text.copy()
 
 manual fn check_return(tables: &mut Tables, c: &mut Checker, value: Optional[ExprId], span: Span) raises Located | Unsupported:
     const expected: Type = c.ret.copy()
@@ -2115,6 +2149,22 @@ manual fn check_return(tables: &mut Tables, c: &mut Checker, value: Optional[Exp
         c.returning = False
     elif expected.kind != Kind.Void:
         raise error(c.file, span, f"expected a `{shown(&expected)}` value to return")
+
+# Where a body that can end without returning needs its `return`.
+manual fn return_hint(tables: &Tables, c: &Checker, name: &str, ret: &Type, body: &vector[StmtId]) -> str:
+    if len(body) > 0:
+        match &tables.asts[c.file].stmts[body[len(body) - 1].at].kind:
+            case StmtKind.If(branches, None):
+                mut all_return: bool = True
+                for b in branches:
+                    if not always_returns(tables, c, &b.body):
+                        all_return = False
+                if all_return:
+                    return "add a `return` at the end, for when the `if` is not taken"
+            case _:
+                pass
+    const wanted: str = shown(ret)
+    return f"add a `return` at the end: `{name}` must give back {article(&wanted)} `{wanted}`"
 
 # Whether every path through `stmts` ends with `return`.
 manual fn always_returns(tables: &Tables, c: &Checker, stmts: &vector[StmtId]) -> bool:
@@ -2339,6 +2389,8 @@ manual fn expect_type(c: &Checker, found: &Type, expected: &Type, span: Span) ra
     mut hint: Optional[str] = None
     if is_numeric(found) and is_numeric(expected):
         hint = f"convert explicitly with `{shown(expected)}(...)`"
+    elif is_numeric(expected) and (found.kind == Kind.Str or (found.kind == Kind.Ref and found.args[0].kind == Kind.Str)):
+        hint = f"convert it with `{shown(expected)}(...)`"
     raise error(c.file, span, f"expected `{shown(expected)}`, found `{shown(found)}`", hint)
 
 manual fn is_numeric(ty: &Type) -> bool:
@@ -2587,6 +2639,13 @@ manual fn check_name(tables: &mut Tables, c: &mut Checker, id: ExprId, name: &st
             set_mark(c, id.at, Mark.Unwrap)
             rewrite(c, id, ExprKind.Unwrap(hold(tables, c, id, &var.ty)))
             return var.ty.args[0].copy()
+        if through_optional(&var.ty) and is_narrowed(c, var.id, name):
+            # What the reference leads to is known to hold a value.
+            const optional: Type = var.ty.args[0].copy()
+            const reached: ExprId = new_node(tables, c, ExprKind.Deref(hold(tables, c, id, &var.ty)), span, &optional)
+            set_mark(c, id.at, Mark.Unwrap)
+            rewrite(c, id, ExprKind.Unwrap(reached))
+            return optional.args[0].copy()
         if var.ty.kind == Kind.Ref and var.ty.args[0].kind == Kind.Fn:
             raise error(c.file, span, f"`{name}` captures variables; it can only be called or passed as `&fn(...)`")
         if var.ty.kind == Kind.Ref:
@@ -2629,7 +2688,113 @@ manual fn check_name(tables: &mut Tables, c: &mut Checker, id: ExprId, name: &st
                 return param[0].copy()
             if name == "_":
                 raise error(c.file, span, "`_` discards a value: it cannot be read", "give the value a name")
-            raise error(c.file, span, f"unknown variable `{name}`")
+            raise error(c.file, span, f"unknown variable `{name}`", value_hint(tables, c, id, name))
+
+# What can be called without importing it, besides the prelude, and the methods `method_sig`
+# knows.
+comptime KNOWN_FUNCTIONS: str = "str len byte_len panic range empty size_of align_of shared vector embed embed_bytes source file_name line doc"
+comptime BUILTIN_METHODS: str = "wrapping_add wrapping_sub wrapping_mul byte to_c take push pop insert remove clear swap"
+
+# The local variables, offered as names close to one that is not known.
+manual fn offer_locals(c: &Checker, near: &mut Closest):
+    for scope in &c.scopes:
+        for entry in &scope:
+            near.offer(&entry[0])
+
+manual fn closest_local(c: &Checker, name: &str) -> Optional[str]:
+    mut near: Closest = closest(name)
+    offer_locals(c, &mut near)
+    return near.hint()
+
+# What to write in place of the unknown variable `name`: the form of another language's
+# constant, or a known name close to it. A module or a type is one before a `.` only.
+manual fn value_hint(tables: &Tables, c: &Checker, id: ExprId, name: &str) -> Optional[str]:
+    const foreign: Optional[str] = foreign_constant(name)
+    if foreign is not None:
+        return foreign
+    const dotted: Optional[ExprId] = c.dotted
+    const before_dot: bool = dotted is not None and dotted.at == id.at
+    mut near: Closest = closest(name)
+    offer_locals(c, &mut near)
+    for each in tables.namespaces[c.module].keys():
+        match tables.symbol(c.module, &each):
+            case Symbol.Const(_) | Symbol.Global(_):
+                near.offer(&each)
+            case Symbol.Fn(_):
+                if not before_dot:
+                    near.offer(&each)
+            case Symbol.Module(_) | Symbol.Struct(_) | Symbol.Enum(_) | Symbol.GenericStruct(_) | Symbol.GenericEnum(_):
+                if before_dot:
+                    near.offer(&each)
+            case _:
+                pass
+    return near.hint()
+
+# A function, or a type to build, whose name is close to `callee`.
+manual fn closest_function(tables: &Tables, c: &Checker, callee: &str) -> Optional[str]:
+    mut near: Closest = closest(callee)
+    for scope in &c.scopes:
+        for entry in &scope:
+            const ty: Type = entry[1].ty.copy()
+            if ty.kind == Kind.Fn or (ty.kind == Kind.Ref and ty.args[0].kind == Kind.Fn):
+                near.offer(&entry[0])
+    for each in f"{SCALARS} {KNOWN_FUNCTIONS}".split(" "):
+        # Nothing converts to a `bool`.
+        if each != "bool":
+            near.offer(&each)
+    for each in tables.namespaces[c.module].keys():
+        match tables.symbol(c.module, &each):
+            case Symbol.Fn(_) | Symbol.ComptimeFn(_) | Symbol.Builtin(_) | Symbol.Struct(_) | Symbol.GenericStruct(_):
+                near.offer(&each)
+            case _:
+                pass
+    return near.hint()
+
+# A field of the struct `id` whose name is close to `name`, among those this module sees.
+manual fn closest_field(tables: &Tables, c: &Checker, id: size, name: &str) -> Optional[str]:
+    mut near: Closest = closest(name)
+    for f in &tables.types.structs[id].fields:
+        if not f.private or tables.types.structs[id].module == c.module:
+            near.offer(&f.name)
+    return near.hint()
+
+# The same for a method of a struct or an enum; `drop` runs by itself.
+manual fn closest_method(tables: &Tables, c: &Checker, id: size, name: &str, is_enum: bool) -> Optional[str]:
+    mut near: Closest = closest(name)
+    const start: str = f"{id}."
+    if is_enum:
+        for key in tables.enum_methods.keys():
+            if key.starts_with(&start) and (tables.enum_methods[key] not in tables.private_methods or tables.types.enums[id].module == c.module):
+                near.offer(&key.byte_slice(byte_len(start), byte_len(key)))
+        return near.hint()
+    for key in tables.methods.keys():
+        if key.starts_with(&start) and key != f"{id}.drop" and (tables.methods[key] not in tables.private_methods or tables.types.structs[id].module == c.module):
+            near.offer(&key.byte_slice(byte_len(start), byte_len(key)))
+    return near.hint()
+
+# The same for a method of a built-in type.
+manual fn closest_builtin_method(tables: &Tables, ty: &Type, name: &str) -> Optional[str]:
+    mut near: Closest = closest(name)
+    for each in BUILTIN_METHODS.split(" "):
+        if method_sig(ty, &each) is not None:
+            near.offer(&each)
+    if ty.kind == Kind.Thread:
+        near.offer("join")
+    for key in tables.extensions.keys():
+        const parts: vector[str] = key.split(".")
+        if (parts[0] == "str" and ty.kind == Kind.Str) or (parts[0] == "vector" and ty.kind == Kind.Vector):
+            near.offer(&parts[1])
+    return near.hint()
+
+# How a constant of other languages is written.
+manual fn foreign_constant(name: &str) -> Optional[str]:
+    if name == "true":
+        return "write `True`"
+    if name == "false":
+        return "write `False`"
+    if name == "null":
+        return "write `None`"
+    return None
 
 # A constant read in code takes the place of its name.
 manual fn use_constant(tables: &mut Tables, c: &mut Checker, id: ExprId, constant: &Value) raises Unsupported:
@@ -2644,6 +2809,9 @@ manual fn use_constant(tables: &mut Tables, c: &mut Checker, id: ExprId, constan
                     set_mark(c, id.at, Mark.Global(i))
         case _:
             pass
+
+manual fn through_optional(ty: &Type) -> bool:
+    return ty.kind == Kind.Ref and ty.args[0].kind == Kind.Optional
 
 manual fn is_narrowed(c: &Checker, var: size, text: &str) -> bool:
     for each in &c.narrowed:
@@ -2662,7 +2830,10 @@ manual fn check_unary(tables: &mut Tables, c: &mut Checker, op: UnOp, operand: E
         case UnOp.BitNot:
             valid = ty.kind == Kind.Int
     if not valid:
-        raise error(c.file, span, f"this operator cannot be applied to `{shown(&ty)}`")
+        mut hint: Optional[str] = None
+        if op == UnOp.Not and is_numeric(&ty):
+            hint = f"use `{written(tables, c, operand)} == 0` instead"
+        raise error(c.file, span, f"this operator cannot be applied to `{shown(&ty)}`", hint)
     return ty
 
 manual fn is_comparison(op: BinOp) -> bool:
@@ -2673,7 +2844,7 @@ manual fn check_binary(tables: &mut Tables, c: &mut Checker, op: BinOp, left: Ex
         # `x is not None and x > 0`: the right side sees `x` narrowed.
         const proven: vector[(size, str)] = narrowing(tables, c, left, op == BinOp.And)
         const lt: Type = check check_expr(tables, c, left, simple(Kind.Bool))
-        check expect_type(c, &lt, &simple(Kind.Bool), expr_span(tables, c, left))
+        check expect_bool(tables, c, &lt, left)
         const outer: vector[(size, str)] = c.narrowed.copy()
         for p in &proven:
             add_narrowed(c, p)
@@ -2688,7 +2859,7 @@ manual fn check_binary(tables: &mut Tables, c: &mut Checker, op: BinOp, left: Ex
             raise u
         # What the right side empties is not narrowed after it.
         c.narrowed = in_both(&outer, &c.narrowed)
-        check expect_type(c, &rt, &simple(Kind.Bool), expr_span(tables, c, right))
+        check expect_bool(tables, c, &rt, right)
         return simple(Kind.Bool)
     if op == BinOp.Shl or op == BinOp.Shr:
         const ty: Type = check check_expr(tables, c, left, expected)
@@ -2943,7 +3114,7 @@ manual fn place_inner(tables: &Tables, c: &Checker, id: ExprId) -> Optional[Plac
             if var is None:
                 return None
             const mark: Optional[Mark] = c.marks[c.file].get(&id.at)
-            if mark is not None and mark == Mark.Deref:
+            if mark is not None and (mark == Mark.Deref or (mark == Mark.Unwrap and var.ty.kind == Kind.Ref)):
                 return Place(var=var.id, mutable=var.ty.kind == Kind.Ref and var.ty.flag, whole=False, text=name.copy(), depth=var.depth)
             return Place(var=var.id, mutable=var.mutable, whole=True, text=name.copy(), depth=var.depth)
         case ExprKind.Field(base, name):
@@ -3120,6 +3291,27 @@ manual fn type_path(tables: &Tables, c: &Checker, id: ExprId) -> Optional[Symbol
         case _:
             return None
 
+# Fails when `base`, in `base.name`, is a module of the standard library that is not imported.
+manual fn refuse_unimported(tables: &Tables, c: &mut Checker, base: ExprId) raises Located:
+    mut names: vector[str] = []
+    mut at: ExprId = base
+    while True:
+        match expr_kind(tables, c, at):
+            case ExprKind.Field(inner, name):
+                names.insert(0, name)
+                at = inner
+            case ExprKind.Name(name):
+                if find(c, &name) is not None or tables.symbol(c.module, &name) is not None:
+                    return
+                names.insert(0, name)
+                c.dotted = at
+                break
+            case _:
+                return
+    const module: str = ".".join(&names)
+    if module != "prelude" and stdlib_source(&module) is not None:
+        raise error(c.file, expr_span(tables, c, at), f"module `{module}` is not imported", f"add `import {module}` at the top of the file")
+
 # `module.CONSTANT`, `Enum.Variant` or `value.field`.
 manual fn check_field(tables: &mut Tables, c: &mut Checker, id: ExprId, owned expected: Optional[Type]) -> Type raises Located | Unsupported:
     const span: Span = expr_span(tables, c, id)
@@ -3152,6 +3344,7 @@ manual fn check_field(tables: &mut Tables, c: &mut Checker, id: ExprId, owned ex
                 return ty
             case _:
                 raise error(c.file, span, f"`{name}` is not a constant")
+    check refuse_unimported(tables, c, base)
     const path: Optional[Symbol] = check type_path(tables, c, base)
     if path is not None:
         note_type(tables, c, base, &path)
@@ -3202,7 +3395,7 @@ manual fn check_field(tables: &mut Tables, c: &mut Checker, id: ExprId, owned ex
             break
     const owner: str = tables.types.structs[ty.id].name.copy()
     if field is None:
-        raise error(c.file, span, f"`{owner}` has no field `{name}`")
+        raise error(c.file, span, f"`{owner}` has no field `{name}`", closest_field(tables, c, ty.id, &name))
     note_ref(tables, span, &name, ref_item(tables.types.structs[ty.id].module, owner.copy(), &name))
     if field.private and tables.types.structs[ty.id].module != c.module:
         raise error(c.file, span, f"field `{name}` of `{owner}` is private")
@@ -3416,6 +3609,9 @@ manual fn check_array_as(tables: &mut Tables, c: &mut Checker, items: &vector[Ex
         const found: Type = check check_expr(tables, c, item, item_ty.copy())
         const known: Optional[Type] = item_ty.copy()
         if known is not None:
+            # In `[1, "a"]`, only the first item asks for a number.
+            if given is None and found.kind == Kind.Str and found != known:
+                raise error(c.file, expr_span(tables, c, item), f"expected `{shown(&known)}`, found `{shown(&found)}`")
             check expect_type(c, &found, &known, expr_span(tables, c, item))
         else:
             item_ty = found.copy()
@@ -3559,7 +3755,7 @@ manual fn check_call(tables: &mut Tables, c: &mut Checker, id: ExprId, owned exp
         case None:
             if callee == "print":
                 raise error(c.file, span, "unknown function `print`", "import it with `from io import print`")
-            raise error(c.file, span, f"unknown function `{callee}`")
+            raise error(c.file, span, f"unknown function `{callee}`", closest_function(tables, c, &callee))
         case _:
             raise error(c.file, span, f"`{callee}` is not a function")
 
@@ -4113,9 +4309,15 @@ manual fn check_arg_as_written(tables: &mut Tables, c: &mut Checker, arg: ExprId
             mut prefix: str = "&"
             if mutable:
                 prefix = "&mut "
-            raise error(c.file, expr_span(tables, c, arg), f"expected `{shown(ty)}`, found `{shown(&found)}`", f"borrow it with `{prefix}...`")
+            raise error(c.file, expr_span(tables, c, arg), f"expected `{shown(ty)}`, found `{shown(&found)}`", f"borrow it with `{prefix}{written(tables, c, arg)}`")
     # `&box` lends what the `heap` holds where that is expected.
     const found: Type = read_heap(tables, c, inner, check check_expr(tables, c, inner, target.copy()), &target)
+    if c.is_managed and not syntax and target.kind == Kind.Optional and found == target.args[0]:
+        # A plain value for an `Optional`: the call is lent an optional made on the spot. What the
+        # callee would change in it, the variable would not see.
+        if not mutable or place_of(tables, c, inner) is None:
+            check check_value(tables, c, arg, &target)
+            return
     check expect_type(c, &found, &target, expr_span(tables, c, inner))
     if syntax:
         set_type(c, arg, &typed(Kind.Ref, [found.copy()], "", 0, 0, borrowed_mut))
@@ -4315,7 +4517,11 @@ manual fn order_args(tables: &Tables, c: &Checker, callee: &str, params: &vector
                         slot = i
                         break
                 if slot is None:
-                    raise error(c.file, expr_span(tables, c, arg), f"`{callee}` has no parameter named `{name}`")
+                    mut near: Closest = closest(&name)
+                    for i in range(len(params)):
+                        if slots[i] is None:
+                            near.offer(&params[i].name)
+                    raise error(c.file, expr_span(tables, c, arg), f"`{callee}` has no parameter named `{name}`", near.hint())
                 if slots[slot] is not None:
                     raise error(c.file, expr_span(tables, c, arg), f"`{name}` is given twice")
                 slots[slot] = value
@@ -4323,7 +4529,7 @@ manual fn order_args(tables: &Tables, c: &Checker, callee: &str, params: &vector
                 if named:
                     raise error(c.file, expr_span(tables, c, arg), "positional arguments must come before named ones")
                 if position == len(params):
-                    raise error(c.file, expr_span(tables, c, arg), f"`{callee}` takes {len(params)} argument(s)")
+                    raise error(c.file, expr_span(tables, c, arg), f"`{callee}` takes {counted(len(params), "argument")}, you gave {len(args)}")
                 slots[position] = arg
                 position += 1
     for i in range(len(params)):
@@ -4437,7 +4643,7 @@ manual fn check_variant(tables: &mut Tables, c: &mut Checker, call: ExprId, id: 
             break
         index += 1
     if fields is None:
-        raise error(c.file, span, f"`{name}` has no variant `{variant}`")
+        raise error(c.file, span, f"`{name}` has no variant `{variant}`", closest_variant(&tables.types.enums[id], variant))
     note_ref(tables, span, variant, ref_item(tables.types.enums[id].module, name.copy(), variant))
     const params: vector[ParamSig] = fields_as_params(&fields)
     const ordered: vector[Optional[ExprId]] = check order_args(tables, c, &f"{name}.{variant}", &params, args, span)
@@ -4473,6 +4679,7 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
     if module is not None:
         note_module(tables, c, receiver, module)
         return check check_module_call(tables, c, id, module, &name, &type_args, &args, span, &expected)
+    check refuse_unimported(tables, c, receiver)
     const path: Optional[Symbol] = check type_path(tables, c, receiver)
     if path is not None:
         note_type(tables, c, receiver, &path)
@@ -4647,11 +4854,11 @@ manual fn method_index(tables: &Tables, c: &Checker, id: size, name: &str, span:
     if is_enum:
         const found: Optional[size] = tables.enum_methods.get(&key)
         if found is None:
-            raise error(c.file, span, f"`{tables.types.enums[id].name}` has no method `{name}`")
+            raise error(c.file, span, f"`{tables.types.enums[id].name}` has no method `{name}`", closest_method(tables, c, id, name, True))
         return found
     const found: Optional[size] = tables.methods.get(&key)
     if found is None:
-        raise error(c.file, span, f"`{tables.types.structs[id].name}` has no method `{name}`")
+        raise error(c.file, span, f"`{tables.types.structs[id].name}` has no method `{name}`", closest_method(tables, c, id, name, False))
     return found
 
 # `Type.name(...)` on a method without `self`.
@@ -4797,6 +5004,44 @@ manual fn check_builtin_method(tables: &mut Tables, c: &mut Checker, call: ExprI
         check check_still_held(tables, c, &holders, expr_span(tables, c, receiver))
     return result
 
+# What to write in place of an unknown method: `v.push(x)` for `v.append(x)`, `len(v)` for
+# `v.len()`, or a known method with a name close to it.
+manual fn method_hint(tables: &Tables, c: &Checker, receiver: ExprId, ty: &Type, name: &str) -> Optional[str]:
+    mut value: str = ""
+    const place: Optional[Place] = place_of(tables, c, receiver)
+    if place is not None:
+        value = place.text.copy()
+    if name == "append" and ty.kind == Kind.Vector:
+        return f"write `{value}.push(...)`"
+    if name == "len" and (ty.kind == Kind.Vector or ty.kind == Kind.Str):
+        if byte_len(value) == 0:
+            value = "..."
+        return f"write `len({value})`"
+    if ty.kind == Kind.Optional:
+        return none_hint(tables, c, receiver, has_method(tables, &ty.args[0], name))
+    return closest_builtin_method(tables, ty, name)
+
+# Whether a value of type `ty` has a method `name`.
+manual fn has_method(tables: &Tables, ty: &Type, name: &str) -> bool:
+    match ty.kind:
+        case Kind.Struct:
+            return f"{ty.id}.{name}" in tables.methods
+        case Kind.Enum:
+            return f"{ty.id}.{name}" in tables.enum_methods
+        case Kind.Str:
+            return method_sig(ty, name) is not None or f"str.{name}" in tables.extensions
+        case Kind.Vector:
+            return method_sig(ty, name) is not None or f"vector.{name}" in tables.extensions
+        case _:
+            return method_sig(ty, name) is not None
+
+# For a variable or a field used as if it always held a value, when that value has what is asked.
+manual fn none_hint(tables: &Tables, c: &Checker, value: ExprId, holds: bool) -> Optional[str]:
+    const place: Optional[Place] = place_of(tables, c, value)
+    if not holds or place is None or place.text.contains("["):
+        return None
+    return f"`{place.text}` may be `None`: check it first with `if {place.text} is not None:`"
+
 manual fn check_method_of(tables: &mut Tables, c: &mut Checker, call: ExprId, receiver: ExprId, ty: &Type, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
     mut with_receiver: vector[ExprId] = [receiver]
     for arg in args:
@@ -4840,10 +5085,10 @@ manual fn check_method_of(tables: &mut Tables, c: &mut Checker, call: ExprId, re
         return ty.args[0].copy()
     const found: Optional[MethodSig] = method_sig(ty, name)
     if found is None:
-        raise error(c.file, span, f"`{shown(ty)}` has no method `{name}`")
+        raise error(c.file, span, f"`{shown(ty)}` has no method `{name}`", method_hint(tables, c, receiver, ty, name))
     const sig: MethodSig = found
     if len(args) != len(sig.params):
-        raise error(c.file, span, f"`{name}` takes {len(sig.params)} value(s), {len(args)} given")
+        raise error(c.file, span, f"`{name}` takes {counted(len(sig.params), "value")}, you gave {len(args)}")
     mut literal: bool = False
     match expr_kind(tables, c, receiver):
         case ExprKind.Str(_):
@@ -4913,7 +5158,14 @@ manual fn check_match(tables: &mut Tables, c: &mut Checker, stmt: StmtId, subjec
     if explicit != 0:
         check check_matched_place(tables, c, target, explicit == 2)
     const mark: Optional[Mark] = c.marks[c.file].get(&target.at)
-    const through_ref: bool = mark is not None and mark == Mark.Deref
+    mut through_ref: bool = mark is not None and mark == Mark.Deref
+    if mark is not None and mark == Mark.Unwrap:
+        match expr_kind(tables, c, target):
+            case ExprKind.Name(name):
+                const held: Optional[Var] = local(c, &name)
+                through_ref = held is not None and held.ty.kind == Kind.Ref
+            case _:
+                pass
     mut by: i32 = explicit
     if explicit == 0 and through_ref:
         by = 1
@@ -5108,7 +5360,9 @@ manual fn check_pattern(tables: &mut Tables, c: &mut Checker, pattern: &Pattern,
             if ty.kind != Kind.Int and ty.kind != Kind.Float and ty.kind != Kind.Bool and ty.kind != Kind.Char:
                 raise error(c.file, span, f"a `{shown(ty)}` value cannot be matched against a literal")
             const found: Type = check check_expr(tables, c, value, ty.copy())
-            check expect_type(c, &found, ty, span)
+            # Nothing converts in a pattern: no hint.
+            if found != ty:
+                raise error(c.file, span, f"expected `{shown(ty)}`, found `{shown(&found)}`")
             return []
         case Pattern.Or(options, _):
             mut first: Optional[vector[(str, Type, Span)]] = None
@@ -5146,7 +5400,7 @@ manual fn check_pattern(tables: &mut Tables, c: &mut Checker, pattern: &Pattern,
                 return []
             if len(given) != len(variant_fields):
                 const written: str = ".".join(&path)
-                raise error(c.file, span, f"`{written}` has {len(variant_fields)} field(s), {len(given)} pattern(s) given")
+                raise error(c.file, span, f"`{written}` has {counted(len(variant_fields), "field")}, you gave {counted(len(given), "pattern")}")
             mut names: vector[(str, Type, Span)] = []
             for i in range(len(given)):
                 for each in check check_pattern(tables, c, &given[i], &variant_fields[i].ty, may_bind):
@@ -5199,7 +5453,7 @@ manual fn variant_of(tables: &mut Tables, c: &Checker, path: &vector[str], ty: &
             note_ref(tables, span, &type_name, ref_item(module, None, &type_name))
             note_ref(tables, span, &variant, ref_item(module, type_name.copy(), &variant))
             return i
-    raise error(c.file, span, f"`{name}` has no variant `{variant}`")
+    raise error(c.file, span, f"`{name}` has no variant `{variant}`", closest_variant(&tables.types.enums[ty.id], &variant))
 
 # What the cases without a guard cover.
 manual struct Covered:
@@ -5603,7 +5857,14 @@ manual fn caught_type(c: &Checker, path: &vector[str], reached: &vector[Type], s
         if (ty.kind == Kind.Struct or ty.kind == Kind.Enum) and ty.name.split("[")[0] == name:
             return i
     const written: str = ".".join(path)
-    raise error(c.file, span, f"`{written}` is never raised in this `try`")
+    mut can: str = ""
+    for i in range(len(reached)):
+        if i > 0 and i == len(reached) - 1:
+            can += " or "
+        elif i > 0:
+            can += ", "
+        can += f"`{shown(&reached[i])}`"
+    raise error(c.file, span, f"`{written}` is never raised in this `try`", f"this `try` can raise {can}")
 
 # --- generics ---
 
@@ -5877,7 +6138,7 @@ manual fn check_param_method(tables: &mut Tables, c: &mut Checker, receiver: Exp
         raise error(c.file, span, f"no bound of `{param}` has a method `{name}`")
     const this: vector[(str, Type)] = [("Self", typed(Kind.Param, [], param))]
     if len(args) != len(wanted[1]):
-        raise error(c.file, span, f"`{name}` takes {len(wanted[1])} value(s)")
+        raise error(c.file, span, f"`{name}` takes {counted(len(wanted[1]), "value")}, you gave {len(args)}")
     const kind: Optional[Receiver] = wanted[0]
     if kind is not None and kind == Receiver.Owned:
         check consume(tables, c, receiver)
@@ -6062,7 +6323,7 @@ manual fn check_generic_call(tables: &mut Tables, c: &mut Checker, call: ExprId,
         names.push(g[0].copy())
     if len(type_args) > 0:
         if len(type_args) != len(sig.generics):
-            raise error(c.file, span, f"`{callee}` takes {len(sig.generics)} type argument(s)")
+            raise error(c.file, span, f"`{callee}` takes {counted(len(sig.generics), "type argument")}, you gave {len(type_args)}")
         for i in range(len(type_args)):
             mut value_ty: Optional[Type] = None
             for v in &sig.values:
@@ -6206,7 +6467,7 @@ manual fn check_generic_construct(tables: &mut Tables, c: &mut Checker, call: Ex
     const hint: Optional[vector[Type]] = hinted(tables, False, template, expected)
     if len(type_args) > 0:
         if len(type_args) != len(names):
-            raise error(c.file, span, f"`{callee}` takes {len(names)} type argument(s)")
+            raise error(c.file, span, f"`{callee}` takes {counted(len(names), "type argument")}, you gave {len(type_args)}")
         for i in range(len(type_args)):
             bound[i] = check resolve(tables, c, type_args[i])
     elif hint is not None:
@@ -6239,7 +6500,7 @@ manual fn check_generic_static(tables: &mut Tables, c: &mut Checker, call: ExprI
         const generic: size = check struct_for(tables, c, template, &params_of(&names), span)
         const index: Optional[size] = tables.methods.get(&f"{generic}.{member}")
         if index is None:
-            raise error(c.file, span, f"`{type_name}` has no method `{member}`")
+            raise error(c.file, span, f"`{type_name}` has no method `{member}`", closest_method(tables, c, generic, member, False))
         const params: vector[ParamSig] = no_defaults(&tables.fns[index].params)
         const bound: vector[Optional[Type]] = check bind_from(tables, c, member, &params, args, &names, span)
         for i in range(len(names)):
@@ -6267,7 +6528,7 @@ manual fn check_generic_variant(tables: &mut Tables, c: &mut Checker, call: Expr
                 fields = v.fields.copy()
                 break
         if fields is None:
-            raise error(c.file, span, f"`{decl_name}` has no variant `{variant}`")
+            raise error(c.file, span, f"`{decl_name}` has no variant `{variant}`", closest_variant(&tables.types.enums[generic], variant))
         const shown_name: str = f"{decl_name}.{variant}"
         const params: vector[ParamSig] = no_defaults(&fields_as_params(&fields))
         const bound: vector[Optional[Type]] = check bind_from(tables, c, &shown_name, &params, args, &names, span)
@@ -6477,7 +6738,7 @@ manual fn check_value_call(tables: &mut Tables, c: &mut Checker, call: ExprId, c
     const function: Type = check function_value(tables, c, callee, span)
     const count: size = len(function.args) - 1
     if len(args) != count:
-        raise error(c.file, span, f"`{callee}` takes {count} argument(s)")
+        raise error(c.file, span, f"`{callee}` takes {counted(count, "argument")}, you gave {len(args)}")
     mut ordered: vector[Optional[ExprId]] = []
     for i in range(len(args)):
         match expr_kind(tables, c, args[i]):
@@ -6635,7 +6896,7 @@ manual fn check_captures(tables: &Tables, c: &mut Checker, captures: &vector[Cap
         check check_capture(c, &capture.name, capture.span)
         const var: Optional[Var] = local(c, &capture.name)
         if var is None:
-            raise error(c.file, capture.span, f"unknown variable `{capture.name}`")
+            raise error(c.file, capture.span, f"unknown variable `{capture.name}`", closest_local(c, &capture.name))
         mark_used(c, &capture.name)
         check check_not_moved(tables, c, var.id, &capture.name, capture.span)
         mut target: Type = var.ty.copy()
@@ -6735,7 +6996,7 @@ manual fn check_nested_with(tables: &mut Tables, c: &mut Checker, name: &str, ca
         raise u
     leave(c, &outer, depth, True)
     if ret.kind != Kind.Void and not always_returns(tables, c, body):
-        raise error(c.file, span, f"function `{name}` can end without returning a value")
+        raise error(c.file, span, f"function `{name}` can end without returning a value", return_hint(tables, c, name, &ret, body))
     tables.fns.push(FnSig(params=params, ret=ret, errors=[], generics=[], values=[], variadic=False, c_name=c_name.copy(), receiver=None))
     mut var: Var = new_var(c, value_ty, False, span)
     var.captures = outside
@@ -7422,7 +7683,7 @@ manual fn check_spawn(tables: &mut Tables, c: &mut Checker, args: &vector[ExprId
         raise error(c.file, expr_span(tables, c, function), f"`spawn` runs a function, found `{shown(&found)}`", "a lambda that captures cannot outlive what it borrows; use a `scope`")
     const count: size = len(found.args) - 1
     if count != len(args) - 1:
-        raise error(c.file, span, f"the function takes {count} value(s), {len(args) - 1} given")
+        raise error(c.file, span, f"the function takes {counted(count, "value")}, you gave {len(args) - 1}")
     for i in range(count):
         check check_sendable(tables, c, &found.args[i], expr_span(tables, c, args[i + 1]))
         check check_value(tables, c, args[i + 1], &found.args[i])
@@ -7517,7 +7778,7 @@ manual fn check_atomic_method(tables: &mut Tables, c: &mut Checker, receiver: Ex
     else:
         raise error(c.file, span, f"`atomic[{shown(item)}]` has no method `{name}`", "atomics have `load`, `store`, `exchange`, `compare_exchange`, and `add`, `sub` for integers")
     if len(args) != params:
-        raise error(c.file, span, f"`{name}` takes {params} value(s), {len(args)} given")
+        raise error(c.file, span, f"`{name}` takes {counted(params, "value")}, you gave {len(args)}")
     for arg in args:
         check check_value(tables, c, arg, item)
     return ret
@@ -7600,7 +7861,7 @@ manual fn check_scoped_spawn(tables: &mut Tables, c: &mut Checker, name: &str, a
         raise error(c.file, expr_span(tables, c, function), f"`spawn` runs a function, found `{shown(&function_ty)}`")
     const count: size = len(function_ty.args) - 1
     if count != len(args) - 1:
-        raise error(c.file, span, f"the function takes {count} value(s), {len(args) - 1} given")
+        raise error(c.file, span, f"the function takes {counted(count, "value")}, you gave {len(args) - 1}")
     for i in range(count):
         const arg: ExprId = args[i + 1]
         const param: Type = function_ty.args[i].copy()

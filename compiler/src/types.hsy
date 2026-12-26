@@ -86,6 +86,10 @@ manual fn named_type(kind: Kind, id: size, name: &str, plain: bool = False) -> T
 
 comptime INTS: str = "i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 size offset"
 
+# The names `scalar` knows, and those `wrapper_kind` does.
+comptime SCALARS: str = "i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 size offset f32 f64 bool char"
+comptime WRAPPERS: str = "ptr Optional vector heap shared thread sender receiver atomic mutex"
+
 # `i32`, `f64`, `bool`, `char`: a scalar type by name.
 manual fn scalar(name: &str) -> Optional[Type]:
     for each in INTS.split(" "):
@@ -126,6 +130,21 @@ manual fn fits(name: &str, value: i128) -> bool:
 
 manual fn is_numeric(ty: &Type) -> bool:
     return ty.kind == Kind.Int or ty.kind == Kind.Float
+
+# "1 argument", "2 arguments", "no argument".
+manual fn counted(n: size, what: &str) -> str:
+    if n == 0:
+        return "no " + what
+    if n == 1:
+        return "1 " + what
+    return f"{n} {what}s"
+
+# "a" or "an" before a type's name: "an `i64`", "a `u8`".
+manual fn article(name: &str) -> str:
+    for start in "i f64 f32 f16 a e o A E I O SIMD".split(" "):
+        if name.starts_with(&start):
+            return "an"
+    return "a"
 
 # The type as messages show it.
 manual fn shown(ty: &Type) -> str:

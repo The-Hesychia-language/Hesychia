@@ -1,0 +1,70 @@
+# "did you mean": the known name closest to one that is not, for the hint of an error.
+
+from text import decode
+
+# Compares the names offered to it with the one written. One mistake is allowed in a name of 3
+# to 5 letters, two in a longer one: a letter added, left out or changed, or two neighbours
+# swapped. Two names as close as each other give no suggestion.
+manual struct Closest:
+    written: vector[u32]
+    best: Optional[str] = None
+    mistakes: size = 0
+    tied: bool = False
+
+    method offer(&mut self, name: &str):
+        const letters: vector[u32] = decode(name)
+        # The compiler's own variables are nowhere in the source.
+        if len(self.written) < 3 or len(letters) < 3 or name.starts_with("hsy_"):
+            return
+        mut allowed: size = 1
+        if len(self.written) > 5:
+            allowed = 2
+        const found: size = distance(&self.written, &letters)
+        if found == 0 or found > allowed:
+            return
+        const best: Optional[str] = self.best.copy()
+        if best is None or found < self.mistakes:
+            self.best = name.copy()
+            self.mistakes = found
+            self.tied = False
+        elif found == self.mistakes and best != name:
+            self.tied = True
+
+    method name(&self) -> Optional[str]:
+        if self.tied:
+            return None
+        return self.best.copy()
+
+    method hint(&self) -> Optional[str]:
+        const name: Optional[str] = self.name()
+        if name is None:
+            return None
+        return f"did you mean `{name}`?"
+
+manual fn closest(written: &str) -> Closest:
+    return Closest(written=decode(written))
+
+# How many mistakes turn `a` into `b`.
+manual fn distance(a: &vector[u32], b: &vector[u32]) -> size:
+    # The rows of the usual table for the letters of `a` read so far, less two, one and none.
+    mut before: vector[size] = []
+    mut last: vector[size] = []
+    for j in range(len(b) + 1):
+        last.push(j)
+    for i in range(1, len(a) + 1):
+        mut row: vector[size] = [i]
+        for j in range(1, len(b) + 1):
+            mut cost: size = 1
+            if a[i - 1] == b[j - 1]:
+                cost = 0
+            mut least: size = last[j - 1] + cost
+            if last[j] + 1 < least:
+                least = last[j] + 1
+            if row[j - 1] + 1 < least:
+                least = row[j - 1] + 1
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1] and before[j - 2] + 1 < least:
+                least = before[j - 2] + 1
+            row.push(least)
+        before = last.take()
+        last = row
+    return last[len(b)]

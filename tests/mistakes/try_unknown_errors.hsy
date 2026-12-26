@@ -1,0 +1,11 @@
+from io import print
+
+manual fn g() raises ParseError | OtherError:
+    raise OtherError(n=1)
+manual struct OtherError:
+    n: i32
+manual fn main():
+    try:
+        check g()
+    except Bad as e:
+        print("a")

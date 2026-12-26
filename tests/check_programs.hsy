@@ -5,11 +5,13 @@
 #   also pass a strict compile, and with valgrind installed, their debug build must free all
 #   its memory and touch only valid memory.
 # - `tests/fail`: must be rejected with a message holding each `# error:` text.
+# - `tests/mistakes`: common mistakes, most of them rejected. What the compiler says of these
+#   and of `tests/fail`, hints and positions included, must be what `tests/messages.txt` holds.
 # - `tests/panic`: must compile, then stop at runtime, with their `# stderr:` texts.
 
 import fs
 from io import print
-from check_util import Check, Ran, run_in, hsy, installed, read, lines, programs, workspace, program, unix
+from check_util import Check, Ran, run_in, hsy, installed, read, write, lines, programs, workspace, program, unix
 
 # The text after `# <key>: ` on each line that has it, for any of `keys`, in order.
 manual fn directives(path: &str, keys: &vector[str]) -> vector[str]:
@@ -74,13 +76,77 @@ manual fn no_leaks(c: &mut Check, binary: &str):
     const ran: Ran = run_in(c, &here, &["valgrind", "--leak-check=full", "--errors-for-leak-kinds=definite,indirect", "--error-exitcode=99", "-q", binary.copy()])
     c.expect(ran.code != 99, &f"{binary} under valgrind:\n{ran.err}")
 
+# The programs whose full messages `tests/messages.txt` records.
+manual fn refused(c: &Check) -> vector[str]:
+    mut paths: vector[str] = programs(&c.path("tests/fail"))
+    paths.extend(programs(&c.path("tests/mistakes")))
+    return paths
+
+# `tests/fail/name.hsy`, from the repository's folder.
+manual fn title(c: &Check, path: &str) -> str:
+    return path.byte_slice(byte_len(c.root) + 1, byte_len(path)).replace("\\", "/")
+
+manual fn build_refused(c: &mut Check, name: &str, tmp: &str) -> Ran:
+    const here: str = c.root.copy()
+    return hsy(c, &here, &["build", name.copy(), "-o", fs.join(tmp, &fs.stem(name))])
+
+# What the compiler said of a program, the same on every machine: without the lines on its
+# progress, and with paths from the repository's folder, written with `/`.
+manual fn said(c: &Check, built: &Ran) -> str:
+    mut text: str = unix(&built.err).replace(&(c.root + "/"), "").replace(&(c.root + "\\"), "")
+    for folder in ["tests/", "fail/", "mistakes/", "lib/", "ai/"]:
+        text = text.replace(&folder.replace("/", "\\"), &folder)
+    mut out: str = ""
+    for line in lines(&text):
+        if not line.starts_with("   Compiling ") and not line.starts_with("    Finished "):
+            out += line + "\n"
+    return out
+
+# The messages of `tests/messages.txt`, by program: each follows a line `== program`.
+manual fn recorded(c: &Check) -> dict[str, str]:
+    mut found: dict[str, str] = dict[str, str]()
+    mut name: str = ""
+    mut text: str = ""
+    for line in lines(&read(&c.path("tests/messages.txt"))):
+        if line.starts_with("== "):
+            if byte_len(name) > 0:
+                found[name.copy()] = text.copy()
+            name = line.byte_slice(3, byte_len(line))
+            text = ""
+        else:
+            text += line + "\n"
+    if byte_len(name) > 0:
+        found[name.copy()] = text.copy()
+    return found
+
 manual fn fail(c: &mut Check, tmp: &str):
-    for path in programs(&c.path("tests/fail")):
-        const built: Ran = build(c, &path, &fs.join(tmp, &fs.stem(&path)), False)
-        if not c.expect(not built.ok(), &f"{path} should not compile"):
-            continue
-        for message in directives(&path, &["error"]):
-            c.expect(built.err.contains(&message), &f"{path}: expected `{message}` in:\n{built.err}")
+    const before: dict[str, str] = recorded(c)
+    for path in refused(c):
+        const name: str = title(c, &path)
+        const built: Ran = build_refused(c, &name, tmp)
+        if name.starts_with("tests/fail/"):
+            if not c.expect(not built.ok(), &f"{path} should not compile"):
+                continue
+            for message in directives(&path, &["error"]):
+                c.expect(built.err.contains(&message), &f"{path}: expected `{message}` in:\n{built.err}")
+        const now: str = said(c, &built)
+        const then: Optional[str] = before.get(&name)
+        if then is None:
+            c.fail(&f"{name} has no message recorded: `tests/check.sh record` adds it:\n{now}")
+        elif then != now:
+            c.fail(&f"the message of {name} changed; `tests/check.sh record` accepts it:\n--- before\n{then}--- now\n{now}")
+    for name in before.keys():
+        c.expect(fs.exists(&c.path(&name)), &f"tests/messages.txt records {name}, which is gone: run `tests/check.sh record`")
+
+# Writes `tests/messages.txt` again: the suite `record`. Its diff shows each message changed.
+manual fn record_messages(c: &mut Check):
+    const tmp: str = workspace(c, "record")
+    mut out: str = ""
+    for path in refused(c):
+        const name: str = title(c, &path)
+        const built: Ran = build_refused(c, &name, &tmp)
+        out += f"== {name}\n{said(c, &built)}"
+    write(&c.path("tests/messages.txt"), &out)
 
 manual fn panics(c: &mut Check, tmp: &str):
     for path in programs(&c.path("tests/panic")):

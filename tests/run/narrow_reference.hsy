@@ -1,0 +1,143 @@
+from io import print
+
+# A check for `None` also holds through a reference, as `managed` parameters are; a plain value
+# is lent to a parameter that may be `None`.
+
+managed struct Step:
+    name: str
+    tags: vector[str]
+    next: Optional[str] = None
+
+manual enum Shape:
+    Box(w: i32, label: str)
+    Dot
+
+managed fn shout(text: Optional[str]) -> str:
+    if text is not None:
+        return text.upper()
+    return ""
+
+managed fn early(text: Optional[str]) -> str:
+    if text is None:
+        return "none"
+    return text + "!"
+
+managed fn size_of(text: str) -> i64:
+    return i64(len(text))
+
+managed fn lends(text: Optional[str]) -> i64:
+    return size_of(text) if text is not None else 0
+
+managed fn again(text: Optional[str]) -> str:
+    # The whole optional, passed on while it is known to hold a value.
+    if text is not None:
+        return shout(text) + early(text)
+    return "-"
+
+managed fn rename(step: Optional[Step]):
+    if step is not None:
+        step.name = "new"
+        step.tags.push("more")
+        for tag in step.tags:
+            print(f"{step.name} {tag}")
+
+managed fn chars(text: Optional[str]) -> i64:
+    n = 0
+    if text is not None:
+        for _c in text:
+            n += 1
+    return n
+
+managed fn shouts(items: vector[Optional[str]]):
+    for item in items:
+        if item is None:
+            continue
+        print(item.upper())
+
+manual fn read(text: &Optional[str], n: &Optional[i32]) -> str:
+    if text is not None and n is not None:
+        const copy: str = text.copy()
+        return f"{copy}{n + 1}{len(text)}"
+    return "nothing"
+
+manual fn empty(text: &mut Optional[str]) -> str:
+    if text is None:
+        return "empty"
+    const before: str = text.copy()
+    text = None
+    if text is None:
+        return before + " gone"
+    return before
+
+manual fn describe(shape: &Optional[Shape]) -> str:
+    if shape is None:
+        return "no shape"
+    match shape:
+        case Shape.Box(w, label):
+            return f"{label} {w}"
+        case Shape.Dot:
+            return "dot"
+
+managed fn managed_part():
+    print(shout("abc") + shout(None))
+    print(early("abc") + early(None))
+    print(f"{lends("four")} {lends(None)}")
+    print(again("a"))
+    mut step: Optional[Step] = Step(name="old", tags=["one"])
+    rename(step)
+    if step is not None:
+        print(step.name)
+    print(f"{chars("abcd")}")
+    mut items: vector[Optional[str]] = []
+    items.push("x")
+    items.push(None)
+    items.push("y")
+    shouts(items)
+
+managed fn plain_values():
+    name = "a" + "b"
+    # Used again afterwards: the call is given a copy.
+    print(shout(name) + shout(name) + name)
+    for i in range(2):
+        print(early(name + f"{i}"))
+        print(early(name))
+    step = Step(name="s", tags=["t"], next="n")
+    print(f"{tags_of(step)} {step.name} {shout(step.next)} {shout(step.name)}")
+
+managed fn tags_of(step: Optional[Step]) -> i64:
+    return i64(len(step.tags)) if step is not None else 0
+
+manual fn manual_part():
+    mut text: Optional[str] = "full"
+    const n: Optional[i32] = 4
+    const no: Optional[i32] = None
+    const none: Optional[Shape] = None
+    print(read(&text, &n) + " " + read(&text, &no))
+    print(empty(&mut text) + " " + empty(&mut text))
+    const box: Optional[Shape] = Shape.Box(3, "wide")
+    const dot: Optional[Shape] = Shape.Dot
+    print(describe(&box) + " " + describe(&dot) + " " + describe(&none))
+
+managed fn main():
+    managed_part()
+    plain_values()
+    manual_part()
+# expect: ABC
+# expect: abc!none
+# expect: 4 0
+# expect: Aa!
+# expect: new one
+# expect: new more
+# expect: new
+# expect: 4
+# expect: X
+# expect: Y
+# expect: ABABab
+# expect: ab0!
+# expect: ab!
+# expect: ab1!
+# expect: ab!
+# expect: 1 s N S
+# expect: full54 nothing
+# expect: full gone empty
+# expect: wide 3 dot no shape

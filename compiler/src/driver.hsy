@@ -4,6 +4,7 @@ from io import print, stderr, IoError, File
 import io
 import os
 import fs
+from mark import mark_at
 from diag import Diagnostic
 from ast import Item
 from lexer import lex
@@ -260,7 +261,7 @@ manual fn sort_texts(items: &mut vector[str]):
             items.swap(j, j - 1)
             j -= 1
 
-# Formats a diagnostic with the offending source line and a caret.
+# Formats a diagnostic with the offending source line, underlined where it is wrong.
 manual fn render(label: &str, path: &str, source: &str, d: &Diagnostic) -> str:
     mut line_text: str = ""
     const lines: vector[str] = source.split("\n")
@@ -271,12 +272,13 @@ manual fn render(label: &str, path: &str, source: &str, d: &Diagnostic) -> str:
             line_text = line_text.byte_slice(0, byte_len(line_text) - 1)
     const number: str = f"{d.span.line}"
     const gutter: str = spaces(len(number))
-    mut caret: str = ""
-    if d.span.col > 1:
-        caret = spaces(size(d.span.col - 1))
+    const (col, width): (u32, u32) = mark_at(&line_text, d.span.col, d.token)
+    mut caret: str = spaces(size(col - 1))
+    for _ in range(width):
+        caret += "^"
     mut out: str = f"{label}: {d.message}\n"
-    out += f"{gutter}--> {path}:{d.span.line}:{d.span.col}\n"
-    out += f"{gutter} |\n{number} | {line_text}\n{gutter} | {caret}^\n"
+    out += f"{gutter}--> {path}:{d.span.line}:{col}\n"
+    out += f"{gutter} |\n{number} | {line_text}\n{gutter} | {caret}\n"
     const hint: Optional[str] = d.hint.copy()
     if hint is not None:
         out += f"{gutter} = hint: {hint}\n"

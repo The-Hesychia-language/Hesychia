@@ -345,9 +345,12 @@ manual struct Lexer:
         elif c != END and c != 39 and c != 10:
             self.advance()
         else:
-            raise Diagnostic(span=span, message="empty character literal")
+            mut hint: Optional[str] = None
+            if c == 39:
+                hint = "write an empty text with `\"\"`"
+            raise Diagnostic(span=span, message="empty character literal", hint=hint)
         if self.peek() != 39:
-            raise Diagnostic(span=span, message="character literal must contain exactly one character")
+            raise Diagnostic(span=span, message="character literal must contain exactly one character", hint="write a text with `\"`")
         self.advance()
         return Tok.Char(code)
 
@@ -404,7 +407,20 @@ manual struct Lexer:
                     self.advance()
                 self.track_brackets(sym)
                 return Tok.Sym(sym)
-        raise Diagnostic(span=span, message=f"unexpected character `{char_text(self.peek())}`")
+        raise Diagnostic(span=span, message=f"unexpected character `{char_text(self.peek())}`", hint=self.foreign_character())
+
+    # What takes the place of a character of other languages: `!x` is `not x`, and no `;` is
+    # needed.
+    method foreign_character(&self) -> Optional[str]:
+        const c: u32 = self.peek()
+        if c == 59:
+            return "a line ends without `;`"
+        # Before a name, `(` or `"`, but not after a name, as in Python's `{x!r}`.
+        const next: u32 = self.peek_at(1)
+        const before_value: bool = is_word(next) or next == 40 or next == 34
+        if c == 33 and before_value and (self.pos == 0 or not is_word(self.chars[self.pos - 1])):
+            return "write `not`"
+        return None
 
     # Whether the ASCII `text` comes next.
     method matches_text(&self, text: &str) -> bool:

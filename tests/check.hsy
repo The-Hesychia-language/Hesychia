@@ -3,14 +3,15 @@
 #   hsy build tests/check.hsy -o target/check && target/check [suite...]
 #
 # or `tests/check.sh [suite...]`, which does both. The suites: `programs`, `testing`,
-# `projects`, `toml`, `lsp` and `bootstrap` by default; `fuzz` and `windows` when named.
+# `projects`, `toml`, `lsp` and `bootstrap` by default; `fuzz` and `windows` when named,
+# and `record`, which writes `tests/messages.txt` again.
 # `HSY_COMPILER` names the compiler to test, `bootstrap/hsy` by default.
 
 import os
 import fs
 from io import print, IoError
 from check_util import Check, program
-from check_programs import check_programs, check_windows
+from check_programs import check_programs, check_windows, record_messages
 from check_testing import check_testing
 from check_projects import check_projects
 from check_toml import check_toml
@@ -64,10 +65,12 @@ manual fn main():
             check_bootstrap(&mut c)
         elif suite == "fuzz":
             check_fuzz(&mut c)
+        elif suite == "record":
+            record_messages(&mut c)
         elif suite == "windows":
             check_windows(&mut c)
         else:
-            print(f"unknown suite `{suite}`: {SUITES} fuzz windows")
+            print(f"unknown suite `{suite}`: {SUITES} fuzz windows record")
             os.exit(2)
         if len(c.failures) == before:
             print(f"{suite}: ok")

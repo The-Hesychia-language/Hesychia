@@ -147,6 +147,7 @@ manual fn definition_leads_to_the_declaration(c: &mut Check, dir: &str, path: &s
     if not finish(c, &mut s, dir):
         return
     c.expect(number_member(&s.result(local), "range.start.line") == 14.0, &f"definition of twice_sum: {json.to_text(&s.result(local))}")
+    c.expect(number_member(&s.result(local), "range.start.character") == 11.0, &f"definition of twice_sum: {json.to_text(&s.result(local))}")
     c.expect(text_member(&s.result(stdlib), "uri").ends_with("prelude.hsy"), &f"definition of split: {json.to_text(&s.result(stdlib))}")
 
 manual fn errors_are_published(c: &mut Check, dir: &str, path: &str):
@@ -165,6 +166,8 @@ manual fn errors_are_published(c: &mut Check, dir: &str, path: &str):
             case _:
                 pass
     c.expect(text_member(&first, "message").contains("twice_sum") and number_member(&first, "range.start.line") == 20.0, &f"the error published: {json.to_text(&first)}")
+    # The whole name is underlined, as in the terminal.
+    c.expect(number_member(&first, "range.start.character") == 12.0 and number_member(&first, "range.end.character") == 21.0, &f"what the error underlines: {json.to_text(&first)}")
 
 manual fn completion_works_while_the_line_is_typed(c: &mut Check, dir: &str, path: &str):
     mut s: Session = open(path)

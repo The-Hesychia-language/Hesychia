@@ -9,9 +9,10 @@ from token import Token
 from ast import Ast, ParsedFile, Import, Item, FnDecl, ExprKind
 from derive import expand, Generated
 from sources import Own, Files, collect
-from stdlib import PRELUDE, stdlib_source
+from stdlib import PRELUDE, MODULES, stdlib_source
+from suggest import Closest, closest
 from project import Project, ProjectError
-from paths import file_in, join
+from paths import file_in, join, parent
 
 manual struct Module:
     # Dotted name, such as `net.http` for `net/http.hsy`.
@@ -306,10 +307,42 @@ manual fn locate(project: &Project, package: size, parts: &vector[str], span: Sp
     if is_stdlib(&name):
         found.push(Found(name=parts.copy(), path=None, package=None))
     if len(found) == 0:
-        raise Diagnostic(span=span, message=f"module `{name}` not found", hint=f"expected the file `{local}`, or a dependency named `{parts[0]}`")
+        mut hint: str = f"expected the file `{local}`, or a dependency named `{parts[0]}`"
+        const near: Optional[str] = closest_module(project, package, parts, &local)
+        if near is not None:
+            hint = f"did you mean `{near}`? If not, {hint}"
+        raise Diagnostic(span=span, message=f"module `{name}` not found", hint=hint)
     if len(found) > 1:
         raise Diagnostic(span=span, message=f"`{name}` names both a module of this package and a dependency or a standard module", hint="rename the local module")
     return found[0].copy()
+
+# A module with a name close to the one of `parts`: a standard one, a dependency, or a file next
+# to `local`, where the module would be.
+manual fn closest_module(project: &Project, package: size, parts: &vector[str], local: &str) -> Optional[str]:
+    const name: str = ".".join(parts)
+    mut near: Closest = closest(&name)
+    for each in MODULES.split(" "):
+        # `offsec` is no typo: only what follows is missing.
+        if each.starts_with(f"{name}."):
+            return None
+        near.offer(&each)
+    if len(parts) == 1:
+        for each in project.packages[package].dependencies.keys():
+            near.offer(&each)
+    mut before: str = ""
+    for i in range(len(parts) - 1):
+        before += parts[i] + "."
+    mut folder: str = "."
+    const above: Optional[str] = parent(local)
+    if above is not None and byte_len(above) > 0:
+        folder = above
+    try:
+        for path in check fs.list_dir(&folder):
+            if path.ends_with(".hsy"):
+                near.offer(&(before + fs.stem(&path)))
+    except fs.IoError as _unread:
+        pass
+    return near.name()
 
 # The parts of `prefix`, `a.b`, then `parts`.
 manual fn prefixed(prefix: &str, parts: &vector[str]) -> vector[str]:

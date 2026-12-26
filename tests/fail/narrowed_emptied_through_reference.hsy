@@ -1,0 +1,10 @@
+manual fn read(x: &mut Optional[i32], empty: bool):
+    if x is not None:
+        if empty:
+            x = None
+        const total: i32 = x
+
+manual fn main():
+    mut value: Optional[i32] = 1
+    read(&mut value, True)
+# error: expected `i32`, found `Optional[i32]`

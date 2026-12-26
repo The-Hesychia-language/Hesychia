@@ -1,0 +1,177 @@
+# What a diagnostic underlines: the whole word, number, text or operator at its position.
+
+from text import decode, char_text, is_digit, is_word, is_other_letter
+
+# Longest first: `<<=` before `<<` before `<`.
+comptime OPERATORS: str = "<<= >>= //= **= ... -> == != <= >= // ** << >> += -= *= /= %= &= |= ^= && || ++ --"
+
+# Where the mark on `line_text` starts and how many characters it covers, for a diagnostic at `col`,
+# all counted in characters from 1. `token`: the message names the token there, which is then all
+# that is underlined; otherwise a `.` stands for the name after it, and a bracket for what it holds.
+manual fn mark_at(line_text: &str, col: u32, token: bool) -> (u32, u32):
+    if col == 0:
+        return (1, 1)
+    const chars: vector[u32] = decode(line_text)
+    mut start: size = size(col) - 1
+    if start >= len(chars):
+        return (col, 1)
+    if not token and chars[start] == 46 and starts_name(&chars, start + 1):
+        start += 1
+    mut end: size = mark_end(&chars, start, token)
+    if end <= start:
+        end = start + 1
+    return (u32(start + 1), u32(end - start))
+
+# Where what starts at `at` ends.
+manual fn mark_end(chars: &vector[u32], at: size, token: bool) -> size:
+    const c: u32 = chars[at]
+    if is_digit(c):
+        return number_end(chars, at)
+    # A letter outside ASCII is refused by itself.
+    if is_word(c):
+        const end: size = word_end(chars, at)
+        # `f"..."`
+        if end == at + 1 and c == 102 and end < len(chars) and chars[end] == 34:
+            return text_end(chars, end, True)
+        return end
+    if c == 34 or c == 39:
+        return text_end(chars, at, False)
+    # `@align`
+    if c == 64 and starts_name(chars, at + 1):
+        return word_end(chars, at + 1)
+    # `-1`, but not `a - 1` nor `a -1`.
+    if c == 45 and at + 1 < len(chars) and is_digit(chars[at + 1]) and not after_value(chars, at):
+        return number_end(chars, at + 1)
+    if not token:
+        if c == 40 or c == 91 or c == 123:
+            return bracket_end(chars, at)
+        if c == 38 and not after_value(chars, at):
+            const lent: size = lent_end(chars, at)
+            if lent > at:
+                return lent
+    for each in OPERATORS.split(" "):
+        const sign: vector[u32] = decode(&each)
+        if at + len(sign) <= len(chars):
+            mut same: bool = True
+            for i in range(len(sign)):
+                if chars[at + i] != sign[i]:
+                    same = False
+            if same:
+                return at + len(sign)
+    return at + 1
+
+manual fn in_word(c: u32) -> bool:
+    return is_word(c) or is_other_letter(c)
+
+manual fn starts_name(chars: &vector[u32], at: size) -> bool:
+    return at < len(chars) and in_word(chars[at]) and not is_digit(chars[at])
+
+manual fn word_end(chars: &vector[u32], at: size) -> size:
+    mut i: size = at
+    while i < len(chars) and in_word(chars[i]):
+        i += 1
+    return i
+
+# `1_000`, `0xff`, `2.5`, `1e-5`.
+manual fn number_end(chars: &vector[u32], at: size) -> size:
+    const based: bool = chars[at] == 48 and at + 1 < len(chars) and not is_digit(chars[at + 1])
+    mut i: size = word_end(chars, at)
+    if i + 1 < len(chars) and chars[i] == 46 and is_digit(chars[i + 1]):
+        i = word_end(chars, i + 1)
+    const exponent: bool = chars[i - 1] == 101 or chars[i - 1] == 69
+    if exponent and not (based and chars[at + 1] != 46) and i + 1 < len(chars) and (chars[i] == 43 or chars[i] == 45) and is_digit(chars[i + 1]):
+        i = word_end(chars, i + 1)
+    return i
+
+# After the closing quote; only the first one when the text does not end on the line. `formatted`:
+# what its braces hold is code, which may hold texts.
+manual fn text_end(chars: &vector[u32], at: size, formatted: bool) -> size:
+    const quote: u32 = chars[at]
+    if quote == 34 and at + 2 < len(chars) and chars[at + 1] == 34 and chars[at + 2] == 34:
+        for i in range(at + 3, len(chars)):
+            if i + 2 < len(chars) and chars[i] == 34 and chars[i + 1] == 34 and chars[i + 2] == 34:
+                return i + 3
+        return at + 3
+    mut i: size = at + 1
+    while i < len(chars):
+        const c: u32 = chars[i]
+        if c == quote:
+            return i + 1
+        if c == 92:
+            i += 2
+        elif formatted and c == 123:
+            if i + 1 < len(chars) and chars[i + 1] == 123:
+                i += 2
+            else:
+                const end: size = bracket_end(chars, i)
+                if end == i + 1:
+                    return at + 1
+                i = end
+        else:
+            i += 1
+    return at + 1
+
+# After the bracket that closes the one at `at`; only that one when the line does not close it.
+manual fn bracket_end(chars: &vector[u32], at: size) -> size:
+    mut depth: size = 0
+    mut i: size = at
+    while i < len(chars):
+        const c: u32 = chars[i]
+        if c == 34 or c == 39:
+            const formatted: bool = c == 34 and i > 0 and chars[i - 1] == 102 and (i == 1 or not in_word(chars[i - 2]))
+            i = text_end(chars, i, formatted)
+            continue
+        if c == 35:
+            break
+        if c == 40 or c == 91 or c == 123:
+            depth += 1
+        elif c == 41 or c == 93 or c == 125:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return at + 1
+
+# After the place of `&x`, `&mut p.items[0]`; `at` itself when no name follows.
+manual fn lent_end(chars: &vector[u32], at: size) -> size:
+    mut i: size = at + 1
+    if i + 4 < len(chars) and chars[i] == 109 and chars[i + 1] == 117 and chars[i + 2] == 116 and chars[i + 3] == 32:
+        i += 4
+    if not starts_name(chars, i):
+        return at
+    i = word_end(chars, i)
+    while i < len(chars):
+        if chars[i] == 46 and starts_name(chars, i + 1):
+            i = word_end(chars, i + 1)
+        elif chars[i] == 91:
+            const end: size = bracket_end(chars, i)
+            if end == i + 1:
+                return i
+            i = end
+        else:
+            break
+    return i
+
+# Whether what is before `at` ends a value, so that `-` or `&` there takes two sides.
+manual fn after_value(chars: &vector[u32], at: size) -> bool:
+    mut i: size = at
+    while i > 0 and chars[i - 1] == 32:
+        i -= 1
+    if i == 0:
+        return False
+    const c: u32 = chars[i - 1]
+    if c == 41 or c == 93 or c == 125 or c == 34 or c == 39:
+        return True
+    if not in_word(c):
+        return False
+    # `return -1`, `x if a else -1`: a keyword ends no value.
+    mut word: str = ""
+    mut from_: size = i
+    while from_ > 0 and in_word(chars[from_ - 1]):
+        from_ -= 1
+    for k in range(from_, i):
+        word += char_text(chars[k])
+    for keyword in "return raise if elif else while and or not in is match case check spawn assert".split(" "):
+        if keyword == word:
+            return False
+    return True
