@@ -1019,6 +1019,12 @@ error: expected `i32`, found `Optional[i32]`
    |
 11 |     const total: i32 = x
    |                        ^
+== tests/fail/narrowed_emptied_by_callee.hsy
+error: expected `i32`, found `Optional[i32]`
+ --> tests/fail/narrowed_emptied_by_callee.hsy:7:28
+  |
+7 |         const total: i32 = x
+  |                            ^
 == tests/fail/narrowed_emptied_by_method.hsy
 error: expected `i32`, found `Optional[i32]`
   --> tests/fail/narrowed_emptied_by_method.hsy:11:31
@@ -1055,6 +1061,12 @@ error: expected `i32`, found `Optional[i32]`
    |
 11 |             const total: i32 = x
    |                                ^
+== tests/fail/narrowed_emptied_through_reference.hsy
+error: expected `i32`, found `Optional[i32]`
+ --> tests/fail/narrowed_emptied_through_reference.hsy:5:28
+  |
+5 |         const total: i32 = x
+  |                            ^
 == tests/fail/needless_check.hsy
 error: `safe` cannot raise; remove `check`
   --> tests/fail/needless_check.hsy:15:26
@@ -2239,6 +2251,7 @@ error: `Optional[str]` has no method `upper`
   |
 2 |     return text.upper()
   |                ^
+  = hint: `text` may be `None`: check it first with `if text is not None:`
 == tests/mistakes/optional_push.hsy
 error: `Optional[vector[i32]]` has no method `push`
  --> tests/mistakes/optional_push.hsy:4:10

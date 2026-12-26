@@ -2639,6 +2639,13 @@ manual fn check_name(tables: &mut Tables, c: &mut Checker, id: ExprId, name: &st
             set_mark(c, id.at, Mark.Unwrap)
             rewrite(c, id, ExprKind.Unwrap(hold(tables, c, id, &var.ty)))
             return var.ty.args[0].copy()
+        if through_optional(&var.ty) and is_narrowed(c, var.id, name):
+            # What the reference leads to is known to hold a value.
+            const optional: Type = var.ty.args[0].copy()
+            const reached: ExprId = new_node(tables, c, ExprKind.Deref(hold(tables, c, id, &var.ty)), span, &optional)
+            set_mark(c, id.at, Mark.Unwrap)
+            rewrite(c, id, ExprKind.Unwrap(reached))
+            return optional.args[0].copy()
         if var.ty.kind == Kind.Ref and var.ty.args[0].kind == Kind.Fn:
             raise error(c.file, span, f"`{name}` captures variables; it can only be called or passed as `&fn(...)`")
         if var.ty.kind == Kind.Ref:
@@ -2802,6 +2809,9 @@ manual fn use_constant(tables: &mut Tables, c: &mut Checker, id: ExprId, constan
                     set_mark(c, id.at, Mark.Global(i))
         case _:
             pass
+
+manual fn through_optional(ty: &Type) -> bool:
+    return ty.kind == Kind.Ref and ty.args[0].kind == Kind.Optional
 
 manual fn is_narrowed(c: &Checker, var: size, text: &str) -> bool:
     for each in &c.narrowed:
@@ -3104,7 +3114,7 @@ manual fn place_inner(tables: &Tables, c: &Checker, id: ExprId) -> Optional[Plac
             if var is None:
                 return None
             const mark: Optional[Mark] = c.marks[c.file].get(&id.at)
-            if mark is not None and mark == Mark.Deref:
+            if mark is not None and (mark == Mark.Deref or (mark == Mark.Unwrap and var.ty.kind == Kind.Ref)):
                 return Place(var=var.id, mutable=var.ty.kind == Kind.Ref and var.ty.flag, whole=False, text=name.copy(), depth=var.depth)
             return Place(var=var.id, mutable=var.mutable, whole=True, text=name.copy(), depth=var.depth)
         case ExprKind.Field(base, name):
@@ -4302,6 +4312,12 @@ manual fn check_arg_as_written(tables: &mut Tables, c: &mut Checker, arg: ExprId
             raise error(c.file, expr_span(tables, c, arg), f"expected `{shown(ty)}`, found `{shown(&found)}`", f"borrow it with `{prefix}{written(tables, c, arg)}`")
     # `&box` lends what the `heap` holds where that is expected.
     const found: Type = read_heap(tables, c, inner, check check_expr(tables, c, inner, target.copy()), &target)
+    if c.is_managed and not syntax and target.kind == Kind.Optional and found == target.args[0]:
+        # A plain value for an `Optional`: the call is lent an optional made on the spot. What the
+        # callee would change in it, the variable would not see.
+        if not mutable or place_of(tables, c, inner) is None:
+            check check_value(tables, c, arg, &target)
+            return
     check expect_type(c, &found, &target, expr_span(tables, c, inner))
     if syntax:
         set_type(c, arg, &typed(Kind.Ref, [found.copy()], "", 0, 0, borrowed_mut))
@@ -5024,12 +5040,6 @@ manual fn none_hint(tables: &Tables, c: &Checker, value: ExprId, holds: bool) ->
     const place: Optional[Place] = place_of(tables, c, value)
     if not holds or place is None or place.text.contains("["):
         return None
-    # A check does not narrow what a reference leads to, nor a `managed` parameter, which becomes
-    # a reference unless its type is copied.
-    const var: Optional[Var] = local(c, &place.text)
-    if var is not None:
-        if var.ty.kind == Kind.Ref or (var.id in c.probe_vars and not tables.types.is_copy(&var.ty)):
-            return None
     return f"`{place.text}` may be `None`: check it first with `if {place.text} is not None:`"
 
 manual fn check_method_of(tables: &mut Tables, c: &mut Checker, call: ExprId, receiver: ExprId, ty: &Type, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
@@ -5148,7 +5158,14 @@ manual fn check_match(tables: &mut Tables, c: &mut Checker, stmt: StmtId, subjec
     if explicit != 0:
         check check_matched_place(tables, c, target, explicit == 2)
     const mark: Optional[Mark] = c.marks[c.file].get(&target.at)
-    const through_ref: bool = mark is not None and mark == Mark.Deref
+    mut through_ref: bool = mark is not None and mark == Mark.Deref
+    if mark is not None and mark == Mark.Unwrap:
+        match expr_kind(tables, c, target):
+            case ExprKind.Name(name):
+                const held: Optional[Var] = local(c, &name)
+                through_ref = held is not None and held.ty.kind == Kind.Ref
+            case _:
+                pass
     mut by: i32 = explicit
     if explicit == 0 and through_ref:
         by = 1

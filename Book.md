@@ -502,6 +502,15 @@ while line is not None:
     print(line)
     line = next_line(f)
 ```
+Parameters narrow the same way, and a plain value can be given to one that may be `None`:
+```python
+managed fn shout(text: Optional[str]) -> str:
+    if text is not None:
+        return text.upper()
+    return ""
+
+print(shout("abc"))
+```
 Changing what the value holds, `x.name = "new"`, keeps it narrowed. Giving `x` itself another value ends it, for everything that may run afterwards: test `x` again.
 
 ---
