@@ -915,6 +915,7 @@ error: function `f` can end without returning a value
   |
 1 | manual fn f(x: i32) -> i32:
   | ^
+  = hint: add a `return` at the end, for when the `if` is not taken
 == tests/fail/mixed_indent.hsy
 error: mixed tabs and spaces in indentation
  --> tests/fail/mixed_indent.hsy:4:1
@@ -1781,6 +1782,7 @@ error: function `f` can end without returning a value
   |
 1 | manual fn f(n: i32) -> i32:
   | ^
+  = hint: add a `return` at the end: `f` must give back an `i32`
 == tests/fail/write_shared.hsy
 error: cannot assign to `b.value`
  --> tests/fail/write_shared.hsy:5:6
@@ -1973,6 +1975,13 @@ error: cannot assign twice to `x`
 5 |     x = 2
   |     ^
   = hint: declare it with `mut x` to make it changeable
+== tests/mistakes/import_list.hsy
+error: expected end of line, found `,`
+ --> tests/mistakes/import_list.hsy:1:10
+  |
+1 | import os, time
+  |          ^
+  = hint: write one import per line
 == tests/mistakes/increment.hsy
 error: `++` is not an operator
  --> tests/mistakes/increment.hsy:5:6
@@ -2139,6 +2148,21 @@ error: function `f` can end without returning a value
   |
 3 | managed fn f(x: i64) -> i64:
   | ^
+  = hint: add a `return` at the end, for when the `if` is not taken
+== tests/mistakes/no_return_at_all.hsy
+error: function `double` can end without returning a value
+ --> tests/mistakes/no_return_at_all.hsy:1:1
+  |
+1 | managed fn double(x: i64) -> i64:
+  | ^
+  = hint: add a `return` at the end: `double` must give back an `i64`
+== tests/mistakes/no_return_text.hsy
+error: function `sign` can end without returning a value
+ --> tests/mistakes/no_return_text.hsy:1:1
+  |
+1 | managed fn sign(x: i64) -> str:
+  | ^
+  = hint: add a `return` at the end: `sign` must give back a `str`
 == tests/mistakes/no_type_manual.hsy
 error: `x` is not declared
  --> tests/mistakes/no_type_manual.hsy:4:5
@@ -2167,6 +2191,13 @@ error: `None` needs an `Optional` type here
 5 |     if x == None:
   |             ^
   = hint: declare the variable as `Optional[T]`
+== tests/mistakes/not_int.hsy
+error: this operator cannot be applied to `i32`
+ --> tests/mistakes/not_int.hsy:3:8
+  |
+3 |     if not x:
+  |        ^
+  = hint: use `x == 0` instead
 == tests/mistakes/not_symbol.hsy
 error: unexpected character `!`
  --> tests/mistakes/not_symbol.hsy:5:8
@@ -2195,12 +2226,39 @@ error: a variable with a type starts with `const` or `mut`
 4 |     x: Optional[i64] = null
   |     ^
   = hint: write `mut x: ...`
+== tests/mistakes/optional_field_method.hsy
+error: `Optional[str]` has no method `upper`
+ --> tests/mistakes/optional_field_method.hsy:6:22
+  |
+6 |     name = p.nickname.upper()
+  |                      ^
+  = hint: `p.nickname` may be `None`: check it first with `if p.nickname is not None:`
+== tests/mistakes/optional_param.hsy
+error: `Optional[str]` has no method `upper`
+ --> tests/mistakes/optional_param.hsy:2:16
+  |
+2 |     return text.upper()
+  |                ^
+== tests/mistakes/optional_push.hsy
+error: `Optional[vector[i32]]` has no method `push`
+ --> tests/mistakes/optional_push.hsy:4:10
+  |
+4 |     found.push(2)
+  |          ^
+  = hint: `found` may be `None`: check it first with `if found is not None:`
+== tests/mistakes/optional_unknown_method.hsy
+error: `Optional[str]` has no method `shout`
+ --> tests/mistakes/optional_unknown_method.hsy:4:10
+  |
+4 |     x = v.shout()
+  |          ^
 == tests/mistakes/optional_use.hsy
 error: `Optional[str]` has no method `upper`
  --> tests/mistakes/optional_use.hsy:6:12
   |
 6 |     print(v.upper())
   |            ^
+  = hint: `v` may be `None`: check it first with `if v is not None:`
 == tests/mistakes/or_symbols.hsy
 error: `||` is not an operator
  --> tests/mistakes/or_symbols.hsy:6:10

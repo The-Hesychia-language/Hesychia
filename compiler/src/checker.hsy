@@ -7,7 +7,7 @@
 
 from diag import Span
 from ast import Ast, Item, FnDecl, Stmt, Capture, SelectCase, AsmKind, AsmOperand, TypeKind, GlobalDecl, FormatSpec, ComptimeConst, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, UnOp, BinOp, Level, Receiver, Builtin, CastKind, MatchBy, binop_text
-from types import counted, SCALARS, Value, Type, Kind, FieldDef, VariantDef, typed, substitute, simple, wrapping, shown, fits, int_type, scalar, bits, signed
+from types import article, counted, SCALARS, Value, Type, Kind, FieldDef, VariantDef, typed, substitute, simple, wrapping, shown, fits, int_type, scalar, bits, signed
 from paths import parent, join
 from stdlib import stdlib_source
 from suggest import Closest, closest
@@ -655,7 +655,7 @@ manual fn check_body_once(tables: &mut Tables, c: &mut Checker, f: &FnDecl, inde
             _ = c.scopes.pop()
         raise u
     if c.ret.kind != Kind.Void and not always_returns(tables, c, &f.body):
-        raise error(c.file, f.span, f"function `{f.name}` can end without returning a value")
+        raise error(c.file, f.span, f"function `{f.name}` can end without returning a value", return_hint(tables, c, &f.name, &c.ret, &f.body))
 
 # --- `managed` parameter modes ---
 
@@ -2150,6 +2150,22 @@ manual fn check_return(tables: &mut Tables, c: &mut Checker, value: Optional[Exp
     elif expected.kind != Kind.Void:
         raise error(c.file, span, f"expected a `{shown(&expected)}` value to return")
 
+# Where a body that can end without returning needs its `return`.
+manual fn return_hint(tables: &Tables, c: &Checker, name: &str, ret: &Type, body: &vector[StmtId]) -> str:
+    if len(body) > 0:
+        match &tables.asts[c.file].stmts[body[len(body) - 1].at].kind:
+            case StmtKind.If(branches, None):
+                mut all_return: bool = True
+                for b in branches:
+                    if not always_returns(tables, c, &b.body):
+                        all_return = False
+                if all_return:
+                    return "add a `return` at the end, for when the `if` is not taken"
+            case _:
+                pass
+    const wanted: str = shown(ret)
+    return f"add a `return` at the end: `{name}` must give back {article(&wanted)} `{wanted}`"
+
 # Whether every path through `stmts` ends with `return`.
 manual fn always_returns(tables: &Tables, c: &Checker, stmts: &vector[StmtId]) -> bool:
     const file: size = c.file
@@ -2804,7 +2820,10 @@ manual fn check_unary(tables: &mut Tables, c: &mut Checker, op: UnOp, operand: E
         case UnOp.BitNot:
             valid = ty.kind == Kind.Int
     if not valid:
-        raise error(c.file, span, f"this operator cannot be applied to `{shown(&ty)}`")
+        mut hint: Optional[str] = None
+        if op == UnOp.Not and is_numeric(&ty):
+            hint = f"use `{written(tables, c, operand)} == 0` instead"
+        raise error(c.file, span, f"this operator cannot be applied to `{shown(&ty)}`", hint)
     return ty
 
 manual fn is_comparison(op: BinOp) -> bool:
@@ -4982,7 +5001,36 @@ manual fn method_hint(tables: &Tables, c: &Checker, receiver: ExprId, ty: &Type,
         if byte_len(value) == 0:
             value = "..."
         return f"write `len({value})`"
+    if ty.kind == Kind.Optional:
+        return none_hint(tables, c, receiver, has_method(tables, &ty.args[0], name))
     return closest_builtin_method(tables, ty, name)
+
+# Whether a value of type `ty` has a method `name`.
+manual fn has_method(tables: &Tables, ty: &Type, name: &str) -> bool:
+    match ty.kind:
+        case Kind.Struct:
+            return f"{ty.id}.{name}" in tables.methods
+        case Kind.Enum:
+            return f"{ty.id}.{name}" in tables.enum_methods
+        case Kind.Str:
+            return method_sig(ty, name) is not None or f"str.{name}" in tables.extensions
+        case Kind.Vector:
+            return method_sig(ty, name) is not None or f"vector.{name}" in tables.extensions
+        case _:
+            return method_sig(ty, name) is not None
+
+# For a variable or a field used as if it always held a value, when that value has what is asked.
+manual fn none_hint(tables: &Tables, c: &Checker, value: ExprId, holds: bool) -> Optional[str]:
+    const place: Optional[Place] = place_of(tables, c, value)
+    if not holds or place is None or place.text.contains("["):
+        return None
+    # A check does not narrow what a reference leads to, nor a `managed` parameter, which becomes
+    # a reference unless its type is copied.
+    const var: Optional[Var] = local(c, &place.text)
+    if var is not None:
+        if var.ty.kind == Kind.Ref or (var.id in c.probe_vars and not tables.types.is_copy(&var.ty)):
+            return None
+    return f"`{place.text}` may be `None`: check it first with `if {place.text} is not None:`"
 
 manual fn check_method_of(tables: &mut Tables, c: &mut Checker, call: ExprId, receiver: ExprId, ty: &Type, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
     mut with_receiver: vector[ExprId] = [receiver]
@@ -6931,7 +6979,7 @@ manual fn check_nested_with(tables: &mut Tables, c: &mut Checker, name: &str, ca
         raise u
     leave(c, &outer, depth, True)
     if ret.kind != Kind.Void and not always_returns(tables, c, body):
-        raise error(c.file, span, f"function `{name}` can end without returning a value")
+        raise error(c.file, span, f"function `{name}` can end without returning a value", return_hint(tables, c, name, &ret, body))
     tables.fns.push(FnSig(params=params, ret=ret, errors=[], generics=[], values=[], variadic=False, c_name=c_name.copy(), receiver=None))
     mut var: Var = new_var(c, value_ty, False, span)
     var.captures = outside

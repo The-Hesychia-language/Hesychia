@@ -139,6 +139,13 @@ manual fn counted(n: size, what: &str) -> str:
         return "1 " + what
     return f"{n} {what}s"
 
+# "a" or "an" before a type's name: "an `i64`", "a `u8`".
+manual fn article(name: &str) -> str:
+    for start in "i f64 f32 f16 a e o A E I O SIMD".split(" "):
+        if name.starts_with(&start):
+            return "an"
+    return "a"
+
 # The type as messages show it.
 manual fn shown(ty: &Type) -> str:
     match ty.kind:

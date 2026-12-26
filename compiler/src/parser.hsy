@@ -309,6 +309,8 @@ manual struct Parser:
         if self.eat_kw(Kw.Import):
             const module: vector[str] = check self.parse_module_path()
             const alias: Optional[str] = check self.parse_alias()
+            if self.at_sym(Sym.Comma):
+                raise self.unexpected("end of line", "write one import per line")
             check self.expect_newline()
             return Import(module=module, alias=alias, names=None, span=span)
         check self.expect_kw(Kw.From)
