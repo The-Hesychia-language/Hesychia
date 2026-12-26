@@ -285,7 +285,8 @@ f"{ratio:.1%}"   # 25.6%         f"{x:+.1f}"    # +3.1           f"{big:.2e}"  #
 
 ### Smaller rules
 
-- Inside `()`, `[]` or `{}`, a line goes on to the next ones, indented as you like, with a last `,` if you want one; what follows the closing bracket is still on the same line, as in `) -> i64:`. A text, f-strings included, stays on its line.
+Inside `()`, `[]` or `{}`, a line goes on to the next ones, indented as you like, with a last `,` if you want one; what follows the closing bracket is still on the same line, as in `) -> i64:`. A text, f-strings included, stays on its line.
+
 `deallocate(b)` takes the value out of a `heap[T]` and gives its memory back, the reverse of `allocate(x)`; `&b` lends what a `heap` holds where a `&T` is expected. An enum's type parameters can have bounds (`enum Tree[T: Order]`). `x = f(x)` can move `x` in a loop, since it is filled again. `while True:` without a `break` counts as never ending, so a function may end with one. A `comptime` constant can be a `char` (`comptime QUOTE: char = '"'`), or a variant without fields of an enum (`comptime MODE: Mode = Mode.Safe`), which `comptime if` compares with `==` and `!=`.
 
 A value can be moved inside a loop when the loop is left right after, by `return` or `break`, with no `continue` in between. A value given where an `Optional[T]` is expected is converted to `T` first, as `managed` converts. A parameter's name cannot be declared again at the top of its function. `_` discards a value wherever a name would bind it (`a, _ = pair`, `for _ in range(3)`, `const (x, _): (i32, str) = ...`), as often as needed, and `_ = f()` lets the result go at once; `_` is never read.
