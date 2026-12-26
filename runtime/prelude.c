@@ -330,7 +330,15 @@ uint8_t* hsy_real_path(const char* path) { return (uint8_t*)realpath(path, NULL)
 static char hsy_env_busy;
 void hsy_env_lock(void);
 void hsy_env_unlock(void);
-void hsy_env_lock(void) { while (__atomic_test_and_set(&hsy_env_busy, __ATOMIC_ACQUIRE)) {} }
+/* It is held while a program starts: a thread that waits lets the others run. */
+#ifdef _WIN32
+__declspec(dllimport) void __stdcall Sleep(unsigned long milliseconds);
+#define HSY_GIVE_WAY() Sleep(0)
+#else
+#include <sched.h>
+#define HSY_GIVE_WAY() sched_yield()
+#endif
+void hsy_env_lock(void) { while (__atomic_test_and_set(&hsy_env_busy, __ATOMIC_ACQUIRE)) HSY_GIVE_WAY(); }
 void hsy_env_unlock(void) { __atomic_clear(&hsy_env_busy, __ATOMIC_RELEASE); }
 
 /* Sets an environment variable for this program and the programs it starts, for `os.set_env`;
