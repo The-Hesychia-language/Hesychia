@@ -138,16 +138,38 @@ manual fn fn_params(ty: &Type) -> vector[Type]:
 manual fn fn_ret(ty: &Type) -> Type:
     return ty.args[len(ty.args) - 1].copy()
 
+# Whether the C library or compiler may define `name` as a macro, on some system: `ERROR` and
+# `near` are ones on Windows, `EINVAL` and `st_mtime` everywhere, `linux` is 1 on Linux.
+manual fn system_macro(name: &str) -> bool:
+    # Nearly all of them, by the thousand, are in capitals.
+    if name == name.upper() and name != name.lower():
+        return True
+    for word in "stdin stdout stderr errno environ near far interface hyper pascal cdecl linux unix popen pclose isascii toascii exception_code h_addr h_errno s_addr s_host s_net s_imp d_fileno math_errhandling L_tmpnam".split(" "):
+        if word == name:
+            return True
+    # The fields of the system's own structs.
+    for start in "si_ st_ sa_ s6_ ifr_ ifc_ sigev_".split(" "):
+        if name.starts_with(&start):
+            return True
+    # The parts of Windows dialogs: `lst1`, `grp2`.
+    for start in "chx cmb ctl edt frm grp ico lst psh rad rct scr stc".split(" "):
+        if name.starts_with(&start) and byte_len(name) > 3 and all_digits(&name.byte_slice(3, byte_len(name))):
+            return True
+    return False
+
+manual fn all_digits(text: &str) -> bool:
+    for c in &text:
+        if c < '0' or c > '9':
+            return False
+    return True
+
 # A C-safe spelling of a Hesychia identifier; `_t` names would clash with C types.
 manual fn c_ident(name: &str) -> str:
     for word in "auto char default do double extern float goto inline int long register restrict short signed sizeof static switch typedef union unsigned void volatile bool true false NULL".split(" "):
         if word == name:
             return name + "_"
-    # Names the C library or compiler defines as macros on some systems: `stdout` is a call and
-    # `near` is nothing on Windows, `linux` is 1 on Linux.
-    for word in "stdin stdout stderr errno EOF BUFSIZ FILENAME_MAX FOPEN_MAX TMP_MAX L_tmpnam SEEK_SET SEEK_CUR SEEK_END EXIT_SUCCESS EXIT_FAILURE RAND_MAX MB_CUR_MAX NAN INFINITY HUGE_VAL CHAR_BIT near far interface hyper pascal cdecl environ linux unix".split(" "):
-        if word == name:
-            return name + "_"
+    if system_macro(name):
+        return name + "_"
     # Indexes that code generation computes ahead, `hsy_index7`, are its own names already.
     if name.starts_with("hsy_index"):
         return name.copy()

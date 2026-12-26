@@ -1,4 +1,5 @@
 from io import print
+import net
 
 # Names the C compiler or the system's headers define as macros, on Windows or on Linux.
 manual struct Range:
@@ -13,6 +14,37 @@ manual enum System:
 manual fn sum(near: i32, far: i32, hyper: i32) -> i32:
     return near + far + hyper
 
+# The other names in capitals are ones by the thousand.
+comptime MAX_PATH: i32 = 1
+
+manual struct Capitals:
+    ERROR: i32
+    EINVAL: i32
+    st_mtime: i32
+
+manual enum Level:
+    ERROR(IN: i32)
+    INADDR_ANY(OUT: i32)
+
+manual fn capitals(DELETE: i32, O_RDONLY: i32) -> i32:
+    const values: Capitals = Capitals(ERROR=DELETE, EINVAL=O_RDONLY, st_mtime=MAX_PATH)
+    const TRUE: i32 = values.ERROR + values.EINVAL + values.st_mtime
+    mut lst1: i32 = 0
+    match Level.ERROR(TRUE):
+        case Level.ERROR(NULL):
+            lst1 = NULL
+        case Level.INADDR_ANY(FALSE):
+            lst1 = FALSE
+    return lst1
+
+# Brings the network's headers in.
+manual fn listens() -> bool:
+    try:
+        const _l: net.Listener = check net.listen("127.0.0.1", 0)
+        return True
+    except _e:
+        return False
+
 manual fn main():
     const environ: Range = Range(near=1, far=2, interface=3)
     const linux: i32 = 4
@@ -24,4 +56,6 @@ manual fn main():
             print(f"{cdecl}")
         case System.pascal(interface):
             print(f"{interface}")
+    print(f"{capitals(2, 3)} {listens()}")
 # expect: 15
+# expect: 6 True
