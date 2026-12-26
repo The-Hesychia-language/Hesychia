@@ -513,7 +513,7 @@ error: `+` on `T` needs the bound `Add`
   |              ^
   = hint: write `[T: Add]`
 == tests/fail/generic_struct_args.hsy
-error: `Pair` takes 1 type argument(s)
+error: `Pair` takes 1 type argument, you gave 2
  --> tests/fail/generic_struct_args.hsy:6:14
   |
 6 |     const p: Pair[i32, i32] = Pair(1, 2)
@@ -777,6 +777,7 @@ error: expected `i64`, found `str`
    |
 10 |     return text
    |            ^
+   = hint: convert it with `i64(...)`
 == tests/fail/manual_calls_managed.hsy
 error: `manual` code cannot call `helper`, a `managed` function
  --> tests/fail/manual_calls_managed.hsy:5:20
@@ -1647,6 +1648,7 @@ error: expected `i32`, found `str`
   |
 5 |     const x: i32 = n if n > 0 else "none"
   |                                    ^
+  = hint: convert it with `i32(...)`
 == tests/fail/ternary_moves.hsy
 error: `s` was moved away on line 6
  --> tests/fail/ternary_moves.hsy:8:11
@@ -1786,6 +1788,13 @@ error: cannot assign to `b.value`
 5 |     b.value = 2
   |      ^
   = hint: its variable must be `mut`, or reached through `&mut`
+== tests/mistakes/and_int.hsy
+error: expected `bool`, found `size`
+ --> tests/mistakes/and_int.hsy:3:8
+  |
+3 |     if len(v) and True:
+  |        ^
+  = hint: compare it to have your bool: `... != 0`
 == tests/mistakes/and_symbols.hsy
 error: `&&` is not an operator
  --> tests/mistakes/and_symbols.hsy:5:14
@@ -1956,6 +1965,7 @@ error: expected `bool`, found `i32`
   |
 5 |     if x:
   |        ^
+  = hint: compare it to have your bool: `x != 0`
 == tests/mistakes/immut_manual.hsy
 error: cannot assign twice to `x`
  --> tests/mistakes/immut_manual.hsy:5:5
@@ -2083,13 +2093,26 @@ error: expected `i32`, found `str`
   |
 4 |     v = [1, "a"]
   |             ^
+== tests/mistakes/no_args_wanted.hsy
+error: `greet` takes no argument, you gave 1
+ --> tests/mistakes/no_args_wanted.hsy:5:11
+  |
+5 |     greet(1)
+  |           ^
 == tests/mistakes/no_borrow.hsy
 error: expected `&vector[i32]`, found `vector[i32]`
  --> tests/mistakes/no_borrow.hsy:8:10
   |
 8 |     show(v)
   |          ^
-  = hint: borrow it with `&...`
+  = hint: borrow it with `&v`
+== tests/mistakes/no_borrow_mut.hsy
+error: expected `&mut vector[i32]`, found `vector[i32]`
+ --> tests/mistakes/no_borrow_mut.hsy:6:9
+  |
+6 |     add(v)
+  |         ^
+  = hint: borrow it with `&mut v`
 == tests/mistakes/no_import_module.hsy
 error: module `os` is not imported
  --> tests/mistakes/no_import_module.hsy:4:11
@@ -2185,6 +2208,12 @@ error: `||` is not an operator
 6 |     if a || b:
   |          ^
   = hint: write `or`
+== tests/mistakes/pattern_count.hsy
+error: `Shape.Box` has 2 fields, you gave 1 pattern
+ --> tests/mistakes/pattern_count.hsy:6:14
+  |
+6 |         case Shape.Box(w):
+  |              ^
 == tests/mistakes/plus_plus_value.hsy
 error: expected an expression, found `+`
  --> tests/mistakes/plus_plus_value.hsy:5:11
@@ -2264,12 +2293,25 @@ error: expected a declaration, found `struct`
 3 | struct P:
   | ^
   = hint: write `managed struct` or `manual struct`
+== tests/mistakes/text_for_number.hsy
+error: expected `i64`, found `str`
+ --> tests/mistakes/text_for_number.hsy:6:16
+  |
+6 |     n = double(text)
+  |                ^
+  = hint: convert it with `i64(...)`
 == tests/mistakes/too_many_args.hsy
-error: `f` takes 1 argument(s)
+error: `f` takes 1 argument, you gave 2
  --> tests/mistakes/too_many_args.hsy:7:19
   |
 7 |     print(f"{f(1, 2)}")
   |                   ^
+== tests/mistakes/too_many_method_args.hsy
+error: `push` takes 1 value, you gave 2
+ --> tests/mistakes/too_many_method_args.hsy:3:6
+  |
+3 |     v.push(1, 2)
+  |      ^
 == tests/mistakes/true_lowercase.hsy
 error: unknown variable `true`
  --> tests/mistakes/true_lowercase.hsy:4:9
@@ -2499,9 +2541,17 @@ error: `var` does not declare a variable
 4 |     var x = 1
   |     ^
   = hint: write `const` or `mut`
+== tests/mistakes/while_int.hsy
+error: expected `bool`, found `i32`
+ --> tests/mistakes/while_int.hsy:3:11
+  |
+3 |     while n:
+  |           ^
+  = hint: compare it to have your bool: `n != 0`
 == tests/mistakes/wrong_arg_type.hsy
 error: expected `i64`, found `str`
  --> tests/mistakes/wrong_arg_type.hsy:7:16
   |
 7 |     print(f"{f("a")}")
   |                ^
+  = hint: convert it with `i64(...)`

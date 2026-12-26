@@ -7,7 +7,7 @@
 
 from diag import Span
 from ast import Ast, Item, FnDecl, Stmt, Capture, SelectCase, AsmKind, AsmOperand, TypeKind, GlobalDecl, FormatSpec, ComptimeConst, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, UnOp, BinOp, Level, Receiver, Builtin, CastKind, MatchBy, binop_text
-from types import SCALARS, Value, Type, Kind, FieldDef, VariantDef, typed, substitute, simple, wrapping, shown, fits, int_type, scalar, bits, signed
+from types import counted, SCALARS, Value, Type, Kind, FieldDef, VariantDef, typed, substitute, simple, wrapping, shown, fits, int_type, scalar, bits, signed
 from paths import parent, join
 from stdlib import stdlib_source
 from suggest import Closest, closest
@@ -2117,7 +2117,19 @@ manual fn written_place(tables: &Tables, c: &Checker, id: ExprId) -> Optional[st
 
 manual fn check_condition(tables: &mut Tables, c: &mut Checker, cond: ExprId) raises Located | Unsupported:
     const found: Type = check check_expr(tables, c, cond, simple(Kind.Bool))
-    check expect_type(c, &found, &simple(Kind.Bool), expr_span(tables, c, cond))
+    check expect_bool(tables, c, &found, cond)
+
+manual fn expect_bool(tables: &Tables, c: &Checker, found: &Type, id: ExprId) raises Located:
+    if is_numeric(found):
+        raise error(c.file, expr_span(tables, c, id), f"expected `bool`, found `{shown(found)}`", f"compare it to have your bool: `{written(tables, c, id)} != 0`")
+    check expect_type(c, found, &simple(Kind.Bool), expr_span(tables, c, id))
+
+# A place as the source names it, for a hint; `...` for another value.
+manual fn written(tables: &Tables, c: &Checker, id: ExprId) -> str:
+    const place: Optional[Place] = place_of(tables, c, id)
+    if place is None or place.text.contains("..."):
+        return "..."
+    return place.text.copy()
 
 manual fn check_return(tables: &mut Tables, c: &mut Checker, value: Optional[ExprId], span: Span) raises Located | Unsupported:
     const expected: Type = c.ret.copy()
@@ -2361,6 +2373,8 @@ manual fn expect_type(c: &Checker, found: &Type, expected: &Type, span: Span) ra
     mut hint: Optional[str] = None
     if is_numeric(found) and is_numeric(expected):
         hint = f"convert explicitly with `{shown(expected)}(...)`"
+    elif is_numeric(expected) and (found.kind == Kind.Str or (found.kind == Kind.Ref and found.args[0].kind == Kind.Str)):
+        hint = f"convert it with `{shown(expected)}(...)`"
     raise error(c.file, span, f"expected `{shown(expected)}`, found `{shown(found)}`", hint)
 
 manual fn is_numeric(ty: &Type) -> bool:
@@ -2801,7 +2815,7 @@ manual fn check_binary(tables: &mut Tables, c: &mut Checker, op: BinOp, left: Ex
         # `x is not None and x > 0`: the right side sees `x` narrowed.
         const proven: vector[(size, str)] = narrowing(tables, c, left, op == BinOp.And)
         const lt: Type = check check_expr(tables, c, left, simple(Kind.Bool))
-        check expect_type(c, &lt, &simple(Kind.Bool), expr_span(tables, c, left))
+        check expect_bool(tables, c, &lt, left)
         const outer: vector[(size, str)] = c.narrowed.copy()
         for p in &proven:
             add_narrowed(c, p)
@@ -2816,7 +2830,7 @@ manual fn check_binary(tables: &mut Tables, c: &mut Checker, op: BinOp, left: Ex
             raise u
         # What the right side empties is not narrowed after it.
         c.narrowed = in_both(&outer, &c.narrowed)
-        check expect_type(c, &rt, &simple(Kind.Bool), expr_span(tables, c, right))
+        check expect_bool(tables, c, &rt, right)
         return simple(Kind.Bool)
     if op == BinOp.Shl or op == BinOp.Shr:
         const ty: Type = check check_expr(tables, c, left, expected)
@@ -3566,6 +3580,9 @@ manual fn check_array_as(tables: &mut Tables, c: &mut Checker, items: &vector[Ex
         const found: Type = check check_expr(tables, c, item, item_ty.copy())
         const known: Optional[Type] = item_ty.copy()
         if known is not None:
+            # In `[1, "a"]`, only the first item asks for a number.
+            if given is None and found.kind == Kind.Str and found != known:
+                raise error(c.file, expr_span(tables, c, item), f"expected `{shown(&known)}`, found `{shown(&found)}`")
             check expect_type(c, &found, &known, expr_span(tables, c, item))
         else:
             item_ty = found.copy()
@@ -4263,7 +4280,7 @@ manual fn check_arg_as_written(tables: &mut Tables, c: &mut Checker, arg: ExprId
             mut prefix: str = "&"
             if mutable:
                 prefix = "&mut "
-            raise error(c.file, expr_span(tables, c, arg), f"expected `{shown(ty)}`, found `{shown(&found)}`", f"borrow it with `{prefix}...`")
+            raise error(c.file, expr_span(tables, c, arg), f"expected `{shown(ty)}`, found `{shown(&found)}`", f"borrow it with `{prefix}{written(tables, c, arg)}`")
     # `&box` lends what the `heap` holds where that is expected.
     const found: Type = read_heap(tables, c, inner, check check_expr(tables, c, inner, target.copy()), &target)
     check expect_type(c, &found, &target, expr_span(tables, c, inner))
@@ -4477,7 +4494,7 @@ manual fn order_args(tables: &Tables, c: &Checker, callee: &str, params: &vector
                 if named:
                     raise error(c.file, expr_span(tables, c, arg), "positional arguments must come before named ones")
                 if position == len(params):
-                    raise error(c.file, expr_span(tables, c, arg), f"`{callee}` takes {len(params)} argument(s)")
+                    raise error(c.file, expr_span(tables, c, arg), f"`{callee}` takes {counted(len(params), "argument")}, you gave {len(args)}")
                 slots[position] = arg
                 position += 1
     for i in range(len(params)):
@@ -5013,7 +5030,7 @@ manual fn check_method_of(tables: &mut Tables, c: &mut Checker, call: ExprId, re
         raise error(c.file, span, f"`{shown(ty)}` has no method `{name}`", method_hint(tables, c, receiver, ty, name))
     const sig: MethodSig = found
     if len(args) != len(sig.params):
-        raise error(c.file, span, f"`{name}` takes {len(sig.params)} value(s), {len(args)} given")
+        raise error(c.file, span, f"`{name}` takes {counted(len(sig.params), "value")}, you gave {len(args)}")
     mut literal: bool = False
     match expr_kind(tables, c, receiver):
         case ExprKind.Str(_):
@@ -5278,7 +5295,9 @@ manual fn check_pattern(tables: &mut Tables, c: &mut Checker, pattern: &Pattern,
             if ty.kind != Kind.Int and ty.kind != Kind.Float and ty.kind != Kind.Bool and ty.kind != Kind.Char:
                 raise error(c.file, span, f"a `{shown(ty)}` value cannot be matched against a literal")
             const found: Type = check check_expr(tables, c, value, ty.copy())
-            check expect_type(c, &found, ty, span)
+            # Nothing converts in a pattern: no hint.
+            if found != ty:
+                raise error(c.file, span, f"expected `{shown(ty)}`, found `{shown(&found)}`")
             return []
         case Pattern.Or(options, _):
             mut first: Optional[vector[(str, Type, Span)]] = None
@@ -5316,7 +5335,7 @@ manual fn check_pattern(tables: &mut Tables, c: &mut Checker, pattern: &Pattern,
                 return []
             if len(given) != len(variant_fields):
                 const written: str = ".".join(&path)
-                raise error(c.file, span, f"`{written}` has {len(variant_fields)} field(s), {len(given)} pattern(s) given")
+                raise error(c.file, span, f"`{written}` has {counted(len(variant_fields), "field")}, you gave {counted(len(given), "pattern")}")
             mut names: vector[(str, Type, Span)] = []
             for i in range(len(given)):
                 for each in check check_pattern(tables, c, &given[i], &variant_fields[i].ty, may_bind):
@@ -6054,7 +6073,7 @@ manual fn check_param_method(tables: &mut Tables, c: &mut Checker, receiver: Exp
         raise error(c.file, span, f"no bound of `{param}` has a method `{name}`")
     const this: vector[(str, Type)] = [("Self", typed(Kind.Param, [], param))]
     if len(args) != len(wanted[1]):
-        raise error(c.file, span, f"`{name}` takes {len(wanted[1])} value(s)")
+        raise error(c.file, span, f"`{name}` takes {counted(len(wanted[1]), "value")}, you gave {len(args)}")
     const kind: Optional[Receiver] = wanted[0]
     if kind is not None and kind == Receiver.Owned:
         check consume(tables, c, receiver)
@@ -6239,7 +6258,7 @@ manual fn check_generic_call(tables: &mut Tables, c: &mut Checker, call: ExprId,
         names.push(g[0].copy())
     if len(type_args) > 0:
         if len(type_args) != len(sig.generics):
-            raise error(c.file, span, f"`{callee}` takes {len(sig.generics)} type argument(s)")
+            raise error(c.file, span, f"`{callee}` takes {counted(len(sig.generics), "type argument")}, you gave {len(type_args)}")
         for i in range(len(type_args)):
             mut value_ty: Optional[Type] = None
             for v in &sig.values:
@@ -6383,7 +6402,7 @@ manual fn check_generic_construct(tables: &mut Tables, c: &mut Checker, call: Ex
     const hint: Optional[vector[Type]] = hinted(tables, False, template, expected)
     if len(type_args) > 0:
         if len(type_args) != len(names):
-            raise error(c.file, span, f"`{callee}` takes {len(names)} type argument(s)")
+            raise error(c.file, span, f"`{callee}` takes {counted(len(names), "type argument")}, you gave {len(type_args)}")
         for i in range(len(type_args)):
             bound[i] = check resolve(tables, c, type_args[i])
     elif hint is not None:
@@ -6654,7 +6673,7 @@ manual fn check_value_call(tables: &mut Tables, c: &mut Checker, call: ExprId, c
     const function: Type = check function_value(tables, c, callee, span)
     const count: size = len(function.args) - 1
     if len(args) != count:
-        raise error(c.file, span, f"`{callee}` takes {count} argument(s)")
+        raise error(c.file, span, f"`{callee}` takes {counted(count, "argument")}, you gave {len(args)}")
     mut ordered: vector[Optional[ExprId]] = []
     for i in range(len(args)):
         match expr_kind(tables, c, args[i]):
@@ -7599,7 +7618,7 @@ manual fn check_spawn(tables: &mut Tables, c: &mut Checker, args: &vector[ExprId
         raise error(c.file, expr_span(tables, c, function), f"`spawn` runs a function, found `{shown(&found)}`", "a lambda that captures cannot outlive what it borrows; use a `scope`")
     const count: size = len(found.args) - 1
     if count != len(args) - 1:
-        raise error(c.file, span, f"the function takes {count} value(s), {len(args) - 1} given")
+        raise error(c.file, span, f"the function takes {counted(count, "value")}, you gave {len(args) - 1}")
     for i in range(count):
         check check_sendable(tables, c, &found.args[i], expr_span(tables, c, args[i + 1]))
         check check_value(tables, c, args[i + 1], &found.args[i])
@@ -7694,7 +7713,7 @@ manual fn check_atomic_method(tables: &mut Tables, c: &mut Checker, receiver: Ex
     else:
         raise error(c.file, span, f"`atomic[{shown(item)}]` has no method `{name}`", "atomics have `load`, `store`, `exchange`, `compare_exchange`, and `add`, `sub` for integers")
     if len(args) != params:
-        raise error(c.file, span, f"`{name}` takes {params} value(s), {len(args)} given")
+        raise error(c.file, span, f"`{name}` takes {counted(params, "value")}, you gave {len(args)}")
     for arg in args:
         check check_value(tables, c, arg, item)
     return ret
@@ -7777,7 +7796,7 @@ manual fn check_scoped_spawn(tables: &mut Tables, c: &mut Checker, name: &str, a
         raise error(c.file, expr_span(tables, c, function), f"`spawn` runs a function, found `{shown(&function_ty)}`")
     const count: size = len(function_ty.args) - 1
     if count != len(args) - 1:
-        raise error(c.file, span, f"the function takes {count} value(s), {len(args) - 1} given")
+        raise error(c.file, span, f"the function takes {counted(count, "value")}, you gave {len(args) - 1}")
     for i in range(count):
         const arg: ExprId = args[i + 1]
         const param: Type = function_ty.args[i].copy()

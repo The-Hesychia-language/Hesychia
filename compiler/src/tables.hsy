@@ -4,7 +4,7 @@
 
 from diag import Span, Diagnostic
 from ast import Ast, ExprId, TypeId, StmtId, ExprKind, TypeKind, StmtKind, UnOp, BinOp, FnDecl, StructDecl, EnumDecl, Receiver, binop_text
-from types import Value, Type, Kind, typed, TypeTable, StructDef, EnumDef, simple, wrapping, named_type, scalar, shown, fits, wrapper_kind, item_of, has_param, SCALARS, WRAPPERS
+from types import counted, Value, Type, Kind, typed, TypeTable, StructDef, EnumDef, simple, wrapping, named_type, scalar, shown, fits, wrapper_kind, item_of, has_param, SCALARS, WRAPPERS
 from text import decode, char_text
 from suggest import Closest, closest
 
@@ -833,7 +833,7 @@ manual fn run_fn_body(tables: &Tables, func: size, owned args: vector[Value], ru
     if depth > DEPTH:
         raise error(run.origin_module, run.origin, "this `comptime fn` calls itself too deeply", "a recursion probably never ends")
     if len(args) != len(decl.params):
-        raise error(caller, span, f"`{decl.name}` takes {len(decl.params)} argument(s)")
+        raise error(caller, span, f"`{decl.name}` takes {counted(len(decl.params), "argument")}, you gave {len(args)}")
     mut frame: Frame = Frame(module=module, arena=module, extra=[], locals=[], in_fn=True, depth=depth)
     for i in range(len(decl.params)):
         check check_kind(tables, &frame, run, &args[i], &tree(&tables.asts[module], module, decl.params[i].ty), caller, span)
@@ -1490,7 +1490,7 @@ manual fn find(tables: &Tables, is_enum: bool, template: size, owned args: vecto
         name = tables.struct_templates[template].decl.name.copy()
         count = len(tables.struct_templates[template].params)
     if len(args) != count:
-        raise error(file, span, f"`{name}` takes {count} type argument(s)")
+        raise error(file, span, f"`{name}` takes {counted(count, "type argument")}, you gave {len(args)}")
     const id: Optional[size] = tables.made_id(is_enum, template, &args)
     if id is not None:
         if is_enum:

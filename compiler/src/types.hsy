@@ -131,6 +131,14 @@ manual fn fits(name: &str, value: i128) -> bool:
 manual fn is_numeric(ty: &Type) -> bool:
     return ty.kind == Kind.Int or ty.kind == Kind.Float
 
+# "1 argument", "2 arguments", "no argument".
+manual fn counted(n: size, what: &str) -> str:
+    if n == 0:
+        return "no " + what
+    if n == 1:
+        return "1 " + what
+    return f"{n} {what}s"
+
 # The type as messages show it.
 manual fn shown(ty: &Type) -> str:
     match ty.kind:
