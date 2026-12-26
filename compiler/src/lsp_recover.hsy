@@ -13,26 +13,40 @@ from lsp_text import lines_of, is_word_char
 # Past this many wrong lines, the file is not looked at.
 comptime MAX_REPAIRS: i32 = 20
 
-# `error`: the first syntax error of the text as it was typed, None when it parses.
+# A line changed, from 1, and the syntax error it was changed for. `opened`: only an empty
+# block was missing under it, and what it declares is all there.
+manual struct Repair:
+    line: u32
+    error: Diagnostic
+    opened: bool
+
+# The text made to parse, and what was changed, in order: nothing when it parsed as typed. When
+# it could not be made to parse, `text` is as it was typed.
 manual struct Recovered:
     text: str
-    error: Optional[Diagnostic]
+    repairs: vector[Repair]
+    parses: bool
 
 manual fn recovered(text: &str) -> Recovered:
     const first: Optional[Diagnostic] = syntax_error(text)
     if first is None:
-        return Recovered(text=text.copy(), error=None)
+        return Recovered(text=text.copy(), repairs=[], parses=True)
     mut lines: vector[str] = lines_of(text)
-    mut wrong: Diagnostic = first.copy()
+    mut wrong: Diagnostic = first
+    mut repairs: vector[Repair] = []
     for _ in range(MAX_REPAIRS):
-        if not repair(&mut lines, &wrong):
+        const changed: Optional[Repair] = repair(&mut lines, &wrong)
+        if changed is None:
             break
+        repairs.push(changed)
         const repaired: str = "\n".join(&lines) + "\n"
         const next: Optional[Diagnostic] = syntax_error(&repaired)
         if next is None:
-            return Recovered(text=repaired, error=first)
+            return Recovered(text=repaired, repairs=repairs, parses=True)
         wrong = next
-    return Recovered(text=text.copy(), error=first)
+    if len(repairs) == 0:
+        repairs.push(Repair(line=wrong.span.line, error=wrong.copy(), opened=False))
+    return Recovered(text=text.copy(), repairs=repairs, parses=False)
 
 manual fn syntax_error(text: &str) -> Optional[Diagnostic]:
     try:
@@ -42,27 +56,27 @@ manual fn syntax_error(text: &str) -> Optional[Diagnostic]:
     except Diagnostic as e:
         return e
 
-# Changes the line an error is on, or the header above it that waits for its block. Returns
-# whether a line changed.
-manual fn repair(lines: &mut vector[str], wrong: &Diagnostic) -> bool:
+# Changes the line an error is on, or the header above it that waits for its block. None when
+# there is nothing to change.
+manual fn repair(lines: &mut vector[str], wrong: &Diagnostic) -> Optional[Repair]:
     if len(lines) == 0:
-        return False
+        return None
     mut at: size = 0
     if wrong.span.line > 0:
         at = min(&(size(wrong.span.line) - 1), len(lines) - 1)
     const header: Optional[size] = empty_header(lines, at, wrong)
     if header is not None:
         lines[header] = lines[header].strip(side=Side.End) + " pass"
-        return True
+        return Repair(line=u32(header + 1), error=wrong.copy(), opened=True)
     const whole: str = without_open_dots(&lines[at])
     if whole != lines[at]:
         lines[at] = whole
-        return True
+        return Repair(line=u32(at + 1), error=wrong.copy(), opened=False)
     const harmless: str = harmless_line(lines, at)
     if harmless == lines[at]:
-        return False
+        return None
     lines[at] = harmless
-    return True
+    return Repair(line=u32(at + 1), error=wrong.copy(), opened=False)
 
 # The line of a header such as `if a:` with no block under it, when that is the error at `at`.
 manual fn empty_header(lines: &vector[str], at: size, wrong: &Diagnostic) -> Optional[size]:

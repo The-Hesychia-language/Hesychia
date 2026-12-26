@@ -293,6 +293,10 @@ manual struct Tables:
     fn_spans: dict[size, Where]
     module_sources: vector[size]
     here: size = 0
+    # For the editor: the functions that miss lines still being typed, by their line in the
+    # file of the module `typed_module`.
+    typed_functions: vector[u32] = []
+    typed_module: size = 0
 
     # A name as seen from inside `module`: its namespace once built, its own items before.
     method symbol(&self, module: size, name: &str) -> Optional[Symbol]:

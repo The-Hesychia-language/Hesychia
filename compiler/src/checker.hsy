@@ -222,6 +222,19 @@ manual struct Checker:
     lambdas: size
     # The changes made to nodes and their tables, for `restore`.
     journal: vector[Undo]
+    # For the editor, which is told every error: the function checked now; the errors met; the
+    # functions that miss lines still being typed; the functions that call each `managed` one;
+    # and, for each function, the `managed` ones whose inferred signature its check rests on.
+    current: Optional[size]
+    failures: vector[Failure]
+    hollow: set[size]
+    callers: dict[size, vector[size]]
+    leaning: dict[size, vector[size]]
+
+# An error that stopped a declaration, with its function; None for a constant.
+manual struct Failure:
+    index: Optional[size]
+    error: Located
 
 # `scopes`, `loops`: how many variable scopes and loops were open around the block.
 manual struct Lending:
@@ -252,10 +265,13 @@ manual struct Checked:
     # The copies `managed` code inserted, for `--warn-copies`.
     copies: vector[Located]
     modules: vector[Lowered]
+    # For the editor: the errors found, one per function at most. There are no warnings and no
+    # instances of generic functions then.
+    errors: vector[Located] = []
 
 # Checks every body of the program. `items` are the modules' items after resolution.
 manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdlib: &vector[bool]) -> Checked raises Located | Unsupported:
-    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], emptied=[], turns=[], loop_empties=dict[str, bool](), ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), reassigned=dict[size, Span](), param_conflicts=dict[size, Located](), spawned=dict[size, bool](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), lambda_bounds=[], comprehensions=0, heaped=dict[str, bool](), allocated=dict[str, bool](), lending=[], open_loops=[], loops=0, changed_in=dict[size, vector[size]](), origins=dict[size, Origin](), dotted=None, shared_params=False, lend_error=None, locked=[], parallel_reads=[], workers=0, modes_forced=False, values=[], tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), matched=dict[size, Inside](), changes=[], mut_loops=dict[str, bool](), loop_names=dict[size, str](), own_loops=dict[str, bool](), loop_copies=dict[size, (str, Span)](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[], rewrites=[], out=[], methods_open=False, operator_call=ExprId(at=0), caught=Catch.All(""), lambdas=0, journal=[])
+    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], emptied=[], turns=[], loop_empties=dict[str, bool](), ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), reassigned=dict[size, Span](), param_conflicts=dict[size, Located](), spawned=dict[size, bool](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), lambda_bounds=[], comprehensions=0, heaped=dict[str, bool](), allocated=dict[str, bool](), lending=[], open_loops=[], loops=0, changed_in=dict[size, vector[size]](), origins=dict[size, Origin](), dotted=None, shared_params=False, lend_error=None, locked=[], parallel_reads=[], workers=0, modes_forced=False, values=[], tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), matched=dict[size, Inside](), changes=[], mut_loops=dict[str, bool](), loop_names=dict[size, str](), own_loops=dict[str, bool](), loop_copies=dict[size, (str, Span)](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[], rewrites=[], out=[], methods_open=False, operator_call=ExprId(at=0), caught=Catch.All(""), lambdas=0, journal=[], current=None, failures=[], hollow=set[size](), callers=dict[size, vector[size]](), leaning=dict[size, vector[size]]())
     for _ in range(len(items)):
         c.types.push(dict[size, Type]())
         c.marks.push(dict[size, Mark]())
@@ -263,7 +279,6 @@ manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdli
         c.out.push(empty_lowered(""))
     collect_generics(tables, &mut c, items)
     check infer_modes(tables, &mut c, items)
-    mut failed: Optional[Located] = None
     for module in range(len(items)):
         c.module = module
         for item in &items[module]:
@@ -272,14 +287,11 @@ manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdli
             try:
                 check check_declaration(tables, &mut c, item)
             except Located as e:
-                # The editor also asks about the names of the declarations after the error.
-                if not tables.recording:
-                    raise e
-                if failed is None:
-                    failed = e
-                leave_declaration(&mut c)
-    if failed is not None:
-        raise failed
+                check note_failure(tables, &mut c, e)
+                c.self_type = None
+                c.methods_open = False
+    if len(c.failures) > 0 or len(c.hollow) > 0:
+        return Checked(warnings=[], copies=[], modules=[], errors=told_failures(tables, &c))
     check check_instances(tables, &mut c)
     # Each warning once, though generic bodies are checked again.
     mut said: vector[Located] = []
@@ -325,10 +337,82 @@ manual fn check_declaration(tables: &mut Tables, c: &mut Checker, item: &Item) r
         case _:
             pass
 
-# Forgets what the declaration an error stopped had open, before the next one is checked.
-manual fn leave_declaration(c: &mut Checker):
-    c.methods_open = False
-    c.self_type = None
+# An error ends the check of the program, except for the editor: it is kept, and the next body
+# is checked.
+manual fn note_failure(tables: &Tables, c: &mut Checker, owned e: Located) raises Located:
+    if not tables.recording:
+        raise e
+    c.failures.push(Failure(index=c.current, error=e))
+    leave_body(c)
+
+# The failures to tell. One that rests on what another function with an error raises may only
+# be its echo: it waits until that one is fixed. So does one of a function being typed.
+manual fn told_failures(tables: &Tables, c: &Checker) -> vector[Located]:
+    const doubtful: set[size] = doubtful_functions(tables, c)
+    mut told: vector[Located] = []
+    for f in &c.failures:
+        if not is_echo(c, f, &doubtful):
+            told.push(f.error.copy())
+    # Functions that call each other may each wait for the other.
+    if len(told) == 0 and len(c.hollow) == 0:
+        told.push(c.failures[0].error.copy())
+    return told
+
+manual fn is_echo(c: &Checker, f: &Failure, doubtful: &set[size]) -> bool:
+    const index: Optional[size] = f.index
+    if index is None:
+        return False
+    if index in c.hollow:
+        return True
+    const leans: Optional[vector[size]] = c.leaning.get(&index)
+    if leans is None:
+        return False
+    for callee in &leans:
+        if callee != index and callee in doubtful:
+            return True
+    return False
+
+# The `managed` functions whose inferred signature may be wrong: those with an error or being
+# typed, then those that call them, as what a function raises comes from what it calls.
+manual fn doubtful_functions(tables: &Tables, c: &Checker) -> set[size]:
+    mut waiting: vector[size] = c.hollow.values()
+    for f in &c.failures:
+        const index: Optional[size] = f.index
+        if index is not None:
+            waiting.push(index)
+    mut doubtful: set[size] = set[size]()
+    while len(waiting) > 0:
+        const next: Optional[size] = waiting.pop()
+        if next is None or next in doubtful or next not in tables.managed_fns:
+            continue
+        doubtful.add(next)
+        const callers: Optional[vector[size]] = c.callers.get(&next)
+        if callers is not None:
+            waiting.extend(callers)
+    return doubtful
+
+# The function checked now calls `callee`; `leans` when its own check rests on what `callee`
+# was inferred to raise, or on how it takes its parameters.
+manual fn note_callee(tables: &Tables, c: &mut Checker, callee: size, leans: bool):
+    const current: Optional[size] = c.current
+    if not tables.recording or current is None or callee not in tables.managed_fns:
+        return
+    add_once(&mut c.callers, callee, current)
+    if leans:
+        add_once(&mut c.leaning, current, callee)
+
+manual fn add_once(table: &mut dict[size, vector[size]], key: size, value: size):
+    if key not in table:
+        table[key] = []
+    if value not in table[key]:
+        table[key].push(value)
+
+# A function that misses lines still being typed.
+manual fn is_hollow(tables: &Tables, c: &Checker, f: &FnDecl) -> bool:
+    return f.source is None and c.module == tables.typed_module and f.span.line in tables.typed_functions
+
+# Forgets what the body an error stopped had open, before the next one is checked.
+manual fn leave_body(c: &mut Checker):
     c.type_params = []
     c.bounds = []
     c.values = []
@@ -376,6 +460,7 @@ manual fn check_global(tables: &mut Tables, c: &mut Checker, g: &GlobalDecl) rai
             panic("registered constant")
     const ty: Type = tables.globals[index].ty.copy()
     c.is_managed = False
+    c.current = None
     c.file = c.module
     tables.here = source_of(tables, c.module)
     check check_value(tables, c, g.value, &ty)
@@ -431,44 +516,53 @@ manual fn check_methods(tables: &mut Tables, c: &mut Checker, methods: &vector[F
         case _:
             panic("registered type")
     for m in methods:
-        const c_name: str = f"hsy_m{c.module}_{name}_{m.name}"
-        mut index: Optional[size] = None
-        for i in range(len(tables.fns)):
-            if tables.fns[i].c_name == c_name:
-                index = i
-                break
-        if index is None:
-            panic("signed method")
-        const generics: vector[(str, vector[size])] = tables.fns[index].generics.copy()
-        if len(generics) == 0:
-            check check_real_body(tables, c, m, index)
-            read_body(tables, c, m)
-            export_fn(tables, c, m)
-            continue
-        const deferred: i32 = checked_per_call(tables, c.module, m, &generics)
-        if deferred > 0:
-            continue
-        for g in &generics:
-            c.type_params.push((g[0].copy(), typed(Kind.Param, [], &g[0])))
-        c.bounds = generics
-        read_body(tables, c, m)
-        const saved: Snapshot = snapshot(tables, c)
         try:
-            check check_real_body(tables, c, m, index)
+            check check_method_body(tables, c, m, name)
         except Located as e:
-            c.type_params = []
-            c.bounds = []
-            raise e
+            check note_failure(tables, c, e)
+    c.self_type = None
+
+manual fn check_method_body(tables: &mut Tables, c: &mut Checker, m: &FnDecl, name: &str) raises Located | Unsupported:
+    const c_name: str = f"hsy_m{c.module}_{name}_{m.name}"
+    mut index: Optional[size] = None
+    for i in range(len(tables.fns)):
+        if tables.fns[i].c_name == c_name:
+            index = i
+            break
+    if index is None:
+        panic("signed method")
+    const generics: vector[(str, vector[size])] = tables.fns[index].generics.copy()
+    if len(generics) == 0:
+        check check_real_body(tables, c, m, index)
         read_body(tables, c, m)
-        restore(tables, c, &saved)
+        export_fn(tables, c, m)
+        return
+    const deferred: i32 = checked_per_call(tables, c.module, m, &generics)
+    if deferred > 0:
+        return
+    for g in &generics:
+        c.type_params.push((g[0].copy(), typed(Kind.Param, [], &g[0])))
+    c.bounds = generics
+    read_body(tables, c, m)
+    const saved: Snapshot = snapshot(tables, c)
+    try:
+        check check_real_body(tables, c, m, index)
+    except Located as e:
         c.type_params = []
         c.bounds = []
-    c.self_type = None
+        raise e
+    read_body(tables, c, m)
+    restore(tables, c, &saved)
+    c.type_params = []
+    c.bounds = []
 
 # Checks a function for the program. When its modes could not be inferred, the error is the
 # one the probe met: with modes left at `&`, the real check would stop at the first change of
 # a parameter instead.
 manual fn check_real_body(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: size) raises Located | Unsupported:
+    c.current = index
+    if is_hollow(tables, c, f):
+        c.hollow.add(index)
     const conflict: Optional[Located] = c.param_conflicts.get(&index)
     if conflict is not None:
         raise conflict
@@ -601,6 +695,7 @@ manual fn set_stmt_rewrite(c: &mut Checker, at: size, owned kind: StmtKind):
 # `managed` body while its variables get wider.
 manual fn check_body(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: size) raises Located | Unsupported:
     c.is_managed = f.level == Level.Managed
+    c.current = index
     read_body(tables, c, f)
     c.widened = dict[str, Type]()
     c.copies = dict[str, bool]()
@@ -2700,6 +2795,7 @@ manual fn check_name(tables: &mut Tables, c: &mut Checker, id: ExprId, name: &st
             return ty
         case Symbol.Fn(index):
             # A function named without being called: typed `fn(A) -> R`.
+            note_callee(tables, c, index, True)
             const sig: FnSig = tables.fns[index].copy()
             if len(sig.generics) > 0 or len(sig.errors) > 0 or sig.variadic:
                 raise error(c.file, span, f"`{name}` cannot be used as a value yet", "only functions without type parameters, `raises` or `...` can")
@@ -4128,6 +4224,7 @@ manual fn check_fn_call(tables: &mut Tables, c: &mut Checker, call: ExprId, call
     called(tables, index)
     if not c.is_managed and index in tables.managed_fns:
         raise error(c.file, span, f"`manual` code cannot call `{callee}`, a `managed` function", "make the caller `managed`, or the callee `manual`")
+    note_callee(tables, c, index, len(c.tries) > 0 or c.checking is not None)
     check note_call(c, call, callee, &sig.errors, span)
     mut params: vector[ParamSig] = sig.params.copy()
     const receiver: Optional[Pre] = pre.copy()

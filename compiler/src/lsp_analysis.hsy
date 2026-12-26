@@ -7,12 +7,13 @@ from project import open as open_project
 from paths import parent
 from ast import Item, FnDecl
 from diag import Diagnostic, Span
-from tables import Located, Ref
+from tables import Located, Ref, Tables
 from resolve import Named, names_with
 from signer import sign_all
 from checker import Checked, Unsupported, check_program
 from platform import host
-from lsp_recover import Recovered, recovered
+from lsp_recover import Repair, Recovered, recovered
+from lsp_text import line_at, declaration
 from lsp_stdlib import Standard, standard_module, standard_texts, file_of
 import fs
 
@@ -65,6 +66,8 @@ manual struct Analysis:
     module: size
     # Its text as it was typed; the one in `texts` may leave out what does not parse.
     typed: str
+    # The lines left out.
+    repairs: vector[Repair]
     modules: vector[ModuleInfo]
     decls: vector[Decl]
     refs: vector[Ref]
@@ -96,21 +99,71 @@ manual struct Analysis:
         return None
 
 # Loads and checks `path` as the root of its project, with `text` and the other open files in
-# place of what is on disk. A file with syntax errors is looked at without the lines they are
-# on, and only the first of them is reported: what is left may miss names those lines gave.
+# place of what is on disk. A file with syntax errors is looked at without the lines they are on.
 manual fn analyze(path: &str, text: &str, open: &dict[str, str]) -> Analysis:
-    mut a: Analysis = Analysis(paths=[path.copy()], texts=[text.copy()], file=0, module=0, typed=text.copy(), modules=[], decls=[], refs=[], diagnostics=[], checked=False)
+    mut a: Analysis = Analysis(paths=[path.copy()], texts=[text.copy()], file=0, module=0, typed=text.copy(), repairs=[], modules=[], decls=[], refs=[], diagnostics=[], checked=False)
     const kept: Recovered = recovered(text)
+    a.repairs = kept.repairs.copy()
     const standard: Optional[Standard] = standard_module(path)
     if standard is None:
-        look(&project_of(path), path, &kept.text, open, &mut a)
+        look(&project_of(path), path, &kept.text, "main", open, &mut a)
     else:
         look_at_standard(&standard, &kept.text, open, &mut a)
-    const wrong: Optional[Diagnostic] = kept.error.copy()
-    if wrong is not None:
-        a.diagnostics = [Found(file=a.file, diagnostic=wrong, error=True)]
-        a.checked = False
+    report_syntax(&mut a, kept.parses)
     return a
+
+# Puts the syntax errors first, one per function: another one may come from the first. When a
+# line left out may have declared something, the first one alone is told, as the rest of the
+# file may miss it.
+manual fn report_syntax(a: &mut Analysis, parses: bool):
+    if len(a.repairs) == 0:
+        return
+    a.checked = False
+    mut wrong: vector[Found] = [Found(file=a.file, diagnostic=a.repairs[0].error.copy(), error=True)]
+    const functions: Optional[vector[u32]] = typed_functions(a)
+    if parses and functions is not None:
+        for i in range(1, len(a.repairs)):
+            if functions[i] not in functions[0:i]:
+                wrong.push(Found(file=a.file, diagnostic=a.repairs[i].error.copy(), error=True))
+        wrong.extend(a.diagnostics.take())
+    a.diagnostics = wrong
+
+# For each line left out, the line of the function whose body it is in; None when one is
+# elsewhere, where it may have declared something.
+manual fn typed_functions(a: &Analysis) -> Optional[vector[u32]]:
+    mut found: vector[u32] = []
+    for each in &a.repairs:
+        const line: Optional[u32] = function_around(a, each)
+        if line is None:
+            return None
+        found.push(line)
+    return found
+
+manual fn function_around(a: &Analysis, repair: &Repair) -> Optional[u32]:
+    mut line: u32 = 0
+    mut is_function: bool = False
+    for d in &a.decls:
+        if d.file == a.file and d.span.line <= repair.line and d.span.line > line:
+            line = d.span.line
+            is_function = d.kind == Kind.Function or d.kind == Kind.Method
+    if not is_function:
+        return None
+    const header: vector[str] = declaration(&a.text(a.file), line).split("\n")
+    mut last: u32 = line
+    for i in range(1, len(header)):
+        if not header[i].starts_with("@") and not header[i - 1].starts_with("@"):
+            last += 1
+    if repair.line <= last:
+        if repair.opened:
+            return line
+        return None
+    if indent_at(&a.typed, repair.line) <= indent_at(&a.typed, line):
+        return None
+    return line
+
+manual fn indent_at(text: &str, line: u32) -> size:
+    const shown: str = line_at(text, line)
+    return byte_len(shown) - byte_len(shown.strip(side=Side.Start))
 
 # A file of the standard library, in the folder the editor opened it from: imported by an empty
 # program, as only a standard module may do what it does.
@@ -121,16 +174,24 @@ manual fn look_at_standard(standard: &Standard, text: &str, open: &dict[str, str
     if standard.name != "prelude":
         main = f"import {standard.name}\n"
     const path: str = "<editor>/main.hsy"
-    look(&single_file(&path), &path, &main, &texts, a)
+    look(&single_file(&path), &path, &main, &standard.name, &texts, a)
     for i in range(len(a.paths)):
         if a.paths[i] == standard.shown:
             a.file = i
         a.paths[i] = file_of(standard, &a.paths[i])
-    for i in range(len(a.modules)):
-        if a.modules[i].name == standard.name:
-            a.module = i
 
-manual fn look(project: &Project, path: &str, text: &str, open: &dict[str, str], a: &mut Analysis):
+# The functions of the file with lines left out, by line, and the module they are in.
+manual fn mark_typed(tables: &mut Tables, a: &Analysis, sources: &vector[size]):
+    const functions: Optional[vector[u32]] = typed_functions(a)
+    if functions is None:
+        return
+    tables.typed_functions = functions
+    for module in range(len(sources)):
+        if sources[module] == a.file:
+            tables.typed_module = module
+
+# Loads and checks the program of `path`, which holds `text`, to look at its module `wanted`.
+manual fn look(project: &Project, path: &str, text: &str, wanted: &str, open: &dict[str, str], a: &mut Analysis):
     mut program: Program = Program(modules=[], files=[], sources=[], module_files=[])
     try:
         program = check load(project, path, text.copy(), &fs.stem(path), None, open.copy())
@@ -143,7 +204,10 @@ manual fn look(project: &Project, path: &str, text: &str, open: &dict[str, str],
         a.texts.push("")
     for i in range(len(program.modules)):
         a.texts[program.module_files[i]] = program.modules[i].text.copy()
-    a.file = program.module_files[0]
+    for i in range(len(program.modules)):
+        if program.modules[i].name == wanted:
+            a.module = i
+    a.file = program.module_files[a.module]
     index(&program, a)
     check_loaded(&mut program, project, a)
 
@@ -208,10 +272,13 @@ manual fn check_loaded(program: &mut Program, project: &Project, a: &mut Analysi
         mut items: vector[vector[Item]] = named.items.take()
         try:
             check sign_all(&mut named.tables, &mut items)
+            mark_typed(&mut named.tables, a, &sources)
             const checked: Checked = check check_program(&mut named.tables, &items, &stdlib)
+            for e in &checked.errors:
+                a.diagnostics.push(Found(file=sources[e.module], diagnostic=e.diagnostic.copy(), error=True))
             for w in &checked.warnings:
                 a.diagnostics.push(Found(file=sources[w.module], diagnostic=w.diagnostic.copy(), error=False))
-            a.checked = True
+            a.checked = len(checked.errors) == 0
         except Located as e:
             a.diagnostics.push(Found(file=sources[e.module], diagnostic=e.diagnostic.copy(), error=True))
         except Unsupported as u:

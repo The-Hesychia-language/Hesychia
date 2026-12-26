@@ -413,14 +413,17 @@ manual fn add_entries(look: &Analysis, doc: &str, line: u32, col: u32, seen: &mu
             entry += f",\"documentation\":{{\"kind\":\"markdown\",\"value\":{quoted(&item.doc)}}}"
         entries.push(entry + "}")
 
-# The compiler's errors and warnings for the file; an error in another file is shown on the
-# first line.
+# The compiler's errors and warnings for the file; the first error of each other file is shown
+# on the first line.
 manual fn publish(uri: &str, a: &Analysis):
     const source: str = a.typed.copy()
     mut shown: vector[str] = []
+    mut others: set[size] = set()
     for d in &a.diagnostics:
-        if not d.error and d.file != a.file:
-            continue
+        if d.file != a.file:
+            if not d.error or d.file in others:
+                continue
+            others.add(d.file)
         mut message: str = d.diagnostic.message.copy()
         const hint: Optional[str] = d.diagnostic.hint.copy()
         if hint is not None:

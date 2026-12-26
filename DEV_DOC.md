@@ -736,7 +736,15 @@ The extension for [Zed](https://zed.dev) lives in its own repository, [Zed-LSP](
 
 A comment written right above a declaration is what hover shows: document a function there.
 
-Completion, hover and go to definition go on working in a file with errors. A line that does not parse yet, such as `p.`, is left out while the rest of the file is looked at, and only the syntax error is shown until it is fixed; after a type error, the declarations below it are still read.
+Completion, hover and go to definition go on working in a file with errors. A line that does not parse yet, such as `p.`, is left out while the rest of the file is looked at.
+
+Every error is shown at once, one per function at most, where `hsy build` stops at the first. Some wait for others to be fixed, since they may only be their echo:
+
+- those of a function that has a syntax error, after it;
+- those of a function that catches what a `managed` one raises, while that one, or one it calls, has an error: what it raises is not known;
+- all of them, while the line of a declaration does not parse, or while a signature or a field has an error.
+
+Warnings come once there are no errors.
 
 The files of the standard library can be opened as well, from go to definition or in `stdlib/` of this repository, where each one is checked with the others of its folder.
 
@@ -771,7 +779,7 @@ tests/check.sh programs lsp    # some of them
 | `testing` | `hsy test` on `tests/testing/checks.hsy`: what each test prints, a filter by name, and the tests left out of `hsy run` |
 | `projects` | `hsy new`, path and Git dependencies and the lock, `hsy add`, `remove`, `update` and `list`, `.env` read by `hsy run`, settings (targets, C libraries, `heap_threshold`), `[[bin]]` and its attached files, and a quine of a project, in `target/tmp/projects` |
 | `toml` | The module `toml` on about 800 texts, valid, invalid and damaged: `tests/toml/reader.hsy` must print the values `tests/toml/cases.json` expects, or refuse the text |
-| `lsp` | `hsy lsp`, driven as an editor drives it: hover, go to definition, errors published, completion while a line is typed or in a file with errors, and the standard library's own files |
+| `lsp` | `hsy lsp`, driven as an editor drives it: hover, go to definition, errors published, all at once and without echoes, completion while a line is typed or in a file with errors, and the standard library's own files |
 | `bootstrap` | The C in `bootstrap/` is what the compiler writes for its own sources, for every target: run `bootstrap/update.sh` after a change to `compiler/` |
 | `fuzz` | Not run by default, long: every test program, damaged in small ways (lines removed, swapped or cut, pieces of the language put in at random), is compiled: the compiler must accept it or reject it with a message, finish within 20 seconds, and write C that compiles. `HSY_FUZZ` sets the damaged copies per program (8 by default), `HSY_FUZZ_SEED` the seed, `HSY_FUZZ_ONLY` a part of the names to keep; what fails stays in `target/tmp/fuzz-<seed>` |
 | `record` | Not run by default: writes `tests/messages.txt` again, after a change to a message; its diff shows each one before and after |

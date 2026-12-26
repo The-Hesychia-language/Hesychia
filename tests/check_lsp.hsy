@@ -229,7 +229,7 @@ manual fn completion_works_in_a_file_with_errors(c: &mut Check, dir: &str, path:
     if not finish(c, &mut s, dir):
         return
     c.expect(only_message(&s, typed).contains("oops"), &f"the error published: {only_message(&s, typed)}")
-    c.expect(only_message(&s, variable).starts_with("expected a name"), &f"the syntax error published: {only_message(&s, variable)}")
+    c.expect(error_lines(&s, variable) == [21, 15], &f"the lines of both errors: {error_lines(&s, variable)}")
     c.expect("moved" in labels_of(&s.result(variable)), &f"completion after r.: {labels_of(&s.result(variable))}")
     c.expect("moved" in labels_of(&s.result(chained)), &f"completion after p.moved(1).: {labels_of(&s.result(chained))}")
     const names: vector[str] = labels_of(&s.result(named))
@@ -243,6 +243,50 @@ manual fn names_after_an_error_are_known(c: &mut Check, dir: &str, path: &str):
         return
     c.expect(s.hover(hover).contains("text: str"), &f"hover after an error: {s.hover(hover)}")
     c.expect(only_message(&s, hover).contains("oops"), &f"the error published: {only_message(&s, hover)}")
+
+# The lines, from 0, of the diagnostics published before the answer `id`.
+manual fn error_lines(s: &Session, id: size) -> vector[size]:
+    mut found: vector[size] = []
+    const published: Optional[Value] = s.diagnostics.get(&id)
+    if published is None:
+        return found
+    match &published:
+        case Value.List(items):
+            for item in items:
+                found.push(size(number_member(item, "range.start.line")))
+        case _:
+            pass
+    return found
+
+# The lines of the errors shown for `text`.
+manual fn errors_in(c: &mut Check, dir: &str, path: &str, text: &str) -> vector[size]:
+    mut s: Session = open(path, text)
+    const shutdown: size = s.request("shutdown", "null")
+    if not finish(c, &mut s, dir):
+        return []
+    return error_lines(&s, shutdown)
+
+manual fn every_error_is_shown(c: &mut Check, dir: &str, path: &str):
+    const wrong: str = PROGRAM.replace("self.x + dx", "self.z + dx").replace("(a + b) * 2", "a + oops").replace("twice_sum(q.x, 4)", "twice_sum(q.x)")
+    const all: vector[size] = errors_in(c, dir, path, &wrong)
+    c.expect(all == [11, 15, 20], &f"the lines of three errors: {all}")
+    # A line being typed hides neither the errors of the other functions nor another one.
+    const typed: vector[size] = errors_in(c, dir, path, &wrong.replace("a + oops", "a."))
+    c.expect(typed == [15, 11, 20], &f"the lines of a syntax error and two others: {typed}")
+    # At the top level, what the line declares is not known: the rest waits.
+    const top: vector[size] = errors_in(c, dir, path, &(wrong + "\nmanaged fn more(\n"))
+    c.expect(top == [24], &f"the lines with a declaration being typed: {top}")
+
+comptime RAISING: str = "manual struct Bad:\n    why: str\n\nmanaged fn deep(n: i64) -> i64:\n    if n > 3:\n        raise Bad(\"no\")\n    return n\n\nmanaged fn middle(n: i64) -> i64:\n    return deep(n) + 1\n\nmanaged fn main():\n    try:\n        _ = middle(2)\n    except Bad as _:\n        pass\n"
+
+# What `deep` raises is not known while it has an error: that `main` catches it is no error.
+manual fn an_error_has_no_echo(c: &mut Check, dir: &str, path: &str):
+    const fine: vector[size] = errors_in(c, dir, path, &RAISING)
+    c.expect(len(fine) == 0, &f"the lines of errors in a right program: {fine}")
+    const unknown: vector[size] = errors_in(c, dir, path, &RAISING.replace("    if n > 3:", "    oops()\n    if n > 3:"))
+    c.expect(unknown == [4], &f"the lines of an error in `deep`: {unknown}")
+    const typed: vector[size] = errors_in(c, dir, path, &RAISING.replace("    if n > 3:", "    n.\n    if n > 3:"))
+    c.expect(typed == [4], &f"the lines of a syntax error in `deep`: {typed}")
 
 manual fn the_standard_library_opens_without_errors(c: &mut Check, dir: &str):
     for name in ["prelude", "io", "fs", "json", "http", "ai/llm"]:
@@ -273,3 +317,5 @@ manual fn check_lsp(c: &mut Check):
     completion_works_in_a_file_with_errors(c, &dir, &path)
     names_after_an_error_are_known(c, &dir, &path)
     the_standard_library_opens_without_errors(c, &dir)
+    every_error_is_shown(c, &dir, &path)
+    an_error_has_no_echo(c, &dir, &path)
