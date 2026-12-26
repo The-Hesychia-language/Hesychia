@@ -382,12 +382,17 @@ manual fn signature_help_follows_the_cursor(c: &mut Check, dir: &str, path: &str
         ("# twice_sum(|", ""),
         ("unknown(|", ""),
     ]
-    mut s: Session = open(path, &PROGRAM)
+    # `twice_sum` declared over several lines is shown on one.
+    const spread: str = PROGRAM.replace("twice_sum(a: i64, b: i64) ->", "twice_sum(\n    a: i64,  # first, (one\n    b: i64,\n) ->")
+    mut s: Session = open(path, &spread)
+    s.change(&spread.replace("twice_sum(q.x, 4)", "twice_sum(q.x, 4"))
+    const over_lines: size = s.position("textDocument/signatureHelp", 23, 28)
     mut asked: vector[size] = []
     for each in &cases:
         asked.push(signature_at(&mut s, &each[0]))
     if not finish(c, &mut s, dir):
         return
+    c.expect(signature(&s, over_lines) == second, &f"signature declared over several lines: {signature(&s, over_lines)}")
     for i in range(len(cases)):
         const shown: str = signature(&s, asked[i])
         c.expect(shown == cases[i][1], &f"signature at {cases[i][0]}: {shown}")

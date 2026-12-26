@@ -4,6 +4,7 @@ from text import decode, char_text
 from tables import Ref, RefTarget, Where
 from lsp_analysis import Analysis, Decl, Kind
 from lsp_text import line_at, find_word, same_line, declaration, doc_above, is_word_char
+from lsp_brackets import one_line
 from lsp_builtins import Builtin
 import lsp_builtins
 
@@ -300,9 +301,5 @@ manual fn item(a: &Analysis, d: &Decl) -> Item:
             kind = 20
         case Kind.Constant:
             kind = 21
-    mut detail: str = ""
-    for each in declaration(&source, d.span.line).split("\n"):
-        if not each.starts_with("@"):
-            detail = each.strip()
-            break
+    const detail: str = one_line(&declaration(&source, d.span.line))
     return Item(label=d.name.copy(), kind=kind, detail=detail, doc=doc_above(&source, d.span.line), decl=d.copy())

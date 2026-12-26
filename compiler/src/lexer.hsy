@@ -57,7 +57,9 @@ manual struct Lexer:
         self.line_has_token = False
         if self.bracket_depth == 0 and self.needs_newline():
             self.push(Tok.Newline, span)
-        self.line_start = True
+        # Inside brackets a line goes on: how it is indented means nothing, nor what follows the
+        # bracket that closes them.
+        self.line_start = self.bracket_depth == 0
 
     method needs_newline(&self) -> bool:
         const count: size = len(self.tokens)

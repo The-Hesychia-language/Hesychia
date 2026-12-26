@@ -110,3 +110,32 @@ manual fn word_before(chars: &vector[u32], end: size) -> str:
     for i in range(start, stop):
         word += char_text(chars[i])
     return word
+
+# A declaration on one line, without its decorators and comments.
+manual fn one_line(text: &str) -> str:
+    mut shown: str = ""
+    for line in text.split("\n"):
+        const kept: str = without_comment(&line).strip()
+        if byte_len(kept) == 0 or kept.starts_with("@"):
+            continue
+        const inside: bool = shown.ends_with("(") or shown.ends_with("[")
+        const closes: bool = kept.starts_with(")") or kept.starts_with("]")
+        if closes and shown.ends_with(","):
+            shown = shown.byte_slice(0, byte_len(shown) - 1)
+        elif byte_len(shown) > 0 and not inside and not closes:
+            shown += " "
+        shown += kept
+    if shown.ends_with(":"):
+        return shown.byte_slice(0, byte_len(shown) - 1)
+    return shown
+
+manual fn without_comment(line: &str) -> str:
+    if not has_comment(line):
+        return line.copy()
+    mut end: size = 0
+    # The first `#` that makes a comment of what comes before it.
+    for c in line:
+        end += 1
+        if c == '#' and has_comment(&line[0:end]):
+            return line[0:end - 1]
+    return line.copy()

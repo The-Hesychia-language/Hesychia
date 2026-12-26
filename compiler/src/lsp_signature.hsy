@@ -3,7 +3,7 @@
 from text import decode
 from lsp_analysis import Analysis, Decl, Kind
 from lsp_text import lines_of, declaration
-from lsp_brackets import Bracket, open_brackets, has_comment, word_before
+from lsp_brackets import Bracket, open_brackets, has_comment, one_line, word_before
 from lsp_complete import Item, KEYWORDS, complete
 
 # A call is looked for this many lines above the cursor at most.
@@ -139,29 +139,6 @@ manual fn constructor(a: &Analysis, d: &Decl) -> str:
         if member.kind == Kind.Field:
             fields.push(shown.replace("priv ", ""))
     return f"{d.name}({", ".join(&fields)})"
-
-# A declaration on one line, without its decorators and comments.
-manual fn one_line(text: &str) -> str:
-    mut parts: vector[str] = []
-    for line in text.split("\n"):
-        const kept: str = without_comment(&line).strip()
-        if byte_len(kept) > 0 and not kept.starts_with("@"):
-            parts.push(kept)
-    const shown: str = " ".join(&parts)
-    if shown.ends_with(":"):
-        return shown.byte_slice(0, byte_len(shown) - 1)
-    return shown
-
-manual fn without_comment(line: &str) -> str:
-    if not has_comment(line):
-        return line.copy()
-    mut end: size = 0
-    # The first `#` that makes a comment of what comes before it.
-    for c in line:
-        end += 1
-        if c == '#' and has_comment(&line[0:end]):
-            return line[0:end - 1]
-    return line.copy()
 
 # Where the parameters of a signature are, `self` left out.
 manual fn parameters_of(shown: &str) -> vector[(u32, u32)]:

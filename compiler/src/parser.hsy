@@ -32,9 +32,17 @@ manual fn parse_with(owned tokens: vector[Token], owned ast: Ast) -> ParsedFile 
     const parsed: Ast = Ast(exprs=p.ast.exprs.take(), stmts=p.ast.stmts.take(), types=p.ast.types.take())
     return ParsedFile(imports=imports, items=items, ast=parsed)
 
+manual fn closes(tok: &Tok) -> bool:
+    match tok:
+        case Tok.Sym(sym):
+            return sym == Sym.RParen or sym == Sym.RBracket or sym == Sym.RBrace
+        case _:
+            return False
+
 # An error at the start of a new statement, while a bracket opened on an earlier line is still
 # open, comes from that bracket: it is reported there, as "`(` is never closed". A line indented
-# deeper than the bracket's is taken as its continuation, and keeps the error.
+# deeper than the bracket's is taken as its continuation, and keeps the error, as does a line
+# that starts by closing a bracket.
 manual fn unclosed(tokens: &vector[Token], owned error: Diagnostic) -> Diagnostic:
     const line: u32 = error.span.line
     const col: u32 = error.span.col
@@ -52,7 +60,7 @@ manual fn unclosed(tokens: &vector[Token], owned error: Diagnostic) -> Diagnosti
                     _ = open.pop()
             case _:
                 pass
-    if len(open) == 0:
+    if len(open) == 0 or (count < len(tokens) and closes(&tokens[count].tok)):
         return error
     const opener: Span = tokens[open[len(open) - 1]].span
     if opener.line >= line:
