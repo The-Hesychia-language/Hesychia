@@ -1,0 +1,192 @@
+from io import print
+import json
+import yaml
+from yaml import YamlError
+
+managed enum Restart:
+    No
+    Always
+    UnlessStopped
+
+managed struct Service:
+    image: str
+    ports: vector[str] = []
+    restart: Restart = Restart.No
+    environment: dict[str, str] = {}
+    replicas: Optional[i32]
+
+managed struct Compose:
+    version: str = ""
+    services: dict[str, Service]
+
+managed struct Port:
+    port: i32
+
+# What is said of a text that cannot be read.
+managed fn refused(text: str) -> str:
+    try:
+        return f"read {json.to_text(yaml.parse(text))}"
+    except YamlError as e:
+        return f"{e.line}:{e.column} {e.reason}"
+
+managed fn ten(text: str) -> str:
+    words = vector[str]()
+    for _ in range(10):
+        words.push(text)
+    return ", ".join(words)
+
+managed fn main():
+    config = yaml.parse[Compose](embed("lib/std_yaml_compose.yaml"))
+    web = config.services["web"]
+    print(f"{config.version} {web.image} {web.ports} {web.restart == Restart.UnlessStopped} {web.environment} {web.replicas}")
+    print(f"{config.services["db"].restart == Restart.Always} {config.services["db"].replicas}")
+    print(json.to_text(yaml.parse(embed("lib/std_yaml_texts.yaml")), indent=1))
+    documents = yaml.parse_all[Port]("---\nport: 1\n---\n# nothing\n---\nport: 2\n...\n")
+    print(f"{len(documents)} {documents[1].port}")
+    print(f"{yaml.parse("") == json.Value.Null} {len(yaml.parse_all(""))} {json.to_text(yaml.parse("\r\na: 1\r\nb: 2"))}")
+
+    # Written, then read again.
+    print(yaml.to_text(config), end="")
+    all = yaml.parse(embed("lib/std_yaml_texts.yaml"))
+    print(f"{yaml.parse(yaml.to_text(all)) == all}")
+    print(yaml.to_text(["no", "1.10", "12:30", "2026-12-27", "", " a", "a: b", "a #b", "été", "10.0.0.1/8", "- x", "a\nb", "a\nb\n", "\ta\n", "tab\t", "a\u{85}"]), end="")
+
+    for text in ["a: b: c", "a:\n\tb: 1", "a: 1\na: 2", "a: [1, 2", "a: 'b", "a: *x", "a: !vault x", "? a\n: b", "a: 1\n b: 2", "  a: 1\n b: 2", "a: 12345678901234567890", "- a\nb: 1", "a: @b", "a: \"\\q\"", "a: [1 2, {]", "a: 1\n---\nb: 2", "a: {b}: c", "a: -\n- b", "%TAG ! x\n---\na", "<<: 1", "a: |x\n  b"]:
+        print(refused(text))
+    for text in ["services: {web: {}}", "services: {web: {image: 1.10}}", "services: []", "services: {web: {image: a, restart: 'no'}}", "services: {web: {image: a, restart: sometimes}}"]:
+        try:
+            print(f"read {len(yaml.parse[Compose](text).services)}")
+        except YamlError as e:
+            print(f"{e.line} {e.reason}")
+    try:
+        yaml.parse_all[Port]("port: 1\n---\nport: x")
+    except YamlError as e:
+        print(e.reason)
+    # Nine lines that would make a billion values, and a text of 10000 levels.
+    bomb = "a0: &a0 [x, x, x, x, x, x, x, x, x, x]\n"
+    for i in range(1, 10):
+        bomb += f"a{i}: &a{i} [" + ten(f"*a{i - 1}") + "]\n"
+    print(refused(bomb))
+    deep = ""
+    for _ in range(10000):
+        deep += "["
+    print(refused(deep))
+# expect: 3.8 nginx:1.27 ['80:80', '443:443'] True {'MODE': 'prod', 'DEBUG': 'no'} None
+# expect: True 2
+# expect: {
+# expect:  "plain": "one text on two lines\nand a second",
+# expect:  "quoted": "tab\t, é 😀 joined",
+# expect:  "single": "it's",
+# expect:  "literal": "line 1\n  line 2\n\nline 3\n",
+# expect:  "folded": "joined words\nsecond",
+# expect:  "kept": "end\n\n",
+# expect:  "list": [
+# expect:   [
+# expect:    "a",
+# expect:    "b"
+# expect:   ],
+# expect:   {
+# expect:    "k": 1,
+# expect:    "l": [
+# expect:     "x",
+# expect:     {
+# expect:      "y": "z"
+# expect:     },
+# expect:     {
+# expect:      "k": "v"
+# expect:     }
+# expect:    ]
+# expect:   },
+# expect:   null
+# expect:  ],
+# expect:  "nothing": null,
+# expect:  "tilde": null,
+# expect:  "words": [
+# expect:   "no",
+# expect:   "on",
+# expect:   "yes",
+# expect:   true,
+# expect:   null,
+# expect:   "0644",
+# expect:   "12:30",
+# expect:   1.5,
+# expect:   1000,
+# expect:   31,
+# expect:   null,
+# expect:   "1_000"
+# expect:  ],
+# expect:  "on": "push",
+# expect:  "8080": "port"
+# expect: }
+# expect: 2 2
+# expect: True 0 {"a":1,"b":2}
+# expect: version: "3.8"
+# expect: services:
+# expect:   web:
+# expect:     image: nginx:1.27
+# expect:     ports:
+# expect:       - "80:80"
+# expect:       - "443:443"
+# expect:     restart: unless-stopped
+# expect:     environment:
+# expect:       MODE: prod
+# expect:       DEBUG: "no"
+# expect:     replicas: null
+# expect:   db:
+# expect:     image: postgres
+# expect:     ports: []
+# expect:     restart: always
+# expect:     environment:
+# expect:       MODE: prod
+# expect:       DEBUG: "no"
+# expect:     replicas: 2
+# expect: True
+# expect: - "no"
+# expect: - "1.10"
+# expect: - "12:30"
+# expect: - "2026-12-27"
+# expect: - ""
+# expect: - " a"
+# expect: - "a: b"
+# expect: - "a #b"
+# expect: - été
+# expect: - 10.0.0.1/8
+# expect: - "- x"
+# expect: - |-
+# expect:   a
+# expect:   b
+# expect: - |
+# expect:   a
+# expect:   b
+# expect: - "\ta\n"
+# expect: - "tab\t"
+# expect: - "a\u0085"
+# expect: 1:4 a mapping starts on a line of its own; quote a text that holds `: `
+# expect: 2:1 a tab indents this line: YAML takes spaces only
+# expect: 2:1 the key `a` is given twice
+# expect: 1:4 this bracket is never closed
+# expect: 1:4 this quote is never closed
+# expect: 1:4 no anchor `&x` comes before
+# expect: 1:4 the tag `!vault` is not read: only the program it is made for knows it
+# expect: 1:1 a key after `? ` is not read: a key is a text, followed by `: `
+# expect: 2:3 a `: ` in a text without quotes: quote it, or check how this line is indented
+# expect: 2:2 expected the end of the document: check how this line is indented
+# expect: 1:4 a whole number past 2^53 would lose digits: quote it
+# expect: 2:1 expected the end of the document: check how this line is indented
+# expect: 1:4 a text that starts with `@` needs quotes
+# expect: 1:6 no such escape: write `\\` for a backslash, or use single quotes
+# expect: 1:11 expected a value
+# expect: 0:0 2 documents: `parse_all` reads them
+# expect: 1:7 expected the end of the line
+# expect: 1:4 a list starts on a line of its own
+# expect: 1:1 only the directive `%YAML` is read
+# expect: 1:1 `<<` takes a mapping, or a list of them
+# expect: 1:5 a text after `|` or `>` starts on the next line
+# expect: 0 services.web.image: missing
+# expect: 0 services.web.image: expected a text
+# expect: 0 services: expected an object
+# expect: read 1
+# expect: 0 services.web.restart: expected one of "no", "always", "unless-stopped"
+# expect: document 2, port: expected a number
+# expect: 6:45 the aliases of this text copy too much
+# expect: 1:200 more than 200 levels
