@@ -325,6 +325,54 @@ int hsy_move_new(const char* from, const char* to) {
 uint8_t* hsy_real_path(const char* path) { return (uint8_t*)realpath(path, NULL); }
 #endif
 
+/* What `log.setup` chose: the least level written, the form, and where the lines go, -1 for the
+   errors, or a number of its own for a file, which stays open when the program closes its own. */
+#ifdef _WIN32
+#include <io.h>
+#define HSY_WRITE(fd, data, n) _write(fd, data, (unsigned)(n))
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#define HSY_WRITE(fd, data, n) write(fd, data, n)
+#endif
+static int32_t hsy_log_state[3] = { 1, 0, -1 };
+static int32_t hsy_log_after_output;
+int32_t hsy_log_get(int32_t which);
+int32_t hsy_log_get(int32_t which) { return __atomic_load_n(&hsy_log_state[which], __ATOMIC_RELAXED); }
+void hsy_log_set(int32_t which, int32_t value);
+void hsy_log_set(int32_t which, int32_t value) { __atomic_store_n(&hsy_log_state[which], value, __ATOMIC_RELAXED); }
+int32_t hsy_log_to(int32_t fd);
+int32_t hsy_log_to(int32_t fd) {
+    int32_t held = hsy_log_get(2);
+#ifdef _WIN32
+    int own = held >= 0 ? (_dup2(fd, held) == 0 ? held : -1) : _dup(fd);
+#else
+    int mode = fcntl(fd, F_GETFL);
+    if (mode < 0 || (mode & O_ACCMODE) == O_RDONLY) return -1;
+    /* In place of the last one, in one step: another thread may be writing. */
+    int own = held >= 0 ? dup2(fd, held) : fcntl(fd, F_DUPFD, 3);
+    if (own >= 0) fcntl(own, F_SETFD, FD_CLOEXEC);
+#endif
+    if (own < 0) return -1;
+    __atomic_store_n(&hsy_log_after_output, fd == 1, __ATOMIC_RELAXED);
+    hsy_log_set(2, own);
+    return 0;
+}
+void hsy_log_write(const uint8_t* data, size_t n);
+void hsy_log_write(const uint8_t* data, size_t n) {
+    int fd = hsy_log_get(2);
+    if (fd < 0) fd = 2;
+    /* After what `print` wrote before it. */
+    if (__atomic_load_n(&hsy_log_after_output, __ATOMIC_RELAXED)) fflush(stdout);
+    while (n > 0) {
+        long put = (long)HSY_WRITE(fd, data, n);
+        if (put < 0 && errno == EINTR) continue;
+        if (put <= 0) return;
+        data += put;
+        n -= (size_t)put;
+    }
+}
+
 /* The environment, one thread at a time: C lets a variable be set only while no other thread
    reads one, and moves the table they are in. */
 static char hsy_env_busy;

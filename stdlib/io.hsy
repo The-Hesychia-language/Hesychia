@@ -192,6 +192,12 @@ manual fn shutdown(f: &File):
     if f.connection:
         conn_shutdown(f.handle)
 
+# The number the system knows `f` by, for a C function that takes one: valid while `f` is open.
+manual fn sys_number(f: &File) -> i32 raises IoError:
+    if f.connection:
+        raise IoError(path=f"{f.path}", reason="a connection has no such number")
+    return c_fileno(f.handle)
+
 # Writes `bytes` in one system call, with no buffer, and gives how many were written: a
 # pipe or a socket may take fewer. `flush` first to keep the order of `print`'s text.
 manual fn sys_write(f: &File, bytes: &vector[u8]) -> size raises IoError:

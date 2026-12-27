@@ -1,0 +1,134 @@
+# log: what a program does, told line by line, for whoever runs it.
+#
+#     import log
+#
+#     log.info("import done", {"rows": "120"})
+#     log.error("no answer")
+#
+# writes
+#
+#     2026-12-27 15:40:12Z INFO import done rows=120
+#     2026-12-27 15:40:13Z ERROR no answer
+#
+# to the errors of the program, apart from its output, from `Info` up: `setup` changes these. The
+# time is in UTC, as its `Z` says. A line goes out whole, in one system call: those of several
+# threads, or of several programs that add to one file, do not mix. A line break in a message or a
+# value is written `\n`: text from outside cannot pass for a line of its own.
+
+import io
+import json
+import time
+from io import File, IoError, stdout
+from time import Date
+
+# How much a line matters. Those under the level of `setup` are not written.
+manual enum Level:
+    Debug
+    Info
+    Warning
+    Error
+
+# How a line is written: `Text` for people, `Json` for the programs that gather logs, an object
+# with `time`, `level`, `message`, then the fields.
+manual enum Form:
+    Text
+    Json
+
+# What `setup` chose, kept for the whole program: the level, the form, the file (2, the errors).
+@symbol("hsy_log_get")
+priv extern fn chosen(which: i32) -> i32
+@symbol("hsy_log_set")
+priv extern fn choose(which: i32, value: i32)
+@symbol("hsy_log_write")
+priv extern fn write_line(data: ptr[u8], count: size)
+@symbol("hsy_log_to")
+priv extern fn send_to(number: i32) -> i32
+
+priv manual fn rank(level: Level) -> i32:
+    match level:
+        case Level.Debug:
+            return 0
+        case Level.Info:
+            return 1
+        case Level.Warning:
+            return 2
+        case Level.Error:
+            return 3
+
+# Chooses, for the whole program, the least `level` written, the `form` of lines, and where they go:
+# `to=` a file open for writing (`fs.Mode.Append` keeps what it holds), `io.stdout`, or the errors by
+# default. The file may be closed after: `log` keeps its own hold on it.
+manual fn setup(level: Level = Level.Info, form: Form = Form.Text, to: &File = io.stderr) raises IoError:
+    const number: i32 = check io.sys_number(to)
+    if send_to(number) != 0:
+        raise IoError(path="<log>", reason="this file cannot be written to")
+    choose(0, rank(level))
+    match form:
+        case Form.Text:
+            choose(1, 0)
+        case Form.Json:
+            choose(1, 1)
+
+# What helps to find a fault, too much for every day.
+manual fn debug(message: &str, fields: &dict[str, str] = {}):
+    write(Level.Debug, "debug", message, fields)
+
+# What goes as it should.
+manual fn info(message: &str, fields: &dict[str, str] = {}):
+    write(Level.Info, "info", message, fields)
+
+# What is not as it should be, and did not stop the work.
+manual fn warning(message: &str, fields: &dict[str, str] = {}):
+    write(Level.Warning, "warning", message, fields)
+
+# What could not be done.
+manual fn error(message: &str, fields: &dict[str, str] = {}):
+    write(Level.Error, "error", message, fields)
+
+priv manual fn write(level: Level, name: &str, message: &str, fields: &dict[str, str]):
+    if rank(level) < chosen(0):
+        return
+    const d: Date = time.date()
+    mut line: str = ""
+    if chosen(1) == 0:
+        line = f"{d.year}-{two(d.month)}-{two(d.day)} {two(d.hour)}:{two(d.minute)}:{two(d.second)}Z {name.upper()} {escaped(message)}"
+        for key, value in fields.items():
+            line += f" {escaped(&key)}={worded(&value)}"
+    else:
+        line = f"{{\"time\": \"{d.year}-{two(d.month)}-{two(d.day)}T{two(d.hour)}:{two(d.minute)}:{two(d.second)}Z\", \"level\": \"{name}\", \"message\": {json.to_text(message)}"
+        for key, value in fields.items():
+            # A field cannot take the place of the three of every line.
+            mut named: str = key.copy()
+            if named == "time" or named == "level" or named == "message":
+                named += "_"
+            line += f", {json.to_text(&named)}: {json.to_text(&value)}"
+        line += "}"
+    line += "\n"
+    write_line(line.to_c(), byte_len(line))
+
+priv manual fn two(n: i64) -> str:
+    if n < 10:
+        return f"0{n}"
+    return f"{n}"
+
+# `text` with its control characters, those that move the cursor of a terminal among them, written
+# as escapes.
+priv manual fn escaped(text: &str) -> str:
+    mut out: str = ""
+    for c in text:
+        const code: u32 = u32(c)
+        if c == '\n':
+            out += "\\n"
+        elif c == '\t':
+            out += "\\t"
+        elif code < 32 or (code >= 127 and code < 160):
+            out += f"\\x{code:02x}"
+        else:
+            out += f"{c}"
+    return out
+
+# A value as it follows its name: in quotes when it is empty or holds a space, a quote or `=`.
+priv manual fn worded(text: &str) -> str:
+    if byte_len(text) > 0 and not text.contains(" ") and not text.contains("\"") and not text.contains("="):
+        return escaped(text)
+    return "\"" + escaped(&text.replace("\\", "\\\\").replace("\"", "\\\"")) + "\""
