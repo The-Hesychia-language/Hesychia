@@ -1351,6 +1351,10 @@ code = os.run(["git", "status"])
 o = os.output(["git", "status"], cwd="project")
 text = str.from_any_bytes(o.out)
 ```
+Give a program 30 seconds: past them, it is stopped with those it started, and `IoError` is raised (`timed out`).
+```python
+o = os.output(["git", "fetch"], timeout=30.0)
+```
 
 ### `term`
 Keys as they are pressed, and the screen.
@@ -1508,6 +1512,15 @@ if r.status == http.Status.Ok and http.media_type(r) == "text/html":
 print(f"{http.code(r.status)} {r.final_url}")
 sent = http.post("https://example.com/search", "q=tea".bytes())
 ```
+Read an answer line by line, as the server sends it:
+```python
+answer = http.post_stream("https://example.com/logs", "from=today".bytes())
+while True:
+    line = answer.line()
+    if line is None:
+        break
+    print(line)
+```
 Answer a browser on this machine, for a program whose window is a page:
 ```python
 listener = net.listen("127.0.0.1", 8080, timeout=5.0)
@@ -1574,6 +1587,13 @@ import binary
 
 n = binary.read_u32(data, 0, binary.Order.Little)
 binary.push_u16(out, 512, binary.Order.Big)
+```
+Bytes written as text, in hexadecimal or in base64, and read back:
+```python
+digest = binary.to_hex(data)
+login = binary.to_base64("ann:secret".bytes())
+part = binary.to_base64(data, alphabet=binary.Alphabet.Url)    # for addresses and JSON Web Tokens
+back = binary.from_base64(part)
 ```
 
 ### `elf`
@@ -1775,6 +1795,14 @@ import os
 model = llm.connect("https://api.openai.com/v1", "gpt-4o-mini", key=os.secret("OPENAI_API_KEY"))
 answer = llm.chat(model, messages)
 review = llm.chat[Review](model, messages)
+```
+
+### An answer as it comes
+`chat_stream` writes the answer while the model produces it, then gives it whole, for a model on this machine or a distant one.
+```python
+from io import stdout
+
+answer = llm.chat_stream(model, messages, to=stdout)
 ```
 
 ### Tools
