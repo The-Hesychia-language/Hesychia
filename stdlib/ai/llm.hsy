@@ -13,7 +13,8 @@
 # loaded and are refused. `connect` gives a model served elsewhere, behind the chat API of
 # OpenAI, which the same functions use.
 #
-# `generate` and `stream` give the text that follows a prompt; `generate[T]` a `T` the model
+# `generate` and `stream` give the text that follows a prompt, `chat` and `chat_stream` the answer
+# to a conversation, `stream` and `chat_stream` writing it as it comes; `generate[T]` gives a `T` the model
 # writes as JSON, held to the JSON of `T` token by token. Underneath, `manual` code can go
 # token by token: `encode` the prompt, `step` the model through it, and `decode` the result.
 #
@@ -255,10 +256,8 @@ manual fn generate[T = str](model: &Model, prompt: &str, max_tokens: size = 256,
 # As `generate`, writing the text to `to` as it comes, then giving it whole.
 manual fn stream(model: &Model, prompt: &str, to: &File, max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: f32 = 1.1, owned stop: Optional[vector[str]] = None, seed: Optional[u64] = None) -> str raises LlmError | IoError:
     if len(model.remote) > 0:
-        const text: str = check remote_complete(&model.remote[0], prompt, max_tokens, temperature, top_p, &stop, seed)
-        print(text, end="", to=to)
-        check flush(to)
-        return text
+        const body: str = complete_json(&model.remote[0], prompt, max_tokens, temperature, top_p, &stop, seed)
+        return check remote_stream(&model.remote[0], "/completions", &body, to)
     return check run(model, prompt, Settings(max_tokens=max_tokens, temperature=temperature, top_k=top_k, top_p=top_p, repeat_penalty=repeat_penalty, stop=stop, seed=seed), to, True)
 
 # The settings of one generation.
@@ -835,6 +834,14 @@ manual fn chat[T = str](model: &Model, messages: &vector[Message], max_tokens: s
     const text: str = check chat_text(model, messages)
     return check generate[T](model, &text, max_tokens, temperature, top_k, top_p, repeat_penalty, stop, seed)
 
+# As `chat`, writing the answer to `to` as it comes, then giving it whole.
+manual fn chat_stream(model: &Model, messages: &vector[Message], to: &File, max_tokens: size = 256, temperature: f32 = 0.8, top_k: size = 40, top_p: f32 = 0.95, repeat_penalty: f32 = 1.1, owned stop: Optional[vector[str]] = None, seed: Optional[u64] = None) -> str raises LlmError | IoError:
+    if len(model.remote) > 0:
+        const body: str = check chat_json(&model.remote[0], messages, max_tokens, temperature, top_p, &stop, seed)
+        return check remote_stream(&model.remote[0], "/chat/completions", &body, to)
+    const text: str = check chat_text(model, messages)
+    return check stream(model, &text, to, max_tokens, temperature, top_k, top_p, repeat_penalty, stop, seed)
+
 # Which of `options` the model finds the likeliest to follow a text, by its place among them:
 # to sort texts (`["invoice", "letter", "other"]`), or to route requests. The model writes
 # nothing: it only gives its scores, so the answer is always one of `options`, and the same
@@ -1165,9 +1172,9 @@ priv manual struct Remote:
 
 # The model `name` served at `base` (`https://api.openai.com/v1`, `http://localhost:11434/v1`
 # for Ollama), sent `key` as a bearer token when there is one. `chat`, `chat[T]` (through the
-# server's `json_schema`), `chat_tools[T]` and `generate` (through `<base>/completions`) work as
-# for a model on this machine; `top_k` and `repeat_penalty` are not sent, and `stream` writes
-# the text once it is whole. What needs the model itself (`state`, `step`, `encode`, `logits`…)
+# server's `json_schema`), `chat_tools[T]`, `chat_stream`, `generate` and `stream` (both through
+# `<base>/completions`) work as for a model on this machine; `top_k` and `repeat_penalty` are not
+# sent. What needs the model itself (`state`, `step`, `encode`, `logits`…)
 # raises `LlmError` where it can fail, and stops the program otherwise. Nothing is sent before
 # the first request.
 manual fn connect(base: &str, name: &str, owned key: Optional[Secret[str]] = None, timeout: f64 = 300.0) -> Model:
@@ -1185,12 +1192,82 @@ priv manual fn refuse_remote(model: &Model, what: &str) raises LlmError:
     if len(model.remote) > 0:
         raise LlmError(reason=f"llm.{what} needs a model loaded on this machine, not one from `connect`")
 
-# Sends `body` to `<base><path>` and reads the JSON of the answer.
-priv manual fn post_json(r: &Remote, path: &str, body: &str) -> json.Value raises LlmError:
-    const url: str = r.base + path
+priv manual fn key_header(r: &Remote) -> dict[str, str]:
     mut headers: dict[str, str] = dict()
     if r.key is not None:
         headers["Authorization"] = f"Bearer {r.key.revealed}"
+    return headers
+
+# What a server that refuses says: the message of its JSON, or the text it sent.
+priv manual fn refusal(url: &str, status: i64, text: &str) -> LlmError:
+    mut said: str = text.copy()
+    try:
+        const value: json.Value = check json.parse(text)
+        const message: str = text_of(&member(&member(&value, "error"), "message"))
+        if message != "":
+            said = message
+    except json.JsonError as _:
+        pass
+    return LlmError(reason=f"{url} answered {status}: {said}")
+
+# Sends `body`, a JSON object, to `<base><path>` with `"stream": true`, and writes to `to` each
+# piece of the text as it comes: events, a line `data: {...}` each, and `data: [DONE]` last.
+priv manual fn remote_stream(r: &Remote, path: &str, body: &str, to: &File) -> str raises LlmError | IoError:
+    const url: str = r.base + path
+    const asked: str = body.byte_slice(0, byte_len(body) - 1) + ", \"stream\": true}"
+    try:
+        mut answer: http.Stream = check http.post_stream(&url, &asked.bytes(), content_type="application/json", headers=&key_header(r), timeout=r.timeout)
+        const status: i64 = http.code(&answer.status)
+        mut text: str = ""
+        mut done: bool = False
+        while not done:
+            const line: Optional[str] = check answer.line()
+            if line is None:
+                break
+            if status != 200:
+                text += line
+            elif line.starts_with("data:"):
+                const data: str = line.byte_slice(5, byte_len(line)).strip()
+                if data == "[DONE]":
+                    done = True
+                else:
+                    const (piece, last): (str, bool) = check read_event(&url, &data)
+                    if piece != "":
+                        print(piece, end="", to=to)
+                        check flush(to)
+                        text += piece
+                    # The text is whole: what may follow counts its tokens.
+                    done = last
+        if status != 200:
+            raise refusal(&url, status, &text)
+        if not done:
+            raise LlmError(reason=f"{url} stopped before the end of its answer")
+        return text
+    except http.HttpError as e:
+        raise LlmError(reason=f"{url}: {e.reason}")
+
+# The text an event adds, and whether it is the last one with text.
+priv manual fn read_event(url: &str, data: &str) -> (str, bool) raises LlmError:
+    mut value: json.Value = json.Value.Null
+    try:
+        value = check json.parse(data)
+    except json.JsonError as _:
+        raise LlmError(reason=f"{url} sent an event that is not JSON")
+    if member(&value, "error") != json.Value.Null:
+        raise refusal(url, 200, data)
+    match member(&value, "choices"):
+        case json.Value.List(items):
+            if len(items) > 0:
+                const last: bool = member(&items[0], "finish_reason") != json.Value.Null
+                return (text_of(&member(&items[0], "text")) + text_of(&member(&member(&items[0], "delta"), "content")), last)
+        case _:
+            pass
+    return ("", False)
+
+# Sends `body` to `<base><path>` and reads the JSON of the answer.
+priv manual fn post_json(r: &Remote, path: &str, body: &str) -> json.Value raises LlmError:
+    const url: str = r.base + path
+    const headers: dict[str, str] = key_header(r)
     mut answer: http.Response = empty[http.Response]()
     try:
         answer = check http.post(&url, &body.bytes(), content_type="application/json", headers=&headers, timeout=r.timeout)
@@ -1204,13 +1281,7 @@ priv manual fn post_json(r: &Remote, path: &str, body: &str) -> json.Value raise
         pass
     const status: i64 = http.code(&answer.status)
     if status != 200:
-        mut said: str = text.copy()
-        match member(&member(&value, "error"), "message"):
-            case json.Value.Text(t):
-                said = t
-            case _:
-                pass
-        raise LlmError(reason=f"{url} answered {status}: {said}")
+        raise refusal(&url, status, &text)
     if value == json.Value.Null:
         raise LlmError(reason=f"{url} did not answer JSON")
     return value
@@ -1277,13 +1348,17 @@ priv manual fn messages_json(messages: &vector[Message]) -> str raises LlmError:
                 out.push(f"{{\"role\": \"{role_name(m.role)}\", \"content\": {json.to_text(&m.text)}}}")
     return "[" + ", ".join(&out) + "]"
 
+# The request of a chat; `schema`, when there is one, is the JSON asked for.
+priv manual fn chat_json(r: &Remote, messages: &vector[Message], max_tokens: size, temperature: f32, top_p: f32, stop: &Optional[vector[str]], seed: Optional[u64], schema: &str = "") -> str raises LlmError:
+    return f"{{\"model\": {json.to_text(&r.name)}, \"messages\": {check messages_json(messages)}" + settings_json(max_tokens, temperature, top_p, stop, seed) + schema + "}"
+
 # `chat[T]` on a distant model: a `T` asked through `response_format`.
 priv manual fn remote_chat[T](r: &Remote, messages: &vector[Message], max_tokens: size, temperature: f32, top_p: f32, stop: &Optional[vector[str]], seed: Optional[u64]) -> T raises LlmError:
-    mut body: str = f"{{\"model\": {json.to_text(&r.name)}, \"messages\": {check messages_json(messages)}" + settings_json(max_tokens, temperature, top_p, stop, seed)
+    mut wanted: str = ""
     comptime if T != str:
         const sample: T = empty[T]()
-        body += f", \"response_format\": {{\"type\": \"json_schema\", \"json_schema\": {{\"name\": \"answer\", \"schema\": {type_schema(&sample)}}}}}"
-    body += "}"
+        wanted = f", \"response_format\": {{\"type\": \"json_schema\", \"json_schema\": {{\"name\": \"answer\", \"schema\": {type_schema(&sample)}}}}}"
+    const body: str = check chat_json(r, messages, max_tokens, temperature, top_p, stop, seed, &wanted)
     const answer: json.Value = check post_json(r, "/chat/completions", &body)
     const content: str = text_of(&member(&member(&check first_choice(&answer), "message"), "content"))
     comptime if T == str:
@@ -1314,9 +1389,13 @@ priv manual fn remote_tools[T](r: &Remote, messages: &vector[Message], max_token
             pass
     return Reply.Text(text_of(&member(&message, "content")))
 
-# `generate` on a distant model, through `<base>/completions`.
+# The request of the text that follows `prompt`, for `<base>/completions`.
+priv manual fn complete_json(r: &Remote, prompt: &str, max_tokens: size, temperature: f32, top_p: f32, stop: &Optional[vector[str]], seed: Optional[u64]) -> str:
+    return f"{{\"model\": {json.to_text(&r.name)}, \"prompt\": {json.to_text(prompt)}" + settings_json(max_tokens, temperature, top_p, stop, seed) + "}"
+
+# `generate` on a distant model.
 priv manual fn remote_complete(r: &Remote, prompt: &str, max_tokens: size, temperature: f32, top_p: f32, stop: &Optional[vector[str]], seed: Optional[u64]) -> str raises LlmError:
-    const body: str = f"{{\"model\": {json.to_text(&r.name)}, \"prompt\": {json.to_text(prompt)}" + settings_json(max_tokens, temperature, top_p, stop, seed) + "}"
+    const body: str = complete_json(r, prompt, max_tokens, temperature, top_p, stop, seed)
     const answer: json.Value = check post_json(r, "/completions", &body)
     return text_of(&member(&check first_choice(&answer), "text"))
 

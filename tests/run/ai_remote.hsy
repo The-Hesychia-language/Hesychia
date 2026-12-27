@@ -1,7 +1,7 @@
 import ai.llm
 import io
 import net
-from io import print, File, IoError
+from io import print, stdout, File, IoError
 from net import Listener
 from thread import spawn
 
@@ -21,6 +21,8 @@ manual enum Tool:
 manual fn answer_for(target: &str, body: &str) -> str:
     mut json: str = "{\"choices\": [{\"message\": {\"role\": \"assistant\", \"content\": \"Bonjour\"}}]}"
     mut status: str = "200 OK"
+    if body.contains("\"stream\": true"):
+        return events_for(target, body)
     if target == "/v1/completions":
         json = "{\"choices\": [{\"text\": \" la suite\"}]}"
     elif body.contains("\"broken\""):
@@ -31,6 +33,25 @@ manual fn answer_for(target: &str, body: &str) -> str:
     elif body.contains("response_format"):
         json = "{\"choices\": [{\"message\": {\"role\": \"assistant\", \"content\": \"{\\\"ok\\\": true, \\\"mood\\\": \\\"angry\\\"}\"}}]}"
     return f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {byte_len(json)}\r\n\r\n{json}"
+
+# The events of an answer streamed: a first one without text, the text, its end, a count of the
+# tokens without `choices`.
+manual fn events_for(target: &str, body: &str) -> str:
+    mut events: vector[str] = []
+    if target == "/v1/completions":
+        events = ["{\"choices\": [{\"text\": \" la\", \"finish_reason\": null}]}", "{\"choices\": [{\"text\": \" suite\", \"finish_reason\": \"length\"}]}", "[DONE]"]
+    elif body.contains("\"broken\""):
+        return "HTTP/1.1 401 Unauthorized\r\nContent-Length: 34\r\n\r\n{\"error\": {\"message\": \"bad key\"}}\n"
+    elif body.contains("\"cut\""):
+        events = ["{\"choices\": [{\"delta\": {\"content\": \"Bon\"}}]}"]
+    elif body.contains("\"full\""):
+        events = ["{\"choices\": [{\"delta\": {\"content\": \"Bon\"}}]}", "{\"error\": {\"message\": \"overloaded\"}}"]
+    else:
+        events = ["{\"choices\": [{\"delta\": {\"role\": \"assistant\", \"content\": \"\"}}]}", "{\"choices\": [{\"delta\": {\"content\": \"Bon\"}, \"finish_reason\": null}]}", "{\"choices\": [{\"delta\": {\"content\": \"jour é\"}}]}", "{\"choices\": [{\"delta\": {}, \"finish_reason\": \"stop\"}]}", "{\"choices\": [], \"usage\": {\"total_tokens\": 9}}", "[DONE]"]
+    mut out: str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n: hello\n\n"
+    for e in &events:
+        out += f"data: {e}\n\n"
+    return out
 
 # Serves `count` requests: prints the target, the key and the body, then answers.
 manual fn serve(owned listener: Listener, count: i64):
@@ -64,7 +85,7 @@ manual fn serve(owned listener: Listener, count: i64):
 
 managed fn main():
     listener = net.listen("127.0.0.1", 27290, timeout=10.0)
-    t = spawn(serve, listener, 6)
+    t = spawn(serve, listener, 11)
     model = llm.connect("http://127.0.0.1:27290/v1/", "tiny", key=Secret("k1"))
     print(f"{model.device() == llm.Device.Remote} {model.device_name()}")
     messages = [llm.Message(role=llm.Role.System, text="be brief"), llm.Message(role=llm.Role.User, text="Salut")]
@@ -86,6 +107,13 @@ managed fn main():
         llm.chat(broken, messages)
     except llm.LlmError as e:
         print(e.reason)
+    print(f" = {llm.chat_stream(model, messages, to=stdout, max_tokens=16)}")
+    print(f" = {llm.stream(model, "Il était une fois", to=stdout, max_tokens=4)}")
+    for name in ["broken", "cut", "full"]:
+        try:
+            llm.chat_stream(llm.connect("http://127.0.0.1:27290/v1", name), messages, to=stdout)
+        except llm.LlmError as e:
+            print(f" ! {e.reason}")
     t.join()
 # expect: True http://127.0.0.1:27290/v1
 # expect: /v1/chat/completions [Bearer k1] {"model": "tiny", "messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "Salut"}], "max_tokens": 16, "temperature": 0.0, "top_p": 0.95, "seed": 7}
@@ -100,3 +128,13 @@ managed fn main():
 # expect:  la suite
 # expect: /v1/chat/completions [] {"model": "broken", "messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "Salut"}, {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "weather", "arguments": "{\"city\":\"Lyon\"}"}}]}, {"role": "tool", "tool_call_id": "call_1", "content": "12 °C"}], "max_tokens": 256, "temperature": 0.8, "top_p": 0.95}
 # expect: http://127.0.0.1:27290/v1/chat/completions answered 401: bad key
+# expect: /v1/chat/completions [Bearer k1] {"model": "tiny", "messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "Salut"}, {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "weather", "arguments": "{\"city\":\"Lyon\"}"}}]}, {"role": "tool", "tool_call_id": "call_1", "content": "12 °C"}], "max_tokens": 16, "temperature": 0.8, "top_p": 0.95, "stream": true}
+# expect: Bonjour é = Bonjour é
+# expect: /v1/completions [Bearer k1] {"model": "tiny", "prompt": "Il était une fois", "max_tokens": 4, "temperature": 0.8, "top_p": 0.95, "stream": true}
+# expect:  la suite =  la suite
+# expect: /v1/chat/completions [] {"model": "broken", "messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "Salut"}, {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "weather", "arguments": "{\"city\":\"Lyon\"}"}}]}, {"role": "tool", "tool_call_id": "call_1", "content": "12 °C"}], "max_tokens": 256, "temperature": 0.8, "top_p": 0.95, "stream": true}
+# expect:  ! http://127.0.0.1:27290/v1/chat/completions answered 401: bad key
+# expect: /v1/chat/completions [] {"model": "cut", "messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "Salut"}, {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "weather", "arguments": "{\"city\":\"Lyon\"}"}}]}, {"role": "tool", "tool_call_id": "call_1", "content": "12 °C"}], "max_tokens": 256, "temperature": 0.8, "top_p": 0.95, "stream": true}
+# expect: Bon ! http://127.0.0.1:27290/v1/chat/completions stopped before the end of its answer
+# expect: /v1/chat/completions [] {"model": "full", "messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "Salut"}, {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "weather", "arguments": "{\"city\":\"Lyon\"}"}}]}, {"role": "tool", "tool_call_id": "call_1", "content": "12 °C"}], "max_tokens": 256, "temperature": 0.8, "top_p": 0.95, "stream": true}
+# expect: Bon ! http://127.0.0.1:27290/v1/chat/completions answered 200: overloaded
