@@ -8,11 +8,15 @@
 # Whatever its status, what the server answers is a `Response`: a 404 is an answer, not an
 # error. A request that gets no answer (no connection, a rejected certificate, a timeout, a
 # body over `limit`, a broken answer) raises `HttpError`. A program that uses `http` is linked
-# with OpenSSL, as `https://` addresses need it (see `net.connect_tls`).
+# with OpenSSL, as `https://` addresses need it (see `net.connect_tls`), and with zlib.
+#
+# Answers are asked for compressed by gzip, and `Response.body` holds them uncompressed: `limit`
+# counts the uncompressed bytes.
 #
 # `receive` and `respond` are the other side: a program that answers a browser, as a tool whose
 # window is a page does (see "answering requests" below).
 
+import archive
 import io
 import time
 import net
@@ -275,10 +279,30 @@ priv manual fn read_chunks(conn: &File, body: &mut vector[u8], limit: size) rais
     mut trailers: dict[str, str] = dict[str, str]()
     check read_headers(conn, &mut trailers, &mut budget)
 
+# The body before the server compressed it by gzip, and `headers` as they would be then; any other
+# body as it is. `Content-Encoding` and `Content-Length` told of the compressed one.
+priv manual fn unzipped(owned body: vector[u8], headers: &mut dict[str, str], limit: size) -> vector[u8] raises IoError:
+    const coding: Optional[str] = headers.get(&"content-encoding")
+    if coding is None:
+        return body
+    const name: str = coding.strip().lower()
+    if name != "gzip" and name != "x-gzip":
+        return body
+    try:
+        const out: vector[u8] = check archive.decompress(&body, limit)
+        headers.remove(&"content-encoding")
+        headers.remove(&"content-length")
+        return out
+    except archive.ArchiveError as e:
+        if e.reason.contains("limit"):
+            raise broken(f"the body is larger than {limit} bytes")
+        raise broken("the compressed body is cut or damaged")
+
 # The answer that comes on `conn` to a request of `verb`, and whether the connection can take
 # another request: an HTTP/1.1 answer whose end was known, without `Connection: close`. With
-# `streamed`, the body of an answer that is no redirect is left on the connection.
-priv manual fn read_response(conn: &File, verb: &str, address: &str, limit: size, streamed: bool) -> (Response, bool) raises IoError:
+# `streamed`, the body of an answer that is no redirect is left on the connection; with `unpacked`,
+# one compressed by gzip is given as it was before.
+priv manual fn read_response(conn: &File, verb: &str, address: &str, limit: size, streamed: bool, unpacked: bool) -> (Response, bool) raises IoError:
     mut budget: size = HEAD_LIMIT
     mut n: i64 = 100
     mut headers: dict[str, str] = dict[str, str]()
@@ -304,6 +328,8 @@ priv manual fn read_response(conn: &File, verb: &str, address: &str, limit: size
         else:
             check read_body(conn, &mut body, None, limit)
             reusable = False
+        if unpacked and len(body) > 0:
+            body = check unzipped(body, &mut headers, limit)
     const connection: Optional[str] = headers.get(&"connection")
     if connection is not None and connection.lower().contains("close"):
         reusable = False
@@ -653,7 +679,7 @@ priv manual fn managed_header(lower: &str) -> Optional[str]:
     if lower == "cookie":
         return "cookies come from the session: see `Session.set_cookie`"
     if lower == "accept-encoding":
-        return "`http` reads no compressed answer"
+        return "`http` asks for compressed answers itself, and gives their body uncompressed"
     return None
 
 # The headers of a request: the session's, then the request's in their place, name for name
@@ -717,13 +743,16 @@ priv manual fn without_credentials(headers: &vector[(str, str)]) -> vector[(str,
     return kept
 
 # Writes one request to `conn`.
-priv manual fn send(conn: &File, s: &Session, verb: &str, u: &Url, body: &vector[u8], content_type: &str, headers: &vector[(str, str)]) raises IoError:
+priv manual fn send(conn: &File, s: &Session, verb: &str, u: &Url, body: &vector[u8], content_type: &str, headers: &vector[(str, str)], packed: bool) raises IoError:
     const defaults: vector[(str, str)] = [("User-Agent", "hesychia-http"), ("Accept", "*/*")]
     mut head: str = f"{verb} {target_of(u)} HTTP/1.1\r\nHost: {host_of(u)}\r\n"
     for pair in &defaults:
         if not has_header(headers, &pair[0]):
             head += f"{pair[0]}: {pair[1]}\r\n"
-    head += "Accept-Encoding: identity\r\n"
+    if packed:
+        head += "Accept-Encoding: gzip\r\n"
+    else:
+        head += "Accept-Encoding: identity\r\n"
     for pair in headers:
         head += f"{pair[0]}: {pair[1]}\r\n"
     if s.single:
@@ -753,6 +782,9 @@ priv manual fn has_header(headers: &vector[(str, str)], name: &str) -> bool:
 priv manual fn exchange(s: &mut Session, ask: &Ask, verb: &str, u: &Url, body: &vector[u8], headers: &vector[(str, str)]) -> Response raises IoError:
     const to: str = place_of(u)
     const address: str = url.to_text(u)
+    # A piece of a file is asked for as it is: a piece of a compressed one cannot be read. A
+    # streamed answer too, which is read as it comes.
+    const packed: bool = not ask.streamed and not has_header(headers, "Range")
     mut conn: Optional[File] = None
     if s.conn_to == to and len(s.conns) > 0:
         conn = s.conns.pop()
@@ -764,9 +796,9 @@ priv manual fn exchange(s: &mut Session, ask: &Ask, verb: &str, u: &Url, body: &
         # later in the answer is raised.
         mut written: bool = False
         try:
-            check send(&conn, s, verb, u, body, &ask.content_type, headers)
+            check send(&conn, s, verb, u, body, &ask.content_type, headers, packed)
             written = True
-            const (response, reusable): (Response, bool) = check read_response(&conn, verb, &address, ask.limit, ask.streamed)
+            const (response, reusable): (Response, bool) = check read_response(&conn, verb, &address, ask.limit, ask.streamed, packed)
             if reusable and not s.single:
                 s.conns.push(conn)
                 s.conn_to = to.copy()
@@ -775,8 +807,8 @@ priv manual fn exchange(s: &mut Session, ask: &Ask, verb: &str, u: &Url, body: &
             if written and e.reason != no_answer():
                 raise e
     const fresh: File = check open(u, ask.timeout, ask.verify)
-    check send(&fresh, s, verb, u, body, &ask.content_type, headers)
-    const (response, reusable): (Response, bool) = check read_response(&fresh, verb, &address, ask.limit, ask.streamed)
+    check send(&fresh, s, verb, u, body, &ask.content_type, headers, packed)
+    const (response, reusable): (Response, bool) = check read_response(&fresh, verb, &address, ask.limit, ask.streamed, packed)
     if ask.streamed:
         # Taken by `post_stream`, never by another request: `conn_to` stays empty.
         s.conns.push(fresh)

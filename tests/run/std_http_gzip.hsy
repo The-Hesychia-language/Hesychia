@@ -1,0 +1,74 @@
+from io import print
+import archive
+import http
+import io
+import net
+from io import File, IoError
+from net import Listener
+from thread import spawn
+
+manual fn answer(conn: &File, headers: &str, body: &vector[u8]) raises IoError:
+    const head: vector[u8] = f"HTTP/1.1 200 OK\r\n{headers}Content-Length: {len(body)}\r\n\r\n".bytes()
+    check io.sys_write(conn, &head)
+    check io.sys_write(conn, body)
+
+# One connection, kept for every request: what is asked for is printed.
+manual fn serve(owned listener: Listener):
+    const small: vector[u8] = archive.compress(&"hello from a compressed page".bytes())
+    mut zeros: vector[u8] = []
+    for _ in range(1000000):
+        zeros.push(0)
+    const big: vector[u8] = archive.compress(&zeros)
+    try:
+        for _ in range(3):
+            const conn: File = check net.accept(&listener)
+            while True:
+                const request: Optional[http.Request] = check http.receive(&conn)
+                if request is None:
+                    break
+                const asked: Optional[str] = request.headers.get(&"accept-encoding")
+                if asked is not None:
+                    print(f"{request.path} asks for {asked}")
+                if request.path == "/small":
+                    check answer(&conn, "Content-Encoding: gzip\r\n", &small)
+                elif request.path == "/big":
+                    check answer(&conn, "Content-Encoding: x-gzip\r\n", &big)
+                elif request.path == "/cut":
+                    check answer(&conn, "Content-Encoding: gzip\r\n", &small[:20].copy())
+                else:
+                    check answer(&conn, "", &"plain".bytes())
+    except IoError as _:
+        pass
+
+managed fn main():
+    listener = net.listen("127.0.0.1", 27294, timeout=2.0)
+    t = spawn(serve, listener)
+    session = http.Session()
+    page = session.get("http://127.0.0.1:27294/small")
+    print(f"{str.from_any_bytes(page.body)} {"content-encoding" in page.headers}")
+    print(str.from_any_bytes(session.get("http://127.0.0.1:27294/plain").body))
+    print(str.from_any_bytes(session.get("http://127.0.0.1:27294/piece", headers={"Range": "bytes=0-4"}).body))
+    print(f"{len(session.get("http://127.0.0.1:27294/big").body)}")
+    # `limit` counts the bytes once uncompressed.
+    try:
+        session.get("http://127.0.0.1:27294/big", limit=5000)
+    except http.HttpError as e:
+        print(e.reason)
+    try:
+        session.get("http://127.0.0.1:27294/cut")
+    except http.HttpError as e:
+        print(e.reason)
+    session = http.Session()
+    t.join()
+# expect: /small asks for gzip
+# expect: hello from a compressed page False
+# expect: /plain asks for gzip
+# expect: plain
+# expect: /piece asks for identity
+# expect: plain
+# expect: /big asks for gzip
+# expect: 1000000
+# expect: /big asks for gzip
+# expect: the body is larger than 5000 bytes
+# expect: /cut asks for gzip
+# expect: the compressed body is cut or damaged
