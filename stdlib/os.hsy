@@ -1,6 +1,7 @@
 # os: the program's arguments, its environment, other programs, and leaving.
 
-from io import IoError
+import io
+from io import File, IoError
 
 @symbol("hsy_arg_count")
 priv extern fn arg_count() -> size
@@ -33,6 +34,24 @@ priv extern fn c_process_reason(process: ptr[u8]) -> ptr[u8]
 priv extern fn c_process_data(process: ptr[u8], which: i32) -> ptr[u8]
 @symbol("hsy_process_length")
 priv extern fn c_process_length(process: ptr[u8], which: i32) -> size
+@symbol("hsy_process_start")
+priv extern fn c_process_start(argv: ptr[Optional[ptr[u8]]], cwd: Optional[ptr[u8]], merge: i32) -> ptr[u8]
+@symbol("hsy_process_stream")
+priv extern fn c_process_stream(process: ptr[u8], which: i32) -> ptr[u8]
+@symbol("hsy_process_running")
+priv extern fn c_process_running(process: ptr[u8]) -> i32
+@symbol("hsy_process_join")
+priv extern fn c_process_join(process: ptr[u8], timeout: f64) -> i32
+@symbol("hsy_process_stop")
+priv extern fn c_process_stop(process: ptr[u8], grace: f64)
+@symbol("hsy_process_close_input")
+priv extern fn c_process_close_input(process: ptr[u8])
+@symbol("hsy_process_ready")
+priv extern fn c_process_ready(process: ptr[u8], out: ptr[u8], count: size) -> size
+@symbol("hsy_process_release")
+priv extern fn c_process_release(process: ptr[u8])
+@symbol("hsy_process_stopping")
+priv extern fn c_process_stopping() -> i32
 @symbol("hsy_process_close")
 priv extern fn c_process_close(process: ptr[u8])
 @symbol("hsy_error_text")
@@ -119,7 +138,7 @@ manual struct Output:
 # it has, in seconds, 0 for no limit: at its end the program and those it started are stopped,
 # and `IoError` is raised with the reason `"timed out"`.
 manual fn run(command: &vector[str], cwd: &str = "", input: &str = "", timeout: f64 = 0.0) -> i32 raises IoError:
-    const process: ptr[u8] = check start(command, cwd, False, input, timeout)
+    const process: ptr[u8] = check finish(command, cwd, False, input, timeout)
     const code: i32 = c_process_code(process)
     c_process_close(process)
     return code
@@ -128,22 +147,16 @@ manual fn run(command: &vector[str], cwd: &str = "", input: &str = "", timeout: 
 # output and its errors apart: `os.output(["hsy", "--version"]).out`. It waits until the program
 # has ended, and those it started that still write to its output.
 manual fn output(command: &vector[str], cwd: &str = "", input: &str = "", timeout: f64 = 0.0) -> Output raises IoError:
-    const process: ptr[u8] = check start(command, cwd, True, input, timeout)
+    const process: ptr[u8] = check finish(command, cwd, True, input, timeout)
     const result: Output = Output(code=c_process_code(process), out=bytes_of(process, 1), err=bytes_of(process, 2))
     c_process_close(process)
     return result
 
 # The program of `command`, run to its end; `IoError` if the folder or the program is missing, or
 # past `timeout`.
-priv manual fn start(command: &vector[str], cwd: &str, capture: bool, input: &str, timeout: f64) -> ptr[u8] raises IoError:
-    if len(command) == 0:
-        raise IoError(path="", reason="a program to run needs its name")
+priv manual fn finish(command: &vector[str], cwd: &str, capture: bool, input: &str, timeout: f64) -> ptr[u8] raises IoError:
+    check must_be_command(command, cwd)
     mut argv: vector[Optional[ptr[u8]]] = []
-    for word in command:
-        if word.contains("\0"):
-            raise IoError(path=command[0].copy(), reason="an argument of a program holds no zero byte")
-    if cwd.contains("\0"):
-        raise IoError(path=cwd.copy(), reason="no such folder")
     for i in range(len(command)):
         argv.push(command[i].to_c())
     argv.push(None)
@@ -157,14 +170,28 @@ priv manual fn start(command: &vector[str], cwd: &str, capture: bool, input: &st
     if byte_len(input) > 0:
         has_input = 1
     const process: ptr[u8] = c_process_run(ptr(&argv[0]), folder, flag, input.to_c(), byte_len(input), has_input, timeout)
-    const failure: i32 = c_process_failure(process)
-    if failure == 0:
+    if c_process_failure(process) == 0:
         return process
+    raise fault(process, command, cwd)
+
+# Refuses a command that no program can be started with.
+priv manual fn must_be_command(command: &vector[str], cwd: &str) raises IoError:
+    if len(command) == 0:
+        raise IoError(path="", reason="a program to run needs its name")
+    for word in command:
+        if word.contains("\0"):
+            raise IoError(path=command[0].copy(), reason="an argument of a program holds no zero byte")
+    if cwd.contains("\0"):
+        raise IoError(path=cwd.copy(), reason="no such folder")
+
+# Why `process` did not run to its end; releases it.
+priv manual fn fault(process: ptr[u8], command: &vector[str], cwd: &str) -> IoError:
+    const failure: i32 = c_process_failure(process)
     const reason: str = str.from_c(c_process_reason(process))
     c_process_close(process)
     if failure == 1:
-        raise IoError(path=cwd.copy(), reason=reason)
-    raise IoError(path=command[0].copy(), reason=reason)
+        return IoError(path=cwd.copy(), reason=reason)
+    return IoError(path=command[0].copy(), reason=reason)
 
 priv manual fn bytes_of(process: ptr[u8], which: i32) -> vector[u8]:
     const data: ptr[u8] = c_process_data(process, which)
@@ -172,6 +199,94 @@ priv manual fn bytes_of(process: ptr[u8], which: i32) -> vector[u8]:
     for i in range(c_process_length(process, which)):
         bytes.push(data[i])
     return bytes
+
+# A program running beside this one, as `start` gives it. At the end of its scope, a program that
+# still runs is stopped, with those it started.
+manual struct Process(Drop):
+    # What the program reads: `print("text", to=p.input)`, sent at once.
+    input: File
+    # What it writes, read as a file: `io.read(p.out)` waits for a line.
+    out: File
+    priv name: str
+    priv handle: ptr[u8]
+
+    # Whether the program has not ended yet.
+    method is_running(&self) -> bool:
+        return c_process_running(self.handle) != 0
+
+    # Closes the program's input: one that reads it to its end, as `sort` does, then goes on.
+    method close_input(&self):
+        c_process_close_input(self.handle)
+
+    # Closes the program's input, waits for its end and gives its exit code. Past `timeout`
+    # seconds, 0 for no limit, raises `IoError` with the reason `"timed out"`, the program still
+    # running. Read `out` first: a program that writes more than the system holds for it (64 KiB
+    # on Linux) waits for a reader.
+    method wait(&self, timeout: f64 = 0.0) -> i32 raises IoError:
+        self.close_input()
+        if c_process_join(self.handle, timeout) == 0:
+            raise IoError(path=self.name.copy(), reason="timed out")
+        return c_process_code(self.handle)
+
+    # Asks the program to end (SIGTERM; Ctrl-Break on Windows), then after `grace` seconds ends
+    # it, with those it started, and gives its exit code. One that has ended keeps its own.
+    method stop(&self, grace: f64 = 5.0) -> i32:
+        c_process_stop(self.handle, grace)
+        return c_process_code(self.handle)
+
+    # The next bytes the program writes, as soon as there are some, empty at the end: what a
+    # read of `out` left in its buffer comes first, which `io.sys_read` would not see.
+    method read_some(&self) -> vector[u8] raises IoError:
+        mut bytes: vector[u8] = []
+        for _ in range(4096):
+            bytes.push(0)
+        const ready: size = c_process_ready(self.handle, ptr(&mut bytes[0]), 4096)
+        if ready > 0:
+            return bytes[0:ready]
+        return check io.sys_read(&self.out, 4096)
+
+    method drop(&mut self):
+        c_process_stop(self.handle, 5.0)
+        c_process_release(self.handle)
+
+# Starts a program and goes on without waiting for it, its name first:
+#
+#     p = os.start(["python3", "-i"])
+#     print("1 + 1", to=p.input)
+#     print(f"{io.read(p.out)}")     # 2
+#
+# `cwd=` names the folder it runs in, this program's by default. Its errors go where this
+# program's go, or into `out`, among the rest, with `merge_errors=True`. `IoError` if the folder
+# or the program is missing.
+manual fn start(command: &vector[str], cwd: &str = "", merge_errors: bool = False) -> Process raises IoError:
+    check must_be_command(command, cwd)
+    mut argv: vector[Optional[ptr[u8]]] = []
+    for i in range(len(command)):
+        argv.push(command[i].to_c())
+    argv.push(None)
+    mut folder: Optional[ptr[u8]] = None
+    if byte_len(cwd) > 0:
+        folder = cwd.to_c()
+    mut merge: i32 = 0
+    if merge_errors:
+        merge = 1
+    const process: ptr[u8] = c_process_start(ptr(&argv[0]), folder, merge)
+    if c_process_failure(process) != 0:
+        raise fault(process, command, cwd)
+    const input: File = io.from_handle(c_process_stream(process, 0), &command[0])
+    const out: File = io.from_handle(c_process_stream(process, 1), &command[0])
+    return Process(input=input, out=out, name=command[0].copy(), handle=process)
+
+# Whether this program was asked to stop, by SIGTERM (as Docker and systemd send) or Ctrl-C:
+#
+#     while not os.stopping():
+#         work()
+#
+# From the first call, these no longer end the program at once: it finishes what it does, then
+# leaves by itself. A second Ctrl-C ends it. A wait goes on until its end: keep `time.sleep` and
+# `timeout=` short in such a loop.
+manual fn stopping() -> bool:
+    return c_process_stopping() != 0
 
 # The path of the program `name` that `run` would start, found as the system finds it: in each
 # folder of `PATH`, and on Windows with each extension of `PATHEXT` (`.exe`, `.bat`...). `None`

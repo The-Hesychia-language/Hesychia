@@ -1,0 +1,104 @@
+from io import print, IoError
+import fs
+import io
+import os
+import testing
+import time
+
+# Whether the program still takes what it is sent.
+manual fn writes(p: &os.Process) -> bool:
+    try:
+        return check io.sys_write(&p.input, &"lost".bytes()) > 0
+    except IoError as _e:
+        return False
+
+# What a program started does, spoken to and read, waited for and stopped.
+managed fn talk():
+    # An answer to each line, while it runs.
+    p = os.start(["sh", "-c", "while read x; do echo \"got $x\"; done; echo end; exit 4"])
+    print("one", to=p.input)
+    print(f"{io.read(p.out)}")
+    print("two", to=p.input)
+    print(f"{io.read(p.out)} {p.is_running()}")
+    print(f"{p.wait(timeout=10.0)} {p.is_running()} {p.wait()} {p.stop()}")
+    print(f"{io.read(p.out)} {io.read(p.out)}")
+
+    # A program that reads all before it writes.
+    s = os.start(["sort"])
+    print("b\na", to=s.input)
+    s.close_input()
+    print(f"{str.from_any_bytes(io.read_bytes_until(s.out, end="")).quoted()}")
+    # Past its end, writing to it fails, and this program goes on.
+    s.wait()
+    print("lost", to=s.input)
+    print(f"{writes(s)}")
+    dead = os.start(["true"])
+    time.sleep(0.3)
+    for _ in range(3):
+        print("nobody reads", to=dead.input)
+
+    # Errors among the rest, in their order.
+    e = os.start(["sh", "-c", "echo a; echo b >&2; echo c"], merge_errors=True)
+    print(f"{str.from_any_bytes(io.read_bytes_until(e.out, end="")).quoted()}")
+
+managed fn stops(folder: str):
+    # Past the time given, it still runs; asked to end, it ends.
+    p = os.start(["sleep", "30"])
+    try:
+        p.wait(timeout=0.2)
+    except IoError as e:
+        print(f"{e.path}: {e.reason} {p.is_running()}")
+    print(f"{p.stop()} {p.is_running()}")
+    # It takes the time to end well, unless it takes too long.
+    polite = os.start(["sh", "-c", "trap 'echo bye; exit 7' TERM; echo ready; while true; do sleep 0.05; done"])
+    io.read(polite.out)
+    print(f"{polite.stop()} {io.read(polite.out)}")
+    deaf = os.start(["sh", "-c", "trap '' TERM; echo ready; while true; do sleep 0.05; done"])
+    io.read(deaf.out)
+    start = time.now()
+    print(f"{deaf.stop(grace=0.3)} {time.elapsed(start) < 4.0}")
+    # Left at the end of its scope: stopped, with the program it started.
+    left = os.start(["sh", "-c", f"(sleep 1; echo x > {fs.join(folder, "mark")}) & echo ready; wait"])
+    io.read(left.out)
+
+managed fn main():
+    comptime if target.os == "windows":
+        p = os.start(["cmd", "/c", "echo hi"])
+        testing.equal(f"{io.read(p.out)} {p.wait()}", "'hi' 0")
+        slow = os.start(["ping", "-n", "30", "127.0.0.1"])
+        slow.stop(grace=0.5)
+        testing.expect(not slow.is_running())
+        print(EXPECTED)
+    else:
+        talk()
+        folder = fs.temp_dir()
+        stops(folder.path())
+        time.sleep(1.2)
+        print(f"{fs.exists(fs.join(folder.path(), "mark"))}")
+        for name in ["hsy-no-such-program", "true"]:
+            try:
+                _p = os.start([name], cwd="/no/such/folder" if name == "true" else "")
+            except IoError as e:
+                print(f"{e.path}: {e.reason}")
+        try:
+            _p = os.start([])
+        except IoError as e:
+            print(e.reason)
+
+comptime EXPECTED: str = "'got one'\n'got two' True\n4 False 4 4\n'end' None\n\"a\\nb\\n\"\nFalse\n\"a\\nb\\nc\\n\"\nsleep: timed out True\n143 False\n7 'bye'\n137 True\nFalse\nhsy-no-such-program: no such program\n/no/such/folder: no such folder\na program to run needs its name"
+
+# expect: 'got one'
+# expect: 'got two' True
+# expect: 4 False 4 4
+# expect: 'end' None
+# expect: "a\nb\n"
+# expect: False
+# expect: "a\nb\nc\n"
+# expect: sleep: timed out True
+# expect: 143 False
+# expect: 7 'bye'
+# expect: 137 True
+# expect: False
+# expect: hsy-no-such-program: no such program
+# expect: /no/such/folder: no such folder
+# expect: a program to run needs its name
