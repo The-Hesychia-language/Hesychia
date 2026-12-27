@@ -1,0 +1,122 @@
+from io import print
+import http
+import io
+import net
+import time
+from io import File, IoError
+from net import Listener
+from thread import spawn
+
+manual fn send(conn: &File, text: &str) raises IoError:
+    const bytes: vector[u8] = text.bytes()
+    check io.sys_write(conn, &bytes)
+
+# Answers `target`, in several times.
+manual fn give(conn: &File, target: &str) raises IoError:
+    if target == "/pieces":
+        # Lines cut anywhere by the pieces, and a pause after the first.
+        check send(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX-Kind: log\r\n\r\n5\r\none\nt\r\n")
+        time.sleep(0.6)
+        check send(conn, "3\r\nwo\n\r\n1\r\n\n\r\n8\r\nthree ")
+        # A character cut in two.
+        const euro: vector[u8] = "€".bytes()
+        check io.sys_write(conn, &euro[0:2])
+        check send(conn, "\r\n1;x=y\r\n")
+        check io.sys_write(conn, &euro[2:3])
+        check send(conn, "\r\n0\r\nTrailer: x\r\n\r\n")
+    elif target == "/length":
+        check send(conn, "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\na\nb\nc\nd and more")
+    elif target == "/closed":
+        check send(conn, "HTTP/1.0 200 OK\r\n\r\nuntil\nthe end")
+    elif target == "/refused":
+        check send(conn, "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 8\r\n\r\nlater on")
+    elif target == "/empty":
+        check send(conn, "HTTP/1.1 204 No Content\r\n\r\n")
+    elif target == "/moved":
+        check send(conn, "HTTP/1.1 307 Temporary Redirect\r\nLocation: /length\r\nContent-Length: 3\r\n\r\nbye")
+    elif target == "/cut":
+        check send(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nab\nc\r\n")
+    elif target == "/long":
+        check send(conn, "HTTP/1.1 200 OK\r\nContent-Length: 23\r\n\r\nshort\nfar longer than it")
+    elif target == "/silent":
+        check send(conn, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\na\n")
+        time.sleep(1.0)
+
+manual fn serve(owned listener: Listener, count: i64):
+    for _ in range(count):
+        try:
+            const conn: File = check net.accept(&listener)
+            const request: Optional[http.Request] = check http.receive(&conn)
+            if request is not None:
+                check give(&conn, &request.path)
+        except IoError as _:
+            pass
+
+managed fn show(path: str, timeout: f64 = 10.0, redirects: i64 = 5, limit: u32 = 1000):
+    try:
+        answer = http.post_stream(f"http://127.0.0.1:27291{path}", "hi".bytes(), timeout=timeout, redirects=redirects, limit=limit)
+        print(f"{path} {http.code(answer.status)} {answer.final_url}")
+        while True:
+            line = answer.line()
+            if line is None:
+                break
+            print(f"  [{line}]")
+        print(f"  then {answer.line()}")
+    except http.HttpError as e:
+        print(f"  {e.reason}")
+
+managed fn main():
+    listener = net.listen("127.0.0.1", 27291, timeout=10.0)
+    t = spawn(serve, listener, 12)
+    # The first line comes before the server has written the second.
+    start = time.now()
+    answer = http.post_stream("http://127.0.0.1:27291/pieces", "hi".bytes())
+    print(f"{answer.headers["x-kind"]} {answer.line()} {time.elapsed(start) < 0.5}")
+    print(f"{answer.line()} {time.elapsed(start) >= 0.5}")
+    for path in ["/pieces", "/length", "/closed", "/refused", "/empty", "/moved", "/cut"]:
+        show(path)
+    show("/moved", redirects=0)
+    show("/long", limit=10)
+    show("/silent", timeout=0.3)
+    t.join()
+# expect: log 'one' True
+# expect: 'two' True
+# expect: /pieces 200 http://127.0.0.1:27291/pieces
+# expect:   [one]
+# expect:   [two]
+# expect:   []
+# expect:   [three €]
+# expect:   then None
+# expect: /length 200 http://127.0.0.1:27291/length
+# expect:   [a]
+# expect:   [b]
+# expect:   [c]
+# expect:   [d]
+# expect:   then None
+# expect: /closed 200 http://127.0.0.1:27291/closed
+# expect:   [until]
+# expect:   [the end]
+# expect:   then None
+# expect: /refused 429 http://127.0.0.1:27291/refused
+# expect:   [later on]
+# expect:   then None
+# expect: /empty 204 http://127.0.0.1:27291/empty
+# expect:   then None
+# expect: /moved 200 http://127.0.0.1:27291/length
+# expect:   [a]
+# expect:   [b]
+# expect:   [c]
+# expect:   [d]
+# expect:   then None
+# expect: /cut 200 http://127.0.0.1:27291/cut
+# expect:   [ab]
+# expect:   the connection closed before the end of the answer
+# expect: /moved 307 http://127.0.0.1:27291/moved
+# expect:   [bye]
+# expect:   then None
+# expect: /long 200 http://127.0.0.1:27291/long
+# expect:   [short]
+# expect:   a line is longer than 10 bytes
+# expect: /silent 200 http://127.0.0.1:27291/silent
+# expect:   [a]
+# expect:   timed out
