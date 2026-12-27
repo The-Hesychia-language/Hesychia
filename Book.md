@@ -1464,6 +1464,33 @@ m = toml.parse[Manifest](text)
 value = toml.parse(text)          # a toml.Value, without a type
 ```
 
+### `sqlite`
+Keep data in a database that is one file.
+```python
+import sqlite
+
+managed struct User:
+    name: str
+    age: i64
+
+db = sqlite.open("data.db")
+db.create[User]("users", if_missing=True)
+db.insert("users", User(name="ann", age=31))     # or a list of them
+```
+Ask for rows: `?` takes the items of a list, `:name` the field of that name of a struct.
+```python
+adults = db.query[User]("SELECT * FROM users WHERE age >= ?", [18])
+count = db.query[i64]("SELECT count(*) FROM users")[0]
+db.run("UPDATE users SET age = :age WHERE name = :name", user)
+```
+Keep several changes together, all or none:
+```python
+t = db.transaction()
+db.insert("users", team)
+db.run("DELETE FROM waiting")
+t.commit()     # an error before it undoes them all
+```
+
 ### `yaml`
 Read the files of Compose, Kubernetes, Ansible or a continuous integration tool, and write them.
 ```python

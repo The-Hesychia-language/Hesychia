@@ -33,7 +33,7 @@ bootstrap/hsy run examples/milestone.hsy
 
 ### What the language holds
 
-- `manual fn`, parameters with defaults (compile-time values, including texts and a variant without fields such as `Speed.Slow`, and `[]` or `{}` for an empty `vector`, `dict` or `set`, made anew at each call), named arguments; fields take the same defaults, and `S()` builds a struct with private fields when its public ones all have a default
+- `manual fn`, parameters with defaults (compile-time values, including texts and a variant without fields such as `Speed.Slow`, and `[]` or `{}` for an empty `vector`, `dict` or `set`, made anew at each call), named arguments; fields take the same defaults; a type parameter with a default, `[R, P = vector[i64]]`, may be left out after those written, `query[User](sql, [18])`: the arguments give it, or its default does, and `S()` builds a struct with private fields when its public ones all have a default
 - `mut` / `const` variables with explicit types, tuple destructuring (`a, b = pair` in `managed`)
 - Integers (`i8`…`i128`, `u8`…`u128`, `size`, `offset`), `f32`, `f64`, `bool`, `char`; conversions `T(x)` (stops if it does not fit), `T.checked(x)` (`Optional[T]`), `T.truncate(x)` (low bits; floats toward zero, saturated), `T.reinterpret(x)` (same bits, same size); `char(n)` stops unless `n` is a Unicode scalar value (from 0 to 0x10FFFF, surrogates excluded), `char.checked(n)` gives `None` for the others, and `u32(c)` gives a `char`'s code point
 - `struct` with fields, `priv` fields, methods (`&self`, `&mut self`, `owned self`) and static methods
@@ -457,6 +457,18 @@ Reads the rows of an SQL export (`pg_dump`, `mysqldump`, SQLite's `.dump`), with
 ### `toml`
 
 `parse[Config](text)` reads a TOML 1.0 document as a struct, as `json.parse` does: each field from the key of its name, a table for a struct or a `dict`, an array for a `vector`, an absent key for the field's default, or `None` for an `Optional`, a `managed enum` from the text of its case; keys that name no field are passed over. `parse(text)` alone gives a `toml.Value` (`Text`, `Int`, `Float`, `Bool`, `Date`, `List`, `Table`, keys in their order), `load[T](f)` reads a file. Every form of TOML 1.0: the four kinds of strings, integers in decimal, hex, octal and binary, `inf` and `nan`, dates and times (as RFC 3339 text), arrays, inline tables, `[table]`, `[[array of tables]]` and dotted keys, and a key or table defined twice is refused. `TomlError` holds `line`, `column` and `reason` (`bin[1].path: missing` for a value that does not fit)
+
+### `sqlite`
+
+A database in one file. `open(path, read_only=False, timeout=5.0)` gives a `Database`, closed at the end of its scope, its file made if there is none (`":memory:"` for none at all); `timeout` is how long, in seconds, a statement waits for another program that holds it. Links between tables (`REFERENCES`) are checked.
+
+`db.create[User]("users", if_missing=False, key="")` makes a table with a column for each field, `NOT NULL` but for an `Optional`; `key` names the primary key, and one that is an `Optional[i64]` is numbered by SQLite when it is inserted as `None`. `db.insert("users", user)` adds a struct, or a list of them, all or none, and gives how many. `db.query[User](sql, values)` gives a `vector[User]`, each field from the column of its name (a column that names no field is passed over, a field with a default or an `Optional` may have none), and `db.query[i64](sql)` the values of a single column. `db.run(sql, values)` runs a statement and gives how many rows it changed; without values, it may run several, separated by `;`.
+
+`values` never go into the text of a statement: a list fills its `?`, in order, and a struct its `:name`, by field. A value is a text, a number, a `bool` (0 or 1), bytes (`vector[u8]`), an enum without data (`team-lead`) or an `Optional`; a NaN and a whole number past an `i64` are refused.
+
+`t = db.transaction()` starts a transaction, one at a time, which `t.commit()` keeps; when `t` goes away without it, as when an error is raised in between, nothing is kept. An error raises `SqliteError`, `code` being SQLite's number (5 for a database held elsewhere, 19 for a rule of the table that is broken), 0 for a value that does not fit.
+
+A program that uses it is linked with the system's SQLite (`-lsqlite3`): `libsqlite3-dev` on Debian and Ubuntu, `sqlite-devel` on Fedora, in macOS already, `mingw-w64-x86_64-sqlite3` in MSYS2. `sql` reads the text of an export, without a database
 
 ### `yaml`
 
