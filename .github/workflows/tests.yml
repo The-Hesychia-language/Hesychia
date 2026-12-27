@@ -29,8 +29,8 @@ jobs:
       - uses: actions/checkout@v4
 
       # RISC-V: a cross compiler, and QEMU registered to run RISC-V binaries as any other. OpenSSL
-      # for RISC-V, from Ubuntu's ports, goes into the cross compiler's own root: installed as a
-      # package, it would ask for RISC-V copies of the runner's newer libraries.
+      # and SQLite for RISC-V, from Ubuntu's ports, go into the cross compiler's own root: installed as
+      # packages, they would ask for RISC-V copies of the runner's newer libraries.
       - name: Cross compiler and QEMU (RISC-V)
         if: matrix.name == 'riscv64-linux-gnu'
         shell: bash
@@ -42,7 +42,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q gcc-riscv64-linux-gnu qemu-user-binfmt
           mkdir -p /tmp/ssl && cd /tmp/ssl
-          apt-get download libssl-dev:riscv64 libssl3t64:riscv64
+          apt-get download libssl-dev:riscv64 libssl3t64:riscv64 libsqlite3-dev:riscv64 libsqlite3-0:riscv64
           for deb in *.deb; do dpkg -x "$deb" root; done
           ROOT=/usr/riscv64-linux-gnu
           sudo cp -r root/usr/include/openssl root/usr/include/riscv64-linux-gnu/openssl "$ROOT/include/"
@@ -61,7 +61,7 @@ jobs:
         if: matrix.name == 'x86_64-windows-gnu'
         shell: bash
         run: |
-          /c/msys64/usr/bin/pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl
+          /c/msys64/usr/bin/pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl mingw-w64-x86_64-sqlite3
           [ -e /c/msys64/mingw64/bin/cc.exe ] || cp /c/msys64/mingw64/bin/gcc.exe /c/msys64/mingw64/bin/cc.exe
           echo 'C:\msys64\mingw64\bin' >> "$GITHUB_PATH"
 
@@ -73,7 +73,7 @@ jobs:
         with:
           msystem: CLANGARM64
           update: false
-          install: mingw-w64-clang-aarch64-clang mingw-w64-clang-aarch64-openssl
+          install: mingw-w64-clang-aarch64-clang mingw-w64-clang-aarch64-openssl mingw-w64-clang-aarch64-sqlite3
 
       - name: cc (Windows AArch64)
         if: matrix.name == 'aarch64-windows-gnu'
