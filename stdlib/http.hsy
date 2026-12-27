@@ -116,6 +116,10 @@ manual fn media_type(response: &Response) -> str:
 # with an endless header.
 priv comptime HEAD_LIMIT: size = 65536
 
+# The same for what a body holds between its pieces: a byte less, as `read_line` takes a full
+# HEAD_LIMIT for the start of an answer, where a closed connection means that none came.
+priv comptime PIECE_LIMIT: size = HEAD_LIMIT - 1
+
 # What a connection that closed before sending a byte raises: on a kept connection, the
 # server had closed it while idle, and the request is sent again on a new one.
 priv manual fn no_answer() -> str:
@@ -143,7 +147,7 @@ priv manual fn read_line(conn: &File, budget: &mut size) -> str raises IoError:
         if len(got) == 0:
             if len(line) == 0 and budget == HEAD_LIMIT:
                 raise IoError(path="", reason=no_answer())
-            raise broken("the connection closed in the headers")
+            raise broken("the connection closed before the end of the answer")
         if budget == 0:
             raise broken(f"the headers are longer than {HEAD_LIMIT} bytes")
         budget -= 1
@@ -237,7 +241,7 @@ priv manual fn hex_digit(b: u8) -> Optional[size]:
 
 # A body sent in pieces, each after its size in hex: "1a\r\n...\r\n0\r\n\r\n".
 priv manual fn read_chunks(conn: &File, body: &mut vector[u8], limit: size) raises IoError:
-    mut budget: size = HEAD_LIMIT
+    mut budget: size = PIECE_LIMIT
     mut last: bool = False
     while not last:
         const line: str = check read_line(conn, &mut budget)
@@ -261,7 +265,7 @@ priv manual fn read_chunks(conn: &File, body: &mut vector[u8], limit: size) rais
             const end: str = check read_line(conn, &mut budget)
             if byte_len(end) > 0:
                 raise broken("a piece of body is longer than its size")
-            budget = HEAD_LIMIT
+            budget = PIECE_LIMIT
     # Trailers, which come as headers, and are left.
     mut trailers: dict[str, str] = dict[str, str]()
     check read_headers(conn, &mut trailers, &mut budget)
