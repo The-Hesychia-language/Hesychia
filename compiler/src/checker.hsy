@@ -4400,6 +4400,13 @@ manual fn empty_arg(tables: &mut Tables, c: &mut Checker, value: &Value, ty: &Ty
     if ty.kind == Kind.Ref:
         held = ty.args[0].copy()
     mut kind: ExprKind = literal(value)
+    match value:
+        # A type parameter, known here only.
+        case Value.Empty(braces):
+            if not braces and held.kind != Kind.Vector:
+                raise error(c.file, span, f"`[]`, the default left here, is an empty `vector`, not a `{shown(&held)}`", "give this argument")
+        case _:
+            pass
     # `{}` reads as a `dict`; a `set` is the same braces without values.
     if held.kind == Kind.Struct and held.name.starts_with("set["):
         kind = ExprKind.Collection([], None)
@@ -6587,9 +6594,13 @@ manual fn resolve_arg(tables: &mut Tables, c: &Checker, id: TypeId) -> Type rais
             pass
     return check resolve_mut(tables, c.module, c.file, id, &c.type_params)
 
-# The type `[T = Value]` gives a parameter of the generic function `index`, if it has one.
+# The type `[T = Value]` gives a parameter of the generic function or method `index`, if it has one.
 manual fn generic_default(tables: &mut Tables, c: &Checker, index: size, position: size) -> Optional[Type] raises Located:
-    const entry: Optional[(size, FnDecl)] = c.generic_decls.get(&index)
+    mut entry: Optional[(size, FnDecl)] = c.generic_decls.get(&index)
+    if entry is None:
+        const method_: Optional[GenericMethod] = tables.generic_methods.get(&index)
+        if method_ is not None:
+            entry = (method_.module, method_.decl.copy())
     if entry is None or position >= len(entry[1].generics):
         return None
     const default: Optional[TypeId] = entry[1].generics[position].default
@@ -6618,7 +6629,11 @@ manual fn check_generic_call(tables: &mut Tables, c: &mut Checker, call: ExprId,
         bound.push(None)
         names.push(g[0].copy())
     if len(type_args) > 0:
-        if len(type_args) != len(sig.generics):
+        # The last ones may be left out when they have a default: the arguments, or it, give them.
+        mut enough: bool = len(type_args) <= len(sig.generics)
+        for position in range(len(type_args), len(sig.generics)):
+            enough = enough and check generic_default(tables, c, index, position) is not None
+        if not enough:
             raise error(c.file, span, f"`{callee}` takes {counted(len(sig.generics), "type argument")}, you gave {len(type_args)}")
         for i in range(len(type_args)):
             mut value_ty: Optional[Type] = None

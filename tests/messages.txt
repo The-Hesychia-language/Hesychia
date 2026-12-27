@@ -478,6 +478,19 @@ error: unknown format `q`: it is one of `d x X b o f e %`
   |
 4 |     print(f"{3:5q}")
   |             ^^^^^^
+== tests/fail/generic_args_missing.hsy
+error: `f` takes 3 type arguments, you gave 1
+ --> tests/fail/generic_args_missing.hsy:5:9
+  |
+5 |     _ = f[i32](&1, &2)
+  |         ^
+== tests/fail/generic_empty_default.hsy
+error: `[]`, the default left here, is an empty `vector`, not a `i32`
+ --> tests/fail/generic_empty_default.hsy:5:9
+  |
+5 |     _ = f[i32]()
+  |         ^
+  = hint: give this argument
 == tests/fail/generic_enum_infer.hsy
 error: cannot infer `T` in `Maybe.Nothing`
  --> tests/fail/generic_enum_infer.hsy:7:17

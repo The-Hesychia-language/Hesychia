@@ -939,7 +939,8 @@ manual fn empty_default(tables: &Tables, file: size, given: ExprId, ty: &Type) -
         case ExprKind.List(items):
             if len(items) > 0:
                 return None
-            if held.kind != Kind.Vector:
+            # A type parameter is checked by the call, once its type is known.
+            if held.kind != Kind.Vector and held.kind != Kind.Param:
                 raise error(file, span, f"`[]` is an empty `vector`, not a `{shown(&held)}`")
             return Value.Empty(False)
         case ExprKind.Collection(keys, _):
