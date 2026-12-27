@@ -736,9 +736,19 @@ The extension for [Zed](https://zed.dev) lives in its own repository, [Zed-LSP](
 - go to definition, into the standard library too;
 - completion of what a module exports, the fields and methods of a value, the cases of an enum, and the names in scope;
 - the parameters of the call being typed, the one at the cursor marked: by its place, or by its name after `name=`;
+- find references, rename, and the other uses of the name at the cursor marked in the file;
 - inlay hints: in the code, the type of each variable declared without one; in `manual`, where types are written, those are the variables of a loop, of a `case` or of a `with`. The copies that `managed` code makes are shown too, as the `.copy()` that `manual` would write, once there are no errors, with `"initialization_options": {"inlayHints": {"copies": true}}`. Zed shows hints when `"inlay_hints": {"enabled": true}` is in its settings.
 
 A comment written right above a declaration is what hover shows: document a function there.
+
+Find references and rename work on the whole project: every `.hsy` file under the folder of `hesychia.toml`, or for a lone file those of its folder. A rename changes a method along with the trait that asks for it and the types that implement it, and the code for other platforms. It is refused, with the reason, rather than left incomplete:
+
+- when the project has an error, since what a name is there is not known;
+- when the name is also in code that is not checked, such as a generic function that nothing calls;
+- when the new name would give an error, or be mixed up with another one: the project is checked with the changes before the editor has them;
+- for `main`, `init`, a module (rename its file), what comes from the standard library or a dependency, and an `extern fn` without `@symbol`, whose name is that of the C function.
+
+A rename changes code, not data: `print` shows a struct with its new names, and `json`, `csv`, `toml` and `args` read and write a field under its new name.
 
 Completion, hover, go to definition and signature help go on working in a file with errors. A line that does not parse yet, such as `p.`, is left out while the rest of the file is looked at.
 
@@ -783,7 +793,7 @@ tests/check.sh programs lsp    # some of them
 | `testing` | `hsy test` on `tests/testing/checks.hsy`: what each test prints, a filter by name, and the tests left out of `hsy run` |
 | `projects` | `hsy new`, path and Git dependencies and the lock, `hsy add`, `remove`, `update` and `list`, `.env` read by `hsy run`, settings (targets, C libraries, `heap_threshold`), `[[bin]]` and its attached files, and a quine of a project, in `target/tmp/projects` |
 | `toml` | The module `toml` on about 800 texts, valid, invalid and damaged: `tests/toml/reader.hsy` must print the values `tests/toml/cases.json` expects, or refuse the text |
-| `lsp` | `hsy lsp`, driven as an editor drives it: hover, go to definition, signature help, inlay hints, errors published, all at once and without echoes, completion while a line is typed or in a file with errors, and the standard library's own files |
+| `lsp` | `hsy lsp`, driven as an editor drives it: hover, go to definition, signature help, inlay hints, rename, errors published, all at once and without echoes, completion while a line is typed or in a file with errors, and the standard library's own files |
 | `bootstrap` | The C in `bootstrap/` is what the compiler writes for its own sources, for every target: run `bootstrap/update.sh` after a change to `compiler/` |
 | `fuzz` | Not run by default, long: every test program, damaged in small ways (lines removed, swapped or cut, pieces of the language put in at random), is compiled: the compiler must accept it or reject it with a message, finish within 20 seconds, and write C that compiles. `HSY_FUZZ` sets the damaged copies per program (8 by default), `HSY_FUZZ_SEED` the seed, `HSY_FUZZ_ONLY` a part of the names to keep; what fails stays in `target/tmp/fuzz-<seed>` |
 | `record` | Not run by default: writes `tests/messages.txt` again, after a change to a message; its diff shows each one before and after |

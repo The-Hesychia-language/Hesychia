@@ -2,7 +2,7 @@
 
 from text import decode
 from tables import Ref, RefTarget, Where
-from lsp_analysis import Analysis, Decl, Kind
+from lsp_analysis import Analysis, Decl, Slot, Kind
 from lsp_text import line_at, lines_of, find_word, declaration, doc_above
 from lsp_stdlib import on_disk
 from lsp_builtins import Builtin
@@ -140,6 +140,11 @@ manual fn definition(a: &Analysis, hit: &Hit) -> Optional[(str, Where)]:
                     place = declared.copy()
                 case RefTarget.Decl(at):
                     place = at.copy()
+                case RefTarget.Param(of):
+                    const slot: Optional[Slot] = a.slot(&of, &r.name)
+                    if slot is None:
+                        return None
+                    place = slot.at.copy()
                 case RefTarget.Module(module):
                     const file: Optional[size] = a.modules[module].file
                     if file is None:

@@ -158,7 +158,7 @@ manual fn type_at(a: &Analysis, name: &str, line: u32, col: u32, called: bool) -
             d = a.decl_at(place.file, place.line, place.col)
         case RefTarget.Item(module, owner, item_name):
             d = a.find(module, &owner, &item_name)
-        case RefTarget.Module(_):
+        case RefTarget.Module(_) | RefTarget.Param(_):
             return None
     if d is None:
         return None

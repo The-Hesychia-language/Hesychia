@@ -726,6 +726,13 @@ manual fn check_body(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: si
     if c.infer_raises:
         tables.fns[index].errors = c.errors.copy()
 
+# Where a parameter is written; `self` is where its method is.
+manual fn param_span(f: &FnDecl, name: &str) -> Span:
+    for p in &f.params:
+        if p.name == name:
+            return p.span
+    return f.span
+
 manual fn check_body_once(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: size) raises Located | Unsupported:
     const sig: FnSig = tables.fns[index].copy()
     c.ret = sig.ret.copy()
@@ -763,7 +770,7 @@ manual fn check_body_once(tables: &mut Tables, c: &mut Checker, f: &FnDecl, inde
                     ty = each[1].copy()
             # Every `managed` variable can be changed, parameters included.
             const mutable: bool = c.is_managed and ty.kind != Kind.Ref
-            mut var: Var = new_var(c, ty, mutable, f.span)
+            mut var: Var = new_var(c, ty, mutable, param_span(f, &p.name))
             for each in &probed:
                 if each[0] == position:
                     c.probe_vars[var.id] = (position, 0, None)
@@ -1723,6 +1730,7 @@ manual fn assign_to_variable(tables: &mut Tables, c: &mut Checker, target: ExprI
         if not reads and tables.symbol(c.module, name) is None:
             raise undeclared(tables, c, name, value, span)
         raise error(c.file, span, f"unknown variable `{name}`", closest_local(c, name))
+    note_name(tables, c, name, span)
     if reads:
         mark_used(c, name)
         check check_not_moved(tables, c, var.id, name, span)
@@ -2691,6 +2699,10 @@ manual fn symbol_target(tables: &Tables, symbol: &Optional[Symbol], name: &str) 
             return ref_item(tables.types.enums[id].module, None, name)
         case Symbol.Global(i):
             return ref_item(tables.globals[i].module, None, name)
+        case Symbol.Const(i):
+            return ref_item(tables.consts[i].module, None, &tables.consts[i].name)
+        case Symbol.ComptimeFn(i):
+            return ref_item(tables.comptime_fns[i].module, None, name)
         case Symbol.Module(m):
             return RefTarget.Module(m)
         case Symbol.GenericStruct(t):
@@ -2720,6 +2732,58 @@ manual fn note_fn(tables: &mut Tables, span: Span, name: &str, index: size):
     if at is not None:
         note_ref(tables, span, name, RefTarget.Decl(at))
 
+# The names of the arguments given as `name=value`, for the editor: `owner` is the struct, or
+# the case of an enum as `Shape.Circle`, whose fields they are.
+manual fn note_field_names(tables: &mut Tables, c: &Checker, module: size, owner: &str, args: &vector[ExprId]):
+    if not tables.recording:
+        return
+    for arg in args:
+        match expr_kind(tables, c, arg):
+            case ExprKind.Named(name, _):
+                note_ref(tables, expr_span(tables, c, arg), &name, ref_item(module, owner.copy(), &name))
+            case _:
+                pass
+
+# The same for a call of the function `index`.
+manual fn note_param_names(tables: &mut Tables, c: &Checker, index: size, args: &vector[ExprId]):
+    const at: Optional[Where] = tables.fn_spans.get(&index)
+    if not tables.recording or at is None:
+        return
+    for arg in args:
+        match expr_kind(tables, c, arg):
+            case ExprKind.Named(name, _):
+                note_ref(tables, expr_span(tables, c, arg), &name, RefTarget.Param(at.copy()))
+            case _:
+                pass
+
+# The names of the arguments given as `name=value`, before what is called is known: those of a
+# function or a method the compiler provides.
+manual fn note_builtin_names(tables: &mut Tables, c: &Checker, args: &vector[ExprId]):
+    if not tables.recording:
+        return
+    for arg in args:
+        match expr_kind(tables, c, arg):
+            case ExprKind.Named(name, _):
+                note_ref(tables, expr_span(tables, c, arg), &name, RefTarget.Builtin(name.copy()))
+            case _:
+                pass
+
+# The struct or enum `ty`, named by `path` as `Shape` or `shapes.Shape`, for the editor.
+manual fn note_path(tables: &mut Tables, c: &Checker, path: &vector[str], ty: &Type, span: Span):
+    mut module: size = 0
+    if ty.kind == Kind.Enum:
+        module = tables.types.enums[ty.id].module
+    else:
+        module = tables.types.structs[ty.id].module
+    const name: str = path[len(path) - 1].copy()
+    note_ref(tables, span, &name, ref_item(module, None, &name))
+    if len(path) > 1:
+        match tables.symbol(c.module, &path[0]):
+            case Symbol.Module(m):
+                note_ref(tables, span, &path[0], RefTarget.Module(m))
+            case _:
+                pass
+
 # A module named by an alias, for the editor.
 manual fn note_module(tables: &mut Tables, c: &Checker, id: ExprId, module: size):
     match expr_kind(tables, c, id):
@@ -2734,8 +2798,11 @@ manual fn note_type(tables: &mut Tables, c: &Checker, id: ExprId, symbol: &Symbo
     match expr_kind(tables, c, id):
         case ExprKind.Name(n):
             name = n.copy()
-        case ExprKind.Field(_, n):
+        case ExprKind.Field(base, n):
             name = n.copy()
+            const module: Optional[size] = module_alias(tables, c, base)
+            if module is not None:
+                note_module(tables, c, base, module)
         case _:
             return
     const wrapped: Optional[Symbol] = symbol.copy()
@@ -3784,6 +3851,7 @@ manual fn check_call(tables: &mut Tables, c: &mut Checker, id: ExprId, owned exp
             args = given.copy()
         case _:
             panic("called on a call")
+    note_builtin_names(tables, c, &args)
     const held: Optional[Var] = local(c, &callee)
     if held is not None and (held.ty.kind == Kind.Fn or (held.ty.kind == Kind.Ref and held.ty.args[0].kind == Kind.Fn)):
         note_name(tables, c, &callee, span)
@@ -4217,6 +4285,7 @@ manual fn check_sys_call(c: &Checker, callee: &str, c_name: &str, span: Span) ra
 manual fn check_fn_call(tables: &mut Tables, c: &mut Checker, call: ExprId, callee: &str, index: size, args: &vector[ExprId], span: Span, owned pre: Optional[Pre]) -> Type raises Located | Unsupported:
     const before: size = len(c.changes)
     note_fn(tables, span, callee, index)
+    note_param_names(tables, c, index, args)
     const sig: FnSig = tables.fns[index].copy()
     check check_sys_call(c, callee, &sig.c_name, span)
     if len(sig.generics) > 0:
@@ -4398,6 +4467,7 @@ manual fn check_arg_as_written(tables: &mut Tables, c: &mut Checker, arg: ExprId
             mut var: Optional[Var] = None
             if not captured_outside(c, &name):
                 var = local(c, &name)
+                note_name(tables, c, &name, expr_span(tables, c, arg))
             if var is not None:
                 mark_used(c, &name)
                 check check_not_moved(tables, c, var.id, &name, expr_span(tables, c, arg))
@@ -4676,6 +4746,7 @@ manual fn check_construct(tables: &mut Tables, c: &mut Checker, call: ExprId, id
     const fields: vector[FieldDef] = tables.types.structs[id].fields.copy()
     const name: str = tables.types.structs[id].name.copy()
     note_ref(tables, span, &name, ref_item(tables.types.structs[id].module, None, &name))
+    note_field_names(tables, c, tables.types.structs[id].module, &name, args)
     const ty: Type = typed(Kind.Struct, [], &name, id)
     mut any_private: bool = False
     for f in &fields:
@@ -4773,6 +4844,7 @@ manual fn check_variant(tables: &mut Tables, c: &mut Checker, call: ExprId, id: 
     if fields is None:
         raise error(c.file, span, f"`{name}` has no variant `{variant}`", closest_variant(&tables.types.enums[id], variant))
     note_ref(tables, span, variant, ref_item(tables.types.enums[id].module, name.copy(), variant))
+    note_field_names(tables, c, tables.types.enums[id].module, &f"{name.split("[")[0]}.{variant}", args)
     const params: vector[ParamSig] = fields_as_params(&fields)
     const ordered: vector[Optional[ExprId]] = check order_args(tables, c, &f"{name}.{variant}", &params, args, span)
     mut values: vector[ExprId] = []
@@ -4803,6 +4875,9 @@ manual fn check_method(tables: &mut Tables, c: &mut Checker, id: ExprId, owned e
             args = a.copy()
         case _:
             panic("called on a method")
+    # What follows says better when it is one of the program's.
+    note_ref(tables, span, &name, RefTarget.Builtin(name.copy()))
+    note_builtin_names(tables, c, &args)
     const module: Optional[size] = module_alias(tables, c, receiver)
     if module is not None:
         note_module(tables, c, receiver, module)
@@ -5578,7 +5653,7 @@ manual fn variant_of(tables: &mut Tables, c: &Checker, path: &vector[str], ty: &
     for i in range(variants):
         if tables.types.enums[ty.id].variants[i].name == variant:
             const module: size = tables.types.enums[ty.id].module
-            note_ref(tables, span, &type_name, ref_item(module, None, &type_name))
+            note_path(tables, c, &path[0:len(path) - 1], ty, span)
             note_ref(tables, span, &variant, ref_item(module, type_name.copy(), &variant))
             return i
     raise error(c.file, span, f"`{name}` has no variant `{variant}`", closest_variant(&tables.types.enums[ty.id], &variant))
@@ -5926,6 +6001,7 @@ manual fn check_catch(tables: &mut Tables, c: &mut Checker, catch: &Catch, reach
             panic("made by the checker")
         case Catch.Type(path, name):
             const index: size = check caught_type(c, &path, reached, span)
+            note_path(tables, c, &path, &reached[index], span)
             cover(c, coverage, index, span)
             c.caught = Catch.TypeAt(path.copy(), name.copy(), index)
             return [(name.copy(), reached[index].copy(), span)]
@@ -6251,6 +6327,7 @@ manual fn check_param_operator(tables: &Tables, c: &Checker, op: BinOp, name: &s
 # `x.m(...)` on a value of a type parameter: `m` comes from one of its bounds.
 manual fn check_param_method(tables: &mut Tables, c: &mut Checker, receiver: ExprId, param: &str, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
     mut found: Optional[(Optional[Receiver], vector[Type], Type)] = None
+    mut asked_by: size = 0
     for b in &c.bounds:
         if b[0] != param or found is not None:
             continue
@@ -6260,10 +6337,14 @@ manual fn check_param_method(tables: &mut Tables, c: &mut Checker, receiver: Exp
             for m in &tables.traits[t].methods:
                 if m.name == name:
                     found = (m.receiver, m.params.copy(), m.ret.copy())
+                    asked_by = t
                     break
     const wanted: Optional[(Optional[Receiver], vector[Type], Type)] = found
     if wanted is None:
         raise error(c.file, span, f"no bound of `{param}` has a method `{name}`")
+    const module: Optional[size] = tables.traits[asked_by].module
+    if module is not None:
+        note_ref(tables, span, name, ref_item(module, tables.traits[asked_by].name.copy(), name))
     const this: vector[(str, Type)] = [("Self", typed(Kind.Param, [], param))]
     if len(args) != len(wanted[1]):
         raise error(c.file, span, f"`{name}` takes {counted(len(wanted[1]), "value")}, you gave {len(args)}")
@@ -6443,6 +6524,9 @@ manual fn generic_default(tables: &mut Tables, c: &Checker, index: size, positio
 
 # A call to a generic function becomes a call to its specialization.
 manual fn check_generic_call(tables: &mut Tables, c: &mut Checker, call: ExprId, callee: &str, index: size, type_args: &vector[TypeId], args: &vector[ExprId], span: Span, owned pre: Optional[Pre]) -> Type raises Located | Unsupported:
+    if len(type_args) > 0:
+        note_fn(tables, span, callee, index)
+        note_param_names(tables, c, index, args)
     const sig: FnSig = tables.fns[index].copy()
     mut bound: vector[Optional[Type]] = []
     mut names: vector[str] = []
@@ -6589,6 +6673,7 @@ manual fn no_defaults(params: &vector[ParamSig]) -> vector[ParamSig]:
 manual fn check_generic_construct(tables: &mut Tables, c: &mut Checker, call: ExprId, template: size, callee: &str, type_args: &vector[TypeId], args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
     const names: vector[str] = tables.struct_templates[template].params.copy()
     note_ref(tables, span, callee, ref_item(tables.struct_templates[template].module, None, callee))
+    note_field_names(tables, c, tables.struct_templates[template].module, callee, args)
     mut bound: vector[Optional[Type]] = []
     for _ in &names:
         bound.push(None)
@@ -6643,6 +6728,7 @@ manual fn check_generic_static(tables: &mut Tables, c: &mut Checker, call: ExprI
 # the variant's values.
 manual fn check_generic_variant(tables: &mut Tables, c: &mut Checker, call: ExprId, template: size, variant: &str, args: &vector[ExprId], span: Span, expected: &Optional[Type]) -> Type raises Located | Unsupported:
     const decl_name: str = tables.enum_templates[template].decl.name.copy()
+    note_field_names(tables, c, tables.enum_templates[template].module, &f"{decl_name}.{variant}", args)
     const names: vector[str] = tables.enum_templates[template].params.copy()
     mut types: vector[Type] = []
     const hint: Optional[vector[Type]] = hinted(tables, True, template, expected)
@@ -6778,9 +6864,10 @@ manual fn eval_here(tables: &mut Tables, c: &mut Checker, id: ExprId, making: bo
     panic("returns from the loop")
 
 # The variables a compile-time expression names are read.
-manual fn mark_names(tables: &Tables, c: &mut Checker, id: ExprId):
+manual fn mark_names(tables: &mut Tables, c: &mut Checker, id: ExprId):
     match expr_kind(tables, c, id):
         case ExprKind.Name(name):
+            note_name(tables, c, &name, expr_span(tables, c, id))
             mark_used(c, &name)
         case ExprKind.Unary(_, operand):
             mark_names(tables, c, operand)
@@ -6986,10 +7073,10 @@ manual fn check_lambda(tables: &mut Tables, c: &mut Checker, id: ExprId, borrowe
     const outer: Outer = enter(c, ret.copy(), "lambda", False)
     try:
         for each in &captured:
-            const var: Var = new_var(c, each[1].copy(), False, span)
+            const var: Var = new_var(c, each[1].copy(), False, captured_span(c, &each[0], span))
             check declare(tables, c, &each[0], var)
         for i in range(len(params)):
-            const var: Var = new_var(c, types[i].copy(), False, span)
+            const var: Var = new_var(c, types[i].copy(), False, params[i].span)
             check declare(tables, c, &params[i].name, var)
         if ret.kind == Kind.Void:
             _ = check check_expr(tables, c, body, None)
@@ -7015,7 +7102,7 @@ manual fn check_lambda(tables: &mut Tables, c: &mut Checker, id: ExprId, borrowe
     return function
 
 # Each capture names a variable of the enclosing function, seen inside as a reference.
-manual fn check_captures(tables: &Tables, c: &mut Checker, captures: &vector[Capture]) -> vector[(str, Type)] raises Located:
+manual fn check_captures(tables: &mut Tables, c: &mut Checker, captures: &vector[Capture]) -> vector[(str, Type)] raises Located:
     mut seen: vector[(str, Type)] = []
     for capture in captures:
         for each in &seen:
@@ -7025,6 +7112,7 @@ manual fn check_captures(tables: &Tables, c: &mut Checker, captures: &vector[Cap
         const var: Optional[Var] = local(c, &capture.name)
         if var is None:
             raise error(c.file, capture.span, f"unknown variable `{capture.name}`", closest_local(c, &capture.name))
+        note_name(tables, c, &capture.name, capture.span)
         mark_used(c, &capture.name)
         check check_not_moved(tables, c, var.id, &capture.name, capture.span)
         mut target: Type = var.ty.copy()
@@ -7041,6 +7129,13 @@ manual fn check_captures(tables: &Tables, c: &mut Checker, captures: &vector[Cap
             forget_value(c, var.id, &capture.name, False)
         seen.push((capture.name.copy(), typed(Kind.Ref, [target], "", 0, 0, capture.mutable)))
     return seen
+
+# Where the variable that `name` captures is declared: inside, it is the same one.
+manual fn captured_span(c: &Checker, name: &str, span: Span) -> Span:
+    const outer: Optional[Var] = local(c, name)
+    if outer is None:
+        return span
+    return outer.span
 
 # The captures as code generation reads them: whether each is reached through a reference, and
 # the type of the captured value.
@@ -7070,7 +7165,7 @@ manual fn check_nested_fn(tables: &mut Tables, c: &mut Checker, stmt: StmtId, de
         check check_binding_mode(&tables.types, c.file, p, &ty)
         if p.default is not None:
             raise error(c.file, p.span, "a nested function takes no default values")
-        params.push(ParamSig(name=p.name.copy(), ty=ty, default=None))
+        params.push(ParamSig(name=p.name.copy(), ty=ty, default=None, span=p.span))
     mut ret: Type = simple(Kind.Void)
     const given: Optional[TypeId] = decl.ret
     if given is not None:
@@ -7105,7 +7200,7 @@ manual fn check_nested_with(tables: &mut Tables, c: &mut Checker, name: &str, ca
     const outer: Outer = enter(c, ret.copy(), name.copy(), True)
     try:
         for each in &captured:
-            const var: Var = new_var(c, each[1].copy(), False, span)
+            const var: Var = new_var(c, each[1].copy(), False, captured_span(c, &each[0], span))
             inside.push((var.id, each[0].copy(), each[1].flag))
             check declare(tables, c, &each[0], var)
         mut itself: Var = new_var(c, value_ty.copy(), False, span)
@@ -7113,7 +7208,11 @@ manual fn check_nested_with(tables: &mut Tables, c: &mut Checker, name: &str, ca
         itself.captures = inside.copy()
         check declare(tables, c, name, itself)
         for p in &params:
-            const var: Var = new_var(c, p.ty.copy(), False, span)
+            mut at: Span = span
+            const written: Optional[Span] = p.span
+            if written is not None:
+                at = written
+            const var: Var = new_var(c, p.ty.copy(), False, at)
             check declare(tables, c, &p.name, var)
         check check_stmts(tables, c, body)
     except Located as e:
@@ -8646,6 +8745,7 @@ manual fn check_error_pattern(tables: &mut Tables, c: &mut Checker, pattern: &Pa
     if path is None:
         raise error(c.file, span, "a caught error is matched by its type: `case IoError as e:`")
     const index: size = check caught_type(c, &path, types, span)
+    note_path(tables, c, &path, &types[index], span)
     mut name: Optional[str] = None
     match pattern:
         case Pattern.ErrorType(_, given, _):

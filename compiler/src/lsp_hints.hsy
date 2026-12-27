@@ -86,7 +86,7 @@ manual fn declared(a: &Analysis) -> dict[str, Declared]:
 manual fn add_type(a: &Analysis, text: &str, line: u32, d: &Declared, hints: &mut vector[Hint]):
     if d.name == "self" or d.name.starts_with("_"):
         return
-    const start: Optional[u32] = name_place(text, d)
+    const start: Optional[u32] = name_place(text, &d.name, d.col)
     if start is None:
         return
     const chars: vector[u32] = decode(text)
@@ -110,18 +110,18 @@ manual fn add_type(a: &Analysis, text: &str, line: u32, d: &Declared, hints: &mu
 # Where a variable is named on the line that declares it. The variable of a comprehension has
 # the place of its value: it is named after the `for`. Another one in brackets is a part of a
 # pattern, or has its type written further on: then there is no place.
-manual fn name_place(text: &str, d: &Declared) -> Optional[u32]:
-    const start: Optional[u32] = find_word(text, &d.name, d.col)
+manual fn name_place(text: &str, name: &str, col: u32) -> Optional[u32]:
+    const start: Optional[u32] = find_word(text, name, col)
     if start is None:
         return None
     if text.strip().starts_with("case ") or len(open_brackets(&[text[0:size(start) - 1]])) == 0:
         return start
-    mut from_col: u32 = d.col
+    mut from_col: u32 = col
     while True:
         const loop: Optional[u32] = find_word(text, "for", from_col)
         if loop is None:
             return None
-        const named: Optional[u32] = find_word(text, &d.name, loop + 3)
+        const named: Optional[u32] = find_word(text, name, loop + 3)
         const ends: Optional[u32] = find_word(text, "in", loop + 3)
         if named is not None and ends is not None and named < ends:
             return named

@@ -315,7 +315,9 @@ manual fn text_constant(tables: &mut Tables, module: size, c: &ComptimeConst) ->
     return (Item.Global(GlobalDecl(private=c.private, name=c.name.copy(), ty=ty, value=value, span=c.span)), text)
 
 manual fn add_const(tables: &mut Tables, module: size, c: &ComptimeConst) raises Located:
-    const constant: Constant = check evaluate_const(tables, module, c)
+    mut constant: Constant = check evaluate_const(tables, module, c)
+    constant.module = module
+    constant.name = c.name.copy()
     tables.consts.push(constant)
     check export(tables, module, &c.name, Symbol.Const(len(tables.consts) - 1), c.private, c.span)
 

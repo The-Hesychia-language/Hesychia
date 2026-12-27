@@ -12,9 +12,13 @@ from diag import Span
 from tables import Where
 from lsp_analysis import Analysis, Found, analyze
 from mark import mark_at
-from lsp_text import uri_to_path, path_to_uri, line_at, from_utf16, to_utf16, same_line
+from lsp_brackets import words_in_code
+from lsp_text import lines_of, uri_to_path, path_to_uri, line_at, from_utf16, to_utf16, same_line
 from lsp_query import Hit, hit_at, hover, definition
 from lsp_complete import Item, complete
+from lsp_names import Place
+from lsp_rename import Search, Edits, CannotRename, search, same_file, rename, word_under
+from platform import host
 from lsp_hints import Hint, inlay_hints
 from lsp_signature import Help, signature_help
 
@@ -172,6 +176,9 @@ manual fn send(body: &str):
 manual fn reply(id: &Value, result: &str):
     send(&f"{{\"jsonrpc\":\"2.0\",\"id\":{json.to_text(id)},\"result\":{result}}}")
 
+manual fn refuse(id: &Value, code: i32, message: &str):
+    send(&f"{{\"jsonrpc\":\"2.0\",\"id\":{json.to_text(id)},\"error\":{{\"code\":{code},\"message\":{quoted(message)}}}}}")
+
 manual fn notify(asked: &str, params: &str):
     send(&f"{{\"jsonrpc\":\"2.0\",\"method\":{quoted(asked)},\"params\":{params}}}")
 
@@ -282,16 +289,14 @@ manual fn notified(server: &mut Server, asked: &str, params: &Value):
 manual fn analyze_dirty(server: &mut Server):
     if len(server.dirty) == 0:
         return
-    mut open: dict[str, str] = dict()
-    for each in server.docs.values():
-        open[each.path.copy()] = each.text.copy()
+    const open: dict[str, str] = open_texts(server)
     const dirty: vector[str] = server.dirty.take()
     for uri in &dirty:
         if uri not in server.docs:
             continue
         const path: str = server.docs[uri].path.copy()
         const text: str = server.docs[uri].text.copy()
-        const found: Analysis = analyze(&path, &text, &open)
+        const found: Analysis = analyze(&path, &text, &open, &host())
         publish(uri, &found)
         if found.checked:
             server.docs[uri].now.clear()
@@ -300,6 +305,13 @@ manual fn analyze_dirty(server: &mut Server):
         elif len(found.decls) > 0:
             server.docs[uri].now.clear()
             server.docs[uri].now.push(found)
+
+# The files open in the editor, by path.
+manual fn open_texts(server: &Server) -> dict[str, str]:
+    mut open: dict[str, str] = dict()
+    for each in server.docs.values():
+        open[each.path.copy()] = each.text.copy()
+    return open
 
 manual fn answer(server: &Server, id: &Value, asked: &str, params: &Value):
     if asked == "initialize":
@@ -314,15 +326,22 @@ manual fn answer(server: &Server, id: &Value, asked: &str, params: &Value):
         reply(id, &completion_of(server, params))
     elif asked == "textDocument/signatureHelp":
         reply(id, &signature_of(server, params))
+    elif asked == "textDocument/references":
+        reply(id, &references_of(server, params))
+    elif asked == "textDocument/documentHighlight":
+        reply(id, &highlights_of(server, params))
+    elif asked == "textDocument/prepareRename":
+        reply(id, &renamed_at(server, params))
+    elif asked == "textDocument/rename":
+        answer_rename(server, id, params)
     elif asked == "textDocument/inlayHint":
         reply(id, &hints_of(server, params))
     else:
-        const message: str = quoted(&f"`{asked}` is not supported")
-        send(&f"{{\"jsonrpc\":\"2.0\",\"id\":{json.to_text(id)},\"error\":{{\"code\":-32601,\"message\":{message}}}}}")
+        refuse(id, -32601, &f"`{asked}` is not supported")
 
 manual fn capabilities() -> str:
     const sync: str = "{\"openClose\":true,\"change\":1,\"save\":true}"
-    const provided: str = f"{{\"textDocumentSync\":{sync},\"hoverProvider\":true,\"inlayHintProvider\":true,\"definitionProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\"]}},\"signatureHelpProvider\":{{\"triggerCharacters\":[\"(\",\",\"]}}}}"
+    const provided: str = f"{{\"textDocumentSync\":{sync},\"hoverProvider\":true,\"inlayHintProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":{{\"prepareProvider\":true}},\"definitionProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\"]}},\"signatureHelpProvider\":{{\"triggerCharacters\":[\"(\",\",\"]}}}}"
     return f"{{\"capabilities\":{provided},\"serverInfo\":{{\"name\":\"hsy\",\"version\":{quoted(&VERSION)}}}}}"
 
 # The file and the cursor of a request: its URI, and (line, column) from 1 in characters.
@@ -504,6 +523,86 @@ manual fn hints_text(doc: &str, hints: &vector[Hint]) -> str:
             entry += f",\"tooltip\":{quoted(&each.tooltip)}"
         shown.push(entry + "}")
     return "[" + ",".join(&shown) + "]"
+
+# Every place of the project that says the name at the cursor, its declaration included when
+# the editor asks for it.
+manual fn references_of(server: &Server, params: &Value) -> str:
+    const at: Optional[(str, u32, u32)] = cursor(server, params)
+    if at is None:
+        return "null"
+    const open: dict[str, str] = open_texts(server)
+    const found: Optional[Search] = search(&server.docs[at[0]].path, at[1], at[2], &open)
+    if found is None:
+        return "null"
+    mut declared: bool = True
+    const context: Optional[Value] = field(params, "context")
+    if context is not None:
+        const asked: Optional[Value] = field(&context, "includeDeclaration")
+        declared = asked is None or asked == Value.Bool(True)
+    mut shown: vector[str] = []
+    for place in &found.places:
+        if declared or place not in found.declared:
+            shown.push(f"{{\"uri\":{quoted(&path_to_uri(&place.path))},\"range\":{range_text(&found.lines[place.path], place, &found.name)}}}")
+    return "[" + ",".join(&shown) + "]"
+
+manual fn range_text(lines: &vector[str], place: &Place, name: &str) -> str:
+    const line: str = lines[size(place.line) - 1].copy()
+    const start: u32 = to_utf16(&line, place.col)
+    const end: u32 = to_utf16(&line, place.col + u32(len(name)))
+    return f"{{\"start\":{{\"line\":{place.line - 1},\"character\":{start}}},\"end\":{{\"line\":{place.line - 1},\"character\":{end}}}}}"
+
+# The same name in the file, from the last look at it.
+manual fn highlights_of(server: &Server, params: &Value) -> str:
+    const at: Optional[(str, u32, u32)] = cursor(server, params)
+    if at is None:
+        return "null"
+    const lines: vector[str] = lines_of(&server.docs[at[0]].text)
+    mut shown: vector[str] = []
+    for look in &server.docs[at[0]].now:
+        for place in same_file(look, &lines, at[1], at[2]):
+            shown.push(f"{{\"range\":{range_text(&lines, &place, &word_under(&lines, at[1], at[2]))}}}")
+    if len(shown) == 0:
+        for look in &server.docs[at[0]].good:
+            for place in same_file(look, &lines, at[1], at[2]):
+                shown.push(f"{{\"range\":{range_text(&lines, &place, &word_under(&lines, at[1], at[2]))}}}")
+    return "[" + ",".join(&shown) + "]"
+
+# The range of the name at the cursor, which the editor lets the user change; null elsewhere.
+manual fn renamed_at(server: &Server, params: &Value) -> str:
+    const at: Optional[(str, u32, u32)] = cursor(server, params)
+    if at is None:
+        return "null"
+    const lines: vector[str] = lines_of(&server.docs[at[0]].text)
+    const name: str = word_under(&lines, at[1], at[2])
+    if byte_len(name) == 0:
+        return "null"
+    for col in words_in_code(&lines[size(at[1]) - 1], &name):
+        if col <= at[2] and at[2] <= col + u32(len(name)):
+            return range_text(&lines, &Place(path=server.docs[at[0]].path.copy(), line=at[1], col=col), &name)
+    return "null"
+
+manual fn answer_rename(server: &Server, id: &Value, params: &Value):
+    const at: Optional[(str, u32, u32)] = cursor(server, params)
+    const wanted: Optional[str] = text_field(params, "newName")
+    if at is None or wanted is None:
+        reply(id, "null")
+        return
+    try:
+        const edits: Edits = check rename(&server.docs[at[0]].path, at[1], at[2], &wanted, &open_texts(server))
+        reply(id, &edits_text(&edits, &wanted))
+    except CannotRename as e:
+        refuse(id, -32803, &e.reason)
+
+manual fn edits_text(edits: &Edits, wanted: &str) -> str:
+    mut files: vector[str] = []
+    for path in edits.lines.keys():
+        mut shown: vector[str] = []
+        for place in &edits.places:
+            if place.path == path:
+                shown.push(f"{{\"range\":{range_text(&edits.lines[path], place, &edits.name)},\"newText\":{quoted(wanted)}}}")
+        if len(shown) > 0:
+            files.push(f"{quoted(&path_to_uri(&path))}:[" + ",".join(&shown) + "]")
+    return "{\"changes\":{" + ",".join(&files) + "}}"
 
 # The compiler's errors and warnings for the file; the first error of each other file is shown
 # on the first line.

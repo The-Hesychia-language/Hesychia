@@ -16,6 +16,8 @@ manual struct Session:
     # By request number: its result, and the diagnostics published before it.
     results: dict[size, Value]
     diagnostics: dict[size, Value]
+    # The message of a request refused.
+    refusals: dict[size, str]
 
     method send(&mut self, body: &str):
         self.out += f"Content-Length: {byte_len(body)}\r\n\r\n{body}"
@@ -58,7 +60,7 @@ manual fn open(path: &str, text: &str) -> Session:
 
 # The same, with the options of the editor's settings.
 manual fn open_with(path: &str, text: &str, options: &str) -> Session:
-    mut s: Session = Session(uri="file://" + path.replace("\\", "/"), out="", next=0, results=dict(), diagnostics=dict())
+    mut s: Session = Session(uri="file://" + path.replace("\\", "/"), out="", next=0, results=dict(), diagnostics=dict(), refusals=dict())
     if not s.uri.starts_with("file:///"):
         s.uri = "file:///" + s.uri.byte_slice(7, byte_len(s.uri))
     _ = s.request("initialize", &f"{{\"capabilities\":{{}},\"initializationOptions\":{options}}}")
@@ -109,6 +111,7 @@ manual fn finish(c: &mut Check, s: &mut Session, dir: &str) -> bool:
                 result = given
             s.results[size(id)] = result
             s.diagnostics[size(id)] = diagnostics.copy()
+            s.refusals[size(id)] = text_member(&message, "error.message")
     return True
 
 manual fn diagnostic_count(diagnostics: &Value) -> size:
@@ -447,6 +450,61 @@ manual fn hints_show_copies_when_asked(c: &mut Check, dir: &str, path: &str):
     const all: str = with_hints(&HINTED, &s.result(shown))
     c.expect(all.contains("    q<: Pair> = p<.copy()>\n") and all.contains("[p.name<.copy()> for"), &f"the copies in the hints:\n{all}")
 
+comptime SHAPES: str = "comptime BASE: i64 = 10\n\nmanaged struct Point:\n    x: i64\n    y: i64\n\n    method moved(self, dx: i64) -> Point:\n        return Point(self.x + dx, self.y)\n\ntrait Area:\n    method area(&self) -> i64\n\nmanual struct Square(Area):\n    side: i64\n\n    method area(&self) -> i64:\n        return self.side * self.side\n\nmanual fn area_of[T: Area](shape: &T) -> i64:\n    return shape.area()\n\nmanual fn system() -> str:\n    comptime if target.os == \"windows\":\n        return for_windows()\n    else:\n        return \"other\"\n\nmanual fn for_windows() -> str:\n    return \"windows\"\n\nmanual fn unused[T](x: &T) -> i64:\n    comptime if is_int(T):\n        return 0\n    else:\n        return never()\n\nmanual fn never() -> i64:\n    return 1\n"
+
+comptime USES: str = "from io import print\nfrom shapes import Point\nimport shapes\n\nmanaged fn main():\n    # The x of a comment.\n    p = Point(x=1, y=2)\n    p.x += shapes.BASE\n    x = p.moved(dx=2).x\n    print(f\"x {x} {p.x}\")\n    print(f\"{shapes.area_of(shapes.Square(side=x))}\")\n"
+
+# Asks for a new name for the word at `mark` in the first line of `text` that has `line`.
+manual fn ask_rename(s: &mut Session, text: &str, line: &str, mark: &str, wanted: &str) -> size:
+    const lines: vector[str] = text.split("\n")
+    for i in range(len(lines)):
+        if lines[i].contains(line):
+            const at: Optional[size] = lines[i].find(mark)
+            if at is not None:
+                return s.request("textDocument/rename", &f"{{\"textDocument\":{{\"uri\":{json_text(&s.uri)}}},\"position\":{{\"line\":{i},\"character\":{at}}},\"newName\":{json_text(wanted)}}}")
+    panic("the line is in the text")
+
+# How many places a rename changes in a file of the project; its refusal is in `refusals`.
+manual fn changes_in(s: &Session, id: size, file: &str) -> size:
+    match s.result(id):
+        case Value.Object(fields):
+            match fields.get("changes"):
+                case Value.Object(files):
+                    for uri in files.keys():
+                        if uri.ends_with(file):
+                            return diagnostic_count(&files[uri])
+                case _:
+                    pass
+        case _:
+            pass
+    return 0
+
+manual fn a_rename_changes_the_whole_project(c: &mut Check, dir: &str):
+    const project: str = fs.join(dir, "renamed")
+    const shapes: str = fs.join(&project, "src/shapes.hsy")
+    write(&fs.join(&project, "hesychia.toml"), "[project]\nname = \"renamed\"\n")
+    write(&fs.join(&project, "src/main.hsy"), &USES)
+    write(&shapes, &SHAPES)
+    mut s: Session = open(&shapes, &SHAPES)
+    const field: size = ask_rename(&mut s, &SHAPES, "    x: i64", "x", "left")
+    const param: size = ask_rename(&mut s, &SHAPES, "method moved", "dx", "by")
+    const asked: size = ask_rename(&mut s, &SHAPES, "    method area", "area", "surface")
+    const windows: size = ask_rename(&mut s, &SHAPES, "return for_windows", "for_windows", "on_windows")
+    const constant: size = ask_rename(&mut s, &SHAPES, "comptime BASE", "BASE", "ROOT")
+    const taken: size = ask_rename(&mut s, &SHAPES, "    x: i64", "x", "y")
+    const word: size = ask_rename(&mut s, &SHAPES, "    x: i64", "x", "while")
+    const unknown: size = ask_rename(&mut s, &SHAPES, "manual fn never", "never", "ever")
+    if not finish(c, &mut s, dir):
+        return
+    const cases: vector[(size, str, size, size)] = [(field, "the field `x`", 2, 4), (param, "the parameter `dx`", 2, 1), (asked, "the method of a trait", 3, 0), (windows, "a function for Windows", 2, 0), (constant, "a constant", 1, 1)]
+    for each in &cases:
+        const found: (size, size) = (changes_in(&s, each[0], "shapes.hsy"), changes_in(&s, each[0], "main.hsy"))
+        c.expect(found[0] == each[2] and found[1] == each[3], &f"{each[1]} is renamed in {found[0]} and {found[1]} places, not {each[2]} and {each[3]}")
+    const refused: vector[(size, str)] = [(taken, "with the name `y`, the project would have an error"), (word, "is a word of the language"), (unknown, "in code that is not checked")]
+    for each in &refused:
+        const said: str = s.refusals[each[0]].copy()
+        c.expect(said.contains(&each[1]), &f"a rename refused for {each[1]}: {said}")
+
 manual fn check_lsp(c: &mut Check):
     const dir: str = workspace(c, "lsp")
     const path: str = fs.join(&dir, "main.hsy")
@@ -463,3 +521,4 @@ manual fn check_lsp(c: &mut Check):
     signature_help_follows_the_cursor(c, &dir, &path)
     hints_show_what_is_not_written(c, &dir, &path)
     hints_show_copies_when_asked(c, &dir, &path)
+    a_rename_changes_the_whole_project(c, &dir)

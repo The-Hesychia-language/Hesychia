@@ -45,6 +45,9 @@ manual struct Export:
 manual struct Constant:
     ty: Type
     value: Value
+    # Where it is declared, for the editor.
+    module: size = 0
+    name: str = ""
 
 # A module constant: made before `main`, then only read.
 manual struct Global:
@@ -115,6 +118,8 @@ manual struct ParamSig:
     name: str
     ty: Type
     default: Optional[Value]
+    # Where it is written, for a parameter of a nested function.
+    span: Optional[Span] = None
 
 manual fn placeholder() -> FnSig:
     return FnSig(params=[], ret=simple(Kind.Void), errors=[], generics=[], values=[], variadic=False, c_name="", receiver=None)
@@ -178,6 +183,8 @@ manual enum RefTarget:
     # `owner` is the struct or enum of a field or a case.
     Item(module: size, owner: Optional[str], name: str)
     Module(module: size)
+    # The parameter of a `name=value`, in a call of the function or method declared there.
+    Param(of: Where)
     # A function or method the compiler provides, such as `print` or `vector.push`.
     Builtin(key: str)
 
@@ -187,9 +194,11 @@ manual struct Ref:
     name: str
     target: RefTarget
 
-# `RefTarget.Item`, by its parts.
+# `RefTarget.Item`, by its parts. The owner `Pair[i32]` is declared as `Pair`.
 manual fn ref_item(module: size, owned owner: Optional[str], name: &str) -> RefTarget:
-    return RefTarget.Item(module, owner, name.copy())
+    if owner is None:
+        return RefTarget.Item(module, None, name.copy())
+    return RefTarget.Item(module, owner.split("[")[0].copy(), name.copy())
 
 # The place of `span` in the code being read.
 manual fn here_at(tables: &Tables, span: Span) -> Where:
@@ -1393,6 +1402,7 @@ manual fn resolve_in(tables: &Tables, module: size, texpr: &TExpr, extra: &vecto
     if len(args) == 0:
         const found: Optional[Type] = scalar(&name)
         if found is not None:
+            note_run(run, span, &name, RefTarget.Builtin(name.copy()))
             return found
         for e in extra:
             if e[0] == name:
@@ -1654,6 +1664,18 @@ manual fn qualified_type(tables: &Tables, module: size, file: size, name: &str, 
         symbol = check tables.export(source, &item, span)
     except Diagnostic as e:
         raise located(file, e)
+    note_run(run, span, &first, RefTarget.Module(source))
+    match symbol:
+        case Symbol.Struct(id):
+            note_run(run, span, &item, ref_item(tables.types.structs[id].module, None, &item))
+        case Symbol.Enum(id):
+            note_run(run, span, &item, ref_item(tables.types.enums[id].module, None, &item))
+        case Symbol.GenericStruct(template):
+            note_run(run, span, &item, ref_item(tables.struct_templates[template].module, None, &item))
+        case Symbol.GenericEnum(template):
+            note_run(run, span, &item, ref_item(tables.enum_templates[template].module, None, &item))
+        case _:
+            pass
     match symbol:
         case Symbol.Struct(id):
             if len(args) == 0:

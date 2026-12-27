@@ -8,10 +8,12 @@ from lsp_text import is_word_char
 priv comptime QUOTE: u32 = 34
 priv comptime FORMATTED: u32 = 102
 priv comptime RAW: u32 = 114
+# The format after the `:` of a `{}` in an f-string: `{x:>12}`.
+priv comptime FORMAT: u32 = 58
 
 # A bracket that is open, or a text the lines end in.
 manual struct Bracket:
-    # The character that opens it, or `QUOTE`, `FORMATTED` or `RAW`.
+    # The character that opens it, or `QUOTE`, `FORMATTED`, `RAW` or `FORMAT`.
     kind: u32
     # Its line among those read, and its index there in characters.
     line: size
@@ -21,7 +23,7 @@ manual struct Bracket:
     named: Optional[str] = None
 
     method is_text(&self) -> bool:
-        return self.kind == QUOTE or self.kind == FORMATTED or self.kind == RAW
+        return self.kind == QUOTE or self.kind == FORMATTED or self.kind == RAW or self.kind == FORMAT
 
 # The brackets open at the end of `lines`, the outermost first. A closing bracket that opens
 # before them is passed over.
@@ -43,18 +45,55 @@ manual fn has_comment(line: &str) -> bool:
 priv manual fn read_line(chars: &vector[u32], line: size, open: &mut vector[Bracket]) -> bool:
     mut i: size = 0
     while i < len(chars):
-        if len(open) > 0 and open[len(open) - 1].is_text():
+        if in_text(open):
             i = read_in_text(chars, i, line, open)
             continue
         if chars[i] == 35:
             return True
-        read_in_code(chars, i, line, open)
-        i += 1
+        i = read_in_code(chars, i, line, open)
     return False
+
+priv manual fn in_text(open: &vector[Bracket]) -> bool:
+    return len(open) > 0 and open[len(open) - 1].is_text()
+
+# The columns, from 1, where a line of code has `name` as a word: not in its texts, but for what
+# the `{}` of an f-string hold, nor in its comment.
+manual fn words_in_code(line: &str, name: &str) -> vector[u32]:
+    mut found: vector[u32] = []
+    if line.find(name) is None:
+        return found
+    const chars: vector[u32] = decode(line)
+    const wanted: vector[u32] = decode(name)
+    mut open: vector[Bracket] = []
+    mut i: size = 0
+    while i < len(chars):
+        if in_text(&open):
+            i = read_in_text(&chars, i, 0, &mut open)
+            continue
+        if chars[i] == 35:
+            break
+        if not is_word_char(chars[i]):
+            i = read_in_code(&chars, i, 0, &mut open)
+            continue
+        const start: size = i
+        while i < len(chars) and is_word_char(chars[i]):
+            i += 1
+        # The `f` or the `r` of a text is no name.
+        const prefix: bool = i < len(chars) and chars[i] == QUOTE
+        if not prefix and chars[start:i] == wanted:
+            found.push(u32(start + 1))
+    return found
 
 # One step inside a text, from `i`; gives where the next one starts.
 priv manual fn read_in_text(chars: &vector[u32], i: size, line: size, open: &mut vector[Bracket]) -> size:
     const kind: u32 = open[len(open) - 1].kind
+    if kind == FORMAT:
+        if chars[i] == 125:
+            _ = open.pop()
+            _ = open.pop()
+        elif chars[i] == 123:
+            open.push(Bracket(kind=123, line=line, at=i))
+        return i + 1
     if chars[i] == 92 and kind != RAW:
         return i + 2
     if chars[i] == QUOTE:
@@ -65,9 +104,28 @@ priv manual fn read_in_text(chars: &vector[u32], i: size, line: size, open: &mut
         open.push(Bracket(kind=123, line=line, at=i))
     return i + 1
 
-priv manual fn read_in_code(chars: &vector[u32], i: size, line: size, open: &mut vector[Bracket]):
+# One step in the code, from `i`; gives where the next one starts.
+priv manual fn read_in_code(chars: &vector[u32], i: size, line: size, open: &mut vector[Bracket]) -> size:
     const c: u32 = chars[i]
-    if c == QUOTE:
+    if c == 39:
+        return after_char(chars, i)
+    read_bracket(chars, i, line, open)
+    return i + 1
+
+# Where a character such as `'('` or `'\n'` ends.
+priv manual fn after_char(chars: &vector[u32], quote: size) -> size:
+    mut i: size = quote + 1
+    while i < len(chars) and chars[i] != 39:
+        if chars[i] == 92:
+            i += 1
+        i += 1
+    return i + 1
+
+priv manual fn read_bracket(chars: &vector[u32], i: size, line: size, open: &mut vector[Bracket]):
+    const c: u32 = chars[i]
+    if c == 58 and starts_format(open):
+        open.push(Bracket(kind=FORMAT, line=line, at=i))
+    elif c == QUOTE:
         open.push(Bracket(kind=text_kind(chars, i), line=line, at=i))
     elif c == 40 or c == 91 or c == 123:
         open.push(Bracket(kind=c, line=line, at=i))
@@ -82,6 +140,11 @@ priv manual fn read_in_code(chars: &vector[u32], i: size, line: size, open: &mut
     elif c == 61 and names_argument(chars, i):
         const last: size = len(open) - 1
         open[last].named = word_before(chars, i)
+
+# A `:` directly in a `{}` of an f-string.
+priv manual fn starts_format(open: &vector[Bracket]) -> bool:
+    const count: size = len(open)
+    return count > 1 and open[count - 1].kind == 123 and open[count - 2].kind == FORMATTED
 
 priv manual fn text_kind(chars: &vector[u32], quote: size) -> u32:
     const prefix: str = word_before(chars, quote)
