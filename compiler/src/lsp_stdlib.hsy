@@ -68,7 +68,7 @@ manual fn file_of(standard: &Standard, path: &str) -> str:
     const name: Optional[str] = shown_name(path)
     if name is None:
         return path.copy()
-    const file: str = join(&standard.folder, &relative(&name))
+    const file: str = one_spelling(&join(&standard.folder, &relative(&name)))
     if fs.kind(&file, fs.Kind.File):
         return file
     return path.copy()
