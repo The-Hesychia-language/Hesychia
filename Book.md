@@ -1592,6 +1592,38 @@ quick = net.certificate("localhost")                 # self-signed
 saved = net.load_certificate("server.pem", "server.key")
 ```
 
+### `crypto`
+Encrypt data with a key: `decrypt` raises `CryptoError` when it was changed, or for another key.
+```python
+import crypto
+
+key = crypto.random_key()
+sealed = crypto.encrypt(data, key)
+data = crypto.decrypt(sealed, key)
+```
+Keep a password as a text it cannot be read back from, and check one:
+```python
+stored = crypto.hash_password("correct horse")
+crypto.check_password("correct horse", stored)     # True
+```
+Make a key from a password; the salt stays beside the encrypted data:
+```python
+salt = random.sys_bytes(16)
+key = crypto.password_key("correct horse", salt)
+```
+Sign data, for others to check with your public key:
+```python
+key = crypto.new_key(crypto.Curve.Ed25519)
+public = crypto.public_key(key, crypto.Curve.Ed25519)
+signature = crypto.sign_data(data, key)
+crypto.verify_data(data, signature, public)        # True
+```
+Digests and tags:
+```python
+digest = crypto.hash(data, crypto.Algo.Sha256)
+tag = crypto.hmac(secret, data, crypto.Algo.Sha256)
+```
+
 ### `binary`
 Read and write numbers in byte buffers, with bounds checks.
 ```python
