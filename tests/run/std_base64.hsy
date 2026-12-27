@@ -1,0 +1,48 @@
+from io import print
+import binary
+from binary import Alphabet, BinaryError
+
+managed fn refused(text: str) -> str:
+    try:
+        return f"read {binary.from_base64(text)}"
+    except BinaryError as e:
+        return f"{e.at}: {e.reason}"
+
+managed fn main():
+    # The examples of RFC 4648.
+    for text in ["", "f", "fo", "foo", "foob", "fooba", "foobar"]:
+        written = binary.to_base64(text.bytes())
+        short = binary.to_base64(text.bytes(), alphabet=Alphabet.Url)
+        same = binary.from_base64(written) == text.bytes() and binary.from_base64(short) == text.bytes()
+        print(f"[{written}] [{short}] {same}")
+    # Every byte, in both alphabets.
+    data = binary.from_hex("fbefbeffff")
+    print(f"{binary.to_base64(data)} {binary.to_base64(data, alphabet=Alphabet.Url)}")
+    print(f"{binary.from_base64("++++") == binary.from_base64("----")}")
+    mut all = binary.fill(0, 256)
+    for i in range(256):
+        all[i] = u8(i)
+    print(f"{binary.from_base64(binary.to_base64(all)) == all} {binary.from_base64(binary.to_base64(all, alphabet=Alphabet.Url)) == all}")
+    for text in ["Zg=", "Z", "Zm9v=", "Zg===", "=", "Zm 9v", "Zm9v\n", "Z=g=", "Zh==", "Zm9", "é"]:
+        print(refused(text))
+# expect: [] [] True
+# expect: [Zg==] [Zg] True
+# expect: [Zm8=] [Zm8] True
+# expect: [Zm9v] [Zm9v] True
+# expect: [Zm9vYg==] [Zm9vYg] True
+# expect: [Zm9vYmE=] [Zm9vYmE] True
+# expect: [Zm9vYmFy] [Zm9vYmFy] True
+# expect: ++++//8= ----__8
+# expect: True
+# expect: True True
+# expect: 2: 3 characters: not the `=` this base64 needs
+# expect: 1: 1 characters: the end of the base64 is missing
+# expect: 4: 5 characters: not the `=` this base64 needs
+# expect: 2: not a base64 character at 2
+# expect: 0: 1 characters: not the `=` this base64 needs
+# expect: 2: not a base64 character at 2
+# expect: 4: not a base64 character at 4
+# expect: 1: not a base64 character at 1
+# expect: 1: the last character, at 1, holds bits of no byte
+# expect: 2: the last character, at 2, holds bits of no byte
+# expect: 0: not a base64 character at 0
