@@ -507,10 +507,10 @@ priv manual fn planned(items: &vector[Item], into: &str, overwrite: bool, limit:
             raise ArchiveError(path=entry.path.copy(), reason=f"the archive holds more than the limit of {limit} bytes: `limit=` raises it")
         total += entry.size
         if entry.kind == Kind.Link:
-            comptime if target.os == "windows":
-                raise ArchiveError(path=entry.path.copy(), reason=f"a link to `{entry.target}`: Windows has none that a program may make")
             if not stays(&entry):
                 raise ArchiveError(path=entry.path.copy(), reason=f"a link to `{entry.target}`, which may lead out of the folder")
+            comptime if target.os == "windows":
+                raise ArchiveError(path=entry.path.copy(), reason=f"a link to `{entry.target}`: Windows has none that a program may make")
             links.add(place.copy())
         if items[i].same_as != "":
             const other: str = check within(into, &items[i].same_as)
