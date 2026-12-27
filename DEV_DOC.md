@@ -546,13 +546,21 @@ Handles 32- and 64-bit in either byte order (built on `binary`); object files ha
 
 For changes, `edit(data) -> Editor` opens a copy for surgical edits: `set_entry`, `set_segment_field` / `set_section_field` (an enum picks the field, 32-/64-bit aware), `patch` / `patch_u32` / `patch_u64` at an offset, `append` (returns the file offset), then `build()` emits the modified ELF. Patch-in-place: field changes, byte patches and appends, no structural re-layout
 
+### `pe`
+
+Reads a Windows program (`.exe`, `.dll`, `.sys`), 32- or 64-bit: `pe.parse(data)` gives a `Pe` with its `header` (`width`, `kind`: `Kind.Exe`, `Dll` or `Driver`, `machine`, `subsystem`, `entry`, `base`, `timestamp`, `flags`, `dll_flags`, `memory`), `sections` (`name`, `flags`, tested with `SCN_*`, `addr` and `memsz` once loaded, `offset` and `filesz` in the file), `imports`, one for each library (`name`, its `functions`, `#12` for one asked by number, `delayed`), `exports` (`name`, `ordinal`, `addr`, `forward`), `load_config` (`cookie`, `seh_handlers`, `guard_flags`), `pdb`, the path of its debug file where it was built, `signed` (a signature is there; it is not checked), `dotnet`, `shstk`, and the bytes after its last section, `overlay_offset` and `overlay_size`. Addresses are counted from `header.base`.
+
+`find_section(file, name)` gives a section or `None`, and `find_import(file, "VirtualAlloc")` the library it takes a function from. It reads what it can of hostile or damaged files, and raises `PeError` (`at`, `reason`) for one that is no Windows program
+
 ### `defsec`
 
 Defensive security. `checksec(file)` reads the protections of an `elf.Elf` as the `checksec` tool does, into a `Protections`: `relro` (`Relro.No`, `Partial`, or `Full` when every symbol is bound at start), `canary`, `nx` (a stack that cannot run code), `pie` (`Pie.No`, `Yes`, or `Library`), `fortified` (the `__*_chk` functions it imports, from `-D_FORTIFY_SOURCE`), `rpath` and `runpath` (`Optional`s: folders searched first for its libraries), `stripped`, and Intel CET's `ibt` and `shstk` (from the GNU property note, on x86); `f"{p}"` writes them on one line.
 
 `packing(file, data, threshold=7.2)` gives the signs that a program is packed (its code compressed or encrypted, unpacked by a stub as it starts) as a `Packing`: `sections`, the entropy of each allocated section with bytes in the file (`name`, `entropy`, `executable`, and `suspicious` from `threshold` bits per byte over 256 bytes or more: code sits around 5 to 6.5, compressed or encrypted data near 8), `upx` (the mark `UPX!` or sections `UPX0`, `UPX1`), `rwx` (the indexes of the `PT_LOAD` segments both writable and executable), `entry_section` (the section holding the entry point) and `entry_writable`; `packed` when an executable section looks encrypted, UPX shows, a segment is writable and executable, or the entry point is outside `.text` or writable.
 
-The canary and FORTIFY are found through the symbols their checks call: a statically linked binary reads as having a canary (the C library's own) and nothing fortified
+Both take a `pe.Pe` too. `checksec` then gives `WindowsProtections`: `aslr`, `high_entropy`, `dep`, `cfg` (Control Flow Guard, asked for and built in), `canary` (`/GS`), `safe_seh` (an `Optional`, `None` but for 32-bit x86), `shstk` and `signed`. In its `Packing`, `rwx` holds the indexes of sections, and the entry point may also be in `CODE` and `.itext` (Delphi) or `INIT` (drivers).
+
+In an ELF, the canary and FORTIFY are found through the symbols their checks call: a statically linked binary reads as having a canary (the C library's own) and nothing fortified
 
 ### `defsec.integrity`
 

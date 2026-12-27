@@ -1726,6 +1726,26 @@ ed.patch(offset, &bytes)
 out = ed.build()
 ```
 
+### `pe`
+Read a Windows program: its sections, and the functions it takes from Windows.
+```python
+import pe
+
+file = pe.parse(fs.read_bytes("sample.exe"))
+for dll in file.imports:
+    print(f"{dll.name}: {dll.functions}")       # KERNEL32.dll: ['VirtualAlloc', ...]
+pe.find_import(file, "VirtualAlloc")            # 'KERNEL32.dll', or None
+```
+
+### `defsec`
+See how a program, ELF or Windows, is protected, and whether it is packed.
+```python
+import defsec
+
+print(f"{defsec.checksec(file)}")          # ASLR: yes | DEP: yes | CFG: no | canary: yes | ...
+print(f"{defsec.packing(file, data)}")     # packed: yes | UPX: yes | ...
+```
+
 ---
 
 ## 19. OffSec
