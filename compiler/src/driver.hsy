@@ -411,7 +411,7 @@ manual struct CJob:
 manual fn prepare(input: &Input, options: &BuildOptions, platform: &Platform, only: bool) -> CJob raises Failure:
     const compiler: str = check c_compiler(platform, only)
     const (c_code, refused): (str, bool) = check compile_to_c(input, options, platform)
-    const flags: CFlags = CFlags(release=options.release, intel_asm=has_line(&c_code, "__asm__ volatile"), threads=has_line(&c_code, "#include <pthread.h>"), net=has_line(&c_code, "#include <winsock2.h>"), tls=has_line(&c_code, "#include <openssl/ssl.h>"), crypto=has_line(&c_code, "#include <openssl/evp.h>"), security=has_line(&c_code, "#include <aclapi.h>"), libraries=has_line(&c_code, "#include <dlfcn.h>"), sqlite=c_code.contains("(\"sqlite3_open_v2\")"), links=input.project.links.copy(), attached="")
+    const flags: CFlags = CFlags(release=options.release, intel_asm=has_line(&c_code, "__asm__ volatile"), threads=has_line(&c_code, "#include <pthread.h>"), net=has_line(&c_code, "#include <winsock2.h>"), tls=has_line(&c_code, "#include <openssl/ssl.h>"), crypto=has_line(&c_code, "#include <openssl/evp.h>"), security=has_line(&c_code, "#include <aclapi.h>"), libraries=has_line(&c_code, "#include <dlfcn.h>"), sqlite=c_code.contains("(\"sqlite3_open_v2\")"), zlib=has_line(&c_code, "#include <zlib.h>"), links=input.project.links.copy(), attached="")
     return CJob(compiler=compiler, code=c_code, flags=flags, refused=refused)
 
 manual fn build(input: &Input, options: &BuildOptions, platform: &Platform, only: bool) -> str raises Failure:
@@ -581,6 +581,8 @@ manual struct CFlags:
     libraries: bool
     # `sqlite` is used: the system's SQLite is linked.
     sqlite: bool
+    # `archive` or `http` is used: the system's zlib is linked.
+    zlib: bool
     # `[settings] links`, after the code that uses them.
     links: vector[str]
     # On macOS, the file of attached files the linker places in `__HSY,__attached`; `""` when
@@ -611,6 +613,8 @@ manual fn c_command(compiler: &str, platform: &Platform, c_path: &str, output: &
         command.push(f"-l{name}")
     if flags.sqlite:
         command.push("-lsqlite3")
+    if flags.zlib:
+        command.push("-lz")
     if flags.tls:
         command.push("-lssl")
     if flags.tls or flags.crypto:

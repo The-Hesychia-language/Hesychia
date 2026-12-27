@@ -42,10 +42,11 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q gcc-riscv64-linux-gnu qemu-user-binfmt
           mkdir -p /tmp/ssl && cd /tmp/ssl
-          apt-get download libssl-dev:riscv64 libssl3t64:riscv64 libsqlite3-dev:riscv64 libsqlite3-0:riscv64
+          apt-get download libssl-dev:riscv64 libssl3t64:riscv64 libsqlite3-dev:riscv64 libsqlite3-0:riscv64 zlib1g-dev:riscv64 zlib1g:riscv64
           for deb in *.deb; do dpkg -x "$deb" root; done
           ROOT=/usr/riscv64-linux-gnu
           sudo cp -r root/usr/include/openssl root/usr/include/riscv64-linux-gnu/openssl "$ROOT/include/"
+          sudo cp root/usr/include/zlib.h root/usr/include/zconf.h "$ROOT/include/"
           sudo cp -a root/usr/lib/riscv64-linux-gnu/. "$ROOT/lib/"
           # A cross gcc leaves LIBRARY_PATH alone: this one reads it, as a native gcc does.
           printf '#!/bin/sh\nexec riscv64-linux-gnu-gcc $(echo "$LIBRARY_PATH" | tr ":" "\\n" | sed "/^$/d; s/^/-L/") "$@"\n' | sudo tee /usr/local/bin/riscv64-cc
@@ -61,7 +62,7 @@ jobs:
         if: matrix.name == 'x86_64-windows-gnu'
         shell: bash
         run: |
-          /c/msys64/usr/bin/pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl mingw-w64-x86_64-sqlite3
+          /c/msys64/usr/bin/pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl mingw-w64-x86_64-sqlite3 mingw-w64-x86_64-zlib
           [ -e /c/msys64/mingw64/bin/cc.exe ] || cp /c/msys64/mingw64/bin/gcc.exe /c/msys64/mingw64/bin/cc.exe
           echo 'C:\msys64\mingw64\bin' >> "$GITHUB_PATH"
 
@@ -73,7 +74,7 @@ jobs:
         with:
           msystem: CLANGARM64
           update: false
-          install: mingw-w64-clang-aarch64-clang mingw-w64-clang-aarch64-openssl mingw-w64-clang-aarch64-sqlite3
+          install: mingw-w64-clang-aarch64-clang mingw-w64-clang-aarch64-openssl mingw-w64-clang-aarch64-sqlite3 mingw-w64-clang-aarch64-zlib
 
       - name: cc (Windows AArch64)
         if: matrix.name == 'aarch64-windows-gnu'

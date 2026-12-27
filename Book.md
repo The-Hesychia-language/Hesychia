@@ -1313,6 +1313,24 @@ print(f"{len(m)} {m[0]}")
 header = m.bytes(0, 16)
 ```
 
+### `archive`
+Pack a folder, and unpack what you receive: the end of the name gives the format, `.tar`, `.tar.gz`, `.tgz` or `.zip`.
+```python
+import archive
+
+archive.create("backup.tar.gz", "site")          # the number of files
+archive.extract("backup.tar.gz", "restored")     # gives restored/site
+for entry in archive.list("release.zip"):
+    print(f"{entry.path} {entry.size}")
+```
+Everything extracted stays inside the folder you name. A file already there is kept and raises `ArchiveError`, unless you say `overwrite=True`; past 1 GiB, say how much you accept with `limit=`.
+
+Bytes in memory:
+```python
+small = archive.compress(data)       # gzip
+data = archive.decompress(small)
+```
+
 ### `math`
 Common math functions and constants.
 ```python

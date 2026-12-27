@@ -32,7 +32,7 @@ managed fn main():
 
 | Domain | Modules |
 | --- | --- |
-| Files and system | `io`, `fs`, `os`, `term`, `time`, `math`, `stats`, `u256`, `log`, `random`, `mem`, `thread` |
+| Files and system | `io`, `fs`, `archive`, `os`, `term`, `time`, `math`, `stats`, `u256`, `log`, `random`, `mem`, `thread` |
 | Text and data | `json`, `csv`, `sql`, `sqlite`, `toml`, `yaml`, `re`, `scan`, `html`, `args` |
 | Network | `http`, `net`, `url` |
 | Security | `crypto` (encryption, passwords, signatures), `binary`, `elf`, `pe`, `defsec` (hardening checks, integrity, sandbox, signatures), `offsec` (payloads, ROP, shellcode) |

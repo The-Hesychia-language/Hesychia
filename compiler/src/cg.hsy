@@ -333,6 +333,8 @@ manual fn emit_declarations(e: &mut Emitter, bodies: &vector[Body], used: &set[s
                             e.types.uses_alloc = True
                         if x.symbol.starts_with("hsy_tls_"):
                             e.types.uses_tls = True
+                        if x.symbol.starts_with("hsy_zip_"):
+                            e.types.uses_archive = True
                         if x.symbol.starts_with("hsy_crypto_"):
                             e.types.uses_crypto = True
                         if x.symbol.starts_with("hsy_access_"):

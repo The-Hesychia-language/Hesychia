@@ -396,6 +396,18 @@ For names and paths taken from outside (a URL, an HTTP header, an archive), wher
 
 `U256`, a whole number from 0 to 2^256 - 1, for amounts, identifiers and keys wider than `u128`. `U256.of(n)` makes one from a `u128`, `U256.parse(text, base=10)` from a text as `u128(text, base)` does (raising `ParseError`), `U256.from_bytes(data, order)` from 32 bytes at most in a `binary.Order` (raising `BinaryError`), and `U256.max()` is the largest. `+`, `-`, `*`, `//` (or `/`, the same) and `%` stop the program when the result does not fit or the divisor is zero, as on `u128`. It is copied like a number, compared with `==` and `<`, can be the key of a `dict`, and f-strings write it in decimal. `x.to_bytes(order)` gives its 32 bytes, `x.to_u128()` the same number, or `None` when it is too large
 
+### `archive`
+
+Reads and writes `.tar`, `.tar.gz` (`.tgz`) and `.zip` archives, the format taken from the end of the name. `create(path, source)` packs a file or a folder under its own name, with its permissions, dates and links, and gives how many files; `list(path)` gives the entries (`path`, `kind`, `size`, `modified`, `target` for a link); `extract(path, into, overwrite=False, limit=LIMIT)` writes them in the folder `into`, made if needed, and gives how many files.
+
+An archive is read and checked whole before anything is written. `ArchiveError` (`path`, `reason`) refuses an entry that would leave the folder (an absolute path, `..`), a link that may lead out of it, an entry behind a link, a device, a file already there without `overwrite=True`, and more than `limit` bytes (`LIMIT`, 1 GiB) once uncompressed. The checksums of a `.zip` are read as its files are written, so damaged content can leave the files before it. The bits set-user-id, set-group-id and sticky are left out.
+
+Read: tar in its ustar, GNU and pax forms, zip and zip64, stored or deflated. Refused: encrypted zips and other compressions. A `.zip` written holds at most 4 GiB and 65,534 entries: `.tar.gz` has no such bound. The archive is held in memory.
+
+`compress(data)` gives bytes in the gzip format, and `decompress(data, limit=LIMIT)` reads gzip and zlib.
+
+A program that uses it, or `http`, is linked with zlib (`-lz`): `zlib1g-dev` on Debian and Ubuntu, `zlib-devel` on Fedora, in macOS already, `mingw-w64-x86_64-zlib` in MSYS2.
+
 ### `time`
 
 `now()` gives an `Instant`; `elapsed(start)`, `sleep(x)` and `timestamp()` count in seconds unless `unit=` is another `time.Unit`: `H`, `M`, `S`, `Ms`, `Us`, `Ns` (`unit.nanoseconds()` gives its length); `date(t)` gives a `Date` written `2026/11/16 00:06:00`, in UTC.
@@ -516,7 +528,7 @@ HTTP/1.1 requests, written in Hesychia over `net`: `http://` through `net.connec
 
 `headers={"Authorization": f"Bearer {key}"}` adds headers to a request, replacing `User-Agent` or `Accept` when named so; `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Content-Type` (given by `content_type=`), `Cookie` (from the session) and `Accept-Encoding` are written by `http` and raise `HttpError` when given, as do a name that is not one and a value holding a line break; a redirect to another server (host, port or scheme) drops `Authorization` and `Proxy-Authorization`.
 
-Options, the safe ones by default: `timeout=10.0` seconds for connecting and each wait; `redirects=5` followed (relative ones too; `0` gives the redirect itself; past them, an error), a 303, and a 301 or 302 after a POST, going on as a GET without the body, as browsers do; `limit=` 50 MiB of body at most; `verify=False` to take any certificate. Bodies of a length, sent in chunks or until the connection closes are read; the headers may take 64 KiB at most; a `1xx` answer before the real one is skipped; no compression is asked for.
+Options, the safe ones by default: `timeout=10.0` seconds for connecting and each wait; `redirects=5` followed (relative ones too; `0` gives the redirect itself; past them, an error), a 303, and a 301 or 302 after a POST, going on as a GET without the body, as browsers do; `limit=` 50 MiB of body at most; `verify=False` to take any certificate. Bodies of a length, sent in chunks or until the connection closes are read; the headers may take 64 KiB at most; a `1xx` answer before the real one is skipped; answers are asked for compressed by gzip and `body` holds them uncompressed (`limit` counts the uncompressed bytes, and `Content-Encoding` and `Content-Length` leave `headers`), but with a `Range` header or `post_stream`, where they are asked for as they are.
 
 `post_stream(address, body, ...)` takes the options of `post` and gives a `Stream` as soon as the headers have come: `status`, `headers`, `final_url`, and `line()`, the next line of the body as the server sends it, without its end, or `None` after the last. There `timeout` limits each wait and `limit` the length of a line, so that an answer may last as long as it needs; a body cut before its end raises `HttpError`. The connection closes with the `Stream`.
 
@@ -526,7 +538,7 @@ A request that gets no answer (no connection, a rejected certificate, a timeout,
 
 Cookies a server sets go back to that host only (one whose `Domain` does not contain the host is refused), on the paths under their `Path`, over HTTPS only when `Secure` (which a cookie set over `http://` cannot be), until their `Max-Age` or `Expires` (in any of the date formats servers send), and live as long as the session, written nowhere; `session.set_cookie(host, name, value)` adds one found elsewhere, `session.cookie(host, name)` gives one or `None`. `get` and `post` alone keep the cookies set along their own redirects.
 
-A program that uses `http` is linked with OpenSSL, as `net.connect_tls`.
+A program that uses `http` is linked with OpenSSL, as `net.connect_tls`, and with zlib, as `archive`.
 
 The other side, for a program whose window is a page in the browser: `receive(conn, limit=52428800)` gives the `Request` that comes on a connection from `net.accept` (`verb`, `path` decoded, `query`, `headers`, `body`), or `None` if the client says nothing, and `respond(conn, body, content_type="text/html; charset=utf-8", status=Status.Ok, headers={})` answers it, one request a connection; a request that is broken or too large is refused with its status, and raises `IoError`. `is_local(request)` tells the program's own page from another site open in the same browser: refuse the requests it does not know. It is made for one machine, not to face the Internet
 

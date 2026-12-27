@@ -1,0 +1,802 @@
+# archive: files and folders kept in one file, and bytes made smaller.
+#
+#     import archive
+#
+#     archive.create("backup.tar.gz", "project")
+#     archive.extract("backup.tar.gz", "restored")      # restored/project/...
+#     for entry in archive.list("backup.tar.gz"):
+#         print(f"{entry.path} {entry.size}")
+#
+# The end of the name says the format: `.tar`, `.tar.gz` or `.tgz`, and `.zip`.
+#
+# An archive from outside may be made to harm: with names that lead out of the folder (`../../etc`),
+# links that do, or a few bytes that become hundreds of gigabytes. `extract` looks at every entry
+# before it writes the first: one that would leave the folder, or a total over `limit`, and nothing
+# is written.
+#
+# An archive is held in memory while it is read or made. Compression goes through zlib, the system's:
+# a program that uses this module, or `http`, is linked with it (`-lz`).
+
+import binary
+import fs
+import time
+from binary import BinaryError, Order, read_u16, read_u32
+from fs import Kind
+from io import IoError
+
+# An archive that cannot be read or made. `path` is the entry at fault, or the archive itself.
+manual struct ArchiveError:
+    path: str
+    reason: str
+
+# What an archive holds: a file, a folder, or a link, which leads to `target` (`""` for the others).
+# `modified` is in seconds since 1970, as `time.date` takes it.
+manual struct Entry:
+    path: str
+    kind: Kind
+    size: u64
+    modified: f64
+    target: str
+
+# The most bytes `extract`, `list` and `decompress` make unless told otherwise: 1 GiB.
+comptime LIMIT: size = 1073741824
+
+@symbol("hsy_zip_deflate")
+priv extern fn c_deflate(data: ptr[u8], count: size, bits: i32, length: ptr[size]) -> Optional[ptr[u8]]
+@symbol("hsy_zip_inflate")
+priv extern fn c_inflate(data: ptr[u8], count: size, bits: i32, limit: size, length: ptr[size], state: ptr[i32]) -> Optional[ptr[u8]]
+@symbol("hsy_zip_crc")
+priv extern fn c_crc(data: ptr[u8], count: size) -> u32
+@symbol("hsy_zip_look")
+priv extern fn c_look(path: ptr[u8], mode: ptr[u32]) -> i32
+@symbol("hsy_zip_same")
+priv extern fn c_same(a: ptr[u8], b: ptr[u8]) -> i32
+@symbol("hsy_zip_target")
+priv extern fn c_target(path: ptr[u8]) -> Optional[ptr[u8]]
+@symbol("hsy_zip_link")
+priv extern fn c_link(target: ptr[u8], path: ptr[u8]) -> i32
+@symbol("hsy_zip_finish")
+priv extern fn c_finish(path: ptr[u8], mode: u32, modified: f64)
+@symbol("free")
+priv extern fn c_free(at: ptr[u8])
+
+# --- bytes --------------------------------------------------------------------------------------
+
+# zlib's names for deflate alone, for gzip, and for gzip or zlib, whichever comes.
+priv comptime BARE: i32 = -15
+priv comptime GZIP: i32 = 31
+priv comptime EITHER: i32 = 47
+
+# An address for C, even for no byte.
+priv manual fn address(data: &vector[u8]) -> ptr[u8]:
+    if len(data) == 0:
+        return "".to_c()
+    return ptr(&data[0])
+
+# The bytes C made, which are freed.
+priv manual fn taken(at: ptr[u8], count: size) -> vector[u8]:
+    mut out: vector[u8] = []
+    for i in range(count):
+        out.push(at[i])
+    c_free(at)
+    return out
+
+priv manual fn deflated(data: &vector[u8], bits: i32) -> vector[u8]:
+    mut length: size = 0
+    const made: Optional[ptr[u8]] = c_deflate(address(data), len(data), bits, ptr(&mut length))
+    if made is None:
+        panic("archive: out of memory")
+    return taken(made, length)
+
+priv manual fn inflated(data: &vector[u8], bits: i32, limit: size, path: &str) -> vector[u8] raises ArchiveError:
+    mut length: size = 0
+    mut state: i32 = 0
+    const made: Optional[ptr[u8]] = c_inflate(address(data), len(data), bits, limit, ptr(&mut length), ptr(&mut state))
+    if made is None:
+        if state == 2:
+            raise ArchiveError(path=path.copy(), reason=f"it holds more than the limit of {limit} bytes: `limit=` raises it")
+        raise ArchiveError(path=path.copy(), reason="the compressed data is cut" if state == 3 else "this is not compressed data, or it is damaged")
+    return taken(made, length)
+
+# `data` made smaller, in the gzip format, which every system and `http` read.
+manual fn compress(data: &vector[u8]) -> vector[u8]:
+    return deflated(data, GZIP)
+
+# The bytes `compress` was given, or any other program that writes gzip or zlib. More than `limit`
+# bytes raise `ArchiveError`, as data that is damaged or cut.
+manual fn decompress(data: &vector[u8], limit: size = LIMIT) -> vector[u8] raises ArchiveError:
+    return check inflated(data, EITHER, limit, "")
+
+# --- entries ------------------------------------------------------------------------------------
+
+priv manual enum Format:
+    Tar
+    TarGz
+    Zip
+
+priv manual fn format_of(path: &str) -> Format raises ArchiveError:
+    const name: str = path.lower()
+    if name.ends_with(".tar.gz") or name.ends_with(".tgz"):
+        return Format.TarGz
+    if name.ends_with(".tar"):
+        return Format.Tar
+    if name.ends_with(".zip"):
+        return Format.Zip
+    raise ArchiveError(path=path.copy(), reason="the name of an archive ends with `.tar`, `.tar.gz`, `.tgz` or `.zip`")
+
+# An entry, and where its content is: `count` bytes from `at`, deflated or not.
+priv manual struct Item:
+    entry: Entry
+    mode: u32
+    at: size
+    count: size
+    deflated: bool = False
+    crc: Optional[u32] = None
+    # A second name for the entry of that path: tar writes the content of a file that has several
+    # names once.
+    same_as: str = ""
+
+priv manual struct Contents:
+    data: vector[u8]
+    items: vector[Item]
+
+priv manual fn contents(path: &str, limit: size) -> Contents raises ArchiveError | IoError:
+    const format: Format = check format_of(path)
+    mut data: vector[u8] = check fs.read_bytes(path)
+    if format == Format.TarGz:
+        data = check inflated(&data, EITHER, limit, path)
+    try:
+        mut items: vector[Item] = []
+        if format == Format.Zip:
+            items = check read_zip(&data, path)
+        else:
+            items = check read_tar(&data, path)
+        return Contents(data=data, items=items)
+    except BinaryError as _e:
+        raise ArchiveError(path=path.copy(), reason="this archive is cut or damaged")
+
+# What the archive at `path` holds, in its order, without writing anything. A compressed `.tar.gz` of
+# more than `limit` bytes raises.
+manual fn list(path: &str, limit: size = LIMIT) -> vector[Entry] raises ArchiveError | IoError:
+    const held: Contents = check contents(path, limit)
+    mut out: vector[Entry] = []
+    for i in range(len(held.items)):
+        out.push(held.items[i].entry.copy())
+    return out
+
+# --- reading tar --------------------------------------------------------------------------------
+
+priv comptime BLOCK: size = 512
+
+# A text of at most `count` bytes, that a zero byte may end.
+priv manual fn text_at(data: &vector[u8], at: size, count: size) -> str:
+    mut end: size = at
+    while end < at + count and data[end] != 0:
+        end += 1
+    return str.from_any_bytes(&data[at:end])
+
+# A number written in octal, or in the bytes themselves for a large one, as GNU tar does.
+priv manual fn number_at(data: &vector[u8], at: size, count: size, path: &str) -> u64 raises ArchiveError:
+    mut n: u64 = 0
+    if data[at] & 0x80 != 0:
+        for i in range(at + 1, at + count):
+            if n >= 1 << 55:
+                raise ArchiveError(path=path.copy(), reason="a number out of range")
+            n = n * 256 + u64(data[i])
+        return n
+    for i in range(at, at + count):
+        const b: u8 = data[i]
+        if b == 32 or b == 0:
+            if n > 0:
+                break
+            continue
+        if b < 48 or b > 55 or n >= 1 << 60:
+            raise ArchiveError(path=path.copy(), reason="this is no tar archive, or it is damaged")
+        n = n * 8 + u64(b) - 48
+    return n
+
+# Whether the sum of the header at `at` is the one it holds, its own 8 bytes counted as spaces.
+priv manual fn sum_holds(data: &vector[u8], at: size, path: &str) -> bool raises ArchiveError:
+    mut sum: u64 = 0
+    for i in range(BLOCK):
+        sum += 32 if i >= 148 and i < 156 else u64(data[at + i])
+    return sum == check number_at(data, at + 148, 8, path)
+
+# The `length name=value` lines that come before an entry whose header has no room for them.
+priv manual fn read_pax(data: &vector[u8], at: size, count: size, out: &mut dict[str, str]):
+    mut i: size = at
+    const end: size = at + count
+    while i < end:
+        mut length: size = 0
+        mut j: size = i
+        while j < end and data[j] >= 48 and data[j] <= 57 and length < 1 << 40:
+            length = length * 10 + size(data[j]) - 48
+            j += 1
+        if j >= end or data[j] != 32 or length < j - i + 2 or length > end - i:
+            return
+        const line: str = str.from_any_bytes(&data[j + 1:i + length - 1])
+        const equals: Optional[size] = line.find("=")
+        if equals is not None:
+            const pair: vector[str] = line.split("=")
+            out[pair[0].copy()] = line.byte_slice(byte_len(pair[0]) + 1, byte_len(line))
+        i += length
+
+priv manual fn read_tar(data: &vector[u8], path: &str) -> vector[Item] raises ArchiveError | BinaryError:
+    mut items: vector[Item] = []
+    mut at: size = 0
+    mut long_name: Optional[str] = None
+    mut long_target: Optional[str] = None
+    mut extra: dict[str, str] = dict()
+    if len(data) < BLOCK:
+        raise ArchiveError(path=path.copy(), reason="this is no tar archive, or it is cut")
+    while at + BLOCK <= len(data):
+        if data[at] == 0:
+            # Blocks of zeros end the archive.
+            break
+        if not check sum_holds(data, at, path):
+            raise ArchiveError(path=path.copy(), reason="this is no tar archive, or it is damaged")
+        mut count: u64 = check number_at(data, at + 124, 12, path)
+        const kind: u8 = data[at + 156]
+        mut name: str = text_at(data, at, 100)
+        const prefix: str = text_at(data, at + 345, 155)
+        if text_at(data, at + 257, 6) == "ustar" and prefix != "":
+            name = prefix + "/" + name
+        mut target: str = text_at(data, at + 157, 100)
+        mut modified: f64 = f64(check number_at(data, at + 136, 12, path))
+        const mode: u32 = u32((check number_at(data, at + 100, 8, path)) & 0o777)
+        const own: bool = kind != 120 and kind != 103 and kind != 76 and kind != 75
+        if own:
+            for key, value in extra.items():
+                if key == "path":
+                    name = value.copy()
+                elif key == "linkpath":
+                    target = value.copy()
+                elif key == "size":
+                    count = check number_in(&value, path)
+                elif key == "mtime":
+                    try:
+                        modified = check f64(value)
+                    except ParseError as _:
+                        pass
+                elif key.starts_with("GNU.sparse"):
+                    raise ArchiveError(path=name.copy(), reason="a file with holes, as GNU tar writes it, is not read")
+            if long_name is not None:
+                name = long_name.copy()
+            if long_target is not None:
+                target = long_target.copy()
+            extra.clear()
+            long_name = None
+            long_target = None
+        at += BLOCK
+        if count > u64(len(data) - at):
+            raise ArchiveError(path=name.copy(), reason="the archive is cut")
+        const length: size = size(count)
+        # `x` and `g` give what follows its fields, `L` and `K` its name and its target.
+        if kind == 120:
+            read_pax(data, at, length, &mut extra)
+        elif kind == 76:
+            long_name = text_at(data, at, length)
+        elif kind == 75:
+            long_target = text_at(data, at, length)
+        elif kind == 0 or kind == 48 or kind == 55:
+            # Before 1988, a folder was a file whose name ends with `/`.
+            if name.ends_with("/"):
+                items.push(made(&name, Kind.Dir, 0, modified, "", mode, at, 0))
+            else:
+                items.push(made(&name, Kind.File, count, modified, "", mode, at, length))
+        elif kind == 49:
+            mut again: Item = made(&name, Kind.File, 0, modified, "", mode, at, 0)
+            for i in range(len(items)):
+                if items[i].entry.path == target:
+                    again.entry.size = items[i].entry.size
+            again.same_as = target
+            items.push(again)
+        elif kind == 50:
+            items.push(made(&name, Kind.Link, 0, modified, &target, mode, at, 0))
+        elif kind == 53:
+            items.push(made(&name, Kind.Dir, 0, modified, "", mode, at, 0))
+        elif kind != 103:
+            raise ArchiveError(path=name.copy(), reason="neither a file, a folder nor a link")
+        # A cut last block holds nothing.
+        at = min(&(at + (length + BLOCK - 1) // BLOCK * BLOCK), len(data))
+    return items
+
+priv manual fn number_in(text: &str, path: &str) -> u64 raises ArchiveError:
+    try:
+        return check u64(text)
+    except ParseError as _:
+        raise ArchiveError(path=path.copy(), reason="a size that is no number")
+
+priv manual fn made(path: &str, owned kind: Kind, count: u64, modified: f64, target: &str, mode: u32, at: size, length: size) -> Item:
+    # `project/` and `./project` are `project`.
+    mut name: str = path.copy()
+    while name.starts_with("./"):
+        name = name.byte_slice(2, byte_len(name))
+    while byte_len(name) > 1 and name.ends_with("/"):
+        name = name.byte_slice(0, byte_len(name) - 1)
+    # A date that no calendar has is none.
+    const known: bool = modified > -100000000000.0 and modified < 100000000000.0
+    return Item(entry=Entry(path=name, kind=kind, size=count, modified=modified if known else 0.0, target=target.copy()), mode=mode, at=at, count=length)
+
+# --- reading zip --------------------------------------------------------------------------------
+
+# Where the list of entries, which comes last, starts, and how many it has.
+priv manual fn zip_index(data: &vector[u8], path: &str) -> (size, u64) raises ArchiveError | BinaryError:
+    const n: size = len(data)
+    if n >= 22:
+        # A comment of up to 65535 bytes may follow.
+        for back in range(22, min(&n, 65557) + 1):
+            const at: size = n - back
+            if not binary.starts(data, at, "PK\x05\x06"):
+                continue
+            const count: u64 = u64(check read_u16(data, at + 10, Order.Little))
+            const start: u64 = u64(check read_u32(data, at + 16, Order.Little))
+            # Past 4 GiB or 65535 entries, these are in a larger record, found by the one before.
+            if (count == 0xffff or start == 0xffffffff) and at >= 20 and binary.starts(data, at - 20, "PK\x06\x07"):
+                const large: size = check place_in(data, check binary.read_u64(data, at - 12, Order.Little), path)
+                return (check place_in(data, check binary.read_u64(data, large + 48, Order.Little), path), check binary.read_u64(data, large + 32, Order.Little))
+            return (check place_in(data, start, path), count)
+    raise ArchiveError(path=path.copy(), reason="this is no zip archive, or it is cut")
+
+priv manual fn place_in(data: &vector[u8], at: u64, path: &str) -> size raises ArchiveError:
+    if at > u64(len(data)):
+        raise ArchiveError(path=path.copy(), reason="this archive is cut or damaged")
+    return size(at)
+
+priv manual fn read_zip(data: &vector[u8], path: &str) -> vector[Item] raises ArchiveError | BinaryError:
+    mut items: vector[Item] = []
+    const index: (size, u64) = check zip_index(data, path)
+    mut at: size = index[0]
+    for _ in range(index[1]):
+        if not binary.starts(data, at, "PK\x01\x02"):
+            raise ArchiveError(path=path.copy(), reason="this archive is cut or damaged")
+        const system: i64 = (check read_u16(data, at + 4, Order.Little)) >> 8
+        const flags: i64 = check read_u16(data, at + 8, Order.Little)
+        const method_: i64 = check read_u16(data, at + 10, Order.Little)
+        mut modified: f64 = dos_time(check read_u16(data, at + 14, Order.Little), check read_u16(data, at + 12, Order.Little))
+        const crc: u32 = u32(check read_u32(data, at + 16, Order.Little))
+        mut packed: u64 = u64(check read_u32(data, at + 20, Order.Little))
+        mut count: u64 = u64(check read_u32(data, at + 24, Order.Little))
+        const name_length: size = size(check read_u16(data, at + 28, Order.Little))
+        const extra_length: size = size(check read_u16(data, at + 30, Order.Little))
+        const comment_length: size = size(check read_u16(data, at + 32, Order.Little))
+        const attributes: i64 = check read_u32(data, at + 38, Order.Little)
+        mut start: u64 = u64(check read_u32(data, at + 42, Order.Little))
+        const name: str = str.from_any_bytes(&check binary.slice(data, at + 46, at + 46 + name_length))
+        # More about the entry: each piece a kind, a length, then its bytes.
+        mut i: size = at + 46 + name_length
+        const end: size = i + extra_length
+        while i + 4 <= end:
+            const kind: i64 = check read_u16(data, i, Order.Little)
+            const length: size = size(check read_u16(data, i + 2, Order.Little))
+            i += 4
+            if kind == 1:
+                # What does not fit in 32 bits, in this order, when it does not.
+                mut j: size = i
+                if count == 0xffffffff:
+                    count = check binary.read_u64(data, j, Order.Little)
+                    j += 8
+                if packed == 0xffffffff:
+                    packed = check binary.read_u64(data, j, Order.Little)
+                    j += 8
+                if start == 0xffffffff:
+                    start = check binary.read_u64(data, j, Order.Little)
+            elif kind == 0x5455 and length >= 5:
+                modified = f64(check binary.read_i32(data, i + 1, Order.Little))
+            i += length
+        at = end + comment_length
+        if flags & 1 != 0:
+            raise ArchiveError(path=name, reason="it is encrypted, with a password")
+        if method_ != 0 and method_ != 8:
+            raise ArchiveError(path=name, reason=f"the compression {method_} is not read")
+        # Its own header comes before its content, with names of its own lengths.
+        const header: size = check place_in(data, start, path)
+        if not binary.starts(data, header, "PK\x03\x04"):
+            raise ArchiveError(path=name, reason="the archive is damaged")
+        const body: size = header + 30 + size(check read_u16(data, header + 26, Order.Little)) + size(check read_u16(data, header + 28, Order.Little))
+        if body > len(data) or packed > u64(len(data) - body):
+            raise ArchiveError(path=name, reason="the archive is cut")
+        # The high half has the permissions and the kind when a Unix wrote it.
+        mut mode: u32 = 0o644
+        mut linked: bool = False
+        if (system == 3 or system == 19) and attributes >> 16 != 0:
+            mode = u32((attributes >> 16) & 0o777)
+            linked = (attributes >> 16) & 0o170000 == 0o120000
+        elif name.ends_with("/"):
+            mode = 0o755
+        mut item: Item = made(&name, Kind.File, count, modified, "", mode, body, size(packed))
+        item.deflated = method_ == 8
+        item.crc = crc
+        if name.ends_with("/") or name.ends_with("\\"):
+            item.entry.kind = Kind.Dir
+            item.entry.size = 0
+        elif linked:
+            item.entry.kind = Kind.Link
+            if count > 4096:
+                raise ArchiveError(path=name, reason="a link whose target is too long")
+            item.entry.target = str.from_any_bytes(&check content(data, &item))
+            item.entry.size = 0
+        items.push(item)
+    return items
+
+# The date of MS-DOS, two seconds at a time from 1980, which says no time zone: taken as UTC.
+priv manual fn dos_time(day: i64, clock: i64) -> f64:
+    const year: i64 = 1980 + (day >> 9)
+    const month: i64 = max(&min(&((day >> 5) & 15), 12), 1)
+    # Days from 1970, March being the first month of the year so that February ends it.
+    const shifted: i64 = year if month > 2 else year - 1
+    const from_march: i64 = (month + 9) % 12
+    const days: i64 = shifted * 365 + shifted // 4 - shifted // 100 + shifted // 400 + (from_march * 306 + 5) // 10 + max(&(day & 31), 1) - 719469
+    return f64(days * 86400 + (clock >> 11) * 3600 + ((clock >> 5) & 63) * 60 + (clock & 31) * 2)
+
+# The content of `item`, checked against its size and its sum.
+priv manual fn content(data: &vector[u8], item: &Item) -> vector[u8] raises ArchiveError:
+    mut bytes: vector[u8] = data[item.at:item.at + item.count]
+    if item.deflated:
+        bytes = check inflated(&bytes, BARE, size(item.entry.size), &item.entry.path)
+    if item.crc is not None and (u64(len(bytes)) != item.entry.size or c_crc(address(&bytes), len(bytes)) != item.crc):
+        raise ArchiveError(path=item.entry.path.copy(), reason="its content is damaged")
+    return bytes
+
+# --- extracting ---------------------------------------------------------------------------------
+
+# Writes what the archive at `path` holds in the folder `into`, made if it does not exist, and gives
+# how many files were written.
+#
+# Everything is looked at first, and nothing written when one entry would leave the folder, is
+# neither a file, a folder nor a link, or when the whole is over `limit` bytes. A file already there
+# raises too, unless `overwrite=True`. Files keep their date, and the permissions of their owner;
+# others are never given the right to write. Windows has no links: an archive with one raises.
+manual fn extract(path: &str, into: &str, overwrite: bool = False, limit: size = LIMIT) -> i64 raises ArchiveError | IoError:
+    const held: Contents = check contents(path, limit)
+    const places: vector[str] = check planned(&held.items, into, overwrite, limit)
+    check fs.make_dir(into, parents=True)
+    mut files: i64 = 0
+    for i in range(len(held.items)):
+        const item: Item = held.items[i].copy()
+        match item.entry.kind:
+            case Kind.Dir:
+                check fs.make_dir(&places[i], parents=True)
+            case Kind.File:
+                check fs.make_dir(&fs.parent(&places[i]), parents=True)
+                mut bytes: vector[u8] = []
+                if item.same_as != "":
+                    bytes = check fs.read_bytes(&check within(into, &item.same_as))
+                else:
+                    bytes = check content(&held.data, &item)
+                # Never through a link that is there.
+                if overwrite and look(&places[i])[0] == 2:
+                    check fs.remove(&places[i])
+                check fs.write_bytes(&places[i], &bytes, atomic=False)
+                c_finish(places[i].to_c(), (item.mode & 0o755) | 0o600, item.entry.modified)
+                files += 1
+            case Kind.Link:
+                check fs.make_dir(&fs.parent(&places[i]), parents=True)
+    # The links last, so that no file is written through one; then the folders, whose dates change
+    # with what is put in them.
+    for i in range(len(held.items)):
+        if held.items[i].entry.kind == Kind.Link:
+            if overwrite and look(&places[i])[0] >= 0:
+                check fs.remove(&places[i])
+            if c_link(held.items[i].entry.target.to_c(), places[i].to_c()) != 0:
+                raise ArchiveError(path=held.items[i].entry.path.copy(), reason="the link could not be made")
+    for back in range(len(held.items)):
+        const i: size = len(held.items) - 1 - back
+        if held.items[i].entry.kind == Kind.Dir:
+            c_finish(places[i].to_c(), (held.items[i].mode & 0o755) | 0o700, held.items[i].entry.modified)
+    return files
+
+priv manual fn within(into: &str, path: &str) -> str raises ArchiveError:
+    try:
+        return check fs.join_within(into, path)
+    except IoError as e:
+        raise ArchiveError(path=path.copy(), reason=e.reason.copy())
+
+# Where each entry goes, once all of them were found to be sound.
+priv manual fn planned(items: &vector[Item], into: &str, overwrite: bool, limit: size) -> vector[str] raises ArchiveError:
+    mut places: vector[str] = []
+    mut total: u64 = 0
+    mut links: set[str] = set()
+    mut written: set[str] = set()
+    for i in range(len(items)):
+        const entry: Entry = items[i].entry.copy()
+        const place: str = check within(into, &entry.path)
+        if entry.kind != Kind.Dir and place == into:
+            raise ArchiveError(path=entry.path.copy(), reason="an entry without a name")
+        if entry.size > u64(limit) or total + entry.size > u64(limit):
+            raise ArchiveError(path=entry.path.copy(), reason=f"the archive holds more than the limit of {limit} bytes: `limit=` raises it")
+        total += entry.size
+        if entry.kind == Kind.Link:
+            comptime if target.os == "windows":
+                raise ArchiveError(path=entry.path.copy(), reason=f"a link to `{entry.target}`: Windows has none that a program may make")
+            if not stays(&entry):
+                raise ArchiveError(path=entry.path.copy(), reason=f"a link to `{entry.target}`, which may lead out of the folder")
+            links.add(place.copy())
+        if items[i].same_as != "":
+            const other: str = check within(into, &items[i].same_as)
+            if other not in written:
+                raise ArchiveError(path=entry.path.copy(), reason=f"a second name for `{items[i].same_as}`, which does not come before")
+        if entry.kind == Kind.File:
+            written.add(place.copy())
+        if entry.kind != Kind.Dir and not overwrite and look(&place)[0] >= 0:
+            raise ArchiveError(path=entry.path.copy(), reason=f"`{place}` is already there: `overwrite=True` replaces it")
+        places.push(place)
+    # Nothing goes through a link of the archive.
+    if len(links) > 0:
+        for i in range(len(items)):
+            mut above: str = places[i].copy()
+            if items[i].entry.kind != Kind.Link and above in links:
+                raise ArchiveError(path=items[i].entry.path.copy(), reason="an entry of the name of a link")
+            while byte_len(above) > byte_len(into):
+                above = fs.parent(&above)
+                if above in links:
+                    raise ArchiveError(path=items[i].entry.path.copy(), reason="an entry behind a link")
+    return places
+
+# Whether a link stays in the folder whatever the other links are: its target is relative, and goes
+# up at its start only, no more than the link is deep.
+priv manual fn stays(entry: &Entry) -> bool:
+    if entry.target == "" or entry.target.starts_with("/") or entry.target.contains("\\") or entry.target.contains("\0"):
+        return False
+    mut depth: size = 0
+    for part in entry.path.replace("\\", "/").split("/"):
+        if part == "..":
+            return False
+        if part != "" and part != ".":
+            depth += 1
+    mut ups: size = 0
+    mut down: bool = False
+    for part in entry.target.split("/"):
+        if part == "..":
+            if down:
+                return False
+            ups += 1
+        elif part != "" and part != ".":
+            down = True
+    return ups < depth
+
+# What is at `path`, see `hsy_zip_look`, and its permissions.
+priv manual fn look(path: &str) -> (i32, u32):
+    mut mode: u32 = 0
+    const kind: i32 = c_look(path.to_c(), ptr(&mut mode))
+    return (kind, mode)
+
+# --- creating -----------------------------------------------------------------------------------
+
+# Writes the archive `path`, of the file or the folder `source` with all it holds, and gives how many
+# files it has. The entries start with the name of `source`: those of "work/project" are
+# `project/...`; `"."` gives those of the current folder alone.
+#
+# Links are kept as links, not followed. The owners of the files are left out. An archive already at
+# `path` is replaced, once the new one is whole, and never put in itself.
+manual fn create(path: &str, source: &str) -> i64 raises ArchiveError | IoError:
+    const format: Format = check format_of(path)
+    mut items: vector[Item] = []
+    mut from_paths: vector[str] = []
+    mut top: str = source.replace("\\", "/") if target.os == "windows" else source.copy()
+    while byte_len(top) > 1 and top.ends_with("/"):
+        top = top.byte_slice(0, byte_len(top) - 1)
+    mut name: str = fs.name(&top)
+    if name == "." or name == ".." or name == "/":
+        name = ""
+    check gather(&top, &name, path, &mut items, &mut from_paths)
+    mut out: vector[u8] = []
+    try:
+        if format == Format.Zip:
+            out = check write_zip(&mut items, &from_paths)
+        else:
+            out = check write_tar(&mut items, &from_paths)
+    except BinaryError as e:
+        raise ArchiveError(path=path.copy(), reason=e.reason.copy())
+    if format == Format.TarGz:
+        out = compress(&out)
+    check fs.write_bytes(path, &out)
+    mut files: i64 = 0
+    for i in range(len(items)):
+        if items[i].entry.kind == Kind.File:
+            files += 1
+    return files
+
+# Adds what is at `from_path`, as `name`, and what it holds, by name.
+priv manual fn gather(from_path: &str, name: &str, archive: &str, items: &mut vector[Item], from_paths: &mut vector[str]) raises ArchiveError | IoError:
+    const (kind, mode): (i32, u32) = look(from_path)
+    const info: fs.Stat = check fs.stat(from_path, follow=False)
+    if kind == 3:
+        raise ArchiveError(path=from_path.copy(), reason="neither a file, a folder nor a link")
+    if kind == 0 and c_same(from_path.to_c(), archive.to_c()) != 0:
+        return
+    mut item: Item = Item(entry=Entry(path=name.copy(), kind=Kind.File, size=0, modified=info.modified, target=""), mode=mode, at=0, count=0)
+    if kind == 2:
+        const held: Optional[ptr[u8]] = c_target(from_path.to_c())
+        if held is None:
+            raise ArchiveError(path=from_path.copy(), reason="this link cannot be read")
+        item.entry.kind = Kind.Link
+        item.entry.target = str.from_c(held)
+        c_free(held)
+    elif kind == 1:
+        item.entry.kind = Kind.Dir
+    if name != "":
+        items.push(item)
+        from_paths.push(from_path.copy())
+    if kind == 1:
+        mut inner: vector[str] = check fs.list_dir(from_path)
+        inner.sort()
+        for each in &inner:
+            const own: str = fs.name(each)
+            check gather(each, &(own if name == "" else f"{name}/{own}"), archive, items, from_paths)
+
+# `value` in octal, on `count` bytes, the last one a zero.
+priv manual fn put_octal(block: &mut vector[u8], at: size, count: size, value: u64):
+    mut left: u64 = value
+    for back in range(1, count):
+        block[at + count - 1 - back] = u8(48 + (left & 7))
+        left >>= 3
+
+priv manual fn put_text(block: &mut vector[u8], at: size, text: &str):
+    for i in range(byte_len(text)):
+        block[at + i] = text.byte(i)
+
+# A header of tar, its sum included.
+priv manual fn tar_header(name: &str, kind: u8, mode: u32, count: u64, modified: f64, target: &str) -> vector[u8]:
+    mut block: vector[u8] = binary.fill(0, BLOCK)
+    put_text(&mut block, 0, name)
+    put_octal(&mut block, 100, 8, u64(mode))
+    put_octal(&mut block, 108, 8, 0)
+    put_octal(&mut block, 116, 8, 0)
+    put_octal(&mut block, 124, 12, count)
+    # Before 1970 there is no such date.
+    put_octal(&mut block, 136, 12, u64(modified) if modified > 0.0 else 0)
+    put_text(&mut block, 148, "        ")
+    block[156] = kind
+    put_text(&mut block, 157, target)
+    put_text(&mut block, 257, "ustar\x0000")
+    mut sum: u64 = 0
+    for b in &block:
+        sum += u64(b)
+    put_octal(&mut block, 148, 7, sum)
+    block[154] = 0
+    return block
+
+# A line of the header before an entry, that starts with its own length.
+priv manual fn pax_line(name: &str, value: &str) -> str:
+    const rest: size = byte_len(name) + byte_len(value) + 3
+    mut length: size = rest + 1
+    while length != rest + byte_len(f"{length}"):
+        length = rest + byte_len(f"{length}")
+    return f"{length} {name}={value}\n"
+
+priv manual fn add_padded(out: &mut vector[u8], bytes: &vector[u8]):
+    for b in bytes:
+        out.push(b)
+    while len(out) % BLOCK != 0:
+        out.push(0)
+
+priv manual fn write_tar(items: &mut vector[Item], from_paths: &vector[str]) -> vector[u8] raises IoError:
+    mut out: vector[u8] = []
+    for i in range(len(items)):
+        mut bytes: vector[u8] = []
+        mut kind: u8 = 48
+        mut name: str = items[i].entry.path.copy()
+        if items[i].entry.kind == Kind.File:
+            bytes = check fs.read_bytes(&from_paths[i])
+            items[i].entry.size = u64(len(bytes))
+        elif items[i].entry.kind == Kind.Dir:
+            kind = 53
+            name += "/"
+        else:
+            kind = 50
+        const count: u64 = u64(len(bytes))
+        const target: str = items[i].entry.target.copy()
+        # What the header has no room for, or no way to write, comes in one of its own.
+        mut lines: str = ""
+        if byte_len(name) > 100 or not is_ascii(&name):
+            lines += pax_line("path", &name)
+            name = f"entry-{i}"
+        mut short_target: str = target.copy()
+        if byte_len(target) > 100 or not is_ascii(&target):
+            lines += pax_line("linkpath", &target)
+            short_target = ""
+        mut short_count: u64 = count
+        if count >= 1 << 33:
+            lines += pax_line("size", &f"{count}")
+            short_count = 0
+        if lines != "":
+            out.extend(tar_header(&f"extra-{i}", 120, 0o644, u64(byte_len(lines)), items[i].entry.modified, ""))
+            add_padded(&mut out, &lines.bytes())
+        out.extend(tar_header(&name, kind, items[i].mode, short_count, items[i].entry.modified, &short_target))
+        add_padded(&mut out, &bytes)
+    out.extend(binary.fill(0, 2 * BLOCK))
+    # Tar writes by twenties.
+    while len(out) % 10240 != 0:
+        out.push(0)
+    return out
+
+priv manual fn is_ascii(text: &str) -> bool:
+    for i in range(byte_len(text)):
+        if text.byte(i) >= 128:
+            return False
+    return True
+
+# The two numbers MS-DOS writes a date with, in UTC: the day, then the time.
+priv manual fn dos_date(modified: f64) -> (i64, i64):
+    const d: time.Date = time.date(modified)
+    if d.year < 1980:
+        return (33, 0)
+    if d.year > 2107:
+        return (127 << 9 | 12 << 5 | 31, 0)
+    return ((d.year - 1980) << 9 | d.month << 5 | d.day, d.hour << 11 | d.minute << 5 | d.second // 2)
+
+priv manual fn write_zip(items: &mut vector[Item], from_paths: &vector[str]) -> vector[u8] raises ArchiveError | IoError | BinaryError:
+    mut out: vector[u8] = []
+    mut index: vector[u8] = []
+    if len(items) >= 65535:
+        raise ArchiveError(path="", reason="a zip of more than 65534 entries is not made: use `.tar.gz`")
+    for i in range(len(items)):
+        mut bytes: vector[u8] = []
+        mut name: str = items[i].entry.path.copy()
+        mut kind: i64 = 0o100000
+        if items[i].entry.kind == Kind.File:
+            bytes = check fs.read_bytes(&from_paths[i])
+            items[i].entry.size = u64(len(bytes))
+        elif items[i].entry.kind == Kind.Dir:
+            kind = 0o040000
+            name += "/"
+        else:
+            kind = 0o120000
+            bytes = items[i].entry.target.bytes()
+        const crc: u32 = c_crc(address(&bytes), len(bytes))
+        const count: size = len(bytes)
+        const smaller: vector[u8] = deflated(&bytes, BARE)
+        const packed: bool = len(smaller) < count
+        if packed:
+            bytes = smaller
+        const start: size = len(out)
+        if u64(count) >= 0xffffffff or u64(start) + u64(len(bytes)) >= 0xfffff000:
+            raise ArchiveError(path=name, reason="a zip of 4 GiB or more is not made: use `.tar.gz`")
+        const (day, clock): (i64, i64) = dos_date(items[i].entry.modified)
+        # What both headers say of it: UTF-8 names, the compression, the date, the sum, the sizes.
+        mut both: vector[u8] = []
+        check binary.push_u16(&mut both, 20, Order.Little)
+        check binary.push_u16(&mut both, 0x800, Order.Little)
+        check binary.push_u16(&mut both, 8 if packed else 0, Order.Little)
+        check binary.push_u16(&mut both, clock, Order.Little)
+        check binary.push_u16(&mut both, day, Order.Little)
+        check binary.push_u32(&mut both, i64(crc), Order.Little)
+        check binary.push_u32(&mut both, i64(len(bytes)), Order.Little)
+        check binary.push_u32(&mut both, i64(count), Order.Little)
+        check binary.push_u16(&mut both, i64(byte_len(name)), Order.Little)
+        # The date in seconds, in UTC, that of MS-DOS having no time zone.
+        mut extra: vector[u8] = []
+        const seconds: i64 = i64(items[i].entry.modified)
+        if seconds >= 0 and seconds < 0x7fffffff:
+            check binary.push_u16(&mut extra, 0x5455, Order.Little)
+            check binary.push_u16(&mut extra, 5, Order.Little)
+            extra.push(1)
+            check binary.push_u32(&mut extra, seconds, Order.Little)
+        check binary.push_u16(&mut both, i64(len(extra)), Order.Little)
+        out.extend("PK\x03\x04".bytes())
+        out.extend(both.copy())
+        out.extend(name.bytes())
+        out.extend(extra.copy())
+        out.extend(bytes)
+        index.extend("PK\x01\x02".bytes())
+        # Written by a Unix, whose permissions follow.
+        check binary.push_u16(&mut index, 3 << 8 | 20, Order.Little)
+        index.extend(both)
+        for _ in range(3):
+            check binary.push_u16(&mut index, 0, Order.Little)
+        check binary.push_u32(&mut index, (kind | i64(items[i].mode)) << 16 | (16 if kind == 0o040000 else 0), Order.Little)
+        check binary.push_u32(&mut index, i64(start), Order.Little)
+        index.extend(name.bytes())
+        index.extend(extra)
+    const at: size = len(out)
+    const length: size = len(index)
+    out.extend(index)
+    out.extend("PK\x05\x06".bytes())
+    check binary.push_u32(&mut out, 0, Order.Little)
+    check binary.push_u16(&mut out, i64(len(items)), Order.Little)
+    check binary.push_u16(&mut out, i64(len(items)), Order.Little)
+    check binary.push_u32(&mut out, i64(length), Order.Little)
+    check binary.push_u32(&mut out, i64(at), Order.Little)
+    check binary.push_u16(&mut out, 0, Order.Little)
+    return out
