@@ -38,8 +38,11 @@ managed fn main():
     # A conversation in Mistral's format, and a stop text.
     messages = [llm.Message(role=llm.Role.System, text="be brief"), llm.Message(role=llm.Role.User, text="the cat")]
     print(llm.chat_text(model, messages).quoted())
-    page = fs.open("hsy-ai-chat.txt", fs.Mode.Write)
-    shown = llm.chat_stream(model, messages, to=page, max_tokens=8, temperature=0.0)
+    shown = ""
+    if True:
+        # Closed at the end of the block: Windows removes no open file.
+        page = fs.open("hsy-ai-chat.txt", fs.Mode.Write)
+        shown = llm.chat_stream(model, messages, to=page, max_tokens=8, temperature=0.0)
     print(f"{shown == llm.chat(model, messages, max_tokens=8, temperature=0.0)} {fs.read_bytes("hsy-ai-chat.txt") == shown.bytes()}")
     fs.remove("hsy-ai-chat.txt")
     free = llm.generate(model, "the cat is", max_tokens=8, temperature=0.0, repeat_penalty=1.0)
