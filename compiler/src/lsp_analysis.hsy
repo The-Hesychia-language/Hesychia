@@ -4,7 +4,7 @@
 from loader import Program, Module, LoadError, load
 from project import Project, Platform, Manifest, ProjectError, single_file, find_root
 from project import open as open_project
-from paths import parent
+from paths import one_spelling, parent
 from ast import Item, FnDecl, Param, GenericParam
 from diag import Diagnostic, Span
 from tables import Located, Ref, Tables, Where
@@ -243,7 +243,9 @@ manual fn look(project: &Project, path: &str, text: &str, wanted: &str, open: &d
     except LoadError as e:
         note_load_error(a, path, open, &e)
         return
-    a.paths = program.sources.copy()
+    a.paths = []
+    for source in &program.sources:
+        a.paths.push(one_spelling(source))
     a.texts = []
     for _ in range(len(a.paths)):
         a.texts.push("")
@@ -258,10 +260,11 @@ manual fn look(project: &Project, path: &str, text: &str, wanted: &str, open: &d
 
 manual fn note_load_error(a: &mut Analysis, path: &str, open: &dict[str, str], e: &LoadError):
     mut file: size = 0
-    if e.path != path:
+    const at: str = one_spelling(&e.path)
+    if at != path:
         file = 1
-        a.paths.push(e.path.copy())
-        a.texts.push(text_of(&e.path, open))
+        a.texts.push(text_of(&at, open))
+        a.paths.push(at)
     a.diagnostics.push(Found(file=file, diagnostic=e.diagnostic.copy(), error=True))
 
 # A file's text: the editor's, or the one on disk; "" when it cannot be read.

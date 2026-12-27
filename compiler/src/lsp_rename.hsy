@@ -11,7 +11,7 @@ from text import is_name
 from token import keywords
 from project import Platform, ProjectError, find_root, read_manifest
 from platform import host
-from paths import join, parent, same_place
+from paths import join, one_spelling, parent, same_place
 from lsp_analysis import Analysis, Decl, Found, Kind, TraitUse, analyze, text_of
 from lsp_brackets import words_in_code
 from lsp_names import Place, Known, View, view, known_names, declared_at
@@ -173,7 +173,8 @@ manual fn files_with(name: &str, path: &str, open: &dict[str, str]) -> vector[st
     if standard_module(path) is not None:
         return found
     const folder: str = folder_of(path)
-    for file in fs.find(&join(&folder, "**/*.hsy")):
+    for each in fs.find(&join(&folder, "**/*.hsy")):
+        const file: str = one_spelling(&each)
         if file == path or is_elsewhere(&folder, &file):
             continue
         for line in lines_of(&text_of(&file, open)):
@@ -193,7 +194,7 @@ manual fn folder_of(path: &str) -> str:
 
 # A file of another project kept in this one's folder, or made by a build.
 manual fn is_elsewhere(folder: &str, file: &str) -> bool:
-    if file.starts_with(&(join(folder, "target") + "/")):
+    if file.starts_with(&(one_spelling(&join(folder, "target")) + "/")):
         return True
     const above: Optional[str] = parent(file)
     if above is None:
@@ -207,11 +208,11 @@ manual fn main_files(path: &str) -> vector[str]:
     mut files: vector[str] = []
     try:
         for bin in (check read_manifest(&folder)).bins:
-            files.push(bin.path.copy())
+            files.push(one_spelling(&bin.path))
     except ProjectError as _:
         return files
     if len(files) == 0:
-        files.push(join(&folder, "src/main.hsy"))
+        files.push(one_spelling(&join(&folder, "src/main.hsy")))
     return files
 
 # Whether a place declares a variable, which only its function knows: a parameter may be named

@@ -13,6 +13,7 @@ from tables import Where
 from lsp_analysis import Analysis, Found, analyze
 from mark import mark_at
 from lsp_brackets import words_in_code
+from paths import one_spelling
 from lsp_text import lines_of, uri_to_path, path_to_uri, line_at, from_utf16, to_utf16, same_line
 from lsp_query import Hit, hit_at, hover, definition
 from lsp_complete import Item, complete
@@ -262,7 +263,7 @@ manual fn notified(server: &mut Server, asked: &str, params: &Value):
             const given: Optional[str] = text_field(&document, "text")
             if given is not None:
                 text = given
-        server.docs[uri.copy()] = Doc(path=path, text=text, now=[], good=[], errors=[], fixes=dict())
+        server.docs[uri.copy()] = Doc(path=one_spelling(&path), text=text, now=[], good=[], errors=[], fixes=dict())
         mark(server, &uri)
     elif asked == "textDocument/didChange":
         const changes: Optional[Value] = field(params, "contentChanges")

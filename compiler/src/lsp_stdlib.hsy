@@ -3,7 +3,7 @@
 
 import fs
 from driver import temp_dir
-from paths import ancestors, join, parent, same_place
+from paths import ancestors, join, one_spelling, parent, same_place
 from stdlib import PRELUDE, MODULES, stdlib_source
 from lsp_analysis import Analysis
 
@@ -43,7 +43,7 @@ manual fn standard_texts(standard: &Standard, open: &dict[str, str]) -> dict[str
     mut texts: dict[str, str] = dict()
     for name in names():
         const path: str = join(&standard.folder, &relative(&name))
-        mut text: Optional[str] = open.get(&path)
+        mut text: Optional[str] = open.get(&one_spelling(&path))
         if text is None:
             text = read(&path)
         if text is not None:

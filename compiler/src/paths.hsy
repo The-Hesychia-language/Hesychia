@@ -7,6 +7,14 @@ manual fn separator() -> str:
     else:
         return "/"
 
+# `path` as an editor and `fs.find` write it, with `/` alone: on Windows `join` puts a `\`, and one
+# file would have two names. To compare paths, or look one up among the files an editor opened.
+manual fn one_spelling(path: &str) -> str:
+    comptime if target.os == "windows":
+        return path.replace("\\", "/")
+    else:
+        return path.copy()
+
 # Whether `b` ends a part of a path: `/`, and `\` on Windows too.
 manual fn ends_part(b: u8) -> bool:
     comptime if target.os == "windows":
