@@ -364,7 +364,7 @@ The modules share their words: `load` and `dump` for formats, `read` and `print`
 
 ### `io`
 
-`print(text, end="\n", to=stdout)`; `read(f, end="\n")` up to `end` (`end=""` reads everything), `None` once nothing is left; `read_bytes_until(f, end="\n", keep=False)` reads raw bytes up to `end`, for a binary stream, raising `IoError` if the stream ends before a non-empty `end`; `input(prompt)`; `flush(f)`, `close(f)`; `shutdown(f)` half-closes a connection in both directions, so a read blocked on it in another thread ends at once (nothing for a file or stream); `stdin`, `stdout`, `stderr`; `File`, `IoError`. In `manual` only: `sys_write(f, &bytes)`, one system call giving how many bytes went out, and `sys_read(f, n)`
+`print(text, end="\n", to=stdout)`; `read(f, end="\n")` up to `end` (`end=""` reads everything), `None` once nothing is left; `read_bytes_until(f, end="\n", keep=False)` reads raw bytes up to `end`, for a binary stream, raising `IoError` if the stream ends before a non-empty `end`; `input(prompt)`; `flush(f)`, `close(f)`; `shutdown(f)` half-closes a connection in both directions, so a read blocked on it in another thread ends at once (nothing for a file or stream); `stdin`, `stdout`, `stderr`; `File`, `IoError`. `sys_number(f)` gives the number the system knows a file by, for a C function that takes one. In `manual` only: `sys_write(f, &bytes)`, one system call giving how many bytes went out, and `sys_read(f, n)`
 
 ### `fs`
 
@@ -387,6 +387,10 @@ For names and paths taken from outside (a URL, an HTTP header, an archive), wher
 ### `math`
 
 `sqrt`, `floor`, `ceil`, `round`, `abs` (integers and reals), `sin`, `cos`, `tan`, `atan2`, `log(x, base=e)`, `exp`, `is_nan`; `pi`, `e`, `inf`, `nan`; powers are `x ** y`
+
+### `stats`
+
+`mean(v)`, `median(v)`, `quantile(v, 0.9)` (from 0 to 1, in proportion between two values, as numpy does), `deviation(v)` (the standard deviation, `v` being a sample; `whole=True` when it holds all there is), `correlation(a, b)` (Pearson's, from -1 to 1) and `winsorized_mean(v, cut=0.05)` (the values under the quantile `cut` or over `1 - cut` counted as these quantiles: extremes weigh less, and none is left out). They take a `vector` of whole numbers or floats, leave it as it is, and give an `f64`. No value, a NaN among them, or a question without an answer (the correlation of a series that does not vary) raises `StatsError` (`reason`)
 
 ### `u256`
 
@@ -448,11 +452,21 @@ Reads the rows of an SQL export (`pg_dump`, `mysqldump`, SQLite's `.dump`), with
 
 ### `json`
 
-`parse[User](text)` reads a text as a struct, as `csv.parse` does, and `to_text(user, indent=0)` writes one: each field from the key of its name. A field is a text, a number, a `bool`, a struct, a `vector`, a `dict` from texts, an `Optional` (absent or `null` is `None`) or a `Value`, and a `managed enum` is the text of its case (`Mode.DryRun` is `"dry-run"`); an absent key gives the field's default, and is refused when it has none; keys that name no field are passed over; `parse[vector[User]](text)` reads a list. `load[User](f)` and `dump(user, to=stdout, indent=0)` do the same with a file. Without a type, `parse(text)` and `load(f)` give a `json.Value` (`Null`, `Bool`, `Number`, `Text`, `List`, `Object`). `JsonError` says what is wrong, and where: `line` and `column` in the text (from 1), or, for a value that does not fit, `0` and a `reason` that starts with where: `users[2].age: expected a number`
+`parse[User](text)` reads a text as a struct, as `csv.parse` does, and `to_text(user, indent=0)` writes one: each field from the key of its name. A field is a text, a number, a `bool`, a struct, a `vector`, a `dict` from texts, an `Optional` (absent or `null` is `None`) or a `Value`, and a `managed enum` is the text of its case (`Mode.DryRun` is `"dry-run"`); an absent key gives the field's default, and is refused when it has none; keys that name no field are passed over; `parse[vector[User]](text)` reads a list. `load[User](f)` and `dump(user, to=stdout, indent=0)` do the same with a file. `to_value(user)` gives the `json.Value` of anything it writes, and `from_value[User](value)` reads one. Without a type, `parse(text)` and `load(f)` give a `json.Value` (`Null`, `Bool`, `Number`, `Text`, `List`, `Object`). `JsonError` says what is wrong, and where: `line` and `column` in the text (from 1), or, for a value that does not fit, `0` and a `reason` that starts with where: `users[2].age: expected a number`
 
 ### `toml`
 
 `parse[Config](text)` reads a TOML 1.0 document as a struct, as `json.parse` does: each field from the key of its name, a table for a struct or a `dict`, an array for a `vector`, an absent key for the field's default, or `None` for an `Optional`, a `managed enum` from the text of its case; keys that name no field are passed over. `parse(text)` alone gives a `toml.Value` (`Text`, `Int`, `Float`, `Bool`, `Date`, `List`, `Table`, keys in their order), `load[T](f)` reads a file. Every form of TOML 1.0: the four kinds of strings, integers in decimal, hex, octal and binary, `inf` and `nan`, dates and times (as RFC 3339 text), arrays, inline tables, `[table]`, `[[array of tables]]` and dotted keys, and a key or table defined twice is refused. `TomlError` holds `line`, `column` and `reason` (`bin[1].path: missing` for a value that does not fit)
+
+### `yaml`
+
+`parse[Config](text)` reads a YAML 1.2 document as a struct, as `json.parse` does; `parse(text)` alone gives a `json.Value`, which `json.to_text` writes as JSON; `parse_all[T](text)` gives every document, separated by `---`, those that hold nothing left out; `load[T](f)` reads a file. `to_text(value)` and `dump(value, to=stdout)` write a struct or a `json.Value`, the texts that another reader could take for something else (`no`, `1.10`, `12:30`) in quotes.
+
+Read: block and flow collections, texts without quotes, in single or double quotes, after `|` and `>`, comments, anchors and aliases, merges (`<<`, the keys written beside it winning), `!!str`. Refused, by a `YamlError` with `line`, `column` and `reason`: other tags (`!vault`), keys after `? ` or that are collections, a key given twice, tabs that indent, whole numbers past 2^53, more than 200 levels, aliases that copy more than a million values. Only `true` and `false` are booleans (`no`, `on`, `yes` are texts), and a number that starts with 0 (`0644`) stays a text, as YAML 1.1 and 1.2 give it two values. A value that does not fit has `0` for `line`, and a `reason` that says where: `services.web.ports: expected a list`
+
+### `log`
+
+`debug(message, fields={})`, `info`, `warning` and `error` write a line, `2026-12-27 15:40:12Z INFO import done rows=120`, the time in UTC, the fields being a `dict` of texts. `setup(level=Level.Info, form=Form.Text, to=stderr)` chooses, for the whole program, the least `Level` written (`Debug`, `Info`, `Warning`, `Error`), the form, `Form.Json` giving an object a line (`time`, `level`, `message`, then the fields, one named as these three taking a `_`), and the file, which may be closed after; a connection raises `IoError`. A line goes out in one system call: those of several threads do not mix. Control characters are written as escapes, `\n` for a line break, so that a text from outside cannot make a line of its own
 
 ### `thread`
 

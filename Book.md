@@ -1323,6 +1323,20 @@ math.sin(math.pi)
 math.log(8.0, base=2.0)
 ```
 
+### `stats`
+Sum up a list of numbers.
+```python
+import stats
+
+stats.mean(v)
+stats.median(v)
+stats.quantile(v, 0.9)                 # nine values in ten are under it
+stats.deviation(v)
+stats.correlation(a, b)                # from -1 to 1
+stats.winsorized_mean(v, cut=0.05)     # the extremes brought back to the 5% and 95% limits
+```
+An empty list raises `StatsError`.
+
 ### `time`
 Clocks, durations and dates.
 ```python
@@ -1366,6 +1380,20 @@ Finish the work under way when Docker, systemd or Ctrl-C asks the program to sto
 ```python
 while not os.stopping():
     work()
+```
+
+### `log`
+Tell what a program does, line by line, on its errors.
+```python
+import log
+
+log.info("import done", {"rows": "120"})     # 2026-12-27 15:40:12Z INFO import done rows=120
+log.error("no answer")
+```
+Write more, for a program that gathers logs, in a file:
+```python
+file = fs.open("run.log", fs.Mode.Append)
+log.setup(level=log.Level.Debug, form=log.Form.Json, to=file)
 ```
 
 ### `term`
@@ -1435,6 +1463,18 @@ manual struct Manifest:
 m = toml.parse[Manifest](text)
 value = toml.parse(text)          # a toml.Value, without a type
 ```
+
+### `yaml`
+Read the files of Compose, Kubernetes, Ansible or a continuous integration tool, and write them.
+```python
+import yaml
+
+config = yaml.parse[Config](text)
+manifests = yaml.parse_all[Manifest](text)     # documents separated by `---`
+text = yaml.to_text(config)
+print(json.to_text(yaml.parse(text)))          # YAML to JSON
+```
+`true` and `false` are booleans; `no`, `on` and `0644` are texts.
 
 ### `json`
 Read and write JSON as structs.
