@@ -8,7 +8,7 @@ from io import print, stdin, stdout, IoError
 import io
 import json
 from json import Value, JsonError
-from diag import Span
+from diag import Span, Diagnostic
 from tables import Where
 from lsp_analysis import Analysis, Found, analyze
 from mark import mark_at
@@ -19,6 +19,7 @@ from lsp_complete import Item, complete
 from lsp_names import Place
 from lsp_rename import Search, Edits, CannotRename, search, same_file, rename, word_under
 from platform import host
+from lsp_fixes import Fix, fixes
 from lsp_hints import Hint, inlay_hints
 from lsp_signature import Help, signature_help
 
@@ -31,6 +32,10 @@ manual struct Doc:
     # each empty or one.
     now: vector[Analysis]
     good: vector[Analysis]
+    # The errors of the file as it is now, and the fixes found for those asked about, by index:
+    # an editor asks again each time the cursor moves.
+    errors: vector[Diagnostic]
+    fixes: dict[size, vector[Fix]]
 
 manual struct Server:
     docs: dict[str, Doc]
@@ -78,7 +83,7 @@ manual fn run() -> i32:
                 name = asked
             if name == "initialize":
                 server.shows_copies = asks_for_copies(&params)
-            answer(&server, &id, &name, &params)
+            answer(&mut server, &id, &name, &params)
 
 # JSON-RPC.
 
@@ -257,7 +262,7 @@ manual fn notified(server: &mut Server, asked: &str, params: &Value):
             const given: Optional[str] = text_field(&document, "text")
             if given is not None:
                 text = given
-        server.docs[uri.copy()] = Doc(path=path, text=text, now=[], good=[])
+        server.docs[uri.copy()] = Doc(path=path, text=text, now=[], good=[], errors=[], fixes=dict())
         mark(server, &uri)
     elif asked == "textDocument/didChange":
         const changes: Optional[Value] = field(params, "contentChanges")
@@ -298,6 +303,11 @@ manual fn analyze_dirty(server: &mut Server):
         const text: str = server.docs[uri].text.copy()
         const found: Analysis = analyze(&path, &text, &open, &host())
         publish(uri, &found)
+        server.docs[uri].errors.clear()
+        server.docs[uri].fixes.clear()
+        for each in &found.diagnostics:
+            if each.error and each.file == found.file:
+                server.docs[uri].errors.push(each.diagnostic.copy())
         if found.checked:
             server.docs[uri].now.clear()
             server.docs[uri].good.clear()
@@ -313,7 +323,7 @@ manual fn open_texts(server: &Server) -> dict[str, str]:
         open[each.path.copy()] = each.text.copy()
     return open
 
-manual fn answer(server: &Server, id: &Value, asked: &str, params: &Value):
+manual fn answer(server: &mut Server, id: &Value, asked: &str, params: &Value):
     if asked == "initialize":
         reply(id, &capabilities())
     elif asked == "shutdown":
@@ -336,12 +346,14 @@ manual fn answer(server: &Server, id: &Value, asked: &str, params: &Value):
         answer_rename(server, id, params)
     elif asked == "textDocument/inlayHint":
         reply(id, &hints_of(server, params))
+    elif asked == "textDocument/codeAction":
+        reply(id, &actions_of(server, params))
     else:
         refuse(id, -32601, &f"`{asked}` is not supported")
 
 manual fn capabilities() -> str:
     const sync: str = "{\"openClose\":true,\"change\":1,\"save\":true}"
-    const provided: str = f"{{\"textDocumentSync\":{sync},\"hoverProvider\":true,\"inlayHintProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":{{\"prepareProvider\":true}},\"definitionProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\"]}},\"signatureHelpProvider\":{{\"triggerCharacters\":[\"(\",\",\"]}}}}"
+    const provided: str = f"{{\"textDocumentSync\":{sync},\"hoverProvider\":true,\"codeActionProvider\":{{\"codeActionKinds\":[\"quickfix\"]}},\"inlayHintProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":{{\"prepareProvider\":true}},\"definitionProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\"]}},\"signatureHelpProvider\":{{\"triggerCharacters\":[\"(\",\",\"]}}}}"
     return f"{{\"capabilities\":{provided},\"serverInfo\":{{\"name\":\"hsy\",\"version\":{quoted(&VERSION)}}}}}"
 
 # The file and the cursor of a request: its URI, and (line, column) from 1 in characters.
@@ -524,6 +536,59 @@ manual fn hints_text(doc: &str, hints: &vector[Hint]) -> str:
         shown.push(entry + "}")
     return "[" + ",".join(&shown) + "]"
 
+# The quick fixes of the errors on the lines asked for.
+manual fn actions_of(server: &mut Server, params: &Value) -> str:
+    const uri: str = uri_of(params)
+    const asked: Optional[Value] = field(params, "range")
+    if uri not in server.docs or asked is None or not asks_for_fixes(params):
+        return "[]"
+    const doc: str = server.docs[uri].text.copy()
+    const open: dict[str, str] = open_texts(server)
+    mut shown: vector[str] = []
+    for i in range(len(server.docs[uri].errors)):
+        const d: Diagnostic = server.docs[uri].errors[i].copy()
+        if d.span.line < line_of(&asked, "start") or d.span.line > line_of(&asked, "end"):
+            continue
+        if i not in server.docs[uri].fixes:
+            server.docs[uri].fixes[i] = fixes(&server.docs[uri].path, &doc, &open, &d)
+        const found: vector[Fix] = server.docs[uri].fixes[i].copy()
+        const preferred: str = "true" if len(found) == 1 else "false"
+        for fix in &found:
+            const line: str = line_at(&doc, fix.line)
+            const start: str = f"{{\"line\":{fix.line - 1},\"character\":{to_utf16(&line, fix.start)}}}"
+            const end: str = f"{{\"line\":{fix.line - 1},\"character\":{to_utf16(&line, fix.end)}}}"
+            const edit: str = f"{{\"range\":{{\"start\":{start},\"end\":{end}}},\"newText\":{quoted(&fix.text)}}}"
+            shown.push(f"{{\"title\":{quoted(&fix.title)},\"kind\":\"quickfix\",\"diagnostics\":[{error_text(&doc, &d)}],\"isPreferred\":{preferred},\"edit\":{{\"changes\":{{{quoted(&uri)}:[{edit}]}}}}}}")
+    return "[" + ",".join(&shown) + "]"
+
+# Whether the editor wants quick fixes: of every kind of action, or of the kinds it names.
+manual fn asks_for_fixes(params: &Value) -> bool:
+    const context: Optional[Value] = field(params, "context")
+    if context is None:
+        return True
+    const only: Optional[Value] = field(&context, "only")
+    if only is None:
+        return True
+    match &only:
+        case Value.List(kinds):
+            for kind in kinds:
+                if kind == Value.Text("quickfix") or kind == Value.Text(""):
+                    return True
+            return False
+        case _:
+            return True
+
+# An error of the file, in the protocol's words.
+manual fn error_text(source: &str, d: &Diagnostic) -> str:
+    return f"{{\"range\":{range_of(source, d.span.line, d.span.col, d.token)},\"severity\":1,\"source\":\"hsy\",\"message\":{quoted(&said(d))}}}"
+
+# The message of an error, with its hint.
+manual fn said(d: &Diagnostic) -> str:
+    const hint: Optional[str] = d.hint.copy()
+    if hint is None:
+        return d.message.copy()
+    return f"{d.message}\nhint: {hint}"
+
 # Every place of the project that says the name at the cursor, its declaration included when
 # the editor asks for it.
 manual fn references_of(server: &Server, params: &Value) -> str:
@@ -615,10 +680,7 @@ manual fn publish(uri: &str, a: &Analysis):
             if not d.error or d.file in others:
                 continue
             others.add(d.file)
-        mut message: str = d.diagnostic.message.copy()
-        const hint: Optional[str] = d.diagnostic.hint.copy()
-        if hint is not None:
-            message += f"\nhint: {hint}"
+        mut message: str = said(&d.diagnostic)
         mut span: Span = d.diagnostic.span.copy()
         if d.file != a.file:
             mut path: str = "?"

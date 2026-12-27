@@ -505,6 +505,65 @@ manual fn a_rename_changes_the_whole_project(c: &mut Check, dir: &str):
         const said: str = s.refusals[each[0]].copy()
         c.expect(said.contains(&each[1]), &f"a rename refused for {each[1]}: {said}")
 
+comptime BOX: str = "manual struct Box:\n    n: i32\n    text: str\n\nmanual fn take(owned b: Box) -> i32:\n    return b.n\n\nmanual fn look(b: &Box) -> i32:\n    return b.n\n\nmanual struct Bad:\n    why: str\n\nmanual fn risky() -> i32 raises Bad:\n    raise Bad(\"no\")\n\n"
+
+# The quick fixes of every error of `text`, or none if `only` names another kind of action.
+manual fn ask_fixes(s: &mut Session, text: &str, only: &str) -> size:
+    const last: size = len(text.split("\n"))
+    return s.request("textDocument/codeAction", &f"{{\"textDocument\":{{\"uri\":{json_text(&s.uri)}}},\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":{last},\"character\":0}}}},\"context\":{{\"diagnostics\":[],\"only\":[{json_text(only)}]}}}}")
+
+# The index of the character that is `units` UTF-16 units into a line.
+manual fn character_at(line: &str, units: f64) -> size:
+    mut before: f64 = 0.0
+    mut at: size = 0
+    for c in line:
+        if before >= units:
+            break
+        before += 2.0 if c > '\u{FFFF}' else 1.0
+        at += 1
+    return at
+
+# The line that each quick fix changes, as it leaves it, with `|` between them.
+manual fn fixed_lines(uri: &str, text: &str, actions: &Value) -> str:
+    const lines: vector[str] = text.split("\n")
+    mut out: vector[str] = []
+    match actions:
+        case Value.List(items):
+            for item in items:
+                match member(item, "edit.changes"):
+                    case Value.Object(files):
+                        match &files[uri]:
+                            case Value.List(edits):
+                                const line: str = lines[size(number_member(&edits[0], "range.start.line"))].copy()
+                                const start: size = character_at(&line, number_member(&edits[0], "range.start.character"))
+                                const end: size = character_at(&line, number_member(&edits[0], "range.end.character"))
+                                out.push(f"{line[0:start]}{text_member(&edits[0], "newText")}{line[end:len(line)]}")
+                            case _:
+                                pass
+                    case _:
+                        pass
+        case _:
+            pass
+    return "|".join(&out)
+
+manual fn an_error_has_its_fixes(c: &mut Check, dir: &str, path: &str):
+    mut cases: vector[(str, str)] = [("fn main():\n    pass\n", "managed fn main():|manual fn main():"), ("managed fn main():\n    x = 1\n    if x > 0 && x < 3:\n        pass\n", "    if x > 0 and x < 3:"), ("managed fn main():\n    print(\"é\")\n", "from io import print\n\nmanaged fn main():"), ("from io import stdin\n\nmanaged fn main():\n    print(\"é\")\n", "from io import stdin, print"), ("import time\n\nmanaged fn main():\n    time.slep(len(\"é😀\"))\n", "    time.sleep(len(\"é😀\"))"), ("managed fn main():\n    whle True:\n        pass\n", "    while True:"), ("managed fn twice(n: i64) -> i64:\n    return n * 2\n\nmanaged fn main():\n    _ = (\"é😀\", twice(\"2\"))\n", "    _ = (\"é😀\", twice(i64(\"2\")))"), ("manual fn sum[T](a: &T, b: &T) -> T:\n    return a + b\n\nmanual fn main():\n    _ = sum(1, 2)\n", "manual fn sum[T: Add](a: &T, b: &T) -> T:"), ("managed fn main():\n    _ = nowhere\n", "")]
+    const boxed: vector[(str, str)] = [("manual fn main():\n    const words: vector[str] = [\"é😀\", \"b\"]\n    const word: str = words[len(\"]\") - 1]\n", "    const word: str = words[len(\"]\") - 1].copy()"), ("manual fn main():\n    const b: Box = Box(1, \"a\")\n    _ = take(b)\n    _ = take(b)\n", "    _ = take(b.copy())"), ("manual fn main():\n    const b: Box = Box(1, \"a\")\n    _ = look(b)\n", "    _ = look(&b)"), ("manual fn main():\n    const b: Box = Box(1, \"a\")\n    b.n = 2\n", "    mut b: Box = Box(1, \"a\")"), ("manual fn main():\n    x = 1\n", "    const x: i32 = 1|    mut x: i32 = 1"), ("manual fn all() -> i32:\n    return 1 + risky()\n\nmanual fn main():\n    pass\n", "    return 1 + check risky()"), ("manual fn all() -> i32:\n    return check risky()\n\nmanual fn main():\n    pass\n", "manual fn all() -> i32 raises Bad:")]
+    for each in &boxed:
+        cases.push((BOX + each[0], each[1].copy()))
+    mut s: Session = open(path, "managed fn main():\n    pass\n")
+    mut asked: vector[size] = []
+    for each in &cases:
+        s.change(&each[0])
+        asked.push(ask_fixes(&mut s, &each[0], "quickfix"))
+    const other: size = ask_fixes(&mut s, &cases[0][0], "source.organizeImports")
+    if not finish(c, &mut s, dir):
+        return
+    for i in range(len(cases)):
+        const shown: str = fixed_lines(&s.uri, &cases[i][0], &s.result(asked[i]))
+        c.expect(shown == cases[i][1], &f"the fixes of\n{cases[i][0]}\ngive: {shown}")
+    c.expect(diagnostic_count(&s.result(other)) == 0, "quick fixes for another kind of action")
+
 manual fn check_lsp(c: &mut Check):
     const dir: str = workspace(c, "lsp")
     const path: str = fs.join(&dir, "main.hsy")
@@ -522,3 +581,4 @@ manual fn check_lsp(c: &mut Check):
     hints_show_what_is_not_written(c, &dir, &path)
     hints_show_copies_when_asked(c, &dir, &path)
     a_rename_changes_the_whole_project(c, &dir)
+    an_error_has_its_fixes(c, &dir, &path)
