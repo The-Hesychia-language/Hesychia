@@ -193,6 +193,9 @@ manual struct Ref:
     at: Where
     name: str
     target: RefTarget
+    # Read in generic code as it is written, where a variable may be a `T`, and not as one of
+    # its uses has it.
+    generic: bool = False
 
 # `RefTarget.Item`, by its parts. The owner `Pair[i32]` is declared as `Pair`.
 manual fn ref_item(module: size, owned owner: Optional[str], name: &str) -> RefTarget:
@@ -307,7 +310,7 @@ manual struct Tables:
     module_sources: vector[size]
     here: size = 0
     # For the editor: the functions that miss lines still being typed, by their line in the
-    # file of the module `typed_module`.
+    # file of the module `typed_module`, the one looked at.
     typed_functions: vector[u32] = []
     typed_module: size = 0
 

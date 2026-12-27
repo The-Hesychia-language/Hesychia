@@ -68,23 +68,35 @@ manual fn inlay_hints(a: &Analysis, now: &str, first: u32, last: u32, copies: bo
                 add_copy(&shown[size(line) - 1], line, each.diagnostic.span.col, &each.diagnostic.message, &mut hints)
     return hints
 
-# The variables of the file, by place and name: those of a tuple have the place of the first. A `managed` function is
-# read more than once, and its variables may be widened: the last type is the one they have.
+# The variables of the file, by place and name: those of a tuple have the place of the first. A
+# `managed` function is read more than once, and its variables may be widened: the last type is
+# the one they have. In generic code, it is the one they have as it is written, `T`; a variable
+# that is only known to be `i64` in one use and `str` in another has no type to show.
 manual fn declared(a: &Analysis) -> dict[str, Declared]:
     mut found: dict[str, Declared] = dict()
+    mut generic: set[str] = set()
     for r in &a.refs:
         if r.at.file != a.file:
             continue
         match &r.target:
             case RefTarget.Local(declared, ty):
-                if declared.file == a.file and declared.line == r.at.line and declared.col == r.at.col:
-                    found[f"{r.at.line}:{r.at.col}:{r.name}"] = Declared(line=r.at.line, col=r.at.col, name=r.name.copy(), ty=ty.copy())
+                if declared.file != a.file or declared.line != r.at.line or declared.col != r.at.col:
+                    continue
+                const key: str = f"{r.at.line}:{r.at.col}:{r.name}"
+                if key in generic and not r.generic:
+                    continue
+                if r.generic:
+                    generic.add(key.copy())
+                mut shown: str = ty.copy()
+                if key in found and found[key].ty != ty and not is_managed(a, r.at.line):
+                    shown = ""
+                found[key] = Declared(line=r.at.line, col=r.at.col, name=r.name.copy(), ty=shown)
             case _:
                 pass
     return found
 
 manual fn add_type(a: &Analysis, text: &str, line: u32, d: &Declared, hints: &mut vector[Hint]):
-    if d.name == "self" or d.name.starts_with("_"):
+    if d.name == "self" or d.name.starts_with("_") or byte_len(d.ty) == 0:
         return
     const start: Optional[u32] = name_place(text, &d.name, d.col)
     if start is None:

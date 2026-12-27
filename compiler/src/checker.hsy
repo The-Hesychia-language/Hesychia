@@ -6,19 +6,19 @@
 # `Unsupported` stays as the way to stop on what a future feature does not check yet.
 
 from diag import Span
-from ast import Ast, Item, FnDecl, Stmt, Capture, SelectCase, AsmKind, AsmOperand, TypeKind, GlobalDecl, FormatSpec, ComptimeConst, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, UnOp, BinOp, Level, Receiver, Builtin, CastKind, MatchBy, binop_text
-from types import article, counted, SCALARS, Value, Type, Kind, FieldDef, VariantDef, typed, substitute, simple, wrapping, shown, fits, int_type, scalar, bits, signed
+from ast import Ast, Item, FnDecl, Stmt, Capture, SelectCase, AsmKind, AsmOperand, TypeKind, GlobalDecl, FormatSpec, ComptimeConst, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, GenericParam, StructDecl, UnOp, BinOp, Level, Receiver, Builtin, CastKind, MatchBy, binop_text
+from types import named_type, article, counted, SCALARS, Value, Type, Kind, FieldDef, VariantDef, typed, substitute, simple, wrapping, shown, fits, int_type, scalar, bits, signed
 from paths import parent, join
 from stdlib import stdlib_source
 from suggest import Closest, closest
 import fs
 from text import float_text
 from tables import type_call as tables_type_call
-from tables import closest_variant, Where, RefTarget, note_ref, ref_item, here_at, decl_where, source_of, Tables, Symbol, Export, Located, Constant, Frame, Run, Missing, TExpr, TypeForm, eval, start, finish, tree, check_fits, MethodInstance, GenericMethod, display, FnSig, ParamSig, error, note, located, layout_query, target_property
+from tables import closest_variant, Where, RefTarget, note_ref, ref_item, here_at, decl_where, source_of, Tables, Symbol, Export, Located, Constant, Frame, Run, Missing, TExpr, TypeForm, eval, start, finish, tree, check_fits, MethodInstance, GenericMethod, Ref, display, FnSig, ParamSig, error, note, located, layout_query, target_property
 from diag import Diagnostic
 from lowered import Lowered, LoweredItem
 from lower import Rewrites, no_rewrites, empty_lowered, copy_fn, copy_global, copy_extern
-from signer import resolve_mut, home, make, check_binding_mode, called, instantiate, instantiate_enum, satisfies, fn_c_name
+from signer import resolve_mut, home, make, check_binding_mode, called, instantiate, instantiate_enum, satisfies, fn_c_name, generic_params
 
 # Where the checker stops: what it meets that is not ported yet.
 manual struct Unsupported:
@@ -291,7 +291,9 @@ manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdli
                 c.self_type = None
                 c.methods_open = False
     if len(c.failures) > 0 or len(c.hollow) > 0:
-        return Checked(warnings=[], copies=[], modules=[], errors=told_failures(tables, &c))
+        const told: vector[Located] = told_failures(tables, &c)
+        read_generics(tables, &mut c)
+        return Checked(warnings=[], copies=[], modules=[], errors=told)
     check check_instances(tables, &mut c)
     # Each warning once, though generic bodies are checked again.
     mut said: vector[Located] = []
@@ -310,6 +312,8 @@ manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdli
             copies.push(w.copy())
         else:
             warnings.push(w.copy())
+    if tables.recording:
+        read_generics(tables, &mut c)
     return Checked(warnings=warnings, copies=copies, modules=c.out.take())
 
 # Checks a declaration, and copies it into its module's checked program.
@@ -6251,6 +6255,86 @@ manual fn type_call(tables: &Tables, file: size, id: TypeId) -> bool:
             return result is not None and type_call(tables, file, result)
         case TypeKind.Size(_):
             return False
+
+# --- generic code, for the editor ---
+
+# Reads the generic code of the module looked at as it is written, with `T` for its types: some
+# of it is not used, and what is has the types of one use. Only its variables are kept: the rest
+# may not be known before `T` is, and what does not check there is no error.
+manual fn read_generics(tables: &mut Tables, c: &mut Checker):
+    const module: size = tables.typed_module
+    const before: vector[Ref] = tables.refs.take()
+    c.module = module
+    for index in c.generic_decls.keys():
+        const decl: (size, FnDecl) = c.generic_decls[index].copy()
+        if decl[0] == module:
+            read_generic(tables, c, &decl[1], index, None, &[])
+    for index in tables.generic_methods.keys():
+        const found: GenericMethod = tables.generic_methods[index].copy()
+        # Those of a struct made from a template are read with it.
+        if found.module == module and len(found.bindings) == 0:
+            read_generic(tables, c, &found.decl, index, found.owner.copy(), &[])
+    for template in range(len(tables.struct_templates)):
+        if tables.struct_templates[template].module == module:
+            read_template(tables, c, template)
+    mut kept: vector[Ref] = []
+    for r in tables.refs.take():
+        match &r.target:
+            case RefTarget.Local(_, _):
+                kept.push(Ref(at=r.at.copy(), name=r.name.copy(), target=r.target.copy(), generic=True))
+            case _:
+                pass
+    # First: what is asked about a name is answered from its latest use.
+    kept.extend(before)
+    tables.refs = kept
+
+# Reads the methods of `Name[T]`, made for its own parameters.
+manual fn read_template(tables: &mut Tables, c: &mut Checker, template: size):
+    const decl: StructDecl = tables.struct_templates[template].decl.copy()
+    mut args: vector[Type] = []
+    for g in &decl.generics:
+        args.push(typed(Kind.Param, [], &g.name))
+    mut id: Optional[size] = tables.made_id(False, template, &args)
+    if id is None:
+        try:
+            id = check instantiate(tables, template, args.copy(), c.module, decl.span)
+        except Located as _:
+            return
+    const made: Optional[size] = id
+    if made is None:
+        return
+    const owner: Type = named_type(Kind.Struct, made, &tables.types.structs[made].name)
+    for m in &decl.methods:
+        const index: Optional[size] = tables.methods.get(&f"{made}.{m.name}")
+        if index is not None:
+            read_generic(tables, c, m, index, owner.copy(), &decl.generics)
+
+# Reads a body with its type parameters, and those `of_type` its struct has, as they are.
+manual fn read_generic(tables: &mut Tables, c: &mut Checker, f: &FnDecl, index: size, owned owner: Optional[Type], of_type: &vector[GenericParam]):
+    mut header: FnDecl = f.copy()
+    header.generics = of_type.copy()
+    header.generics.extend(f.generics.copy())
+    read_body(tables, c, f)
+    const saved: Snapshot = snapshot(tables, c)
+    const warnings: size = len(c.warnings)
+    try:
+        const generic: (vector[(str, vector[size])], vector[(str, Type)]) = check generic_params(tables, c.module, &header)
+        c.bounds = generic[0].copy()
+        c.values = generic[1].copy()
+        for g in &generic[0]:
+            c.type_params.push((g[0].copy(), typed(Kind.Param, [], &g[0])))
+        c.self_type = owner
+        check check_body(tables, c, f, index)
+    except Located as _:
+        pass
+    except Unsupported as _:
+        pass
+    read_body(tables, c, f)
+    restore(tables, c, &saved)
+    leave_body(c)
+    c.self_type = None
+    while len(c.warnings) > warnings:
+        _ = c.warnings.pop()
 
 # Checks every specialization asked for, including those asked for by others.
 manual fn check_instances(tables: &mut Tables, c: &mut Checker) raises Located | Unsupported:

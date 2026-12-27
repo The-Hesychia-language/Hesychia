@@ -738,7 +738,7 @@ The extension for [Zed](https://zed.dev) lives in its own repository, [Zed-LSP](
 - the parameters of the call being typed, the one at the cursor marked: by its place, or by its name after `name=`;
 - quick fixes: the change that the hint of an error asks for, such as `&v`, `v.copy()`, `check`, `mut`, an import or the right spelling of a name;
 - find references, rename, and the other uses of the name at the cursor marked in the file;
-- inlay hints: in the code, the type of each variable declared without one; in `manual`, where types are written, those are the variables of a loop, of a `case` or of a `with`. The copies that `managed` code makes are shown too, as the `.copy()` that `manual` would write, once there are no errors, with `"initialization_options": {"inlayHints": {"copies": true}}`. Zed shows hints when `"inlay_hints": {"enabled": true}` is in its settings.
+- inlay hints: in the code, the type of each variable declared without one; in `manual`, where types are written, those are the variables of a loop, of a `case` or of a `with`. In generic code, a type is shown as it is written there, `T`, whatever it is used with. The copies that `managed` code makes are shown too, as the `.copy()` that `manual` would write, once there are no errors, with `"initialization_options": {"inlayHints": {"copies": true}}`. Zed shows hints when `"inlay_hints": {"enabled": true}` is in its settings.
 
 A comment written right above a declaration is what hover shows: document a function there.
 

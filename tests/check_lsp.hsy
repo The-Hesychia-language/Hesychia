@@ -442,6 +442,21 @@ manual fn hints_show_what_is_not_written(c: &mut Check, dir: &str, path: &str):
     const while_typing: str = with_hints(&typed, &s.result(kept))
     c.expect(while_typing.contains("    p.\n    q<: Pair> = p\n") and while_typing.contains("    for word<: str> in all:"), &f"hints under a line being typed:\n{while_typing}")
 
+comptime GENERIC: str = "from io import print\n\nmanual struct Box[T]:\n    items: vector[T]\n\n    method count(&self) -> i64:\n        mut n: i64 = 0\n        for each in &self.items:\n            n += 1\n        return n\n\n    method unused(&self):\n        for i in range(2):\n            pass\n        for item in &self.items:\n            pass\n\nmanual fn per_type[T](v: &vector[T]):\n    comptime if is_int(T):\n        for early in v:\n            pass\n    for late in v:\n        pass\n\nmanual fn main():\n    const a: Box[i64] = Box([1])\n    const b: Box[str] = Box([\"a\"])\n    per_type(&a.items)\n    per_type(&b.items)\n    print(f\"{a.count()} {b.count()}\")\n"
+
+# Generic code is shown as it is written, whether it is used with several types or not at all.
+manual fn hints_of_generic_code(c: &mut Check, dir: &str, path: &str):
+    mut s: Session = open(path, &GENERIC)
+    const shown: size = ask_hints(&mut s, &GENERIC)
+    const wrong: str = GENERIC.replace("    print(", "    oops()\n    print(")
+    s.change(&wrong)
+    const with_error: size = ask_hints(&mut s, &wrong)
+    if not finish(c, &mut s, dir):
+        return
+    for all in [with_hints(&GENERIC, &s.result(shown)), with_hints(&wrong, &s.result(with_error))]:
+        for each in ["for each<: &T> in", "for i<: i32> in", "for item<: &T> in", "for late<: &T> in"]:
+            c.expect(all.contains(&each), &f"no {each} in the hints:\n{all}")
+
 manual fn hints_show_copies_when_asked(c: &mut Check, dir: &str, path: &str):
     mut s: Session = open_with(path, &HINTED, "{\"inlayHints\":{\"copies\":true}}")
     const shown: size = ask_hints(&mut s, &HINTED)
@@ -579,6 +594,7 @@ manual fn check_lsp(c: &mut Check):
     an_error_has_no_echo(c, &dir, &path)
     signature_help_follows_the_cursor(c, &dir, &path)
     hints_show_what_is_not_written(c, &dir, &path)
+    hints_of_generic_code(c, &dir, &path)
     hints_show_copies_when_asked(c, &dir, &path)
     a_rename_changes_the_whole_project(c, &dir)
     an_error_has_its_fixes(c, &dir, &path)

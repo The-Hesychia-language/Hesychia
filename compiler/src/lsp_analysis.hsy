@@ -226,15 +226,14 @@ manual fn look_at_standard(standard: &Standard, text: &str, open: &dict[str, str
             a.file = i
         a.paths[i] = file_of(standard, &a.paths[i])
 
-# The functions of the file with lines left out, by line, and the module they are in.
+# The module of the file, and its functions with lines left out, by line.
 manual fn mark_typed(tables: &mut Tables, a: &Analysis, sources: &vector[size]):
-    const functions: Optional[vector[u32]] = typed_functions(a)
-    if functions is None:
-        return
-    tables.typed_functions = functions
     for module in range(len(sources)):
         if sources[module] == a.file:
             tables.typed_module = module
+    const functions: Optional[vector[u32]] = typed_functions(a)
+    if functions is not None:
+        tables.typed_functions = functions
 
 # Loads and checks the program of `path`, which holds `text`, to look at its module `wanted`.
 manual fn look(project: &Project, path: &str, text: &str, wanted: &str, open: &dict[str, str], a: &mut Analysis):
