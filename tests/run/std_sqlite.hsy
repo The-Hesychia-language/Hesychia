@@ -1,0 +1,230 @@
+from io import print
+import fs
+import sqlite
+from sqlite import Database, SqliteError
+
+managed enum Role:
+    Member
+    TeamLead
+
+managed struct User:
+    name: str
+    age: i64
+    score: Optional[f64] = None
+    active: bool = True
+    role: Role = Role.Member
+    photo: vector[u8] = []
+
+managed struct Search:
+    role: Role
+    min_age: i64
+
+managed struct Note:
+    id: Optional[i64] = None
+    text: str
+
+managed struct NameOnly:
+    name: str
+    missing: Optional[str]
+
+managed struct Strict:
+    name: str
+    city: str
+
+managed struct Small:
+    age: u8
+
+managed fn failing(db: &Database):
+    t = db.transaction()
+    db.run("DELETE FROM users")
+    db.run("INSERT INTO nowhere VALUES (1)")
+    t.commit()
+
+managed fn told(db: &Database, turn: i64) -> str:
+    try:
+        if turn == 0:
+            db.create[User]("users")
+        elif turn == 1:
+            db.insert("user", User(name="x", age=1))
+        elif turn == 2:
+            db.query[User]("SELECT * FROM users WHERE age > ?")
+        elif turn == 3:
+            db.query[User]("SELECT * FROM users WHERE age > :low", Small(age=3))
+        elif turn == 4:
+            db.query[User]("SELECT * FROM users WHERE age > :low", [3])
+        elif turn == 5:
+            db.query[User]("SELECT * FROM users WHERE age > ?", Small(age=3))
+        elif turn == 6:
+            db.query[Strict]("SELECT * FROM users")
+        elif turn == 7:
+            db.query[Small]("SELECT 300 AS age")
+        elif turn == 8:
+            db.query[i64]("SELECT name FROM users")
+        elif turn == 9:
+            db.query[i64]("SELECT 1, 2")
+        elif turn == 10:
+            db.query[i64]("DELETE FROM users")
+        elif turn == 11:
+            db.query[i64]("SELECT 1; DELETE FROM users")
+        elif turn == 12:
+            db.run("SELEC 1")
+        elif turn == 13:
+            db.run(" -- nothing")
+        elif turn == 14:
+            db.insert("notes", Note(id=1, text="again"))
+        elif turn == 15:
+            db.create[Note]("other", key="name")
+        elif turn == 16:
+            db.query[NameOnly]("SELECT 'a' AS name, 'b' AS name")
+        elif turn == 17:
+            db.query[str]("SELECT NULL")
+        elif turn == 18:
+            db.run("INSERT INTO notes VALUES (9, ?)", [0.0 / 0.0])
+        elif turn == 19:
+            _a = db.transaction()
+            _b = db.transaction()
+        elif turn == 20:
+            db.query[Role]("SELECT 'boss'")
+        return "no error"
+    except SqliteError as e:
+        return f"{e.code} {e.reason}"
+
+managed fn count(db: &Database, table: str) -> i64:
+    return db.query[i64](f"SELECT count(*) FROM {table}")[0]
+
+# The database goes away first: SQLite closes it with the transaction.
+managed fn outlived(path: str):
+    db = sqlite.open(path)
+    _t = db.transaction()
+    db.run("DELETE FROM users")
+    _moved = db
+
+managed fn main():
+    folder = fs.temp_dir()
+    path = fs.join(folder.path(), "data.db")
+    if True:
+        db = sqlite.open(path)
+        db.create[User]("users", key="name")
+        db.create[User]("users", if_missing=True)
+        ann = User(name="ann", age=31, score=9.5, role=Role.TeamLead, photo=[0, 255, 7])
+        print(f"{db.insert("users", ann)}")
+        # A text that would be SQL if it were pasted.
+        print(f"{db.insert("users", [User(name="bob'); DROP TABLE users; --", age=17), User(name="é\u{0}z", age=18, active=False)])}")
+    # Closed, opened again.
+    db = sqlite.open(path)
+    for u in db.query[User]("SELECT * FROM users ORDER BY age"):
+        print(f"{u.name.quoted()} {u.age} {u.score} {u.active} {u.role == Role.TeamLead} {u.photo}")
+    print(f"{db.query[str]("SELECT name FROM users WHERE age BETWEEN ? AND ? AND active", [18, 40])}")
+    print(f"{len(db.query[User]("SELECT * FROM users WHERE name = ?", ["bob'); DROP TABLE users; --"]))}")
+    print(f"{db.query[str]("SELECT name FROM users WHERE role = :role AND age >= :min_age", Search(role=Role.TeamLead, min_age=18))}")
+    print(f"{db.query[NameOnly]("SELECT name FROM users WHERE age = 31")[0].missing}")
+    print(f"{db.query[Optional[f64]]("SELECT score FROM users ORDER BY age")}")
+    mut ann = db.query[User]("SELECT * FROM users WHERE name = 'ann'")[0]
+    ann.age = 32
+    print(f"{db.run("UPDATE users SET age = :age WHERE name = :name", ann)} {db.run("UPDATE users SET age = 1 WHERE name = 'zoe'")}")
+    print(f"{db.query[i64]("SELECT age FROM users WHERE name = 'ann'")}")
+
+    # Several statements; rows numbered by SQLite.
+    print(f"{db.run("CREATE TABLE a (x); INSERT INTO a VALUES (1), (2); DELETE FROM a WHERE x = 1; -- the end\n")}")
+    db.create[Note]("notes", key="id")
+    db.insert("notes", [Note(text="one"), Note(text="two")])
+    print(f"{db.query[Note]("SELECT * FROM notes")[1].id}")
+    # A list is added whole, or not at all.
+    try:
+        db.insert("notes", [Note(text="three"), Note(id=1, text="taken")])
+    except SqliteError as e:
+        print(f"{e.code} {e.reason} {count(db, "notes")}")
+
+    # A transaction: kept, then left out by an error.
+    t = db.transaction()
+    db.insert("notes", [Note(text="three"), Note(text="four")])
+    t.commit()
+    try:
+        t.commit()
+    except SqliteError as e:
+        print(e.reason)
+    try:
+        failing(db)
+    except SqliteError as e:
+        print(f"{e.reason}: {count(db, "users")} {count(db, "notes")}")
+
+    outlived(path)
+    print(f"{count(db, "users")}")
+    for turn in range(21):
+        print(told(db, turn))
+
+    # Read only, and what another holds.
+    reader = sqlite.open(path, read_only=True, timeout=0.1)
+    held = db.transaction()
+    for sql in ["DELETE FROM users", "SELECT 1"]:
+        try:
+            print(f"{reader.run(sql)}")
+        except SqliteError as e:
+            print(f"{e.code} {e.reason}")
+    writer = sqlite.open(path, timeout=0.1)
+    try:
+        writer.run("DELETE FROM users")
+    except SqliteError as e:
+        print(f"{e.code} {e.reason}")
+    held.commit()
+    print(f"{writer.run("DELETE FROM users WHERE age = 18")}")
+    writer.run("CREATE TABLE p (id INTEGER PRIMARY KEY); CREATE TABLE c (p REFERENCES p (id))")
+    for file in ["/no/such/folder/x.db", ""]:
+        try:
+            _d = sqlite.open(file)
+        except SqliteError as e:
+            print(f"{e.code} {e.reason}")
+    try:
+        writer.run("INSERT INTO c VALUES (1)")
+    except SqliteError as e:
+        print(f"{e.code} {e.reason}")
+    memory = sqlite.open(":memory:")
+    print(f"{memory.query[i64]("SELECT 9223372036854775807")}")
+
+# expect: 1
+# expect: 2
+# expect: "bob'); DROP TABLE users; --" 17 None True False []
+# expect: "é\0z" 18 None False False []
+# expect: "ann" 31 9.5 True True [0, 255, 7]
+# expect: ['ann']
+# expect: 1
+# expect: ['ann']
+# expect: None
+# expect: [None, None, 9.5]
+# expect: 1 0
+# expect: [32]
+# expect: 3
+# expect: 2
+# expect: 19 UNIQUE constraint failed: notes.id 2
+# expect: this transaction is over
+# expect: no such table: nowhere: 3 4
+# expect: 3
+# expect: 1 table "users" already exists
+# expect: 1 no such table: user
+# expect: 0 this statement has 1 `?`, and the list 0
+# expect: 0 no field for `:low`
+# expect: 0 a list fills `?`, not `:low`, which takes a struct
+# expect: 0 a struct fills `:name`, not `?`, which takes a list
+# expect: 0 no column for the field `city`
+# expect: 0 row 1, `age`: 300 does not fit the field's type
+# expect: 0 row 1: expected a whole number, found a text
+# expect: 0 2 columns: a struct reads them
+# expect: 0 this statement gives no rows: `run` runs it
+# expect: 0 several statements: only `run`, without values, takes them
+# expect: 1 near "SELEC": syntax error
+# expect: 0 no statement
+# expect: 19 UNIQUE constraint failed: notes.id
+# expect: 0 no field `name` to be the key
+# expect: 0 two columns are named `name`: name one with `AS`
+# expect: 0 row 1: expected a text, found NULL
+# expect: 0 SQLite holds no NaN: use an `Optional`, and `None`
+# expect: 1 cannot start a transaction within a transaction
+# expect: 0 row 1: `boss` is not one of member, team-lead
+# expect: 8 attempt to write a readonly database
+# expect: 0
+# expect: 5 database is locked
+# expect: 1
+# expect: 14 /no/such/folder/x.db: unable to open database file
+# expect: 0 a database needs a path
+# expect: 19 FOREIGN KEY constraint failed
+# expect: [9223372036854775807]
