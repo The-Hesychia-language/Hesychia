@@ -1,7 +1,7 @@
-# crypto: hashes, keyed hashes (HMAC), signatures and comparison in constant time, through OpenSSL's
-# libcrypto, a library tried by many eyes: written again by hand, these lose to its checks
-# against timing and other side channels. `Keccak256` is the exception, written here, as OpenSSL
-# has it only since its version 3.2.
+# crypto: encryption, passwords, hashes, keyed hashes (HMAC), signatures and comparison in constant
+# time, through OpenSSL's libcrypto, a library tried by many eyes: written again by hand, these
+# lose to its checks against timing and other side channels. `Keccak256` and Argon2, for
+# passwords, are the exceptions, written in Hesychia, as OpenSSL has them only since its version 3.2.
 #
 #     import crypto
 #     import binary
@@ -19,6 +19,13 @@
 #     const signed: crypto.Signature = check crypto.sign(&digest, &key, Curve.Secp256k1)
 #     crypto.verify(&digest, &signed, &public, Curve.Secp256k1)      # True
 #
+#     const secret: Secret[vector[u8]] = crypto.random_key()
+#     const sealed: vector[u8] = check crypto.encrypt(&data, &secret)
+#     const again: vector[u8] = check crypto.decrypt(&sealed, &secret)
+#
+#     const stored: str = crypto.hash_password("correct horse")      # a text for a database
+#     check crypto.check_password("correct horse", &stored)          # True
+#
 # Building a program that imports `crypto` links libcrypto: OpenSSL's development files are
 # needed, as for TLS in `net`.
 
@@ -26,6 +33,7 @@ from io import IoError
 import binary
 import io
 import fs
+from crypto.argon2 import derive
 from u256 import U256
 
 # A hash function. `Sha256` is the common choice, and what checksums are most often published
@@ -39,9 +47,18 @@ manual enum Algo:
     Blake2b
     Keccak256
 
-# A curve to sign on. `Secp256k1` is that of Bitcoin, Ethereum and the chains built like them.
+# A curve to sign on. `Ed25519` is the common choice, with `sign_data` and `verify_data`;
+# `Secp256k1`, with `sign` and `verify`, is that of Bitcoin, Ethereum and the chains built like
+# them.
 manual enum Curve:
     Secp256k1
+    Ed25519
+
+# A way to encrypt. Both are safe: AES-256-GCM is the faster on processors that have
+# instructions for it, almost all of computers and phones, ChaCha20-Poly1305 on the others.
+manual enum Cipher:
+    Aes256Gcm
+    ChaCha20
 
 # A signature: two numbers, and `recovery`, from 0 to 3, which lets a reader find the public key
 # again from the signature and the digest, as Ethereum does to know who sent a transaction.
@@ -50,7 +67,7 @@ manual struct Signature:
     s: U256
     recovery: u8
 
-# A key that is not one, or a digest of the wrong length.
+# A key that is not one, a digest of the wrong length, or data that does not decrypt.
 manual struct CryptoError:
     reason: str
 
@@ -72,6 +89,18 @@ priv extern fn c_public_key(curve: i32, key: ptr[u8], out: ptr[u8]) -> i32
 priv extern fn c_sign(curve: i32, key: ptr[u8], digest: ptr[u8], out: ptr[u8], recovery: ptr[u8]) -> i32
 @symbol("hsy_crypto_verify")
 priv extern fn c_verify(curve: i32, public: ptr[u8], public_count: size, digest: ptr[u8], signature: ptr[u8]) -> i32
+@symbol("hsy_crypto_encrypt")
+priv extern fn c_encrypt(cipher: i32, key: ptr[u8], data: ptr[u8], count: size, out: ptr[u8]) -> i32
+@symbol("hsy_crypto_decrypt")
+priv extern fn c_decrypt(cipher: i32, key: ptr[u8], sealed: ptr[u8], count: size, out: ptr[u8]) -> i32
+@symbol("hsy_crypto_random")
+priv extern fn c_random(out: ptr[u8], count: size) -> i32
+@symbol("hsy_crypto_ed25519_public")
+priv extern fn c_ed25519_public(key: ptr[u8], out: ptr[u8]) -> i32
+@symbol("hsy_crypto_ed25519_sign")
+priv extern fn c_ed25519_sign(key: ptr[u8], data: ptr[u8], count: size, out: ptr[u8]) -> i32
+@symbol("hsy_crypto_ed25519_verify")
+priv extern fn c_ed25519_verify(public: ptr[u8], data: ptr[u8], count: size, signature: ptr[u8]) -> i32
 @symbol("hsy_same_bytes")
 priv extern fn same_bytes(a: ptr[u8], b: ptr[u8], count: size) -> bool
 
@@ -286,6 +315,8 @@ priv manual fn curve_code(curve: Curve) -> i32:
     match curve:
         case Curve.Secp256k1:
             return 0
+        case Curve.Ed25519:
+            return 1
 
 # The address of a private key's bytes, once their count is right.
 priv manual fn key_address(key: &Secret[vector[u8]]) -> ptr[u8] raises CryptoError:
@@ -302,13 +333,21 @@ priv manual fn confirm(result: i32) raises CryptoError:
 
 # A new private key, from the system's unpredictable bytes.
 manual fn new_key(curve: Curve) -> Secret[vector[u8]]:
+    if curve == Curve.Ed25519:
+        return random_key()
     mut key: Secret[vector[u8]] = Secret(zeros(NUMBER))
     if c_new_key(curve_code(curve), ptr(&mut key.revealed[0])) != 1:
         panic("crypto: OpenSSL could not make a key")
     return key
 
-# The public key of the private `key`: 65 bytes, 4 then its two coordinates.
+# The public key of the private `key`: on `Secp256k1` 65 bytes, 4 then its two coordinates; on
+# `Ed25519` 32.
 manual fn public_key(key: &Secret[vector[u8]], curve: Curve) -> vector[u8] raises CryptoError:
+    if curve == Curve.Ed25519:
+        mut short: vector[u8] = zeros(NUMBER)
+        if c_ed25519_public(check key_address(key), ptr(&mut short[0])) != 1:
+            panic("crypto: OpenSSL could not make the public key")
+        return short
     mut out: vector[u8] = zeros(POINT)
     check confirm(c_public_key(curve_code(curve), check key_address(key), ptr(&mut out[0])))
     return out
@@ -316,6 +355,8 @@ manual fn public_key(key: &Secret[vector[u8]], curve: Curve) -> vector[u8] raise
 # The signature of `digest`, 32 bytes such as `hash` gives, by the holder of `key`. Its `s` is the
 # lower of the two that would hold, as the chains ask.
 manual fn sign(digest: &vector[u8], key: &Secret[vector[u8]], curve: Curve) -> Signature raises CryptoError:
+    if curve == Curve.Ed25519:
+        raise CryptoError(reason="Ed25519 signs whole data, not a digest: use `sign_data`")
     if len(digest) != NUMBER:
         raise CryptoError(reason=f"a digest to sign has {NUMBER} bytes, not {len(digest)}")
     mut out: vector[u8] = zeros(2 * NUMBER)
@@ -326,11 +367,157 @@ manual fn sign(digest: &vector[u8], key: &Secret[vector[u8]], curve: Curve) -> S
 # Whether `signed` is a signature of `digest` by the holder of the private key of `public`, 65
 # bytes, or 33 in the short form; False for a public key or a digest that is not one.
 manual fn verify(digest: &vector[u8], signed: &Signature, public: &vector[u8], curve: Curve) -> bool:
+    if curve == Curve.Ed25519:
+        panic("crypto.verify: Ed25519 signs whole data, not a digest: use `verify_data`")
     if len(digest) != NUMBER or len(public) == 0:
         return False
     mut parts: vector[u8] = signed.r.to_bytes(binary.Order.Big)
     parts.extend(signed.s.to_bytes(binary.Order.Big))
     return c_verify(curve_code(curve), ptr(&public[0]), len(public), ptr(&digest[0]), ptr(&parts[0])) == 1
+
+# The signature of `data`, of any length, by the holder of `key`, made by `new_key(Curve.Ed25519)`:
+# 64 bytes, the same each time.
+manual fn sign_data(data: &vector[u8], key: &Secret[vector[u8]]) -> vector[u8] raises CryptoError:
+    mut out: vector[u8] = zeros(2 * NUMBER)
+    const none: vector[u8] = [0]
+    if c_ed25519_sign(check key_address(key), address_of(data, &none), len(data), ptr(&mut out[0])) != 1:
+        panic("crypto: OpenSSL could not sign")
+    return out
+
+# Whether `signature` is the one of `data` by the holder of the private key of `public`, an
+# Ed25519 key; False for a signature or a public key that is not one.
+manual fn verify_data(data: &vector[u8], signature: &vector[u8], public: &vector[u8]) -> bool:
+    if len(signature) != 2 * NUMBER or len(public) != NUMBER:
+        return False
+    const none: vector[u8] = [0]
+    return c_ed25519_verify(ptr(&public[0]), address_of(data, &none), len(data), ptr(&signature[0])) == 1
+
+# The address of `data`; that of `none` for no bytes, as C is given a valid address even then.
+priv manual fn address_of(data: &vector[u8], none: &vector[u8]) -> ptr[u8]:
+    if len(data) == 0:
+        return ptr(&none[0])
+    return ptr(&data[0])
+
+# --- encryption ---
+
+# What `encrypt` adds: a nonce before the data, a tag after.
+priv comptime NONCE: size = 12
+priv comptime TAG: size = 16
+
+priv manual fn cipher_code(cipher: Cipher) -> i32:
+    match cipher:
+        case Cipher.Aes256Gcm:
+            return 0
+        case Cipher.ChaCha20:
+            return 1
+
+# The address of the bytes of a key that encrypts, once their count is right.
+priv manual fn secret_address(key: &Secret[vector[u8]]) -> ptr[u8] raises CryptoError:
+    const count: size = len(key.revealed)
+    if count != NUMBER:
+        raise CryptoError(reason=f"a key to encrypt with has {NUMBER} bytes, not {count}: `random_key` or `password_key` make one")
+    return ptr(&key.revealed[0])
+
+# A new key to encrypt with, 32 unpredictable bytes.
+manual fn random_key() -> Secret[vector[u8]]:
+    mut key: Secret[vector[u8]] = Secret(zeros(NUMBER))
+    if c_random(ptr(&mut key.revealed[0]), NUMBER) != 1:
+        panic("crypto: OpenSSL could not make a key")
+    return key
+
+# `data` encrypted with `key`, 32 bytes: only a holder of the key can read it, and `decrypt`
+# refuses it if one bit of it was changed. It is 28 bytes longer than `data`: a nonce of 12,
+# drawn at random for each call, so that the same data never gives the same bytes, comes before,
+# and a tag of 16 after. A key serves for 4 billion calls at most, two nonces being then likely
+# enough to meet. Its length shows: that of the data.
+manual fn encrypt(data: &vector[u8], key: &Secret[vector[u8]], cipher: Cipher = Cipher.Aes256Gcm) -> vector[u8] raises CryptoError:
+    mut out: vector[u8] = zeros(NONCE + len(data) + TAG)
+    const none: vector[u8] = [0]
+    if c_encrypt(cipher_code(cipher), check secret_address(key), address_of(data, &none), len(data), ptr(&mut out[0])) != 1:
+        panic("crypto: OpenSSL could not encrypt")
+    return out
+
+# The data `encrypt` made `sealed` from, with the same `key` and `cipher`. Raises `CryptoError`
+# when it was changed or cut, or for another key: which of them cannot be told.
+manual fn decrypt(sealed: &vector[u8], key: &Secret[vector[u8]], cipher: Cipher = Cipher.Aes256Gcm) -> vector[u8] raises CryptoError:
+    const at: ptr[u8] = check secret_address(key)
+    if len(sealed) < NONCE + TAG:
+        raise CryptoError(reason=f"{len(sealed)} bytes: encrypted data has {NONCE + TAG} at least")
+    const count: size = len(sealed) - NONCE - TAG
+    mut out: vector[u8] = zeros(count)
+    mut none: vector[u8] = [0]
+    mut to: ptr[u8] = ptr(&mut none[0])
+    if count > 0:
+        to = ptr(&mut out[0])
+    if c_decrypt(cipher_code(cipher), at, ptr(&sealed[0]), count, to) != 1:
+        raise CryptoError(reason="another key, or data changed since it was encrypted")
+    return out
+
+# --- passwords ---
+
+# The settings of Argon2id: the second set RFC 9106 recommends, where 2 GiB for each password is
+# too much. `password_key` gives the same key only with the same settings: they never change
+# there. A text of `hash_password` holds its own.
+priv comptime MEMORY: size = 65536
+priv comptime PASSES: size = 3
+priv comptime LANES: size = 4
+
+# The most memory `check_password` takes, 4 GiB in KiB.
+priv comptime MOST_MEMORY: size = 4194304
+
+# A text to keep in place of `password`, in a database say, which does not let the password be
+# found again: `$argon2id$v=19$m=65536,t=3,p=4$...`, as other languages write and read it. It
+# holds a salt drawn at random, so that two who chose the same password have different texts. It
+# takes 64 MiB of memory and a good part of a second, on purpose: so does each try of an attacker.
+manual fn hash_password(password: &str) -> str:
+    mut salt: vector[u8] = zeros(16)
+    if c_random(ptr(&mut salt[0]), 16) != 1:
+        panic("crypto: OpenSSL could not make a salt")
+    const digest: Secret[vector[u8]] = derive(&password.bytes(), &salt, MEMORY, PASSES, LANES, NUMBER)
+    return f"$argon2id$v=19$m={MEMORY},t={PASSES},p={LANES}${bare(&salt)}${bare(&digest.revealed)}"
+
+# Base64 without its `=`, as these texts have it.
+priv manual fn bare(data: &vector[u8]) -> str:
+    return binary.to_base64(data).replace("=", "")
+
+# Whether `password` is the one `stored`, a text of `hash_password` or of another Argon2id
+# library, was made from. Raises `CryptoError` for a text that is not one.
+manual fn check_password(password: &str, stored: &str) -> bool raises CryptoError:
+    const parts: vector[str] = stored.split("$")
+    if len(parts) != 6 or parts[0] != "" or parts[1] != "argon2id" or parts[2] != "v=19":
+        raise CryptoError(reason="not a password hashed with Argon2id, version 19")
+    const settings: vector[str] = parts[3].split(",")
+    if len(settings) != 3:
+        raise CryptoError(reason="the settings of Argon2id are not `m=...,t=...,p=...`")
+    const memory: size = check setting(&settings[0], "m=")
+    const passes: size = check setting(&settings[1], "t=")
+    const lanes: size = check setting(&settings[2], "p=")
+    if lanes < 1 or passes < 1 or memory < 8 * lanes or memory > MOST_MEMORY:
+        raise CryptoError(reason="the settings of Argon2id are out of range")
+    try:
+        const salt: vector[u8] = check binary.from_base64(&parts[4])
+        const digest: vector[u8] = check binary.from_base64(&parts[5])
+        if len(digest) < 4:
+            raise CryptoError(reason="the digest of the password is cut")
+        return equal(&derive(&password.bytes(), &salt, memory, passes, lanes, len(digest)).revealed, &digest)
+    except binary.BinaryError as e:
+        raise CryptoError(reason=e.reason.copy())
+
+priv manual fn setting(text: &str, name: &str) -> size raises CryptoError:
+    if text.starts_with(name):
+        try:
+            return size(check u32(text.byte_slice(2, byte_len(text))))
+        except ParseError as _:
+            pass
+    raise CryptoError(reason="the settings of Argon2id are not `m=...,t=...,p=...`")
+
+# A key made from `password`, to encrypt with, the same each time for the same `salt`: 8 bytes at
+# least, 16 from `random.sys_bytes` being the common choice, drawn once and kept beside what is
+# encrypted, where it need not be secret. It takes the time and the memory of `hash_password`.
+manual fn password_key(password: &str, salt: &vector[u8]) -> Secret[vector[u8]] raises CryptoError:
+    if len(salt) < 8:
+        raise CryptoError(reason=f"a salt has 8 bytes at least, not {len(salt)}")
+    return derive(&password.bytes(), salt, MEMORY, PASSES, LANES, NUMBER)
 
 # The number held by the 32 bytes at `at`.
 priv manual fn number(data: &vector[u8], at: size) -> U256:

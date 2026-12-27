@@ -1,0 +1,296 @@
+# crypto.argon2: Argon2id (RFC 9106, version 1.3), for `crypto.hash_password` and
+# `crypto.password_key`, which choose its settings and check what they are given. Written here as
+# OpenSSL has it only since 3.2.
+#
+# It fills blocks of 1024 bytes, each mixed from the one before and from another found by its
+# number: whoever tries passwords needs all that memory for each. The memory is cut in lanes of
+# four slices; which blocks the first half of the first pass reads does not depend on the
+# password, so that the time taken by the memory says nothing of it.
+
+import binary
+from binary import Order
+
+# Overwrites with zeros, in a way the C compiler keeps.
+@symbol("hsy_wipe")
+priv extern fn wipe(at: ptr[u8], count: size)
+@symbol("malloc")
+priv extern fn c_malloc(count: size) -> Optional[ptr[u8]]
+@symbol("free")
+priv extern fn c_free(at: ptr[u8])
+
+# The words of a block, and the blocks a lane has at least.
+comptime WORDS: size = 128
+comptime SLICES: size = 4
+
+# --- BLAKE2b, of any length up to 64 bytes ----------------------------------------------------
+
+comptime START: array[u64, 8] = [
+    0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+    0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+]
+
+# The order in which each of the 10 rounds takes the 16 words of a block; the last two of the 12
+# take those of the first two again.
+comptime TAKEN: array[size, 160] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3,
+    11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4,
+    7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8,
+    9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13,
+    2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9,
+    12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11,
+    13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10,
+    6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5,
+    10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0,
+]
+
+# `x` turned to the right by `n` bits.
+priv manual fn turned(x: u64, n: u64) -> u64:
+    return (x >> n) | (x << (64 - n))
+
+priv manual fn stir(v: &mut array[u64, 16], a: size, b: size, c: size, d: size, x: u64, y: u64):
+    v[a] = v[a].wrapping_add(v[b]).wrapping_add(x)
+    v[d] = turned(v[d] ^ v[a], 32)
+    v[c] = v[c].wrapping_add(v[d])
+    v[b] = turned(v[b] ^ v[c], 24)
+    v[a] = v[a].wrapping_add(v[b]).wrapping_add(y)
+    v[d] = turned(v[d] ^ v[a], 16)
+    v[c] = v[c].wrapping_add(v[d])
+    v[b] = turned(v[b] ^ v[c], 63)
+
+# Mixes the 128 bytes of `data` at `at` (zeros past its end) into `h`; `done` counts the bytes so
+# far, these included.
+priv manual fn mix(h: &mut array[u64, 8], data: &vector[u8], at: size, done: size, last: bool):
+    mut m: array[u64, 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in range(at, min(&len(data), at + 128)):
+        m[(i - at) // 8] |= u64(data[i]) << u64((i - at) % 8 * 8)
+    mut v: array[u64, 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in range(8):
+        v[i] = h[i]
+        v[i + 8] = START[i]
+    v[12] ^= u64(done)
+    if last:
+        v[14] = ~v[14]
+    for round in range(12):
+        const r: size = size(round) % 10 * 16
+        stir(&mut v, 0, 4, 8, 12, m[TAKEN[r]], m[TAKEN[r + 1]])
+        stir(&mut v, 1, 5, 9, 13, m[TAKEN[r + 2]], m[TAKEN[r + 3]])
+        stir(&mut v, 2, 6, 10, 14, m[TAKEN[r + 4]], m[TAKEN[r + 5]])
+        stir(&mut v, 3, 7, 11, 15, m[TAKEN[r + 6]], m[TAKEN[r + 7]])
+        stir(&mut v, 0, 5, 10, 15, m[TAKEN[r + 8]], m[TAKEN[r + 9]])
+        stir(&mut v, 1, 6, 11, 12, m[TAKEN[r + 10]], m[TAKEN[r + 11]])
+        stir(&mut v, 2, 7, 8, 13, m[TAKEN[r + 12]], m[TAKEN[r + 13]])
+        stir(&mut v, 3, 4, 9, 14, m[TAKEN[r + 14]], m[TAKEN[r + 15]])
+    for i in range(8):
+        h[i] ^= v[i] ^ v[i + 8]
+
+priv manual fn blake2b(data: &vector[u8], length: size) -> vector[u8]:
+    mut h: array[u64, 8] = START.copy()
+    h[0] ^= 0x01010000 ^ u64(length)
+    mut at: size = 0
+    while len(data) - at > 128:
+        mix(&mut h, data, at, at + 128, False)
+        at += 128
+    mix(&mut h, data, at, len(data), True)
+    mut out: vector[u8] = []
+    for i in range(length):
+        out.push(u8((h[i // 8] >> u64(i % 8 * 8)) & 255))
+    return out
+
+# A digest of any length: of more than 64 bytes, the first halves of digests of each other.
+priv manual fn stretched(data: &vector[u8], length: size) -> vector[u8]:
+    mut start: vector[u8] = []
+    push_u32(&mut start, length)
+    for b in data:
+        start.push(b)
+    if length <= 64:
+        return blake2b(&start, length)
+    mut out: vector[u8] = []
+    mut last: vector[u8] = blake2b(&start, 64)
+    while length - len(out) > 64:
+        out.extend(last[0:32])
+        const left: size = length - len(out)
+        last = blake2b(&last, 64 if left > 64 else left)
+    out.extend(last)
+    return out
+
+priv manual fn push_u32(out: &mut vector[u8], value: size):
+    for i in range(4):
+        out.push(u8((value >> (8 * size(i))) & 255))
+
+# --- blocks -----------------------------------------------------------------------------------
+
+# A block of zeros.
+comptime ZEROS: array[u64, 128] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]
+
+# BLAKE2b's sum, with a product, which costs as much to a chip made for it.
+priv manual fn blended(a: u64, b: u64) -> u64:
+    return a.wrapping_add(b).wrapping_add(((a & 0xffffffff) * (b & 0xffffffff)).wrapping_mul(2))
+
+priv manual fn quarter(v: ptr[u64], a: size, b: size, c: size, d: size):
+    v[a] = blended(v[a], v[b])
+    v[d] = turned(v[d] ^ v[a], 32)
+    v[c] = blended(v[c], v[d])
+    v[b] = turned(v[b] ^ v[c], 24)
+    v[a] = blended(v[a], v[b])
+    v[d] = turned(v[d] ^ v[a], 16)
+    v[c] = blended(v[c], v[d])
+    v[b] = turned(v[b] ^ v[c], 63)
+
+# Mixes 16 words of a block: 8 pairs, the first at `at`, each `step` after the one before.
+priv manual fn mix_pairs(v: ptr[u64], at: size, step: size):
+    const p: ptr[u64] = v + at
+    const s: size = step
+    quarter(p, 0, 2 * s, 4 * s, 6 * s)
+    quarter(p, 1, 2 * s + 1, 4 * s + 1, 6 * s + 1)
+    quarter(p, s, 3 * s, 5 * s, 7 * s)
+    quarter(p, s + 1, 3 * s + 1, 5 * s + 1, 7 * s + 1)
+    quarter(p, 0, 2 * s + 1, 5 * s, 7 * s + 1)
+    quarter(p, 1, 3 * s, 5 * s + 1, 6 * s)
+    quarter(p, s, 3 * s + 1, 4 * s, 6 * s + 1)
+    quarter(p, s + 1, 2 * s, 4 * s + 1, 7 * s)
+
+# Writes the block mixed from `x` and `y` to `out`, over what it held or, with `add`, xored with it.
+priv manual fn fill(out: ptr[u64], x: ptr[u64], y: ptr[u64], add: bool):
+    mut mixed: array[u64, 128] = ZEROS.copy()
+    const q: ptr[u64] = ptr(&mut mixed[0])
+    if add:
+        for i in range(WORDS):
+            const w: u64 = x[i] ^ y[i]
+            q[i] = w
+            out[i] ^= w
+    else:
+        for i in range(WORDS):
+            const w: u64 = x[i] ^ y[i]
+            q[i] = w
+            out[i] = w
+    for row in range(8):
+        mix_pairs(q, size(row) * 16, 2)
+    for column in range(8):
+        mix_pairs(q, size(column) * 2, 16)
+    for i in range(WORDS):
+        out[i] ^= q[i]
+
+# --- the memory -------------------------------------------------------------------------------
+
+priv manual struct Memory(Drop):
+    at: ptr[u64]
+    lanes: size
+    # The blocks of a lane, and of one of its slices.
+    length: size
+    slice: size
+    passes: size
+
+    method block(&self, lane: size, i: size) -> ptr[u64]:
+        return self.at + (lane * self.length + i) * WORDS
+
+    method drop(&mut self):
+        wipe(ptr[u8](self.at), self.lanes * self.length * WORDS * 8)
+        c_free(ptr[u8](self.at))
+
+# The numbers that choose the blocks read, where they do not depend on the password: 128 at a
+# time, of the pass, the lane and the slice.
+priv manual fn draw(m: &Memory, pass_: size, lane: size, slice: size, turn: size, out: &mut array[u64, 128]):
+    const zero: array[u64, 128] = ZEROS.copy()
+    mut asked: array[u64, 128] = ZEROS.copy()
+    asked[0] = u64(pass_)
+    asked[1] = u64(lane)
+    asked[2] = u64(slice)
+    asked[3] = u64(m.lanes * m.length)
+    asked[4] = u64(m.passes)
+    asked[5] = 2
+    asked[6] = u64(turn)
+    mut first: array[u64, 128] = ZEROS.copy()
+    fill(ptr(&mut first[0]), ptr(&zero[0]), ptr(&asked[0]), False)
+    fill(ptr(&mut out[0]), ptr(&zero[0]), ptr(&first[0]), False)
+
+# The place, in the lane it is read from, of the block `chosen` stands for: among those written
+# already, the latest more often. `own` when that lane is the one being written, at `i`.
+priv manual fn place(m: &Memory, pass_: size, slice: size, i: size, own: bool, chosen: u64) -> size:
+    mut count: size = m.length - m.slice
+    mut start: size = 0
+    if pass_ == 0:
+        count = slice * m.slice
+    else:
+        start = (slice + 1) % SLICES * m.slice
+    if own:
+        count = count + i - 1
+    elif i == 0:
+        count -= 1
+    const low: u64 = chosen & 0xffffffff
+    const back: size = size((u64(count) * ((low * low) >> 32)) >> 32)
+    return (start + count - 1 - back) % m.length
+
+priv manual fn fill_slice(m: &Memory, pass_: size, lane: size, slice: size):
+    const drawn: bool = pass_ == 0 and slice < SLICES // 2
+    mut numbers: array[u64, 128] = ZEROS.copy()
+    # The first two blocks of a lane are written before.
+    mut first: size = 0
+    if pass_ == 0 and slice == 0:
+        first = 2
+        draw(m, pass_, lane, slice, 1, &mut numbers)
+    for i in range(first, m.slice):
+        const here: size = slice * m.slice + i
+        const before: ptr[u64] = m.block(lane, (here + m.length - 1) % m.length)
+        mut chosen: u64 = before[0]
+        if drawn:
+            if i % WORDS == 0:
+                draw(m, pass_, lane, slice, i // WORDS + 1, &mut numbers)
+            chosen = numbers[i % WORDS]
+        mut from_lane: size = size((chosen >> 32) % u64(m.lanes))
+        if pass_ == 0 and slice == 0:
+            from_lane = lane
+        const read: ptr[u64] = m.block(from_lane, place(m, pass_, slice, i, from_lane == lane, chosen))
+        fill(m.block(lane, here), before, read, pass_ > 0)
+
+# `length` bytes made from `password` and `salt`, in `memory` KiB (8 for each lane at least) gone
+# through `passes` times, in `lanes` lanes.
+manual fn derive(password: &vector[u8], salt: &vector[u8], memory: size, passes: size, lanes: size, length: size) -> Secret[vector[u8]]:
+    if lanes == 0 or passes == 0 or memory < 8 * lanes or length < 4:
+        panic("crypto.argon2: settings out of range")
+    mut asked: Secret[vector[u8]] = Secret([])
+    for value in [lanes, length, memory, passes, 0x13, 2, len(password)]:
+        push_u32(&mut asked.revealed, value)
+    asked.revealed.extend(password.copy())
+    push_u32(&mut asked.revealed, len(salt))
+    asked.revealed.extend(salt.copy())
+    push_u32(&mut asked.revealed, 0)
+    push_u32(&mut asked.revealed, 0)
+    mut seed: Secret[vector[u8]] = Secret(blake2b(&asked.revealed, 64))
+    const slice: size = memory // (SLICES * lanes)
+    const count: size = slice * SLICES * lanes
+    const taken: Optional[ptr[u8]] = c_malloc(count * WORDS * 8)
+    if taken is None:
+        panic("out of memory")
+    const m: Memory = Memory(at=ptr[u64](taken), lanes=lanes, length=slice * SLICES, slice=slice, passes=passes)
+    for lane in range(lanes):
+        for i in range(2):
+            mut start: vector[u8] = seed.revealed.copy()
+            push_u32(&mut start, size(i))
+            push_u32(&mut start, lane)
+            const bytes: vector[u8] = stretched(&start, WORDS * 8)
+            write_words(m.block(lane, size(i)), &bytes)
+    for pass_ in range(passes):
+        for part in range(SLICES):
+            # Lanes read each other's slices only once they are all written.
+            parallel for lane in range(lanes):
+                fill_slice(&m, pass_, lane, part)
+    mut all: vector[u8] = []
+    for i in range(WORDS):
+        mut word: u64 = 0
+        for lane in range(lanes):
+            word ^= m.block(lane, m.length - 1)[i]
+        binary.push_u64(&mut all, word, Order.Little)
+    return Secret(stretched(&all, length))
+
+priv manual fn write_words(to: ptr[u64], bytes: &vector[u8]):
+    for i in range(WORDS):
+        mut word: u64 = 0
+        for j in range(8):
+            word |= u64(bytes[i * 8 + size(j)]) << u64(8 * j)
+        to[i] = word

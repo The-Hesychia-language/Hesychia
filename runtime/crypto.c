@@ -5,6 +5,7 @@
 #include <openssl/hmac.h>
 #include <openssl/obj_mac.h>
 #include <openssl/param_build.h>
+#include <openssl/rand.h>
 
 /* The digest of `crypto.Algo`, in the order of its variants. */
 static const EVP_MD* hsy_crypto_md(int32_t algo) {
@@ -243,4 +244,94 @@ int32_t hsy_crypto_verify(int32_t curve, const uint8_t* point, size_t point_len,
     EVP_PKEY_free(pkey);
     EC_GROUP_free(group);
     return result;
+}
+
+/* Encryption that also proves the data untouched. `out` holds the nonce, 12 random bytes, then as
+   many bytes as `data`, then the tag, 16 bytes. */
+#define HSY_NONCE 12
+#define HSY_TAG 16
+
+/* The cipher of `crypto.Cipher`, in the order of its variants; both take a key of 32 bytes. */
+static const EVP_CIPHER* hsy_crypto_cipher(int32_t cipher) {
+    return cipher == 0 ? EVP_aes_256_gcm() : EVP_chacha20_poly1305();
+}
+
+/* `n` bytes through `ctx`, in parts: OpenSSL counts them in an `int`. */
+static bool hsy_crypto_through(EVP_CIPHER_CTX* ctx, uint8_t* out, const uint8_t* in, size_t n) {
+    while (n > 0) {
+        int part = n > (1 << 30) ? 1 << 30 : (int)n, written = 0;
+        if (EVP_CipherUpdate(ctx, out, &written, in, part) != 1 || written != part) return false;
+        out += part;
+        in += part;
+        n -= (size_t)part;
+    }
+    return true;
+}
+
+int32_t hsy_crypto_encrypt(int32_t cipher, const uint8_t* key, const uint8_t* data, size_t n, uint8_t* out);
+int32_t hsy_crypto_encrypt(int32_t cipher, const uint8_t* key, const uint8_t* data, size_t n, uint8_t* out) {
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    uint8_t rest[EVP_MAX_BLOCK_LENGTH];
+    int last = 0;
+    bool ok = ctx && RAND_bytes(out, HSY_NONCE) == 1
+        && EVP_CipherInit_ex(ctx, hsy_crypto_cipher(cipher), NULL, key, out, 1) == 1
+        && hsy_crypto_through(ctx, out + HSY_NONCE, data, n)
+        && EVP_CipherFinal_ex(ctx, rest, &last) == 1 && last == 0
+        && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, HSY_TAG, out + HSY_NONCE + n) == 1;
+    EVP_CIPHER_CTX_free(ctx);
+    return ok;
+}
+
+/* The reverse, `n` counting the bytes without the nonce and the tag; 0, `out` full of zeros,
+   when the tag does not hold. */
+int32_t hsy_crypto_decrypt(int32_t cipher, const uint8_t* key, const uint8_t* sealed, size_t n, uint8_t* out);
+int32_t hsy_crypto_decrypt(int32_t cipher, const uint8_t* key, const uint8_t* sealed, size_t n, uint8_t* out) {
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    uint8_t rest[EVP_MAX_BLOCK_LENGTH], tag[HSY_TAG];
+    int last = 0;
+    memcpy(tag, sealed + HSY_NONCE + n, HSY_TAG);
+    bool ok = ctx && EVP_CipherInit_ex(ctx, hsy_crypto_cipher(cipher), NULL, key, sealed, 0) == 1
+        && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, HSY_TAG, tag) == 1
+        && hsy_crypto_through(ctx, out, sealed + HSY_NONCE, n)
+        && EVP_CipherFinal_ex(ctx, rest, &last) == 1 && last == 0;
+    EVP_CIPHER_CTX_free(ctx);
+    if (!ok) OPENSSL_cleanse(out, n);
+    return ok;
+}
+
+/* Bytes for a key, from OpenSSL's generator of secrets. */
+int32_t hsy_crypto_random(uint8_t* out, size_t n);
+int32_t hsy_crypto_random(uint8_t* out, size_t n) { return RAND_priv_bytes(out, (int)n) == 1; }
+
+/* Ed25519: keys of 32 bytes, signatures of 64, of data of any length. 0 when OpenSSL fails. */
+int32_t hsy_crypto_ed25519_public(const uint8_t* key, uint8_t* out);
+int32_t hsy_crypto_ed25519_public(const uint8_t* key, uint8_t* out) {
+    EVP_PKEY* pkey = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, NULL, key, 32);
+    size_t n = 32;
+    int ok = pkey && EVP_PKEY_get_raw_public_key(pkey, out, &n) == 1 && n == 32;
+    EVP_PKEY_free(pkey);
+    return ok;
+}
+
+int32_t hsy_crypto_ed25519_sign(const uint8_t* key, const uint8_t* data, size_t n, uint8_t* out);
+int32_t hsy_crypto_ed25519_sign(const uint8_t* key, const uint8_t* data, size_t n, uint8_t* out) {
+    EVP_PKEY* pkey = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, NULL, key, 32);
+    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+    size_t length = 64;
+    int ok = pkey && ctx && EVP_DigestSignInit(ctx, NULL, NULL, NULL, pkey) == 1
+        && EVP_DigestSign(ctx, out, &length, data, n) == 1 && length == 64;
+    EVP_MD_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+    return ok;
+}
+
+int32_t hsy_crypto_ed25519_verify(const uint8_t* point, const uint8_t* data, size_t n, const uint8_t* signature);
+int32_t hsy_crypto_ed25519_verify(const uint8_t* point, const uint8_t* data, size_t n, const uint8_t* signature) {
+    EVP_PKEY* pkey = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, NULL, point, 32);
+    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+    int ok = pkey && ctx && EVP_DigestVerifyInit(ctx, NULL, NULL, NULL, pkey) == 1
+        && EVP_DigestVerify(ctx, signature, 64, data, n) == 1;
+    EVP_MD_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+    return ok;
 }
