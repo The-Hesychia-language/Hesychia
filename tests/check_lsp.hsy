@@ -54,10 +54,14 @@ manual struct Session:
 
 # A session on the program, or on `text`, opened as an editor opens it.
 manual fn open(path: &str, text: &str) -> Session:
+    return open_with(path, text, "null")
+
+# The same, with the options of the editor's settings.
+manual fn open_with(path: &str, text: &str, options: &str) -> Session:
     mut s: Session = Session(uri="file://" + path.replace("\\", "/"), out="", next=0, results=dict(), diagnostics=dict())
     if not s.uri.starts_with("file:///"):
         s.uri = "file:///" + s.uri.byte_slice(7, byte_len(s.uri))
-    _ = s.request("initialize", "{\"capabilities\":{}}")
+    _ = s.request("initialize", &f"{{\"capabilities\":{{}},\"initializationOptions\":{options}}}")
     s.notify("textDocument/didOpen", &f"{{\"textDocument\":{{\"uri\":{json_text(&s.uri)},\"languageId\":\"hesychia\",\"version\":1,\"text\":{json_text(text)}}}}}")
     return s
 
@@ -397,6 +401,52 @@ manual fn signature_help_follows_the_cursor(c: &mut Check, dir: &str, path: &str
         const shown: str = signature(&s, asked[i])
         c.expect(shown == cases[i][1], &f"signature at {cases[i][0]}: {shown}")
 
+comptime HINTED: str = "from io import print\n\nmanaged struct Pair:\n    name: str\n\nmanaged fn main():\n    p = Pair(\"é😀\")\n    n = 1\n    n = 2.5\n    q = p\n    all = [p.name for i in range(2)]\n    for word in all:\n        print(word)\n    a, b = (\"é😀\", n)\n    print(f\"{a}{b}{q.name}{p.name}\")\n"
+
+# The text with its hints in it, between `<` and `>`: the labels of a line, last one first, are
+# put where they stand. No line of `HINTED` has a wide character before a hint.
+manual fn with_hints(text: &str, hints: &Value) -> str:
+    mut lines: vector[str] = text.split("\n")
+    match hints:
+        case Value.List(items):
+            mut col: size = 200
+            while col > 0:
+                col -= 1
+                for item in items:
+                    if size(number_member(item, "position.character")) == col:
+                        const at: size = size(number_member(item, "position.line"))
+                        const line: str = lines[at].copy()
+                        lines[at] = f"{line[0:col]}<{text_member(item, "label")}>{line[col:len(line)]}"
+        case _:
+            pass
+    return "\n".join(&lines)
+
+manual fn ask_hints(s: &mut Session, text: &str) -> size:
+    const last: size = len(text.split("\n"))
+    return s.request("textDocument/inlayHint", &f"{{\"textDocument\":{{\"uri\":{json_text(&s.uri)}}},\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":{last},\"character\":0}}}}}}")
+
+manual fn hints_show_what_is_not_written(c: &mut Check, dir: &str, path: &str):
+    mut s: Session = open(path, &HINTED)
+    const shown: size = ask_hints(&mut s, &HINTED)
+    const typed: str = HINTED.replace("    q = p\n", "    p.\n    q = p\n")
+    s.change(&typed)
+    const kept: size = ask_hints(&mut s, &typed)
+    if not finish(c, &mut s, dir):
+        return
+    const all: str = with_hints(&HINTED, &s.result(shown))
+    for each in ["    p<: Pair> = ", "    n<: f64> = 1\n    n = 2.5\n", "    q<: Pair> = p\n", "    all<: vector[str]> = [p.name for i<: i32> in", "    for word<: str> in all:", "    a<: str>, b<: f64> = ", "    name: str\n"]:
+        c.expect(all.contains(&each), &f"no {each} in the hints:\n{all}")
+    const while_typing: str = with_hints(&typed, &s.result(kept))
+    c.expect(while_typing.contains("    p.\n    q<: Pair> = p\n") and while_typing.contains("    for word<: str> in all:"), &f"hints under a line being typed:\n{while_typing}")
+
+manual fn hints_show_copies_when_asked(c: &mut Check, dir: &str, path: &str):
+    mut s: Session = open_with(path, &HINTED, "{\"inlayHints\":{\"copies\":true}}")
+    const shown: size = ask_hints(&mut s, &HINTED)
+    if not finish(c, &mut s, dir):
+        return
+    const all: str = with_hints(&HINTED, &s.result(shown))
+    c.expect(all.contains("    q<: Pair> = p<.copy()>\n") and all.contains("[p.name<.copy()> for"), &f"the copies in the hints:\n{all}")
+
 manual fn check_lsp(c: &mut Check):
     const dir: str = workspace(c, "lsp")
     const path: str = fs.join(&dir, "main.hsy")
@@ -411,3 +461,5 @@ manual fn check_lsp(c: &mut Check):
     every_error_is_shown(c, &dir, &path)
     an_error_has_no_echo(c, &dir, &path)
     signature_help_follows_the_cursor(c, &dir, &path)
+    hints_show_what_is_not_written(c, &dir, &path)
+    hints_show_copies_when_asked(c, &dir, &path)

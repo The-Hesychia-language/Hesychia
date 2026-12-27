@@ -1,0 +1,197 @@
+# Inlay hints: what the compiler adds to the code, shown in it by the editor. The type of each
+# variable that is declared without one; and, when asked for, the copies `managed` inserts.
+
+from text import decode
+from tables import RefTarget
+from lsp_analysis import Analysis, Kind
+from lsp_brackets import open_brackets
+from lsp_text import lines_of, line_at, find_word, is_word_char
+
+# A longer type is cut, and shown whole when it is pointed at.
+priv comptime MAX_TYPE: size = 40
+
+# `col`: from 1, in characters; the hint stands before the character there.
+manual struct Hint:
+    line: u32
+    col: u32
+    label: str
+    tooltip: str
+    is_type: bool
+
+# A variable, where it is declared, and its type.
+manual struct Declared:
+    line: u32
+    col: u32
+    name: str
+    ty: str
+
+# The lines the text in the editor shares with the one a look read: all those before the first
+# change, `before` of them, and all those after the last one, moved with them.
+manual struct Shared:
+    before: size
+    after: size
+    seen: size
+    shown: size
+
+    # The line in the editor of a line of the look; None when it changed. Both from 1.
+    method line(&self, line: u32) -> Optional[u32]:
+        if size(line) <= self.before:
+            return line
+        if size(line) > self.seen - self.after and size(line) <= self.seen:
+            return u32(size(line) + self.shown - self.seen)
+        return None
+
+manual fn shared_lines(seen: &vector[str], shown: &vector[str]) -> Shared:
+    const least: size = min(&len(seen), len(shown))
+    mut before: size = 0
+    while before < least and seen[before] == shown[before]:
+        before += 1
+    mut after: size = 0
+    while after < least - before and seen[len(seen) - 1 - after] == shown[len(shown) - 1 - after]:
+        after += 1
+    return Shared(before=before, after=after, seen=len(seen), shown=len(shown))
+
+# The hints of the lines `first` to `last` of `now`, the text in the editor, from what `a` read.
+# A line that changed since has none.
+manual fn inlay_hints(a: &Analysis, now: &str, first: u32, last: u32, copies: bool) -> vector[Hint]:
+    const shown: vector[str] = lines_of(now)
+    const shared: Shared = shared_lines(&lines_of(&a.text(a.file)), &shown)
+    mut hints: vector[Hint] = []
+    for d in declared(a).values():
+        const line: Optional[u32] = shared.line(d.line)
+        if line is not None and line >= first and line <= last:
+            add_type(a, &shown[size(line) - 1], line, &d, &mut hints)
+    if copies:
+        for each in &a.copies:
+            const line: Optional[u32] = shared.line(each.diagnostic.span.line)
+            if each.file == a.file and line is not None and line >= first and line <= last:
+                add_copy(&shown[size(line) - 1], line, each.diagnostic.span.col, &each.diagnostic.message, &mut hints)
+    return hints
+
+# The variables of the file, by place and name: those of a tuple have the place of the first. A `managed` function is
+# read more than once, and its variables may be widened: the last type is the one they have.
+manual fn declared(a: &Analysis) -> dict[str, Declared]:
+    mut found: dict[str, Declared] = dict()
+    for r in &a.refs:
+        if r.at.file != a.file:
+            continue
+        match &r.target:
+            case RefTarget.Local(declared, ty):
+                if declared.file == a.file and declared.line == r.at.line and declared.col == r.at.col:
+                    found[f"{r.at.line}:{r.at.col}:{r.name}"] = Declared(line=r.at.line, col=r.at.col, name=r.name.copy(), ty=ty.copy())
+            case _:
+                pass
+    return found
+
+manual fn add_type(a: &Analysis, text: &str, line: u32, d: &Declared, hints: &mut vector[Hint]):
+    if d.name == "self" or d.name.starts_with("_"):
+        return
+    const start: Optional[u32] = name_place(text, d)
+    if start is None:
+        return
+    const chars: vector[u32] = decode(text)
+    const end: size = word_end(&chars, size(start) - 1)
+    if not lacks_type(text, &chars, end):
+        return
+    mut ty: str = d.ty.copy()
+    if is_managed(a, d.line):
+        ty = without_reference(&ty)
+    mut label: str = f": {ty}"
+    mut tooltip: str = ""
+    if len(ty) > MAX_TYPE:
+        label = f": {ty[0:MAX_TYPE]}…"
+        tooltip = ty
+    # The value of a comprehension may declare its variable twice.
+    for each in hints:
+        if each.line == line and size(each.col) == end + 1:
+            return
+    hints.push(Hint(line=line, col=u32(end + 1), label=label, tooltip=tooltip, is_type=True))
+
+# Where a variable is named on the line that declares it. The variable of a comprehension has
+# the place of its value: it is named after the `for`. Another one in brackets is a part of a
+# pattern, or has its type written further on: then there is no place.
+manual fn name_place(text: &str, d: &Declared) -> Optional[u32]:
+    const start: Optional[u32] = find_word(text, &d.name, d.col)
+    if start is None:
+        return None
+    if text.strip().starts_with("case ") or len(open_brackets(&[text[0:size(start) - 1]])) == 0:
+        return start
+    mut from_col: u32 = d.col
+    while True:
+        const loop: Optional[u32] = find_word(text, "for", from_col)
+        if loop is None:
+            return None
+        const named: Optional[u32] = find_word(text, &d.name, loop + 3)
+        const ends: Optional[u32] = find_word(text, "in", loop + 3)
+        if named is not None and ends is not None and named < ends:
+            return named
+        from_col = loop + 3
+
+# Whether the line is in a `managed` function, or in a method of a `managed` struct or enum.
+manual fn is_managed(a: &Analysis, line: u32) -> bool:
+    const text: str = a.text(a.file)
+    mut header: u32 = 0
+    for d in &a.decls:
+        # A method says no level: its type does.
+        const says: bool = d.kind == Kind.Function or d.kind == Kind.Struct or d.kind == Kind.Enum
+        if d.file == a.file and says and d.span.line <= line and d.span.line > header:
+            header = d.span.line
+    return header > 0 and " managed " in f" {line_at(&text, header).strip()}"
+
+# A `managed` variable that lends a value: the code never says so.
+manual fn without_reference(ty: &str) -> str:
+    if ty.starts_with("&mut "):
+        return ty.byte_slice(5, byte_len(ty))
+    if ty.starts_with("&"):
+        return ty.byte_slice(1, byte_len(ty))
+    return ty.copy()
+
+# Whether what follows a name declares it without a type: `x = 1`, `a, b = pair`, `for x in v`.
+# In `name: T` it is said; elsewhere, as in the value of a comprehension over several lines, the
+# name is only used. A `case` or a `with` line ends with the `:` that may follow.
+manual fn lacks_type(text: &str, chars: &vector[u32], end: size) -> bool:
+    const code: str = text.strip()
+    if code.starts_with("with ") or code.starts_with("case "):
+        return True
+    mut next: size = end
+    while next < len(chars) and chars[next] == 32:
+        next += 1
+    if next >= len(chars):
+        return False
+    const equals: bool = chars[next] == 61 and (next + 1 >= len(chars) or chars[next + 1] != 61)
+    const loop: Optional[u32] = find_word(text, "in", u32(next + 1))
+    return equals or chars[next] == 44 or (loop is not None and size(loop) == next + 1)
+
+manual fn add_copy(text: &str, line: u32, col: u32, why: &str, hints: &mut vector[Hint]):
+    const chars: vector[u32] = decode(text)
+    const end: Optional[size] = value_end(&chars, size(col) - 1)
+    if end is not None:
+        hints.push(Hint(line=line, col=u32(end + 1), label=".copy()", tooltip=why.copy(), is_type=False))
+
+# Where the last part of a value ends, from its start: a name, `.field`, or the brackets of an
+# index.
+manual fn value_end(chars: &vector[u32], from_index: size) -> Optional[size]:
+    mut start: size = from_index
+    if start < len(chars) and chars[start] == 46:
+        start += 1
+    if start >= len(chars):
+        return None
+    if is_word_char(chars[start]):
+        return word_end(chars, start)
+    if chars[start] != 91:
+        return None
+    mut depth: i32 = 0
+    for i in range(start, len(chars)):
+        if chars[i] == 91:
+            depth += 1
+        elif chars[i] == 93:
+            depth -= 1
+        if depth == 0:
+            return i + 1
+    return None
+
+manual fn word_end(chars: &vector[u32], start: size) -> size:
+    mut end: size = start
+    while end < len(chars) and is_word_char(chars[end]):
+        end += 1
+    return end

@@ -15,6 +15,7 @@ from mark import mark_at
 from lsp_text import uri_to_path, path_to_uri, line_at, from_utf16, to_utf16, same_line
 from lsp_query import Hit, hit_at, hover, definition
 from lsp_complete import Item, complete
+from lsp_hints import Hint, inlay_hints
 from lsp_signature import Help, signature_help
 
 comptime VERSION: str = "0.2.0"
@@ -30,6 +31,8 @@ manual struct Doc:
 manual struct Server:
     docs: dict[str, Doc]
     dirty: vector[str]
+    # The editor asked for the copies of `managed` code among the hints.
+    shows_copies: bool
 
 # Standard input, read in blocks: what came in at once is answered together.
 manual struct Input:
@@ -45,7 +48,7 @@ manual fn run() -> i32:
         _ = c_setmode(0, 32768)
         _ = c_setmode(1, 32768)
     mut input: Input = Input(buffer=[], at=0, ended=False)
-    mut server: Server = Server(docs=dict(), dirty=[])
+    mut server: Server = Server(docs=dict(), dirty=[], shows_copies=False)
     while True:
         const message: Optional[Value] = read_message(&mut input)
         if message is None:
@@ -69,6 +72,8 @@ manual fn run() -> i32:
             mut name: str = ""
             if asked is not None:
                 name = asked
+            if name == "initialize":
+                server.shows_copies = asks_for_copies(&params)
             answer(&server, &id, &name, &params)
 
 # JSON-RPC.
@@ -204,6 +209,17 @@ manual fn number_field(value: &Value, key: &str) -> Optional[u32]:
         case _:
             return None
 
+# `initializationOptions.inlayHints.copies`, set in the editor's settings.
+manual fn asks_for_copies(params: &Value) -> bool:
+    const options: Optional[Value] = field(params, "initializationOptions")
+    if options is None:
+        return False
+    const hints: Optional[Value] = field(&options, "inlayHints")
+    if hints is None:
+        return False
+    const copies: Optional[Value] = field(&hints, "copies")
+    return copies is not None and copies == Value.Bool(True)
+
 # `params.textDocument.uri`.
 manual fn uri_of(params: &Value) -> str:
     const document: Optional[Value] = field(params, "textDocument")
@@ -298,13 +314,15 @@ manual fn answer(server: &Server, id: &Value, asked: &str, params: &Value):
         reply(id, &completion_of(server, params))
     elif asked == "textDocument/signatureHelp":
         reply(id, &signature_of(server, params))
+    elif asked == "textDocument/inlayHint":
+        reply(id, &hints_of(server, params))
     else:
         const message: str = quoted(&f"`{asked}` is not supported")
         send(&f"{{\"jsonrpc\":\"2.0\",\"id\":{json.to_text(id)},\"error\":{{\"code\":-32601,\"message\":{message}}}}}")
 
 manual fn capabilities() -> str:
     const sync: str = "{\"openClose\":true,\"change\":1,\"save\":true}"
-    const provided: str = f"{{\"textDocumentSync\":{sync},\"hoverProvider\":true,\"definitionProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\"]}},\"signatureHelpProvider\":{{\"triggerCharacters\":[\"(\",\",\"]}}}}"
+    const provided: str = f"{{\"textDocumentSync\":{sync},\"hoverProvider\":true,\"inlayHintProvider\":true,\"definitionProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\"]}},\"signatureHelpProvider\":{{\"triggerCharacters\":[\"(\",\",\"]}}}}"
     return f"{{\"capabilities\":{provided},\"serverInfo\":{{\"name\":\"hsy\",\"version\":{quoted(&VERSION)}}}}}"
 
 # The file and the cursor of a request: its URI, and (line, column) from 1 in characters.
@@ -441,6 +459,51 @@ manual fn help_text(help: &Help) -> str:
     if byte_len(help.doc) > 0:
         signature += f",\"documentation\":{{\"kind\":\"markdown\",\"value\":{quoted(&help.doc)}}}"
     return f"{{\"signatures\":[{signature}}}],\"activeSignature\":0,\"activeParameter\":{help.active}}}"
+
+# The latest look first. In a function with an error, it does not know the types after it: those
+# of the last look without errors stay, so that the text does not move at each key.
+manual fn hints_of(server: &Server, params: &Value) -> str:
+    const uri: str = uri_of(params)
+    const range: Optional[Value] = field(params, "range")
+    if uri not in server.docs or range is None:
+        return "[]"
+    const first: u32 = line_of(&range, "start")
+    const last: u32 = line_of(&range, "end")
+    const doc: str = server.docs[uri].text.copy()
+    mut hints: vector[Hint] = []
+    mut typed: set[u32] = set()
+    for look in &server.docs[uri].now:
+        hints = inlay_hints(look, &doc, first, last, server.shows_copies)
+    for each in &hints:
+        typed.add(each.line)
+    for look in &server.docs[uri].good:
+        for each in inlay_hints(look, &doc, first, last, server.shows_copies):
+            if not each.is_type or each.line not in typed:
+                hints.push(each)
+    return hints_text(&doc, &hints)
+
+# The line, from 1, of an end of a range.
+manual fn line_of(range: &Value, end: &str) -> u32:
+    const place: Optional[Value] = field(range, end)
+    if place is None:
+        return 0
+    const line: Optional[u32] = number_field(&place, "line")
+    if line is None:
+        return 0
+    return line + 1
+
+manual fn hints_text(doc: &str, hints: &vector[Hint]) -> str:
+    mut shown: vector[str] = []
+    for each in hints:
+        const units: u32 = to_utf16(&line_at(doc, each.line), each.col)
+        mut entry: str = f"{{\"position\":{{\"line\":{each.line - 1},\"character\":{units}}},\"label\":{quoted(&each.label)}"
+        # In the protocol, a type is 1; a copy is of no kind it names.
+        if each.is_type:
+            entry += ",\"kind\":1"
+        if byte_len(each.tooltip) > 0:
+            entry += f",\"tooltip\":{quoted(&each.tooltip)}"
+        shown.push(entry + "}")
+    return "[" + ",".join(&shown) + "]"
 
 # The compiler's errors and warnings for the file; the first error of each other file is shown
 # on the first line.

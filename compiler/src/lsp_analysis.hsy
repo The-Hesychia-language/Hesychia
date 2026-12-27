@@ -72,6 +72,8 @@ manual struct Analysis:
     decls: vector[Decl]
     refs: vector[Ref]
     diagnostics: vector[Found]
+    # The copies `managed` code makes, known once there are no errors.
+    copies: vector[Found]
     # The program was loaded and checked without error.
     checked: bool
 
@@ -101,7 +103,7 @@ manual struct Analysis:
 # Loads and checks `path` as the root of its project, with `text` and the other open files in
 # place of what is on disk. A file with syntax errors is looked at without the lines they are on.
 manual fn analyze(path: &str, text: &str, open: &dict[str, str]) -> Analysis:
-    mut a: Analysis = Analysis(paths=[path.copy()], texts=[text.copy()], file=0, module=0, typed=text.copy(), repairs=[], modules=[], decls=[], refs=[], diagnostics=[], checked=False)
+    mut a: Analysis = Analysis(paths=[path.copy()], texts=[text.copy()], file=0, module=0, typed=text.copy(), repairs=[], modules=[], decls=[], refs=[], diagnostics=[], copies=[], checked=False)
     const kept: Recovered = recovered(text)
     a.repairs = kept.repairs.copy()
     const standard: Optional[Standard] = standard_module(path)
@@ -278,6 +280,8 @@ manual fn check_loaded(program: &mut Program, project: &Project, a: &mut Analysi
                 a.diagnostics.push(Found(file=sources[e.module], diagnostic=e.diagnostic.copy(), error=True))
             for w in &checked.warnings:
                 a.diagnostics.push(Found(file=sources[w.module], diagnostic=w.diagnostic.copy(), error=False))
+            for w in &checked.copies:
+                a.copies.push(Found(file=sources[w.module], diagnostic=w.diagnostic.copy(), error=False))
             a.checked = len(checked.errors) == 0
         except Located as e:
             a.diagnostics.push(Found(file=sources[e.module], diagnostic=e.diagnostic.copy(), error=True))
