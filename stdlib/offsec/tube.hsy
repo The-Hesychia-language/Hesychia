@@ -1,14 +1,21 @@
-# offsec.tube: drive a remote target interactively over a connection.
+# offsec.tube: drive a target interactively, over a connection or on this machine.
 #
 #     const conn: File = check net.connect("host", 1337)
 #     # ... send the exploit that pops a shell ...
 #     tube.interactive(&conn)     # hand that shell to your terminal
+#
+# A program of this machine, started with `os.start`, is driven the same way:
+#
+#     const p: os.Process = check os.start(&["./vuln"], merge_errors=True)
+#     check io.sys_write(&p.input, &payload)
+#     tube.interactive(&p)
 #
 # `interactive` bridges your terminal to the connection: it forwards the connection to stdout and
 # your keyboard to the connection, until you end input with Ctrl-D (or the connection closes and
 # you press Ctrl-D). Input is line-buffered: a line goes out when you press Enter.
 
 from io import File, IoError, stdin, stdout, sys_read, sys_write, shutdown
+from os import Process
 from thread import scope
 
 # Writes every byte of `bytes` to `dst`, following short writes.
@@ -31,11 +38,30 @@ priv manual fn pump(src: &File, dst: &File):
         except IoError as _e:
             return
 
-# Bridges the terminal to `conn`: the connection to stdout, the keyboard to the connection, until
-# you end input (Ctrl-D) or the connection closes. Input is line-buffered. Use it after the
-# exploit has opened a shell on the other end.
-manual fn interactive(conn: &File):
-    with scope() as s:
-        s.spawn(pump, conn, &stdout)
-        pump(&stdin, conn)
-        shutdown(conn)
+# As `pump`, from a program to stdout, what was read of its output but not given included.
+priv manual fn pump_out(p: &Process):
+    while True:
+        try:
+            const bytes: vector[u8] = check p.read_some()
+            if len(bytes) == 0:
+                return
+            check write_all(&stdout, bytes)
+        except IoError as _e:
+            return
+
+# Bridges the terminal to `target`, a connection of `net` or a program of `os.start`: what it
+# sends to stdout, the keyboard to it, until you end input (Ctrl-D) or it closes. Input is
+# line-buffered. Use it after the exploit has opened a shell on the other end.
+manual fn interactive[T](target: &T):
+    comptime if T == File:
+        with scope() as s:
+            s.spawn(pump, target, &stdout)
+            pump(&stdin, target)
+            shutdown(target)
+    elif T == Process:
+        with scope() as s:
+            s.spawn(pump_out, target)
+            pump(&stdin, &target.input)
+            target.close_input()
+    else:
+        comptime assert(False, "tube.interactive takes a connection of `net` or a program of `os.start`")
