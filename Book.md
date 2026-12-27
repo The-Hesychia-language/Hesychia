@@ -1355,6 +1355,18 @@ Give a program 30 seconds: past them, it is stopped with those it started, and `
 ```python
 o = os.output(["git", "fetch"], timeout=30.0)
 ```
+Start a program and talk to it while it runs:
+```python
+p = os.start(["python3", "-i"])
+print("1 + 1", to=p.input)
+print(f"{io.read(p.out)}")     # '2'
+code = p.wait(timeout=10.0)    # closes its input and waits; `p.stop()` ends it now
+```
+Finish the work under way when Docker, systemd or Ctrl-C asks the program to stop:
+```python
+while not os.stopping():
+    work()
+```
 
 ### `term`
 Keys as they are pressed, and the screen.
@@ -1688,11 +1700,17 @@ child = quine.source().replace("COUNT: i64 = 5", "COUNT: i64 = 4")
 ```
 
 ### `offsec.tube`
-Bridge your terminal to a connection after a shell opens.
+Bridge your terminal to a target, once a shell has opened there.
 ```python
 from offsec.tube import interactive
 
 interactive(conn)     # until Ctrl-D
+```
+The same for a program of this machine:
+```python
+p = os.start(["./vuln"], merge_errors=True)
+print("%7$p", to=p.input)
+interactive(p)
 ```
 
 ---
