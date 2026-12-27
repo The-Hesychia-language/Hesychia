@@ -9,6 +9,9 @@
 #     if p.relro != defsec.Relro.Full or not p.canary:
 #         ...                       # refuse to ship it
 #
+# `checksec` and `packing` take a Windows program too, read by `pe.parse`: `checksec` then gives its
+# `WindowsProtections`.
+#
 # What a binary says of itself, read from the file alone, as the `checksec` tool does. The
 # canary and FORTIFY are found through the symbols their checks call: in a statically linked
 # binary, the C library's own copy of `__stack_chk_fail` reads as a canary, and no function is
@@ -16,8 +19,10 @@
 
 import elf
 import binary
+import pe
 from elf import Elf, SegmentKind, SectionKind, DynamicTag, Kind, Machine, PF_X, PF_W, SHF_ALLOC, SHF_EXECINSTR, DF_BIND_NOW, DF_1_NOW, DF_1_PIE
 from binary import Order, Width, BinaryError, read_u32
+from pe import Pe
 
 # How much of the relocation tables is made read-only once the program is loaded. `Partial`:
 # all but the GOT entries of functions, bound on their first call and so open to overwriting;
@@ -89,8 +94,69 @@ priv manual fn said(yes: bool) -> str:
         return "yes"
     return "no"
 
-# The protections of `file`.
-manual fn checksec(file: &Elf) -> Protections:
+# The protections of a Windows program.
+@derive(Equal)
+manual struct WindowsProtections(Show):
+    # Loaded at a random address (`/DYNAMICBASE`), over the whole of 64 bits with `high_entropy`.
+    aslr: bool
+    high_entropy: bool
+    # Data cannot run as code (`/NXCOMPAT`); always so for a 64-bit program.
+    dep: bool
+    # Indirect calls land on the start of a function only: Control Flow Guard (`/guard:cf`).
+    cfg: bool
+    # A stack cookie: overflows of a local buffer are caught before the function returns (`/GS`).
+    canary: bool
+    # 32-bit x86 only, None elsewhere, where the format has no such flaw: the exception handlers
+    # are listed, or there are none, so that an overflow cannot add its own (`/SAFESEH`).
+    safe_seh: Optional[bool]
+    # The shadow stack of Intel CET (`/CETCOMPAT`).
+    shstk: bool
+    # A signature is there; `checksec` does not say whether it is good.
+    signed: bool
+
+    # One line, as for an ELF.
+    method show(&self) -> str:
+        mut seh: str = "n/a"
+        const listed: Optional[bool] = self.safe_seh
+        if listed is not None:
+            seh = said(listed)
+        return f"ASLR: {said(self.aslr)} | high entropy: {said(self.high_entropy)} | DEP: {said(self.dep)} | CFG: {said(self.cfg)} | canary: {said(self.canary)} | SafeSEH: {seh} | SHSTK: {said(self.shstk)} | signed: {said(self.signed)}"
+
+# What `checksec` gives for a file of each format.
+priv comptime fn protections_of(F: type) -> type:
+    if F == Elf:
+        return Protections
+    if F == Pe:
+        return WindowsProtections
+    panic("defsec: `checksec` takes an `elf.Elf` or a `pe.Pe`")
+
+# The protections of `file`: `Protections` for an ELF, `WindowsProtections` for a Windows program.
+manual fn checksec[F](file: &F) -> protections_of(F):
+    comptime if F == Pe:
+        return of_windows(file)
+    else:
+        return of_elf(file)
+
+priv manual fn of_windows(file: &Pe) -> WindowsProtections:
+    const flags: u16 = file.header.dll_flags
+    const wide: bool = file.header.width == Width.Bits64
+    # Without the table that says what to correct, the program cannot move, whatever it asks.
+    const aslr: bool = flags & pe.DLL_DYNAMIC_BASE != 0 and file.header.flags & pe.FILE_RELOCS_STRIPPED == 0
+    mut cookie: bool = pe.find_import(file, "__stack_chk_fail") is not None
+    mut guarded: bool = False
+    mut handlers: bool = False
+    const config: Optional[pe.LoadConfig] = file.load_config.copy()
+    if config is not None:
+        cookie = cookie or config.cookie != 0
+        # The program was built with the checks: the flag of the header alone checks nothing.
+        guarded = config.guard_flags & 0x100 != 0
+        handlers = config.seh_handlers > 0
+    mut safe_seh: Optional[bool] = None
+    if file.header.machine == pe.Machine.X86:
+        safe_seh = handlers or flags & pe.DLL_NO_SEH != 0
+    return WindowsProtections(aslr=aslr, high_entropy=aslr and wide and flags & pe.DLL_HIGH_ENTROPY_VA != 0, dep=wide or flags & pe.DLL_NX_COMPAT != 0, cfg=guarded and flags & pe.DLL_GUARD_CF != 0, canary=cookie, safe_seh=safe_seh, shstk=file.shstk, signed=file.signed)
+
+priv manual fn of_elf(file: &Elf) -> Protections:
     const features: (bool, bool) = cet(file)
     return Protections(relro=relro(file), canary=has_canary(file), nx=nx(file), pie=pie(file), fortified=fortified(file), rpath=dynamic_text(file, DynamicTag.Rpath), runpath=dynamic_text(file, DynamicTag.Runpath), stripped=stripped(file), ibt=features[0], shstk=features[1])
 
@@ -220,7 +286,8 @@ manual struct Packing(Show):
     sections: vector[SectionEntropy]
     # `UPX!` in the file, or sections named `UPX0`, `UPX1`.
     upx: bool
-    # The indexes in `file.segments` of the `PT_LOAD` segments both writable and executable.
+    # The indexes in `file.segments` of the `PT_LOAD` segments both writable and executable; in
+    # `file.sections` for a Windows program, which has no segments.
     rwx: vector[size]
     # The section holding the entry point, `""` when none does.
     entry_section: str
@@ -242,9 +309,60 @@ manual struct Packing(Show):
             out += " | high entropy: " + ", ".join(&high)
         return out
 
-# The signs of packing in `file`, parsed from `data`. `threshold`, in bits per byte, marks a
-# section as compressed or encrypted: 7.2 lets code (5 to 6.5) through.
-manual fn packing(file: &Elf, data: &vector[u8], threshold: f64 = 7.2) -> Packing:
+# The signs of packing in `file`, an ELF or a Windows program, parsed from `data`. `threshold`, in
+# bits per byte, marks a section as compressed or encrypted: 7.2 lets code (5 to 6.5) through.
+manual fn packing[F](file: &F, data: &vector[u8], threshold: f64 = 7.2) -> Packing:
+    comptime if F == Elf:
+        return packing_of_elf(file, data, threshold)
+    elif F == Pe:
+        return packing_of_windows(file, data, threshold)
+    else:
+        comptime assert(False, "defsec: `packing` takes an `elf.Elf` or a `pe.Pe`")
+
+# The entropy of the `count` bytes at `offset`; None when the file does not have them.
+priv manual fn section_entropy(name: &str, data: &vector[u8], offset: u64, count: u64, executable: bool, threshold: f64) -> Optional[SectionEntropy]:
+    try:
+        const bytes: vector[u8] = check binary.slice(data, size(offset), size(offset + count))
+        const e: f64 = binary.entropy(&bytes)
+        return SectionEntropy(name=name.copy(), entropy=e, executable=executable, suspicious=e >= threshold and len(bytes) >= 256)
+    except BinaryError as _e:
+        return None
+
+# The sections a Windows program starts in when no packer had a hand in it: that of most compilers,
+# those of Delphi, and that of drivers.
+priv manual fn usual_start(name: &str) -> bool:
+    return name == ".text" or name == "CODE" or name == ".itext" or name == "INIT"
+
+priv manual fn packing_of_windows(file: &Pe, data: &vector[u8], threshold: f64) -> Packing:
+    mut sections: vector[SectionEntropy] = []
+    # UPX writes its mark after the headers; further, it may be any text.
+    mut upx: bool = contains_text(&data[0:min(&len(data), 4096)], "UPX!")
+    mut high_code: bool = False
+    mut rwx: vector[size] = []
+    mut entry_section: str = ""
+    mut entry_writable: bool = False
+    const entry: u64 = file.header.entry
+    for i in range(len(file.sections)):
+        const s: pe.Section = file.sections[i].copy()
+        const executable: bool = s.flags & pe.SCN_EXECUTE != 0
+        const writable: bool = s.flags & pe.SCN_WRITE != 0
+        if s.name == "UPX0" or s.name == "UPX1":
+            upx = True
+        if executable and writable:
+            rwx.push(i)
+        if entry != 0 and entry_section == "" and entry >= s.addr and entry - s.addr < max(&s.memsz, s.filesz):
+            entry_section = s.name.copy()
+            entry_writable = writable
+        if s.filesz == 0:
+            continue
+        const made: Optional[SectionEntropy] = section_entropy(&s.name, data, s.offset, s.filesz, executable, threshold)
+        if made is not None:
+            high_code = high_code or (made.suspicious and executable)
+            sections.push(made)
+    const odd_entry: bool = (entry != 0 and not usual_start(&entry_section)) or entry_writable
+    return Packing(packed=high_code or upx or len(rwx) > 0 or odd_entry, sections=sections, upx=upx, rwx=rwx, entry_section=entry_section, entry_writable=entry_writable)
+
+priv manual fn packing_of_elf(file: &Elf, data: &vector[u8], threshold: f64) -> Packing:
     mut sections: vector[SectionEntropy] = []
     mut upx: bool = contains_text(data, "UPX!")
     mut high_code: bool = False
@@ -253,17 +371,10 @@ manual fn packing(file: &Elf, data: &vector[u8], threshold: f64 = 7.2) -> Packin
             upx = True
         if s.flags & SHF_ALLOC == 0 or s.kind == SectionKind.NoBits or s.size == 0:
             continue
-        mut bytes: vector[u8] = []
-        try:
-            bytes = check binary.slice(data, size(s.offset), size(s.offset + s.size))
-        except BinaryError as _e:
-            continue
-        const e: f64 = binary.entropy(&bytes)
-        const executable: bool = s.flags & SHF_EXECINSTR != 0
-        const suspicious: bool = e >= threshold and len(bytes) >= 256
-        if suspicious and executable:
-            high_code = True
-        sections.push(SectionEntropy(name=s.name.copy(), entropy=e, executable=executable, suspicious=suspicious))
+        const made: Optional[SectionEntropy] = section_entropy(&s.name, data, s.offset, s.size, s.flags & SHF_EXECINSTR != 0, threshold)
+        if made is not None:
+            high_code = high_code or (made.suspicious and made.executable)
+            sections.push(made)
     mut rwx: vector[size] = []
     for i in range(len(file.segments)):
         const g: elf.Segment = file.segments[i].copy()

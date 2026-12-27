@@ -1,0 +1,109 @@
+import binary
+import defsec
+import pe
+from binary import Order
+from io import print
+
+# `lib/std_pe_64.bin` and `lib/std_pe_32.bin`, a program and a library that open a message box, made
+# by MinGW from a few lines of C: they are read here, never run.
+
+managed fn show(file: &pe.Pe):
+    h = file.header
+    print(f"{h.width == binary.Width.Bits64} {h.kind == pe.Kind.Dll} {h.machine == pe.Machine.X86_64} {h.subsystem == pe.Subsystem.Console} {h.entry} {h.base}")
+    for s in file.sections[0:3]:
+        print(f"{s.name} {s.addr} {s.memsz} {s.offset} {s.filesz}")
+    for i in file.imports:
+        print(f"{i.name}: {i.functions} {i.delayed}")
+    for e in file.exports:
+        print(f"{e.name} {e.ordinal} {e.addr} {e.forward}")
+    print(f"{file.pdb} {file.signed} {file.dotnet} {file.overlay_offset} {file.overlay_size}")
+
+managed fn refused(data: vector[u8]) -> str:
+    try:
+        return f"read {len(pe.parse(data).sections)}"
+    except pe.PeError as e:
+        return f"{e.at} {e.reason}"
+
+# The place in the file of the header `PE`.
+managed fn start_of(data: vector[u8]) -> size:
+    return binary.read_u32(data, 0x3c, Order.Little)
+
+managed fn main():
+    data = embed_bytes("lib/std_pe_64.bin")
+    file = pe.parse(data)
+    show(file)
+    other = pe.parse(embed_bytes("lib/std_pe_32.bin"))
+    show(other)
+    print(f"{pe.find_import(file, "VirtualAlloc")} {pe.find_import(file, "WriteFile")} {pe.find_section(file, ".idata") is not None} {pe.find_section(file, ".no") is None}")
+
+    print(f"{defsec.checksec(file)}")
+    print(f"{defsec.checksec(other)}")
+    print(f"{defsec.packing(file, data)}")
+
+    # The same program, with the table of its protections, which the linker left out.
+    start = start_of(data)
+    tables = start + 24 + 112
+    mut hard = data
+    binary.put_u32(hard, tables + 10 * 8, 12320, Order.Little)
+    binary.put_u32(hard, tables + 10 * 8 + 4, 0xc0, Order.Little)
+    # Its header asks for Control Flow Guard, and a signature follows.
+    binary.put_u16(hard, start + 24 + 70, 0x4160, Order.Little)
+    binary.put_u32(hard, tables + 4 * 8, len(data) - 4, Order.Little)
+    binary.put_u32(hard, tables + 4 * 8 + 4, 4, Order.Little)
+    guarded = pe.parse(hard)
+    print(f"{defsec.checksec(guarded)}")
+    print(f"{guarded.overlay_size}")
+
+    # The marks of UPX, and a section that can be written and run.
+    mut packed = data
+    first = start + 24 + size(binary.read_u16(data, start + 20, Order.Little))
+    for i in range(5):
+        packed[first + size(i)] = "UPX0\0".bytes()[i]
+    binary.put_u32(packed, first + 36, 0xe0000020, Order.Little)
+    print(f"{defsec.packing(pe.parse(packed), packed)}")
+
+    print(refused([]))
+    print(refused("MZ".bytes()))
+    print(refused("\x7fELF".bytes()))
+    print(refused(data[0:start + 30]))
+    mut dos = data
+    dos[start] = 0
+    print(refused(dos))
+    # Damaged anywhere in its headers, it is read or refused, and nothing else.
+    seen = 0
+    for at in range(0, 1500):
+        mut bad = data
+        bad[at] = 255
+        if refused(bad) != "":
+            seen += 1
+    print(f"{seen}")
+
+# expect: True False True True 4102 5368709120
+# expect: .text 4096 144 1024 512
+# expect: .data 8192 16 1536 512
+# expect: .rdata 12288 256 2048 512
+# expect: KERNEL32.dll: ['ExitProcess', 'VirtualAlloc'] False
+# expect: USER32.dll: ['MessageBoxA'] False
+# expect: answer 1 4096 None
+# expect: 'sample.pdb' False False 5632 12
+# expect: False True False True 4102 1815871488
+# expect: .text 4096 120 1024 512
+# expect: .data 8192 4 1536 512
+# expect: .rdata 12288 148 2048 512
+# expect: KERNEL32.dll: ['ExitProcess', 'VirtualAlloc'] False
+# expect: USER32.dll: ['MessageBoxA'] False
+# expect: answer 1 4096 None
+# expect: None False False 0 0
+# expect: 'KERNEL32.dll' None True True
+# expect: ASLR: yes | high entropy: yes | DEP: yes | CFG: no | canary: no | SafeSEH: n/a | SHSTK: no | signed: no
+# expect: ASLR: yes | high entropy: no | DEP: yes | CFG: no | canary: no | SafeSEH: no | SHSTK: no | signed: no
+# expect: packed: no | UPX: no | RWX segments: 0 | entry: .text
+# expect: ASLR: yes | high entropy: yes | DEP: yes | CFG: yes | canary: yes | SafeSEH: n/a | SHSTK: no | signed: yes
+# expect: 8
+# expect: packed: yes | UPX: yes | RWX segments: 1 | entry: UPX0 (writable)
+# expect: 0 not a Windows program, which starts with `MZ`
+# expect: 60 the header is cut: 4 bytes at 60 go past the end of 2 bytes
+# expect: 0 not a Windows program, which starts with `MZ`
+# expect: 176 the header is cut: 8 bytes at 176 go past the end of 158 bytes
+# expect: 128 no `PE` header: a program for DOS, or a damaged file
+# expect: 1500

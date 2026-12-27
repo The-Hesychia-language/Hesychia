@@ -1,0 +1,493 @@
+# pe: read a Windows program (`.exe`, `.dll`, `.sys`) into a structured form.
+#
+#     import pe
+#
+#     managed fn main():
+#         file = pe.parse(fs.read_bytes("sample.exe"))
+#         for dll in file.imports:
+#             print(f"{dll.name}: {dll.functions}")       # KERNEL32.dll: ['VirtualAlloc', ...]
+#
+# `parse` only reads. It takes 32-bit (PE32) and 64-bit (PE32+) files, and widens every address and
+# size to `u64`; an address is counted from where the program is loaded, `header.base`, as the format
+# has it. The `Pe` owns its data. As `elf` does, it reads what it can of hostile or damaged files: a
+# table that leads nowhere gives what was read before, and only a file that is no Windows program
+# raises `PeError`.
+
+import binary
+from binary import BinaryError, Order, Width, read_u8, read_u16, read_u32, read_u64
+
+# What the file is. `Driver`: a program of the kernel (`.sys`), or one that runs without Windows.
+manual enum Kind:
+    Exe
+    Dll
+    Driver
+
+# The processor it is made for. Only the common ones are named.
+manual enum Machine:
+    X86
+    X86_64
+    Arm
+    Aarch64
+    Unknown(value: u16)
+
+# What it runs in: `Console` for a program of the command line, `Gui` for one with windows.
+manual enum Subsystem:
+    Native
+    Gui
+    Console
+    Efi
+    Unknown(value: u16)
+
+# Bits of `Section.flags`.
+comptime SCN_EXECUTE: u32 = 0x20000000
+comptime SCN_READ: u32 = 0x40000000
+comptime SCN_WRITE: u32 = 0x80000000
+
+# Bits of `Header.flags`.
+comptime FILE_RELOCS_STRIPPED: u16 = 1
+comptime FILE_DLL: u16 = 0x2000
+
+# Bits of `Header.dll_flags`.
+comptime DLL_HIGH_ENTROPY_VA: u16 = 0x20
+comptime DLL_DYNAMIC_BASE: u16 = 0x40
+comptime DLL_FORCE_INTEGRITY: u16 = 0x80
+comptime DLL_NX_COMPAT: u16 = 0x100
+comptime DLL_NO_SEH: u16 = 0x400
+comptime DLL_GUARD_CF: u16 = 0x4000
+
+# The header. `entry` is where the program starts, 0 when it does not, and `base` the address it
+# asks to be loaded at. `timestamp` is when it was built, in seconds since 1970, unless the
+# linker wrote something else there. `memory` is what it takes once loaded.
+manual struct Header:
+    width: Width
+    kind: Kind
+    machine: Machine
+    subsystem: Subsystem
+    entry: u64
+    base: u64
+    timestamp: u32
+    flags: u16
+    dll_flags: u16
+    memory: u64
+
+# A section: `memsz` bytes at `addr` once loaded, the first `filesz` of them read from the file at
+# `offset`, the others zeros.
+manual struct Section:
+    name: str
+    flags: u32
+    addr: u64
+    memsz: u64
+    offset: u64
+    filesz: u64
+
+# A library the program needs, and the functions it takes from it; one asked by its number is
+# written `#12`. `delayed`: it is loaded on the first call only.
+manual struct Import:
+    name: str
+    functions: vector[str]
+    delayed: bool
+
+# A function given to other programs, by `name` (`""` for none) or `ordinal`. `forward` names the one
+# of another library that stands for it, `NTDLL.RtlAllocateHeap`.
+manual struct Export:
+    name: str
+    ordinal: u32
+    addr: u64
+    forward: Optional[str]
+
+# What the program says to Windows of its own protections: where its stack cookie is (0 for none),
+# how many exception handlers it lists (32-bit x86 only), and what Control Flow Guard checks.
+manual struct LoadConfig:
+    cookie: u64
+    seh_handlers: u64
+    guard_flags: u32
+
+manual struct Pe:
+    header: Header
+    sections: vector[Section]
+    imports: vector[Import]
+    exports: vector[Export]
+    load_config: Optional[LoadConfig]
+    # The path of its debug file where it was built, which often tells of who made it.
+    pdb: Optional[str]
+    # Whether it says to run with the shadow stack of Intel CET.
+    shstk: bool
+    # Whether it holds a signature. It is not checked: anyone can add one that is worth nothing.
+    signed: bool
+    # Whether it is a .NET program, whose code is not the processor's.
+    dotnet: bool
+    # Where the bytes after its last section start in the file, and their count, the signature
+    # and the names left by GNU tools apart: an installer keeps its files there, and malware what it
+    # hides. 0 and 0 for none.
+    overlay_offset: u64
+    overlay_size: u64
+
+# A file that is no Windows program: `at` the byte offset, `reason` what was wrong.
+manual struct PeError:
+    at: size
+    reason: str
+
+# The most functions read, of all the libraries, and the most libraries: a file made for it could
+# otherwise name the same table again and again.
+priv comptime MOST_FUNCTIONS: size = 500000
+priv comptime MOST_LIBRARIES: size = 10000
+
+# The most bytes of a name.
+priv comptime LONGEST_NAME: size = 4096
+
+# Addresses and sizes of the tables, in the order the format gives them.
+priv manual struct Table:
+    addr: u64
+    count: u64
+
+priv manual fn to_machine(v: i64) -> Machine:
+    if v == 0x14c:
+        return Machine.X86
+    if v == 0x8664:
+        return Machine.X86_64
+    if v == 0x1c0 or v == 0x1c4:
+        return Machine.Arm
+    if v == 0xaa64:
+        return Machine.Aarch64
+    return Machine.Unknown(u16(v))
+
+priv manual fn to_subsystem(v: i64) -> Subsystem:
+    if v == 1:
+        return Subsystem.Native
+    if v == 2:
+        return Subsystem.Gui
+    if v == 3:
+        return Subsystem.Console
+    if v >= 10 and v <= 13:
+        return Subsystem.Efi
+    return Subsystem.Unknown(u16(v))
+
+# The file, and what leads from an address to a place in it.
+priv manual struct Reader:
+    data: vector[u8]
+    sections: vector[Section]
+    # The bytes of the headers, loaded as they are.
+    headers: u64
+    width: Width
+
+    # The place in the file of the byte loaded at `addr`; past the end when the file has none.
+    method place(&self, addr: u64) -> size:
+        for s in &self.sections:
+            if addr >= s.addr and addr - s.addr < s.filesz:
+                return size(s.offset + (addr - s.addr))
+        if addr < self.headers:
+            return size(addr)
+        return len(self.data)
+
+    method u16_at(&self, addr: u64) -> u16 raises BinaryError:
+        return u16(check read_u16(&self.data, self.place(addr), Order.Little))
+
+    method u32_at(&self, addr: u64) -> u64 raises BinaryError:
+        return u64(check read_u32(&self.data, self.place(addr), Order.Little))
+
+    # An address, of the width of the file.
+    method word_at(&self, addr: u64) -> u64 raises BinaryError:
+        if self.width == Width.Bits64:
+            return check read_u64(&self.data, self.place(addr), Order.Little)
+        return check self.u32_at(addr)
+
+    # The text that ends with a zero byte at `addr`.
+    method name_at(&self, addr: u64) -> str raises BinaryError:
+        return check text_at(&self.data, self.place(addr))
+
+priv manual fn text_at(data: &vector[u8], at: size) -> str raises BinaryError:
+    mut bytes: vector[u8] = []
+    mut i: size = at
+    while len(bytes) < LONGEST_NAME:
+        const b: u8 = u8(check read_u8(data, i))
+        if b == 0:
+            break
+        bytes.push(b)
+        i += 1
+    return str.from_any_bytes(&bytes)
+
+# --- tables ---------------------------------------------------------------------------------
+
+# The name of the section whose header is at `at`: 8 bytes, or `/` and a place in the table of texts
+# of GNU tools, for a longer one.
+priv manual fn section_name(data: &vector[u8], at: size, texts: size) -> str raises BinaryError:
+    mut bytes: vector[u8] = []
+    for i in range(8):
+        const b: u8 = u8(check read_u8(data, at + size(i)))
+        if b == 0:
+            break
+        bytes.push(b)
+    const name: str = str.from_any_bytes(&bytes)
+    if texts > 0 and name.starts_with("/"):
+        try:
+            const place: u32 = check u32(name.byte_slice(1, byte_len(name)))
+            return check text_at(data, texts + size(place))
+        except ParseError as _:
+            pass
+        except BinaryError as _:
+            pass
+    return name
+
+priv manual fn read_sections(data: &vector[u8], at: size, count: size, texts: size, align: u64) -> vector[Section] raises BinaryError:
+    mut out: vector[Section] = []
+    for i in range(count):
+        const h: size = at + i * 40
+        const flags: i64 = check read_u32(data, h + 36, Order.Little)
+        const memsz: u64 = u64(check read_u32(data, h + 8, Order.Little))
+        const addr: u64 = u64(check read_u32(data, h + 12, Order.Little))
+        mut filesz: u64 = u64(check read_u32(data, h + 16, Order.Little))
+        mut offset: u64 = u64(check read_u32(data, h + 20, Order.Little))
+        # Windows reads from the start of a sector, whatever the file says.
+        if align >= 512:
+            offset = offset // 512 * 512
+        if offset == 0:
+            filesz = 0
+        out.push(Section(name=check section_name(data, h, texts), flags=u32(flags), addr=addr, memsz=memsz, offset=offset, filesz=filesz))
+    return out
+
+# The functions of the table at `addr`, one word each, up to a zero.
+priv manual fn read_functions(r: &Reader, addr: u64, left: &mut size) -> vector[str]:
+    mut out: vector[str] = []
+    mut at: u64 = addr
+    mut step: u64 = 4
+    mut by_number: u64 = 0x80000000
+    if r.width == Width.Bits64:
+        step = 8
+        by_number = 0x8000000000000000
+    while left > 0:
+        try:
+            const word: u64 = check r.word_at(at)
+            if word == 0:
+                break
+            if word & by_number != 0:
+                out.push(f"#{word & 0xffff}")
+            else:
+                # Two bytes come before: a hint of where the library has it.
+                out.push(check r.name_at((word & 0x7fffffff) + 2))
+        except BinaryError as _:
+            break
+        at += step
+        left -= 1
+    return out
+
+priv manual fn read_imports(r: &Reader, t: &Table, left: &mut size) -> vector[Import]:
+    mut out: vector[Import] = []
+    if t.addr == 0:
+        return out
+    for i in range(MOST_LIBRARIES):
+        const at: u64 = t.addr + u64(i) * 20
+        try:
+            const names: u64 = check r.u32_at(at)
+            const name: u64 = check r.u32_at(at + 12)
+            const slots: u64 = check r.u32_at(at + 16)
+            if name == 0 or slots == 0:
+                break
+            # Old linkers leave the names in the slots alone.
+            const functions: vector[str] = read_functions(r, names if names != 0 else slots, left)
+            out.push(Import(name=check r.name_at(name), functions=functions, delayed=False))
+        except BinaryError as _:
+            break
+    return out
+
+priv manual fn read_delayed(r: &Reader, t: &Table, base: u64, left: &mut size, out: &mut vector[Import]):
+    if t.addr == 0:
+        return
+    for i in range(MOST_LIBRARIES):
+        const at: u64 = t.addr + u64(i) * 32
+        try:
+            const modern: bool = (check r.u32_at(at)) & 1 != 0
+            mut name: u64 = check r.u32_at(at + 4)
+            mut names: u64 = check r.u32_at(at + 16)
+            if name == 0:
+                break
+            # Visual C++ 6 wrote whole addresses.
+            if not modern and name >= base and names >= base:
+                name -= base
+                names -= base
+            out.push(Import(name=check r.name_at(name), functions=read_functions(r, names, left), delayed=True))
+        except BinaryError as _:
+            break
+
+priv manual fn read_exports(r: &Reader, t: &Table) -> vector[Export]:
+    mut out: vector[Export] = []
+    if t.addr == 0:
+        return out
+    try:
+        const first: u64 = check r.u32_at(t.addr + 16)
+        const count: size = size(check r.u32_at(t.addr + 20))
+        const named: size = size(check r.u32_at(t.addr + 24))
+        const functions: u64 = check r.u32_at(t.addr + 28)
+        const names: u64 = check r.u32_at(t.addr + 32)
+        const numbers: u64 = check r.u32_at(t.addr + 36)
+        # The names of each function, by its place: several names may lead to one.
+        mut known: dict[size, vector[str]] = dict()
+        for i in range(min(&named, MOST_FUNCTIONS)):
+            try:
+                const place: size = size(check r.u16_at(numbers + u64(i) * 2))
+                const name: str = check r.name_at(check r.u32_at(names + u64(i) * 4))
+                if place not in known:
+                    known[place] = []
+                known[place].push(name)
+            except BinaryError as _:
+                break
+        for i in range(min(&count, MOST_FUNCTIONS)):
+            const addr: u64 = check r.u32_at(functions + u64(i) * 4)
+            if addr == 0:
+                continue
+            mut forward: Optional[str] = None
+            # An address in the table of exports itself is a text.
+            if addr >= t.addr and addr - t.addr < t.count:
+                forward = check r.name_at(addr)
+            const ordinal: u32 = u32((first + u64(i)) & 0xffffffff)
+            const all: Optional[vector[str]] = known.get(&i)
+            if all is None:
+                out.push(Export(name="", ordinal=ordinal, addr=addr, forward=forward))
+            else:
+                for name in &all:
+                    out.push(Export(name=name.copy(), ordinal=ordinal, addr=addr, forward=forward.copy()))
+    except BinaryError as _:
+        pass
+    return out
+
+priv manual fn read_load_config(r: &Reader, t: &Table) -> Optional[LoadConfig]:
+    if t.addr == 0:
+        return None
+    mut places: array[u64, 3] = [60, 68, 88]
+    mut word: u64 = 4
+    if r.width == Width.Bits64:
+        places = [88, 104, 144]
+        word = 8
+    mut out: LoadConfig = LoadConfig(cookie=0, seh_handlers=0, guard_flags=0)
+    try:
+        # Its own size comes first: older linkers know fewer fields.
+        const held: u64 = check r.u32_at(t.addr)
+        if held >= places[0] + word:
+            out.cookie = check r.word_at(t.addr + places[0])
+        if held >= places[1] + word:
+            out.seh_handlers = check r.word_at(t.addr + places[1])
+        if held >= places[2] + 4:
+            out.guard_flags = u32(check r.u32_at(t.addr + places[2]))
+    except BinaryError as _:
+        pass
+    return out
+
+# What the debug table says: the path of the debug file, and whether the shadow stack is asked.
+priv manual fn read_debug(r: &Reader, t: &Table) -> (Optional[str], bool):
+    mut pdb: Optional[str] = None
+    mut shstk: bool = False
+    if t.addr == 0:
+        return (pdb, shstk)
+    for i in range(min(&(t.count // 28), 64)):
+        const at: u64 = t.addr + i * 28
+        try:
+            const kind: u64 = check r.u32_at(at + 12)
+            const from_file: size = size(check r.u32_at(at + 24))
+            if kind == 2 and pdb is None:
+                # `RSDS`, 20 bytes that name the build, then the path; `NB10` and 12 before 2002.
+                if binary.starts(&r.data, from_file, "RSDS"):
+                    pdb = check text_at(&r.data, from_file + 24)
+                elif binary.starts(&r.data, from_file, "NB10"):
+                    pdb = check text_at(&r.data, from_file + 16)
+            elif kind == 20:
+                shstk = (check read_u32(&r.data, from_file, Order.Little)) & 1 != 0
+        except BinaryError as _:
+            continue
+    return (pdb, shstk)
+
+# Reads the Windows program in `data`, the bytes of its file.
+manual fn parse(data: &vector[u8]) -> Pe raises PeError:
+    if not binary.starts(data, 0, "MZ"):
+        raise PeError(at=0, reason="not a Windows program, which starts with `MZ`")
+    try:
+        return check read_whole(data)
+    except BinaryError as e:
+        raise PeError(at=e.at, reason=f"the header is cut: {e.reason}")
+
+priv manual fn read_whole(data: &vector[u8]) -> Pe raises PeError | BinaryError:
+    const start: size = size(check read_u32(data, 0x3c, Order.Little))
+    if not binary.starts(data, start, "PE\0\0"):
+        raise PeError(at=start, reason="no `PE` header: a program for DOS, or a damaged file")
+    const count: size = size(check read_u16(data, start + 6, Order.Little))
+    const symbols: size = size(check read_u32(data, start + 12, Order.Little))
+    const symbol_count: size = size(check read_u32(data, start + 16, Order.Little))
+    const optional: size = start + 24
+    const magic: i64 = check read_u16(data, optional, Order.Little)
+    if magic != 0x10b and magic != 0x20b:
+        raise PeError(at=optional, reason="neither a 32-bit nor a 64-bit program")
+    mut width: Width = Width.Bits32
+    mut base: u64 = 0
+    mut tables_at: size = optional + 96
+    if magic == 0x20b:
+        width = Width.Bits64
+        base = check read_u64(data, optional + 24, Order.Little)
+        tables_at = optional + 112
+    else:
+        base = u64(check read_u32(data, optional + 28, Order.Little))
+    const flags: u16 = u16(check read_u16(data, start + 22, Order.Little))
+    const subsystem: Subsystem = to_subsystem(check read_u16(data, optional + 68, Order.Little))
+    mut kind: Kind = Kind.Exe
+    if flags & FILE_DLL != 0:
+        kind = Kind.Dll
+    elif subsystem == Subsystem.Native:
+        kind = Kind.Driver
+    const header: Header = Header(width=width, kind=kind, machine=to_machine(check read_u16(data, start + 4, Order.Little)), subsystem=subsystem, entry=u64(check read_u32(data, optional + 16, Order.Little)), base=base, timestamp=u32(check read_u32(data, start + 8, Order.Little)), flags=flags, dll_flags=u16(check read_u16(data, optional + 70, Order.Little)), memory=u64(check read_u32(data, optional + 56, Order.Little)))
+    # The tables the header has room for, 16 at most, and as many empty ones as are missing.
+    const known: size = min(&size(check read_u32(data, tables_at - 4, Order.Little)), 16)
+    mut tables: vector[Table] = []
+    for i in range(16):
+        if size(i) < known:
+            const at: size = tables_at + size(i) * 8
+            tables.push(Table(addr=u64(check read_u32(data, at, Order.Little)), count=u64(check read_u32(data, at + 4, Order.Little))))
+        else:
+            tables.push(Table(addr=0, count=0))
+    const texts: size = symbols + symbol_count * 18 if symbols > 0 else 0
+    const sections_at: size = optional + size(check read_u16(data, start + 20, Order.Little))
+    const align: u64 = u64(check read_u32(data, optional + 36, Order.Little))
+    const sections: vector[Section] = check read_sections(data, sections_at, count, texts, align)
+    const r: Reader = Reader(data=data.copy(), sections=sections.copy(), headers=u64(check read_u32(data, optional + 60, Order.Little)), width=width)
+    mut left: size = MOST_FUNCTIONS
+    mut imports: vector[Import] = read_imports(&r, &tables[1], &mut left)
+    read_delayed(&r, &tables[13], base, &mut left, &mut imports)
+    const (pdb, shstk): (Optional[str], bool) = read_debug(&r, &tables[6])
+    const (after, extra): (u64, u64) = overlay(data, &sections, &tables[4], texts)
+    return Pe(header=header, sections=sections, imports=imports, exports=read_exports(&r, &tables[0]), load_config=read_load_config(&r, &tables[10]), pdb=pdb, shstk=shstk, signed=tables[4].addr != 0 and tables[4].count > 0, dotnet=tables[14].addr != 0, overlay_offset=after, overlay_size=extra)
+
+# The bytes after the last section: where they start and their count. The signature, whose table
+# gives a place in the file, comes at the end; the names GNU tools leave after the sections, whose
+# table of texts is at `texts`, are part of the program.
+priv manual fn overlay(data: &vector[u8], sections: &vector[Section], signature: &Table, texts: size) -> (u64, u64):
+    mut end: u64 = 0
+    for s in sections:
+        if s.filesz > 0 and s.offset + s.filesz > end:
+            end = s.offset + s.filesz
+    if texts > 0:
+        try:
+            # The table starts with its own size.
+            end = max(&end, u64(texts) + u64(check read_u32(data, texts, Order.Little)))
+        except BinaryError as _:
+            pass
+    mut last: u64 = u64(len(data))
+    if signature.addr >= end and signature.count > 0 and signature.addr < last:
+        last = signature.addr
+    if end == 0 or last <= end:
+        return (0, 0)
+    return (end, last - end)
+
+# --- lookups ----------------------------------------------------------------------------------
+
+# The first section named `name`.
+manual fn find_section(file: &Pe, name: &str) -> Optional[Section]:
+    for s in &file.sections:
+        if s.name == name:
+            return s.copy()
+    return None
+
+# The library that the program takes the function `name` from: `pe.find_import(file, "VirtualAlloc")`
+# is `KERNEL32.dll`. None when it does not ask for it, which does not say that it never calls it: a
+# program can also look for functions while it runs.
+manual fn find_import(file: &Pe, name: &str) -> Optional[str]:
+    for each in &file.imports:
+        for f in &each.functions:
+            if f == name:
+                return each.name.copy()
+    return None
