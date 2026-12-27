@@ -1,0 +1,57 @@
+from io import print, IoError
+import fs
+import os
+import time
+
+# What `os.output` says of a program that has `timeout` seconds, and whether it came back in time.
+managed fn ended(command: vector[str], timeout: f64, input: str = "") -> str:
+    start = time.now()
+    said = ""
+    try:
+        o = os.output(command, input=input, timeout=timeout)
+        said = f"{o.code} {str.from_any_bytes(o.out).strip()}"
+    except IoError as e:
+        said = f"{e.path}: {e.reason}"
+    return f"{said} {time.elapsed(start) < 5.0}"
+
+managed fn main():
+    slow = ["sleep", "20"]
+    # `sh` starts a program that keeps the output open.
+    nested = ["sh", "-c", "sleep 20; echo late"]
+    quick = ["sh", "-c", "echo done"]
+    comptime if target.os == "windows":
+        slow = ["ping", "-n", "20", "127.0.0.1"]
+        nested = ["cmd", "/c", "ping -n 20 127.0.0.1"]
+        quick = ["cmd", "/c", "echo done"]
+    print(ended(slow, 0.3).replace("ping", "sleep"))
+    print(ended(nested, 0.3).replace("cmd", "sh"))
+    print(ended(quick, 30.0))
+    print(ended(quick, 0.0))
+    # More input than a pipe holds, for a program that never reads it.
+    mut big = ""
+    for _ in range(20000):
+        big += "0123456789\n"
+    print(ended(slow, 0.3, input=big).replace("ping", "sleep"))
+    comptime if target.os != "windows":
+        try:
+            os.run(slow, timeout=0.3)
+        except IoError as e:
+            print(f"{e.path}: {e.reason}")
+        print(f"{os.run(["sh", "-c", "exit 3"], timeout=30.0)}")
+        # The program ends at once, and one it left behind is stopped with it: it never writes.
+        folder = fs.temp_dir()
+        mark = fs.join(folder.path(), "mark")
+        print(ended(["sh", "-c", f"(sleep 1; echo x > {mark}) & echo started"], 0.3))
+        time.sleep(1.2)
+        print(f"{fs.exists(mark)}")
+    else:
+        print("sleep: timed out\n3\nsh: timed out True\nFalse")
+# expect: sleep: timed out True
+# expect: sh: timed out True
+# expect: 0 done True
+# expect: 0 done True
+# expect: sleep: timed out True
+# expect: sleep: timed out
+# expect: 3
+# expect: sh: timed out True
+# expect: False

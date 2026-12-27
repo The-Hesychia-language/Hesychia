@@ -32,6 +32,11 @@ manual fn run() raises IoError | SandboxError:
         check sandbox.run(&["true"], read=&["/no/such/folder"])
     except SandboxError as e:
         print(e.reason)
+    # A time limit stops the program, its sandbox included.
+    try:
+        check sandbox.output(&["sleep", "20"], timeout=0.3)
+    except IoError as e:
+        print(e.reason)
 
 manual fn main():
     comptime if target.os == "linux":
@@ -54,7 +59,7 @@ manual fn main():
     else:
         print(EXPECTED)
 
-comptime EXPECTED: str = "[] refused: True\n[s3cr3t] refused: False\n[still running] refused: True\n[written] refused: False\n[not connected] refused: True\n[not connected] refused: False\n0\n/no/such/folder: no such file or folder"
+comptime EXPECTED: str = "[] refused: True\n[s3cr3t] refused: False\n[still running] refused: True\n[written] refused: False\n[not connected] refused: True\n[not connected] refused: False\n0\n/no/such/folder: no such file or folder\ntimed out"
 
 # expect: [] refused: True
 # expect: [s3cr3t] refused: False
@@ -64,3 +69,4 @@ comptime EXPECTED: str = "[] refused: True\n[s3cr3t] refused: False\n[still runn
 # expect: [not connected] refused: False
 # expect: 0
 # expect: /no/such/folder: no such file or folder
+# expect: timed out

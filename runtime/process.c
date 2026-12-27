@@ -2,7 +2,7 @@
    taken or left where this program's goes. */
 typedef struct { uint8_t* data; size_t length; size_t capacity; } hsy_process_buffer;
 /* `failure`: 0 when the program ran, 1 when the folder could not be entered, 2 when the
-   program could not start; `reason` says why. */
+   program could not start, 3 when it was stopped at its time limit; `reason` says why. */
 typedef struct {
     int32_t code;
     int32_t failure;
@@ -78,8 +78,21 @@ static DWORD WINAPI hsy_process_write_thread(LPVOID given) {
     return 0;
 }
 
-uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const uint8_t* input, size_t input_length, int32_t has_input);
-uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const uint8_t* input, size_t input_length, int32_t has_input) {
+/* The time limit of a program: at its end, the job, which holds the program and those it
+   started, is ended, and with it what the threads above wait for. */
+typedef struct { HANDLE job; HANDLE over; DWORD wait; int32_t passed; } hsy_process_limit;
+
+static DWORD WINAPI hsy_process_limit_thread(LPVOID given) {
+    hsy_process_limit* l = (hsy_process_limit*)given;
+    if (WaitForSingleObject(l->over, l->wait) == WAIT_TIMEOUT) {
+        l->passed = 1;
+        TerminateJobObject(l->job, 1);
+    }
+    return 0;
+}
+
+uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const uint8_t* input, size_t input_length, int32_t has_input, double timeout);
+uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const uint8_t* input, size_t input_length, int32_t has_input, double timeout) {
     hsy_process* p = (hsy_process*)calloc(1, sizeof(hsy_process));
     if (!p) hsy_panic("out of memory");
     hsy_process_buffer line = {0};
@@ -117,6 +130,16 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
         extended.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)hook->attributes(hook->arg);
         creation = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED;
     }
+    hsy_process_limit limit = { NULL, NULL, INFINITE, 0 };
+    HANDLE limiting = NULL;
+    if (timeout > 0) {
+        limit.wait = timeout * 1000 < 4294967294.0 ? (DWORD)(timeout * 1000) : INFINITE;
+        limit.job = CreateJobObjectA(NULL, NULL);
+        limit.over = CreateEventA(NULL, TRUE, FALSE, NULL);
+        if (!limit.job || !limit.over) hsy_panic("a time limit could not be set");
+        /* It enters the job before it runs, so that no program it starts is left out. */
+        creation |= CREATE_SUSPENDED;
+    }
     PROCESS_INFORMATION info;
     BOOL started = CreateProcessA(NULL, (char*)line.data, NULL, NULL, TRUE, creation, NULL, cwd, hook ? &extended.StartupInfo : &start, &info);
     DWORD error = GetLastError();
@@ -128,16 +151,21 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
             CloseHandle(info.hThread);
             started = FALSE;
             error = 0;
-        } else {
-            ResumeThread(info.hThread);
         }
     }
+    if (started && timeout > 0) {
+        if (!AssignProcessToJobObject(limit.job, info.hProcess)) hsy_panic("a time limit could not be set");
+        limiting = CreateThread(NULL, 0, hsy_process_limit_thread, &limit, 0, NULL);
+        if (!limiting) hsy_panic("a thread could not be started");
+    }
+    if (started && (creation & CREATE_SUSPENDED)) ResumeThread(info.hThread);
     free(line.data);
     if (capture) { CloseHandle(out_write); CloseHandle(err_write); }
     if (has_input) CloseHandle(in_read);
     if (!started) {
         if (capture) { CloseHandle(out_read); CloseHandle(err_read); }
         if (has_input) CloseHandle(in_write);
+        if (timeout > 0) { CloseHandle(limit.job); CloseHandle(limit.over); }
         /* ERROR_DIRECTORY: the folder; a missing path is the folder's when one is given and
            does not exist. */
         DWORD folder = cwd ? GetFileAttributesA(cwd) : 0;
@@ -172,6 +200,14 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
     DWORD code = 1;
     GetExitCodeProcess(info.hProcess, &code);
     CloseHandle(info.hProcess);
+    if (timeout > 0) {
+        SetEvent(limit.over);
+        WaitForSingleObject(limiting, INFINITE);
+        CloseHandle(limiting);
+        CloseHandle(limit.over);
+        CloseHandle(limit.job);
+        if (limit.passed) { p->failure = 3; p->reason = "timed out"; }
+    }
     if (hook) hook->finished(hook->arg);
     p->code = (int32_t)code;
     return (uint8_t*)p;
@@ -181,8 +217,10 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
 #include <poll.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #if defined(__linux__)
+#include <sys/prctl.h>
 #include <sys/syscall.h>
 #endif
 
@@ -231,10 +269,17 @@ static ssize_t hsy_process_write(int fd, const uint8_t* data, size_t n) {
 #endif
 }
 
+static double hsy_process_clock(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (double)now.tv_sec + (double)now.tv_nsec / 1e9;
+}
+
 /* Writes `input` to the program's input `in` and reads its output and errors as it writes them,
    so that no pipe fills while another waits; any of the three may be -1. The input is closed
-   once written, or when the program stops reading it. */
-static void hsy_process_drain(int in, const uint8_t* input, size_t length, int out, int err, hsy_process* p) {
+   once written, or when the program stops reading it. Past `deadline` (0 for none), closes all
+   three and gives 0; 1 when the program closed them. */
+static int hsy_process_drain(int in, const uint8_t* input, size_t length, int out, int err, hsy_process* p, double deadline) {
     struct pollfd ends[3] = { { out, POLLIN, 0 }, { err, POLLIN, 0 }, { in, POLLOUT, 0 } };
     hsy_process_buffer* into[2] = { &p->out, &p->err };
     int open = (out >= 0) + (err >= 0) + (in >= 0);
@@ -242,7 +287,16 @@ static void hsy_process_drain(int in, const uint8_t* input, size_t length, int o
     if (in >= 0 && length == 0) { close(in); ends[2].fd = -1; open--; }
     uint8_t chunk[65536];
     while (open > 0) {
-        if (poll(ends, 3, -1) < 0) {
+        int wait = -1;
+        if (deadline > 0) {
+            double left = deadline - hsy_process_clock();
+            if (left <= 0) {
+                for (int i = 0; i < 3; i++) if (ends[i].fd >= 0) close(ends[i].fd);
+                return 0;
+            }
+            wait = left < 1000 ? (int)(left * 1000) + 1 : 1000000;
+        }
+        if (poll(ends, 3, wait) < 0) {
             if (errno == EINTR) continue;
             hsy_panic("the process could not be followed to its end");
         }
@@ -267,10 +321,40 @@ static void hsy_process_drain(int in, const uint8_t* input, size_t length, int o
             }
         }
     }
+    return 1;
 }
 
-uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const uint8_t* input, size_t input_length, int32_t has_input);
-uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const uint8_t* input, size_t input_length, int32_t has_input) {
+/* Waits for the program to end, into `status`; 0 if it still runs at `deadline` (0 for none).
+   No system call of every Unix waits for a program and a time at once: it is asked again, after
+   1 ms then less and less often, up to 20 ms. */
+static int hsy_process_wait(pid_t pid, int* status, double deadline) {
+    long pause = 1000000;
+    for (;;) {
+        pid_t ended = waitpid(pid, status, deadline > 0 ? WNOHANG : 0);
+        if (ended == pid) return 1;
+        if (ended < 0 && errno != EINTR) hsy_panic("the process could not be followed to its end");
+        if (ended == 0) {
+            if (hsy_process_clock() >= deadline) return 0;
+            struct timespec rest = { 0, pause };
+            nanosleep(&rest, NULL);
+            if (pause < 20000000) pause *= 2;
+        }
+    }
+}
+
+/* Gives the terminal `fd` to the group `to`. A group in the background that asks is stopped by
+   SIGTTOU, held back here. */
+static void hsy_process_lend(int fd, pid_t to) {
+    sigset_t stop, before;
+    sigemptyset(&stop);
+    sigaddset(&stop, SIGTTOU);
+    sigprocmask(SIG_BLOCK, &stop, &before);
+    tcsetpgrp(fd, to);
+    sigprocmask(SIG_SETMASK, &before, NULL);
+}
+
+uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const uint8_t* input, size_t input_length, int32_t has_input, double timeout);
+uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const uint8_t* input, size_t input_length, int32_t has_input, double timeout) {
     hsy_process* p = (hsy_process*)calloc(1, sizeof(hsy_process));
     if (!p) hsy_panic("out of memory");
     int report[2], out[2] = { -1, -1 }, err[2] = { -1, -1 }, in[2] = { -1, -1 };
@@ -279,6 +363,13 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
     if (has_input && hsy_process_pipe(in) != 0) hsy_panic("a pipe to the program could not be made");
     hsy_spawn_hook* hook = hsy_next_spawn;
     hsy_next_spawn = NULL;
+    /* With a time limit, the program gets a process group of its own, which those it starts
+       join, so that all are stopped together. One that uses this program's terminal is lent it
+       meanwhile, as a shell does: to read it, and to receive Ctrl-C. */
+    int terminal = -1;
+    if (timeout > 0 && !capture && isatty(0) && tcgetpgrp(0) == getpgrp()) {
+        terminal = fcntl(0, F_DUPFD_CLOEXEC, 3);
+    }
     fflush(NULL);
     hsy_env_lock(); /* the child takes the environment as it is now */
     pid_t pid = fork();
@@ -288,6 +379,14 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
         /* The child: on a failure it writes which step failed and `errno` to `report`, which
            closes by itself once the program starts. */
         int failed[2] = { 1, 0 };
+        if (timeout > 0) {
+            setpgid(0, 0);
+            if (terminal >= 0) hsy_process_lend(terminal, getpid());
+#if defined(__linux__)
+            /* Ctrl-C no longer reaches its group: it ends with this program instead. */
+            else prctl(PR_SET_PDEATHSIG, SIGKILL);
+#endif
+        }
         hsy_process_close_others();
         if ((capture && (dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0)) || (has_input && dup2(in[0], 0) < 0)) { failed[0] = 2; failed[1] = errno; }
         else if (cwd && chdir(cwd) != 0) failed[1] = errno;
@@ -297,6 +396,7 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
         (void)written;
         _exit(127);
     }
+    if (timeout > 0) setpgid(pid, pid); /* whichever of the two comes first */
     close(report[1]);
     if (capture) { close(out[1]); close(err[1]); }
     if (has_input) {
@@ -314,6 +414,7 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
         if (capture) { close(out[0]); close(err[0]); }
         if (has_input) close(in[1]);
         while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+        if (terminal >= 0) { hsy_process_lend(terminal, getpgrp()); close(terminal); }
         if (hook) hook->finished(hook->arg);
         p->failure = failed[0] == 3 ? 2 : failed[0];
         p->reason = failed[0] == 1 && failed[1] == ENOENT ? "no such folder"
@@ -321,10 +422,22 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
             : failed[0] == 3 ? "the sandbox could not be applied" : strerror(failed[1]);
         return (uint8_t*)p;
     }
-    if (capture || has_input) hsy_process_drain(in[1], input, input_length, out[0], err[0], p);
+    double deadline = timeout > 0 ? hsy_process_clock() + timeout : 0;
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) hsy_panic("the process could not be followed to its end");
+    int ended = 1;
+    if (capture || has_input) ended = hsy_process_drain(in[1], input, input_length, out[0], err[0], p, deadline);
+    if (!ended || !hsy_process_wait(pid, &status, deadline)) {
+        /* Not waited for yet, its number, and its group's, cannot be another's. */
+        kill(-pid, SIGKILL);
+        hsy_process_wait(pid, &status, 0);
+        p->failure = 3;
+        p->reason = "timed out";
+    }
+    if (terminal >= 0) {
+        hsy_process_lend(terminal, getpgrp());
+        close(terminal);
+        /* Ctrl-C reached the program alone: without a limit, it reaches this one too. */
+        if (WIFSIGNALED(status) && WTERMSIG(status) == SIGINT) raise(SIGINT);
     }
     p->code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
     if (hook) hook->finished(hook->arg);

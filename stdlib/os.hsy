@@ -22,7 +22,7 @@ priv extern fn c_unset_env(name: ptr[u8]) -> i32
 @symbol("hsy_wipe_text")
 priv extern fn wipe_text(at: ptr[u8])
 @symbol("hsy_process_run")
-priv extern fn c_process_run(argv: ptr[Optional[ptr[u8]]], cwd: Optional[ptr[u8]], capture: i32, input: ptr[u8], input_length: size, has_input: i32) -> ptr[u8]
+priv extern fn c_process_run(argv: ptr[Optional[ptr[u8]]], cwd: Optional[ptr[u8]], capture: i32, input: ptr[u8], input_length: size, has_input: i32, timeout: f64) -> ptr[u8]
 @symbol("hsy_process_code")
 priv extern fn c_process_code(process: ptr[u8]) -> i32
 @symbol("hsy_process_failure")
@@ -115,23 +115,27 @@ manual struct Output:
 # Runs a program, its name first, `os.run(["git", "status"])`, and gives its exit code. Its
 # output goes where this program's goes. `cwd=` names the folder it runs in, this program's
 # by default. `input=` is the text the program reads as its input, `os.run(["sort"],
-# input="b\na\n")`; without it, the program reads this program's input.
-manual fn run(command: &vector[str], cwd: &str = "", input: &str = "") -> i32 raises IoError:
-    const process: ptr[u8] = check start(command, cwd, False, input)
+# input="b\na\n")`; without it, the program reads this program's input. `timeout=` is the time
+# it has, in seconds, 0 for no limit: at its end the program and those it started are stopped,
+# and `IoError` is raised with the reason `"timed out"`.
+manual fn run(command: &vector[str], cwd: &str = "", input: &str = "", timeout: f64 = 0.0) -> i32 raises IoError:
+    const process: ptr[u8] = check start(command, cwd, False, input, timeout)
     const code: i32 = c_process_code(process)
     c_process_close(process)
     return code
 
-# Runs a program as `run` does, `input=` included, and gives what it wrote, its output and its
-# errors apart: `os.output(["hsy", "--version"]).out`. It waits until the program has ended.
-manual fn output(command: &vector[str], cwd: &str = "", input: &str = "") -> Output raises IoError:
-    const process: ptr[u8] = check start(command, cwd, True, input)
+# Runs a program as `run` does, `input=` and `timeout=` included, and gives what it wrote, its
+# output and its errors apart: `os.output(["hsy", "--version"]).out`. It waits until the program
+# has ended, and those it started that still write to its output.
+manual fn output(command: &vector[str], cwd: &str = "", input: &str = "", timeout: f64 = 0.0) -> Output raises IoError:
+    const process: ptr[u8] = check start(command, cwd, True, input, timeout)
     const result: Output = Output(code=c_process_code(process), out=bytes_of(process, 1), err=bytes_of(process, 2))
     c_process_close(process)
     return result
 
-# The program of `command`, run to its end; `IoError` if the folder or the program is missing.
-priv manual fn start(command: &vector[str], cwd: &str, capture: bool, input: &str) -> ptr[u8] raises IoError:
+# The program of `command`, run to its end; `IoError` if the folder or the program is missing, or
+# past `timeout`.
+priv manual fn start(command: &vector[str], cwd: &str, capture: bool, input: &str, timeout: f64) -> ptr[u8] raises IoError:
     if len(command) == 0:
         raise IoError(path="", reason="a program to run needs its name")
     mut argv: vector[Optional[ptr[u8]]] = []
@@ -152,7 +156,7 @@ priv manual fn start(command: &vector[str], cwd: &str, capture: bool, input: &st
     mut has_input: i32 = 0
     if byte_len(input) > 0:
         has_input = 1
-    const process: ptr[u8] = c_process_run(ptr(&argv[0]), folder, flag, input.to_c(), byte_len(input), has_input)
+    const process: ptr[u8] = c_process_run(ptr(&argv[0]), folder, flag, input.to_c(), byte_len(input), has_input, timeout)
     const failure: i32 = c_process_failure(process)
     if failure == 0:
         return process
