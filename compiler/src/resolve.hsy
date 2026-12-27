@@ -24,28 +24,32 @@ manual fn names(modules: &mut vector[Module]) -> Named raises Located:
 # `names`, recording for the editor what each name leads to, with `sources` the source of each
 # module; what was recorded before an error is left in `kept_refs`.
 manual fn names_with(modules: &mut vector[Module], recording: bool, sources: &vector[size], kept_refs: &mut vector[Ref]) -> Named raises Located:
-    mut tables: Tables = Tables(asts=[], files=[], module_files=[], module_keys=[], keeps_repeated=False, repeated=[], fns=[], globals=[], extensions=dict[str, (size, str)](), consts=[], types=TypeTable(structs=[], enums=[]), traits=[], struct_templates=[], enum_templates=[], made=[], unused=dict[size, MethodInstance](), pending=[], generic_methods=dict[size, GenericMethod](), managed_fns=set[size](), inferred=dict[size, vector[(size, Type)]](), panic_handler=None, impls=dict[size, vector[size]](), enum_impls=dict[size, vector[size]](), methods=dict[str, size](), enum_methods=dict[str, size](), private_methods=set[size](), exports=[], passed_on=[], namespaces=[], module_paths=[], comptime_fns=[], computed=[], fields_known=False, os=target.os, arch=target.arch, env=target.env, refs=[], fn_spans=dict[size, Where](), module_sources=sources.copy(), recording=recording)
+    mut tables: Tables = Tables(asts=[], files=[], module_files=[], module_keys=[], keeps_repeated=False, repeated=[], fns=[], globals=[], extensions=dict[str, (size, str)](), consts=[], types=TypeTable(structs=[], enums=[]), traits=[], struct_templates=[], enum_templates=[], made=[], unused=dict[size, MethodInstance](), pending=[], generic_methods=dict[size, GenericMethod](), managed_fns=set[size](), inferred=dict[size, vector[(size, Type)]](), panic_handler=None, impls=dict[size, vector[size]](), enum_impls=dict[size, vector[size]](), methods=dict[str, size](), enum_methods=dict[str, size](), private_methods=set[size](), exports=[], passed_on=[], imported=[], registered=[], namespaces=[], module_paths=[], comptime_fns=[], computed=[], fields_known=False, os=target.os, arch=target.arch, env=target.env, refs=[], fn_spans=dict[size, Where](), module_sources=sources.copy(), recording=recording)
     tables.traits = builtin_traits()
     for m in modules:
         tables.asts.push(Ast(exprs=m.file.ast.exprs.take(), stmts=m.file.ast.stmts.take(), types=m.file.ast.types.take()))
+    mut indices: dict[str, size] = dict[str, size]()
+    for index in range(len(modules)):
+        indices[modules[index].name.copy()] = index
     mut all_items: vector[vector[Item]] = []
     for index in range(len(modules)):
         tables.module_paths.push(modules[index].name.copy())
         tables.exports.push(stdlib_exports(&modules[index].name))
+        tables.passed_on.push(names_passed_on(modules, index, &indices))
+        tables.imported.push(names_imported(&modules[index].file.imports, &indices))
+        tables.registered.push(False)
+        all_items.push([])
+    for index in imports_first(&tables.imported):
         const items: vector[Item] = modules[index].file.items.take()
         tables.here = source_of(&tables, index)
         try:
             const kept: vector[Item] = check flatten(&mut tables, index, modules[index].stdlib, items)
             check refuse_managed_generics(index, &kept)
-            all_items.push(kept)
+            all_items[index] = kept
         except Located as e:
             kept_refs.extend(tables.refs.take())
             raise e
-    mut indices: dict[str, size] = dict[str, size]()
-    for index in range(len(modules)):
-        indices[modules[index].name.copy()] = index
-    for index in range(len(modules)):
-        tables.passed_on.push(names_passed_on(modules, index, &indices))
+        tables.registered[index] = True
     for index in range(len(modules)):
         mut namespace: dict[str, Symbol] = dict[str, Symbol]()
         try:
@@ -55,6 +59,23 @@ manual fn names_with(modules: &mut vector[Module], recording: bool, sources: &ve
             raise e
         tables.namespaces.push(namespace)
     return Named(tables=tables, items=all_items)
+
+# Every module, after those it imports: its constants may be made from theirs. Where modules
+# import each other in a circle, one of them comes before the others.
+manual fn imports_first(imported: &vector[dict[str, (size, Optional[str])]]) -> vector[size]:
+    mut order: vector[size] = []
+    mut seen: set[size] = set[size]()
+    for index in range(len(imported)):
+        add_after_imports(imported, index, &mut seen, &mut order)
+    return order
+
+manual fn add_after_imports(imported: &vector[dict[str, (size, Optional[str])]], module: size, seen: &mut set[size], order: &mut vector[size]):
+    if module in seen:
+        return
+    seen.add(module)
+    for each in imported[module].values():
+        add_after_imports(imported, each[0], seen, order)
+    order.push(module)
 
 # The items the compiler provides for a standard module.
 manual fn stdlib_exports(module: &str) -> dict[str, Export]:
@@ -452,6 +473,25 @@ manual fn names_passed_on(modules: &vector[Module], module: size, indices: &dict
             const alias: Optional[str] = pair[1].copy()
             const name: str = pair[0].copy() if alias is None else alias
             out[name] = (origin, pair[0].copy())
+    return out
+
+# What the names a module imports lead to.
+manual fn names_imported(imports: &vector[Import], indices: &dict[str, size]) -> dict[str, (size, Optional[str])]:
+    mut out: dict[str, (size, Optional[str])] = dict()
+    for each in imports:
+        const origin: size = indices[".".join(&each.module)]
+        const names: Optional[vector[(str, Optional[str])]] = each.names.copy()
+        if names is None:
+            const alias: Optional[str] = each.alias.copy()
+            const name: str = each.module[len(each.module) - 1].copy() if alias is None else alias
+            out[name] = (origin, None)
+            continue
+        for pair in &names:
+            const alias: Optional[str] = pair[1].copy()
+            const name: str = pair[0].copy() if alias is None else alias
+            const sub: Optional[size] = indices.get(&(".".join(&each.module) + "." + pair[0]))
+            const item: Optional[str] = pair[0].copy()
+            out[name] = (origin, item) if sub is None else (sub, None)
     return out
 
 manual fn build_namespace(tables: &Tables, module: size, imports: &vector[Import], indices: &dict[str, size]) -> dict[str, Symbol] raises Located:

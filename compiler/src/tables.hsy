@@ -276,6 +276,10 @@ manual struct Tables:
     # The names each module takes from others of its package with `from`, reachable through it
     # too: the module and the name each comes from.
     passed_on: vector[dict[str, (size, str)]]
+    # What each module imports, for the constants computed before `namespaces`: the module, and
+    # the name there, None for the module itself. And whether the names of each are known yet.
+    imported: vector[dict[str, (size, Optional[str])]]
+    registered: vector[bool]
     # What each module sees: built once every module's names are known.
     namespaces: vector[dict[str, Symbol]]
     module_paths: vector[str]
@@ -315,7 +319,44 @@ manual struct Tables:
             const export: Optional[Export] = self.exports[module].get(name)
             if export is not None:
                 return export.symbol.copy()
+        if module < len(self.imported):
+            const taken: Optional[(size, Optional[str])] = self.imported[module].get(name)
+            if taken is not None:
+                return self.imported_symbol(taken[0], &taken[1])
         return None
+
+    # `item` of `origin`, or `origin` itself. An item that is private is refused later on, with
+    # the import.
+    method imported_symbol(&self, origin: size, item: &Optional[str]) -> Optional[Symbol]:
+        if item is None:
+            return Symbol.Module(origin)
+        const source: (size, str) = self.source_of_name(origin, &item)
+        const export: Optional[Export] = self.exports[source[0]].get(&source[1])
+        if export is None:
+            return None
+        return export.symbol.copy()
+
+    # Refuses `name` if it is imported from a module that has no such item.
+    method check_import(&self, module: size, name: &str, span: Span) raises Diagnostic:
+        if module >= len(self.imported):
+            return
+        const taken: Optional[(size, Optional[str])] = self.imported[module].get(name)
+        if taken is None:
+            return
+        const item: Optional[str] = taken[1].copy()
+        if item is not None:
+            _ = check self.export(taken[0], &item, span)
+
+    # The module `name` comes from, when it imports `module` too: the constants of one of the two
+    # have to be computed before those of the other are known.
+    method in_circle(&self, module: size, name: &str) -> Optional[size]:
+        const first: str = name.split(".")[0].copy()
+        if module >= len(self.imported):
+            return None
+        const taken: Optional[(size, Optional[str])] = self.imported[module].get(&first)
+        if taken is None or self.registered[taken[0]]:
+            return None
+        return taken[0]
 
     # The module that defines what `module` calls `name`, and the name there: `module` itself, or
     # one it takes the name from. Modules may take a name from each other in a circle.
@@ -713,6 +754,13 @@ manual fn comptime_name(tables: &Tables, module: size, file: size, name: &str, e
         case Symbol.Struct(_) | Symbol.Enum(_):
             return Value.TypeValue(check resolve_in(tables, module, &texpr, extra, run))
         case _:
+            const circle: Optional[size] = tables.in_circle(module, name)
+            if circle is not None:
+                raise error(file, span, f"`{name}` is not known yet: `{tables.module_paths[circle]}` imports this module too", "move the constant to a module that both import")
+            try:
+                check tables.check_import(module, name, span)
+            except Diagnostic as e:
+                raise located(file, e)
             const dot: Optional[size] = name.find(".")
             if dot is not None:
                 return check variant_value(tables, module, file, &name.byte_slice(0, dot), &name.byte_slice(dot + 1, byte_len(name)), span)
@@ -733,6 +781,8 @@ manual fn variant_value(tables: &Tables, module: size, file: size, owner: &str, 
     match tables.symbol(module, owner):
         case Symbol.Enum(found):
             id = found
+        case Symbol.Module(source):
+            return check module_constant(tables, source, file, variant, &whole, span)
         case _:
             raise error(file, span, f"`{whole}` is not a compile-time constant")
     const def: EnumDef = tables.types.enums[id].copy()
@@ -742,6 +792,24 @@ manual fn variant_value(tables: &Tables, module: size, file: size, owner: &str, 
                 raise error(file, span, f"`{whole}` has fields, it is not a compile-time constant")
             return Value.Variant(named_type(Kind.Enum, id, &def.name, def.plain), index)
     raise error(file, span, f"`{owner}` has no variant `{variant}`", closest_variant(&def, variant))
+
+# `limits.MAX`: a constant that another module exports.
+manual fn module_constant(tables: &Tables, source: size, file: size, name: &str, whole: &str, span: Span) -> Value raises Located:
+    mut symbol: Symbol = Symbol.Module(source)
+    try:
+        symbol = check tables.export(source, name, span)
+    except Diagnostic as e:
+        raise located(file, e)
+    match symbol:
+        case Symbol.Const(i):
+            return tables.consts[i].value.copy()
+        case Symbol.Global(i):
+            const known: Optional[Value] = tables.globals[i].known.copy()
+            if known is not None:
+                return known
+            return Value.Global(tables.globals[i].module, tables.globals[i].name.copy())
+        case _:
+            raise error(file, span, f"`{whole}` is not a compile-time constant")
 
 # A case of the enum whose name is close to `variant`.
 manual fn closest_variant(def: &EnumDef, variant: &str) -> Optional[str]:
