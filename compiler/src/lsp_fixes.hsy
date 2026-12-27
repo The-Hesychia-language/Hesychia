@@ -1,0 +1,593 @@
+# Quick fixes: the changes that the hint of an error asks for.
+#
+# What a hint proposes gives some changes to try. Each is tried out on the file, and the editor
+# has those that remove the error: one that is not what the hint meant is never offered.
+
+from diag import Diagnostic
+from platform import host
+from text import decode, is_name
+from lsp_analysis import Analysis, analyze
+from lsp_brackets import words_in_code, has_comment
+from lsp_recover import Repair, recovered
+from lsp_text import lines_of, is_word_char
+
+# How many changes are tried for an error: each is a look at the program.
+priv comptime TRIES: size = 6
+
+# The characters `start` to `end` of a line, counted from 1 and without `end`, become `text`.
+manual struct Fix:
+    title: str
+    line: u32
+    start: u32
+    end: u32
+    text: str
+
+    # The file with the change made.
+    method applied(&self, lines: &vector[str]) -> str:
+        mut changed: vector[str] = lines.copy()
+        if size(self.line) > len(changed):
+            changed.push("")
+        const at: size = size(self.line) - 1
+        const line: str = changed[at].copy()
+        changed[at] = f"{line[0:size(self.start) - 1]}{self.text}{line[size(self.end) - 1:len(line)]}"
+        return "\n".join(&changed) + "\n"
+
+    # Whether it adds a line of its own.
+    method adds_line(&self) -> bool:
+        return self.text.ends_with("\n")
+
+# How a change turned out: it leaves the error or makes another, it leads to the next error of
+# the line, or it leaves the line without any.
+priv manual enum Outcome:
+    Wrong
+    Better
+    Right
+
+# The changes that remove the error `d` of the file `path`, whose text is `text`.
+manual fn fixes(path: &str, text: &str, open: &dict[str, str], d: &Diagnostic) -> vector[Fix]:
+    const lines: vector[str] = lines_of(text)
+    const parses: bool = not has_syntax_error(&recovered(text).repairs, d.span.line)
+    mut right: vector[Fix] = []
+    mut better: vector[Fix] = []
+    mut tried: size = 0
+    for fix in proposed(&lines, d):
+        if tried == TRIES:
+            break
+        tried += 1
+        match outcome(&fix, path, &lines, open, d, parses):
+            case Outcome.Right:
+                right.push(fix.copy())
+            case Outcome.Better:
+                better.push(fix.copy())
+            case Outcome.Wrong:
+                pass
+    if len(right) > 0:
+        return right
+    return better
+
+priv manual fn has_syntax_error(repairs: &vector[Repair], line: u32) -> bool:
+    for each in repairs:
+        if each.error.span.line == line:
+            return True
+    return False
+
+# Looks at the file with the change made. An error where this one was, or before the end of the
+# change, comes from the change; but once the line can be read, one of its types may be wrong.
+priv manual fn outcome(fix: &Fix, path: &str, lines: &vector[str], open: &dict[str, str], d: &Diagnostic, parses: bool) -> Outcome:
+    mut line: u32 = d.span.line
+    mut col: size = size(d.span.col)
+    if fix.adds_line() and fix.line <= line:
+        line += 1
+    elif fix.line == line and size(fix.end) <= col:
+        col = col + len(fix.text) - size(fix.end - fix.start)
+    const a: Analysis = analyze(path, &fix.applied(lines), open, &host())
+    if parses and has_syntax_error(&a.repairs, fix.line):
+        return Outcome.Wrong
+    mut found: Outcome = Outcome.Right
+    for each in &a.diagnostics:
+        if not each.error or each.file != a.file:
+            continue
+        const at: u32 = each.diagnostic.span.line
+        const there: size = size(each.diagnostic.span.col)
+        const by_change: bool = (at == line and there == col) or (at == fix.line and there <= size(fix.start) + len(fix.text))
+        # With its `check`, a call raises in a function that may not say so yet: the next step.
+        const next_step: bool = fix.text == "check " and each.diagnostic.message.ends_with("does not declare it")
+        if by_change and not next_step and (parses or has_syntax_error(&a.repairs, at)):
+            return Outcome.Wrong
+        if at == line or at == fix.line:
+            found = Outcome.Better
+    return found
+
+# What the hint proposes, the likeliest first.
+priv manual fn proposed(lines: &vector[str], d: &Diagnostic) -> vector[Fix]:
+    mut out: vector[Fix] = []
+    const hint: Optional[str] = d.hint.copy()
+    if hint is None or d.span.line == 0 or size(d.span.line) > len(lines):
+        return out
+    const codes: vector[str] = quoted_code(&hint)
+    if len(codes) == 0:
+        if hint.starts_with("convert one side"):
+            convert(lines, d, &codes, &mut out)
+        return out
+    const said: vector[str] = quoted_code(&d.message)
+    if hint.starts_with("did you mean"):
+        for word in &said:
+            replace_word(lines, d, &last_name(word), &last_name(&codes[0]), &mut out)
+        # A misspelled `return` or `while` is read as a name, and the error is on what follows.
+        const line: str = lines[size(d.span.line) - 1].strip()
+        replace_word(lines, d, &first_name(&line), &codes[0], &mut out)
+    elif hint.starts_with("pass a copy there"):
+        const moved: Optional[u32] = line_after(&d.message, "moved away on line ")
+        if moved is not None:
+            for code in &codes:
+                write_place(lines, moved, 1, code, &mut out)
+    elif hint.starts_with("own a copy with"):
+        write_place(lines, d.span.line, d.span.col, &codes[0], &mut out)
+        write_place(lines, d.span.line, d.span.col, &("&" + said[0]), &mut out)
+    elif codes[0] == "... != 0":
+        wrap(lines, d.span.line, size(d.span.col) - 1, "", " != 0", &mut out)
+    elif is_place_hint(&hint):
+        for code in &codes:
+            write_place(lines, d.span.line, d.span.col, code, &mut out)
+    elif hint.starts_with("write `check "):
+        add_check(lines, d, &codes[0], &mut out)
+    elif hint.starts_with("import it with") or hint.starts_with("add `import ") or hint.starts_with("add `from "):
+        add_import(lines, &codes[0], &mut out)
+    elif codes[0] == "mut" or codes[0].starts_with("mut ") or hint.starts_with("its variable must be `mut`"):
+        for word in &said:
+            declare_mut(lines, d.span.line, &first_name(word), &mut out)
+        if hint.starts_with("write"):
+            write_codes(lines, d, &codes, &said, &mut out)
+    elif codes[0].starts_with("raises "):
+        add_raises(lines, d, &codes[0], &mut out)
+    elif hint.starts_with("convert"):
+        convert(lines, d, &codes, &mut out)
+    elif hint.starts_with("build one with an f-string"):
+        wrap(lines, d.span.line, size(d.span.col) - 1, "f\"{", "}\"", &mut out)
+    elif hint.starts_with("compare with"):
+        replace_word(lines, d, "=", &codes[0], &mut out)
+    elif hint == "a line ends without `;`":
+        replace_word(lines, d, ";", "", &mut out)
+    elif codes[0].starts_with("["):
+        add_bound(lines, d.span.line, &codes[0], &mut out)
+    elif hint.starts_with("write") and not hint.starts_with("write it"):
+        write_codes(lines, d, &codes, &said, &mut out)
+    return out
+
+# The hints whose code is a place of the line with something around it: `&v`, `s.copy()`.
+priv manual fn is_place_hint(hint: &str) -> bool:
+    for start in ["borrow it with", "move a copy with", "copy it with", "give a copy of it", "give the thread a copy", "compare it to have"]:
+        if hint.starts_with(&start):
+            return True
+    return False
+
+# What a text has between backquotes.
+priv manual fn quoted_code(text: &str) -> vector[str]:
+    mut out: vector[str] = []
+    const parts: vector[str] = text.split("`")
+    for i in range(len(parts)):
+        if i % 2 == 1:
+            out.push(parts[i].copy())
+    return out
+
+# `c` of `a.b.c`.
+priv manual fn last_name(place: &str) -> str:
+    const parts: vector[str] = place.split(".")
+    return parts[len(parts) - 1].copy()
+
+# `a` of `a.b[0]`.
+priv manual fn first_name(place: &str) -> str:
+    mut end: size = 0
+    for c in decode(place):
+        if not is_word_char(c):
+            break
+        end += 1
+    return place[0:end]
+
+# The line number that `message` gives after `before`.
+priv manual fn line_after(message: &str, before: &str) -> Optional[u32]:
+    const at: Optional[size] = message.find(before)
+    if at is None:
+        return None
+    try:
+        return check u32(first_name(&message.byte_slice(at + byte_len(before), byte_len(message))))
+    except ParseError as _:
+        return None
+
+priv manual fn offer(out: &mut vector[Fix], owned fix: Fix):
+    for each in out:
+        if each.line == fix.line and each.start == fix.start and each.end == fix.end and each.text == fix.text:
+            return
+    out.push(fix)
+
+# Where a line of code has `code`, by index in characters, the nearest to column `col` first.
+priv manual fn found_near(line: &str, code: &str, col: u32) -> vector[size]:
+    const chars: vector[u32] = decode(line)
+    const wanted: vector[u32] = decode(code)
+    mut found: vector[size] = []
+    if len(wanted) == 0 or len(wanted) > len(chars):
+        return found
+    const word: str = first_name(code)
+    const words: vector[u32] = words_in_code(line, &word)
+    for i in range(len(chars) - len(wanted) + 1):
+        const end: size = i + len(wanted)
+        if chars[i:end] != wanted:
+            continue
+        if byte_len(word) > 0 and u32(i + 1) not in words:
+            continue
+        if end < len(chars) and is_word_char(chars[end - 1]) and is_word_char(chars[end]):
+            continue
+        # `b` of `a.b` is another place.
+        if byte_len(word) > 0 and i > 0 and chars[i - 1] == 46:
+            continue
+        found.push(i)
+    mut sorted: vector[size] = []
+    while len(found) > 0:
+        mut best: size = 0
+        for i in range(len(found)):
+            if far(found[i] + 1, size(col)) < far(found[best] + 1, size(col)):
+                best = i
+        sorted.push(found.remove(best))
+    return sorted
+
+priv manual fn far(a: size, b: size) -> size:
+    if a > b:
+        return a - b
+    return b - a
+
+# `code` without the borrows and `owned` it has, nor what it does to the place.
+priv manual fn bare(code: &str) -> str:
+    mut text: str = code.replace("&mut ", "").replace("&", "").replace("owned ", "")
+    for end in [".copy()", " != 0"]:
+        if text.ends_with(&end):
+            text = text.byte_slice(0, byte_len(text) - byte_len(end))
+    return text
+
+# Writes `code` where the line has the same without its borrows and its copy. The hint shows an
+# index as `[...]`: the one of the line stays.
+priv manual fn write_place(lines: &vector[str], line: u32, col: u32, code: &str, out: &mut vector[Fix]):
+    if line == 0 or size(line) > len(lines) or code.starts_with("..."):
+        return
+    const text: str = lines[size(line) - 1].copy()
+    const chars: vector[u32] = decode(&text)
+    const place: str = bare(code)
+    const parts: vector[str] = place.split("[...]")
+    for i in found_near(&text, &(parts[0] + "[" if len(parts) > 1 else parts[0].copy()), col):
+        const end: Optional[size] = place_end(&chars, i, &parts)
+        if end is None:
+            continue
+        mut start: size = i
+        # A borrow does not move the value, and needs no copy.
+        if code.ends_with(".copy()") and text[0:i].ends_with("&"):
+            continue
+        for borrow in ["&mut ", "&"]:
+            if code.starts_with("&") and text[0:start].ends_with(&borrow):
+                start -= len(borrow)
+        const written: str = code.replace(&place, &text[i:end])
+        offer(out, Fix(title=f"Write `{written}`", line=line, start=u32(start + 1), end=u32(end + 1), text=written))
+
+# Where the place that starts at `at` ends, when it has `parts` with an index after each but the
+# last.
+priv manual fn place_end(chars: &vector[u32], at: size, parts: &vector[str]) -> Optional[size]:
+    mut i: size = at
+    for n in range(len(parts)):
+        const part: vector[u32] = decode(&parts[n])
+        if i + len(part) > len(chars) or chars[i:i + len(part)] != part:
+            return None
+        i += len(part)
+        if n + 1 < len(parts):
+            if i >= len(chars) or chars[i] != 91:
+                return None
+            i = index_end(chars, i)
+    return i
+
+# The end of the `[...]` that opens at `at`.
+priv manual fn index_end(chars: &vector[u32], at: size) -> size:
+    mut depth: size = 0
+    mut i: size = at
+    while i < len(chars):
+        if chars[i] == 34:
+            i = text_end(chars, i)
+        elif chars[i] == 40 or chars[i] == 91:
+            depth += 1
+        elif chars[i] == 41 or chars[i] == 93:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return len(chars)
+
+# The quote that ends the text that opens at `at`.
+priv manual fn text_end(chars: &vector[u32], at: size) -> size:
+    mut i: size = at + 1
+    while i < len(chars) and chars[i] != 34:
+        i += 2 if chars[i] == 92 else 1
+    return i
+
+# Writes `code` in place of a word, or of a sign such as `&&`.
+priv manual fn replace_word(lines: &vector[str], d: &Diagnostic, word: &str, code: &str, out: &mut vector[Fix]):
+    const line: str = lines[size(d.span.line) - 1].copy()
+    mut places: vector[size] = []
+    if byte_len(first_name(word)) == 0:
+        # A sign is where the error is.
+        const at: size = size(d.span.col) - 1
+        if at + len(word) <= len(line) and line[at:at + len(word)] == word:
+            places.push(at)
+    else:
+        for col in words_in_code(&line, word):
+            if col >= d.span.col:
+                places.push(size(col) - 1)
+        for col in words_in_code(&line, word):
+            if col < d.span.col:
+                places.push(size(col) - 1)
+    mut title: str = f"Write `{code}`"
+    if byte_len(code) == 0:
+        title = f"Remove `{word}`"
+    for i in &places:
+        mut text: str = code.copy()
+        const end: size = i + len(word)
+        # `!x` is `not x`.
+        if is_name(code) and end < len(line) and not is_name(word) and is_word_char(decode(&line)[end]):
+            text += " "
+        offer(out, Fix(title=title.copy(), line=d.span.line, start=u32(i + 1), end=u32(end + 1), text=text))
+
+# Puts `check` before the call that `code` shows: `check f(...)`.
+priv manual fn add_check(lines: &vector[str], d: &Diagnostic, code: &str, out: &mut vector[Fix]):
+    const line: str = lines[size(d.span.line) - 1].copy()
+    const chars: vector[u32] = decode(&line)
+    mut callee: str = code.replace("check ", "")
+    const open: Optional[size] = callee.find("(")
+    if open is not None:
+        callee = callee.byte_slice(0, open)
+    const name: str = last_name(&callee)
+    mut starts: vector[size] = []
+    for col in words_in_code(&line, &name):
+        if col >= d.span.col:
+            starts.push(chain_start(&chars, size(col) - 1))
+    for col in words_in_code(&line, &name):
+        if col < d.span.col:
+            starts.push(chain_start(&chars, size(col) - 1))
+    for i in &starts:
+        offer(out, Fix(title=f"Write `check {callee}(...)`", line=d.span.line, start=u32(i + 1), end=u32(i + 1), text="check "))
+
+# The start of the value whose last part starts at `at`: that of `a` in `a.b(1).c`.
+priv manual fn chain_start(chars: &vector[u32], at: size) -> size:
+    mut i: size = at
+    while i > 0 and chars[i - 1] == 46:
+        i -= 1
+        while i > 0 and (chars[i - 1] == 41 or chars[i - 1] == 93):
+            const opening: Optional[size] = opened_at(chars, i - 1)
+            if opening is None:
+                return at
+            i = opening
+        while i > 0 and is_word_char(chars[i - 1]):
+            i -= 1
+    return i
+
+# Where the bracket that closes at `close` opens.
+priv manual fn opened_at(chars: &vector[u32], close: size) -> Optional[size]:
+    mut depth: size = 0
+    mut i: size = close + 1
+    while i > 0:
+        i -= 1
+        if chars[i] == 41 or chars[i] == 93:
+            depth += 1
+        elif chars[i] == 40 or chars[i] == 91:
+            depth -= 1
+            if depth == 0:
+                return i
+    return None
+
+# The end of the value that starts at `at`: a number, a text, or a name with its calls.
+priv manual fn chain_end(chars: &vector[u32], at: size) -> size:
+    mut i: size = at
+    mut depth: size = 0
+    while i < len(chars):
+        const c: u32 = chars[i]
+        if c == 34:
+            i = text_end(chars, i)
+        elif c == 40 or c == 91:
+            depth += 1
+        elif depth > 0 and (c == 41 or c == 93):
+            depth -= 1
+        elif depth == 0 and c != 46 and not is_word_char(c):
+            break
+        i += 1
+    return min(&i, len(chars))
+
+# Writes `before` and `after` around the value that starts at `at`.
+priv manual fn wrap(lines: &vector[str], line: u32, at: size, before: &str, after: &str, out: &mut vector[Fix]):
+    const text: str = lines[size(line) - 1].copy()
+    const chars: vector[u32] = decode(&text)
+    if at >= len(chars):
+        return
+    const start: size = chain_start(&chars, at)
+    const end: size = chain_end(&chars, start)
+    if end == start:
+        return
+    const written: str = f"{before}{text[start:end]}{after}"
+    offer(out, Fix(title=f"Write `{written}`", line=line, start=u32(start + 1), end=u32(end + 1), text=written))
+
+# Converts the value where the error is, or each side of the operator there.
+priv manual fn convert(lines: &vector[str], d: &Diagnostic, codes: &vector[str], out: &mut vector[Fix]):
+    const line: str = lines[size(d.span.line) - 1].copy()
+    const chars: vector[u32] = decode(&line)
+    const at: size = size(d.span.col) - 1
+    if at >= len(chars):
+        return
+    for code in codes:
+        if not code.ends_with("(...)"):
+            continue
+        const call: str = code.byte_slice(0, byte_len(code) - 4)
+        if is_word_char(chars[at]) or chars[at] == 34 or chars[at] == 46:
+            wrap(lines, d.span.line, at + 1 if chars[at] == 46 else at, &call, ")", out)
+            continue
+        mut left: size = at
+        while left > 0 and chars[left - 1] == 32:
+            left -= 1
+        if left > 0:
+            wrap(lines, d.span.line, last_part(&chars, left), &call, ")", out)
+        mut right: size = at
+        while right < len(chars) and not is_word_char(chars[right]):
+            right += 1
+        wrap(lines, d.span.line, right, &call, ")", out)
+
+# Where the last part of the value that ends before `end` starts: `c(1)` of `a.b.c(1)`.
+priv manual fn last_part(chars: &vector[u32], end: size) -> size:
+    mut i: size = end
+    while i > 0 and (chars[i - 1] == 41 or chars[i - 1] == 93):
+        const opening: Optional[size] = opened_at(chars, i - 1)
+        if opening is None:
+            return end
+        i = opening
+    while i > 0 and is_word_char(chars[i - 1]):
+        i -= 1
+    return i
+
+# Adds an import: to the line that takes other names of the module, or on a line of its own
+# after the imports.
+priv manual fn add_import(lines: &vector[str], code: &str, out: &mut vector[Fix]):
+    const title: str = f"Add `{code}`"
+    mut after: size = 0
+    mut in_header: bool = True
+    const parts: vector[str] = code.split(" import ")
+    for i in range(len(lines)):
+        const line: str = lines[i].copy()
+        if line.starts_with("import ") or line.starts_with("from "):
+            after = i + 1
+            in_header = False
+            if len(parts) == 2 and line.starts_with(&(parts[0] + " import ")) and not line.contains("(") and not has_comment(&line):
+                const end: u32 = u32(len(line.strip(Side.End)) + 1)
+                offer(out, Fix(title=title, line=u32(i + 1), start=end, end=end, text=", " + parts[1]))
+                return
+        elif in_header and line.starts_with("#"):
+            after = i + 1
+        elif byte_len(line.strip()) > 0:
+            in_header = False
+    mut text: str = code + "\n"
+    if after < len(lines) and in_code(&lines[after]):
+        text += "\n"
+    offer(out, Fix(title=title, line=u32(after + 1), start=1, end=1, text=text))
+
+priv manual fn in_code(line: &str) -> bool:
+    return byte_len(line.strip()) > 0
+
+# Makes `mut` the nearest `const` above that declares `name`.
+priv manual fn declare_mut(lines: &vector[str], from_line: u32, name: &str, out: &mut vector[Fix]):
+    if byte_len(name) == 0:
+        return
+    mut i: size = size(from_line)
+    while i > 0:
+        i -= 1
+        const rest: str = lines[i].strip()
+        if rest.starts_with(&f"const {name}:") or rest.starts_with(&f"const {name} "):
+            const at: u32 = u32(len(lines[i]) - len(lines[i].strip(Side.Start)) + 1)
+            offer(out, Fix(title=f"Declare `{name}` with `mut`", line=u32(i + 1), start=at, end=at + 5, text="mut"))
+            return
+
+# Adds `raises E` to the signature of the function around the error, when it is on one line.
+priv manual fn add_raises(lines: &vector[str], d: &Diagnostic, code: &str, out: &mut vector[Fix]):
+    mut indent: size = indent_of(&lines[size(d.span.line) - 1])
+    mut i: size = size(d.span.line) - 1
+    while i > 0:
+        i -= 1
+        const line: str = lines[i].strip(Side.End)
+        if not in_code(&line) or indent_of(&line) >= indent:
+            continue
+        indent = indent_of(&line)
+        const text: str = line.strip()
+        if not is_declaration(&text):
+            continue
+        if not line.ends_with(":"):
+            return
+        const end: u32 = u32(len(line))
+        mut added: str = " " + code
+        if text.contains(" raises "):
+            added = " | " + code.replace("raises ", "")
+        offer(out, Fix(title=f"Add `{code}` to the signature", line=u32(i + 1), start=end, end=end, text=added))
+        return
+
+# Gives a type parameter its bound, in the nearest signature above that declares it: `[T: Add]`.
+priv manual fn add_bound(lines: &vector[str], from_line: u32, code: &str, out: &mut vector[Fix]):
+    const name: str = first_name(&code.byte_slice(1, byte_len(code)))
+    mut i: size = size(from_line)
+    while i > 0:
+        i -= 1
+        const at: Optional[size] = lines[i].find(&f"[{name}](")
+        const of_type: Optional[size] = lines[i].find(&f"[{name}]:")
+        const found: Optional[size] = of_type if at is None else at
+        if found is not None and is_declaration(&lines[i]):
+            const start: size = len(lines[i].byte_slice(0, found))
+            offer(out, Fix(title=f"Write `{code}` in the declaration", line=u32(i + 1), start=u32(start + 1), end=u32(start + len(name) + 3), text=code.copy()))
+            return
+
+priv manual fn is_declaration(line: &str) -> bool:
+    const text: str = line.strip()
+    for word in ["fn ", "method ", "struct ", "enum ", "trait "]:
+        if text.starts_with(&word) or text.contains(&(" " + word)):
+            return True
+    return False
+
+priv manual fn indent_of(line: &str) -> size:
+    return len(line) - len(line.strip(Side.Start))
+
+# The hints that say what to write.
+priv manual fn write_codes(lines: &vector[str], d: &Diagnostic, codes: &vector[str], said: &vector[str], out: &mut vector[Fix]):
+    const line: str = lines[size(d.span.line) - 1].copy()
+    const start: size = indent_of(&line)
+    const rest: str = line[start:len(line)]
+    for code in codes:
+        if code.contains("<type>"):
+            continue
+        if code.ends_with("= ...") or code.ends_with(": ..."):
+            declare(d, &rest, start, code, out)
+        elif code.ends_with("(...)"):
+            # `v.push(...)` for `v.append(1)`.
+            for word in said:
+                replace_word(lines, d, word, &last_name(&code.byte_slice(0, byte_len(code) - 5)), out)
+        elif code.ends_with("= 1"):
+            const place: str = code.split(" ")[0].copy()
+            if rest.starts_with(&(place + "++")) or rest.starts_with(&(place + "--")):
+                offer(out, Fix(title=f"Write `{code}`", line=d.span.line, start=u32(start + 1), end=u32(start + len(place) + 3), text=code.copy()))
+        elif code.starts_with("for "):
+            const place: Optional[size] = line.find(" in ")
+            if place is not None:
+                const at: u32 = u32(len(line.byte_slice(0, place)) + 5)
+                offer(out, Fix(title="Iterate it with `&`", line=d.span.line, start=at, end=at, text="&"))
+        elif code == "elif":
+            replace_phrase(d, &line, "else if", code, out)
+        elif code.starts_with("len("):
+            replace_phrase(d, &line, &(code.byte_slice(4, byte_len(code) - 1) + ".len()"), code, out)
+        elif bare(code) != code:
+            write_place(lines, d.span.line, d.span.col, code, out)
+        elif len(code.split(" ")) <= 2:
+            if code == "mut" or code == "const":
+                replace_phrase(d, &line, "let mut", "mut", out)
+            for word in said:
+                replace_word(lines, d, word, code, out)
+
+# Writes `code` in place of the first `phrase` of the line of the error.
+priv manual fn replace_phrase(d: &Diagnostic, line: &str, phrase: &str, code: &str, out: &mut vector[Fix]):
+    for i in found_near(line, phrase, d.span.col):
+        offer(out, Fix(title=f"Write `{code}`", line=d.span.line, start=u32(i + 1), end=u32(i + len(phrase) + 1), text=code.copy()))
+        return
+
+# `const x: i32 = ...`, for a line that starts with `x = `, or with another word before `x`.
+priv manual fn declare(d: &Diagnostic, rest: &str, start: size, code: &str, out: &mut vector[Fix]):
+    const head: str = code.byte_slice(0, byte_len(code) - 3)
+    const words: vector[str] = head.replace(":", " ").split(" ")
+    if len(words) < 2:
+        return
+    const name: str = words[1].copy()
+    if head.ends_with(": "):
+        # It has its type, and misses its first word.
+        if rest.starts_with(&(name + ":")):
+            for word in ["mut ", "const "]:
+                offer(out, Fix(title=f"Declare `{name}` with `{word.strip()}`", line=d.span.line, start=u32(start + 1), end=u32(start + 1), text=word.copy()))
+        return
+    mut before: str = f"{name} = "
+    for word in ["const ", "mut ", "comptime "]:
+        if rest.starts_with(&word):
+            before = word + before
+    if rest.starts_with(&before):
+        offer(out, Fix(title=f"Write `{head.strip()} ...`", line=d.span.line, start=u32(start + 1), end=u32(start + len(before) + 1), text=head))

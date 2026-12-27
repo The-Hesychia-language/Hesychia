@@ -76,5 +76,5 @@ hsy build --release     # target/release/hello
 - [hsy-train](https://github.com/The-Hesychia-language/training-tool): learn the language through exercises in the terminal.
 - [The Book](Book.md): each feature with a short example.
 - [Developer documentation](DEV_DOC.md): the full rules of the language, every module, the command line, and how the compiler is built and tested.
-- [Zed extension](https://github.com/The-Hesychia-language/Zed-LSP): coloring, errors as you type, hover and completion.
+- [Zed extension](https://github.com/The-Hesychia-language/Zed-LSP): coloring, errors as you type and quick fixes for them, hover, completion, rename in the whole project, the parameters of a call and, in the code, the types that are not written.
 - [Benchmarks](bench/README.md): Hesychia beside C, C++, Rust and Python.

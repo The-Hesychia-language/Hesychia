@@ -1,0 +1,443 @@
+# Find references and rename, in the whole project.
+#
+# Every word of the project's code that is the name is accounted for: one of the declaration's,
+# another thing's, or not known, as in the branch of another platform or in a generic function
+# that nothing uses. A rename with a word not known is refused, and its result is checked
+# before the editor has it. Only data is left to the user: the names that `print` shows of a
+# struct, or that JSON, CSV, TOML and the arguments of a command take from its fields.
+
+import fs
+from text import is_name
+from token import keywords
+from project import Platform, ProjectError, find_root, read_manifest
+from platform import host
+from paths import join, parent, same_place
+from lsp_analysis import Analysis, Decl, Found, Kind, TraitUse, analyze, text_of
+from lsp_brackets import words_in_code
+from lsp_names import Place, Known, View, view, known_names, declared_at
+from lsp_stdlib import Standard, standard_module
+from lsp_text import lines_of, is_word_char
+from text import decode, char_text
+
+manual struct CannotRename:
+    reason: str
+
+# What the project says of a name.
+manual struct Search:
+    name: str
+    # Where the name is said, and which of these places declare it. A method that a trait asks
+    # for has several: in the trait, and in each type that implements it.
+    places: vector[Place]
+    declared: vector[Place]
+    # The words that are the name, but may be something else.
+    unknown: vector[Place]
+    # The first error of the programs that use the declaration.
+    wrong: Optional[str]
+    # The files read, by lines.
+    lines: dict[str, vector[str]]
+    # Why the declaration cannot change its name, when it is so.
+    fixed: Optional[str]
+
+manual struct Edits:
+    name: str
+    places: vector[Place]
+    lines: dict[str, vector[str]]
+
+# The word at a place, or that ends there; "" when there is none.
+manual fn word_under(lines: &vector[str], line: u32, col: u32) -> str:
+    if line == 0 or size(line) > len(lines):
+        return ""
+    const chars: vector[u32] = decode(&lines[size(line) - 1])
+    mut start: size = min(&(size(col) - 1), len(chars))
+    while start > 0 and is_word_char(chars[start - 1]):
+        start -= 1
+    mut word: str = ""
+    for i in range(start, len(chars)):
+        if not is_word_char(chars[i]):
+            break
+        word += char_text(chars[i])
+    return word
+
+# The places of a file that say what the one at the cursor says, as `a` knows them. None when
+# the file changed since on that line.
+manual fn same_file(a: &Analysis, lines: &vector[str], line: u32, col: u32) -> vector[Place]:
+    mut places: vector[Place] = []
+    const name: str = word_under(lines, line, col)
+    if byte_len(name) == 0:
+        return places
+    const v: View = view(a, &name)
+    const known: vector[Known] = known_names(a, &v)
+    const declared: Optional[Place] = declared_under(&known, &a.paths[a.file], line, col, &name)
+    if declared is None:
+        return places
+    for each in &known:
+        const said: Optional[Place] = each.declared.copy()
+        const same: bool = each.at.path == a.paths[a.file] and said is not None and said == declared
+        const kept: bool = size(each.at.line) <= len(lines) and each.at.col in words_in_code(&lines[size(each.at.line) - 1], &name)
+        if same and kept and each.at not in places:
+            places.push(each.at.copy())
+    return places
+
+# The declaration of the name that a place is on.
+manual fn declared_under(known: &vector[Known], path: &str, line: u32, col: u32, name: &str) -> Optional[Place]:
+    for each in known:
+        const on_it: bool = each.at.col <= col and col <= each.at.col + u32(len(name))
+        if each.at.path == path and each.at.line == line and on_it and each.declared is not None:
+            return each.declared.copy()
+    return None
+
+# The programs looked at for a search, and what they know of the name.
+manual struct Programs:
+    looks: vector[Analysis]
+    known: vector[vector[Known]]
+
+    # Looks at the program of `path`.
+    method add(&mut self, path: &str, name: &str, open: &dict[str, str], platform: &Platform):
+        const a: Analysis = analyze(path, &text_of(path, open), open, platform)
+        self.known.push(known_names(&a, &view(&a, name)))
+        self.looks.push(a)
+
+    # Looks at the program of each file that no other one has.
+    method add_all(&mut self, paths: &vector[str], name: &str, open: &dict[str, str]):
+        for path in paths:
+            if not self.has(path) and fs.kind(path, fs.Kind.File):
+                self.add(path, name, open, &host())
+
+    # The declaration of the name at a place.
+    method declared(&self, path: &str, line: u32, col: u32, name: &str) -> Optional[Place]:
+        for known in &self.known:
+            const found: Optional[Place] = declared_under(known, path, line, col, name)
+            if found is not None:
+                return found
+        return None
+
+    method has_root(&self, path: &str) -> bool:
+        for a in &self.looks:
+            if a.paths[0] == path:
+                return True
+        return False
+
+    method has(&self, path: &str) -> bool:
+        for a in &self.looks:
+            if path in a.paths:
+                return True
+        return False
+
+# What the name at `line`/`col` of `path` is in the whole project; it has no place when it is
+# none of the program's declarations. None when there is no name there.
+manual fn search(path: &str, line: u32, col: u32, open: &dict[str, str]) -> Optional[Search]:
+    const name: str = word_under(&lines_of(&text_of(path, open)), line, col)
+    if byte_len(name) == 0:
+        return None
+    mut files: vector[str] = files_with(&name, path, open)
+    const mains: vector[str] = main_files(path)
+    # The file alone knows its variables; the programs that use it know the rest.
+    mut programs: Programs = Programs(looks=[], known=[])
+    programs.add(path, &name, open, &host())
+    mut target: Optional[Place] = programs.declared(path, line, col, &name)
+    if target is None:
+        programs.add_all(&mains, &name, open)
+        target = programs.declared(path, line, col, &name)
+    for platform in other_platforms():
+        # The cursor may be in the branch of another platform.
+        if target is None and first_error(&programs) is None:
+            programs.add(path, &name, open, &platform)
+            target = programs.declared(path, line, col, &name)
+    if target is None:
+        const wrong: Optional[str] = first_error(&programs)
+        return Search(name=name, places=[], declared=[], unknown=[], wrong=wrong, lines=dict(), fixed=None)
+    if is_variable(&programs, &target):
+        files = [path.copy()]
+    elif len(files) > 1:
+        programs.add_all(&mains, &name, open)
+    programs.add_all(&files, &name, open)
+    const declared: vector[Place] = linked(&programs, &name, &target)
+    mut found: Search = Search(name=name.copy(), places=[], declared=declared, unknown=[], wrong=None, lines=dict(), fixed=None)
+    keep_users(&mut programs, &mut files, &found.declared)
+    sort_words(&programs, &files, open, &mut found)
+    if len(found.unknown) > 0:
+        # A program that uses a generic function has it checked.
+        for main in &mains:
+            if not programs.has_root(&main) and fs.kind(&main, fs.Kind.File):
+                programs.add(&main, &name, open, &host())
+        sort_words(&programs, &files, open, &mut found)
+        look_elsewhere(&mut programs, &files, open, &mut found)
+    found.wrong = first_error(&programs)
+    found.fixed = why_fixed(&programs, &files, &found)
+    return found
+
+# The files of the project whose code has the name, `path` first. Outside a project, those of
+# the folder of `path`, and under it.
+manual fn files_with(name: &str, path: &str, open: &dict[str, str]) -> vector[str]:
+    mut found: vector[str] = [path.copy()]
+    if standard_module(path) is not None:
+        return found
+    const folder: str = folder_of(path)
+    for file in fs.find(&join(&folder, "**/*.hsy")):
+        if file == path or is_elsewhere(&folder, &file):
+            continue
+        for line in lines_of(&text_of(&file, open)):
+            if len(words_in_code(&line, name)) > 0:
+                found.push(file.copy())
+                break
+    return found
+
+manual fn folder_of(path: &str) -> str:
+    const above: Optional[str] = parent(path)
+    if above is None:
+        return "."
+    const root: Optional[str] = find_root(&above)
+    if root is None:
+        return above
+    return root
+
+# A file of another project kept in this one's folder, or made by a build.
+manual fn is_elsewhere(folder: &str, file: &str) -> bool:
+    if file.starts_with(&(join(folder, "target") + "/")):
+        return True
+    const above: Optional[str] = parent(file)
+    if above is None:
+        return False
+    const root: Optional[str] = find_root(&above)
+    return root is not None and not same_place(&root, folder)
+
+# The files a project's binaries are built from; none outside a project.
+manual fn main_files(path: &str) -> vector[str]:
+    const folder: str = folder_of(path)
+    mut files: vector[str] = []
+    try:
+        for bin in (check read_manifest(&folder)).bins:
+            files.push(bin.path.copy())
+    except ProjectError as _:
+        return files
+    if len(files) == 0:
+        files.push(join(&folder, "src/main.hsy"))
+    return files
+
+# Whether a place declares a variable, which only its function knows: a parameter may be named
+# in a call.
+manual fn is_variable(programs: &Programs, at: &Place) -> bool:
+    for a in &programs.looks:
+        for d in &a.decls:
+            if a.paths[d.file] == at.path and d.span.line == at.line:
+                return False
+        for s in &a.slots:
+            if a.paths[s.at.file] == at.path and s.at.line == at.line:
+                return False
+    return True
+
+# `target`, and the declarations that must have the same name: a method a trait asks for, and
+# that of each type that implements it.
+manual fn linked(programs: &Programs, name: &str, target: &Place) -> vector[Place]:
+    mut all: vector[Place] = [target.copy()]
+    mut before: size = 0
+    while before < len(all):
+        before = len(all)
+        for a in &programs.looks:
+            const v: View = view(a, name)
+            for each in &a.trait_uses:
+                add_pair(a, &v, each, &mut all)
+    return all
+
+# When a type implements a trait and one's method is in `all`, the other's joins it.
+manual fn add_pair(a: &Analysis, v: &View, each: &TraitUse, all: &mut vector[Place]):
+    const by: Optional[str] = each.by.copy()
+    const asked: Optional[Decl] = a.named(each.module, &each.name)
+    if by is None or asked is None:
+        return
+    const of_trait: Optional[str] = asked.name.copy()
+    const method_asked: Optional[Place] = declared_at(a, v, &a.find(asked.module, &of_trait, &v.name))
+    const own: Optional[str] = by
+    const written: Optional[Place] = declared_at(a, v, &a.find(each.module, &own, &v.name))
+    if method_asked is None or written is None:
+        return
+    if method_asked in all and written not in all:
+        all.push(written)
+    elif written in all and method_asked not in all:
+        all.push(method_asked)
+
+# Leaves out the programs that do not have the declaration, and the files that are only
+# theirs. One that could not be read is kept: it may have it.
+manual fn keep_users(programs: &mut Programs, files: &mut vector[str], declared: &vector[Place]):
+    mut kept: Programs = Programs(looks=[], known=[])
+    for a in programs.looks.take():
+        const known: vector[Known] = programs.known.remove(0)
+        if len(a.decls) == 0 or declared[0].path in a.paths:
+            kept.looks.push(a)
+            kept.known.push(known)
+    mut used: vector[str] = []
+    for file in files.take():
+        if kept.has(&file):
+            used.push(file)
+    programs.looks = kept.looks.take()
+    programs.known = kept.known.take()
+    files.extend(used)
+
+# Tells the words of the files apart.
+manual fn sort_words(programs: &Programs, files: &vector[str], open: &dict[str, str], found: &mut Search):
+    found.places.clear()
+    found.unknown.clear()
+    # By place: whether it says the declaration.
+    mut said: dict[str, bool] = dict()
+    for known in &programs.known:
+        for each in known:
+            const key: str = place_key(&each.at)
+            const declared: Optional[Place] = each.declared.copy()
+            const same: bool = declared is not None and declared in found.declared
+            if same or key not in said:
+                said[key] = same
+    for file in files:
+        if file not in found.lines:
+            found.lines[file.copy()] = lines_of(&text_of(file, open))
+        for i in range(len(found.lines[file])):
+            for col in words_in_code(&found.lines[file][i], &found.name):
+                const at: Place = Place(path=file.copy(), line=u32(i + 1), col=col)
+                const same: Optional[bool] = said.get(&place_key(&at))
+                if same is None:
+                    found.unknown.push(at)
+                elif same:
+                    found.places.push(at)
+
+manual fn place_key(at: &Place) -> str:
+    return f"{at.line}:{at.col}:{at.path}"
+
+# The platforms a branch of a `comptime if` may be for, but this one: the most different first.
+manual fn other_platforms() -> vector[Platform]:
+    const here: Platform = host()
+    mut others: vector[Platform] = []
+    for each in "windows-x86_64 macos-aarch64 linux-x86_64 linux-aarch64 linux-riscv64 macos-x86_64".split(" "):
+        const parts: vector[str] = each.split("-")
+        mut env: str = "gnu"
+        if parts[0] == "macos":
+            env = ""
+        if parts[0] != here.os or parts[1] != here.arch:
+            others.push(Platform(arch=parts[1].copy(), os=parts[0].copy(), env=env))
+    return others
+
+# Looks again at the programs that have a word not known, as each other platform has them,
+# until every word is known.
+manual fn look_elsewhere(programs: &mut Programs, files: &vector[str], open: &dict[str, str], found: &mut Search):
+    const roots: vector[str] = roots_of(programs, &found.unknown)
+    for platform in other_platforms():
+        if len(found.unknown) == 0:
+            return
+        for root in &roots:
+            programs.add(root, &found.name, open, &platform)
+        sort_words(programs, files, open, found)
+
+# For each file with a word not known, one program that has it.
+manual fn roots_of(programs: &Programs, unknown: &vector[Place]) -> vector[str]:
+    mut roots: vector[str] = []
+    for at in unknown:
+        mut held: bool = False
+        mut first: Optional[str] = None
+        for a in &programs.looks:
+            if at.path in a.paths:
+                held = held or a.paths[0] in roots
+                if first is None:
+                    first = a.paths[0].copy()
+        if not held and first is not None:
+            roots.push(first)
+    return roots
+
+# The first error of the programs, for this platform.
+manual fn first_error(programs: &Programs) -> Optional[str]:
+    const here: Platform = host()
+    for a in &programs.looks:
+        if a.platform.os != here.os or a.platform.arch != here.arch:
+            continue
+        for d in &a.diagnostics:
+            if d.error:
+                return f"{a.paths[d.file]}:{d.diagnostic.span.line}: {d.diagnostic.message}"
+    return None
+
+# Why the declaration keeps its name: something outside the project's code knows it.
+manual fn why_fixed(programs: &Programs, files: &vector[str], found: &Search) -> Optional[str]:
+    for at in &found.declared:
+        if at.path not in files:
+            return f"`{found.name}` is declared outside the project, in {at.path}"
+    for a in &programs.looks:
+        for d in &a.decls:
+            if d.name != found.name or not declares(a, d, &found.declared):
+                continue
+            if d.kind == Kind.Function and d.name == "main":
+                return "`main` is where a program starts"
+            if d.kind == Kind.Method and d.name == "init":
+                return "`init` is how a struct is made"
+            if d.symbol == d.name:
+                return f"`{d.name}` is the name of a C function: write `@symbol(\"{d.name}\")` above it first"
+    return None
+
+manual fn declares(a: &Analysis, d: &Decl, declared: &vector[Place]) -> bool:
+    for at in declared:
+        if a.paths[d.file] == at.path and d.span.line == at.line:
+            return True
+    return False
+
+# The changes that give the name at `line`/`col` of `path` the name `wanted`.
+manual fn rename(path: &str, line: u32, col: u32, wanted: &str, open: &dict[str, str]) -> Edits raises CannotRename:
+    check usable(wanted)
+    const found: Optional[Search] = search(path, line, col, open)
+    if found is None:
+        raise CannotRename(reason="there is no name here")
+    const fixed: Optional[str] = found.fixed.copy()
+    if fixed is not None:
+        raise CannotRename(reason=fixed)
+    const wrong: Optional[str] = found.wrong.copy()
+    if wrong is not None:
+        raise CannotRename(reason=f"fix this error first, so that every use of `{found.name}` is known: {wrong}")
+    if len(found.places) == 0:
+        raise CannotRename(reason="this name is not one the project declares")
+    if len(found.unknown) > 0:
+        const at: Place = found.unknown[0].copy()
+        raise CannotRename(reason=f"{at.path}:{at.line} says `{found.name}` too, in code that is not checked, such as a generic function that nothing uses: whether it is the same one is not known")
+    const edits: Edits = Edits(name=found.name.copy(), places=found.places.copy(), lines=found.lines.copy())
+    if found.name != wanted:
+        check try_out(&edits, path, line, col, wanted, open)
+    return edits
+
+manual fn usable(wanted: &str) raises CannotRename:
+    if not is_name(wanted) or wanted == "_" or wanted.starts_with("hsy_"):
+        raise CannotRename(reason=f"`{wanted}` cannot be a name")
+    for each in keywords():
+        if each[0] == wanted:
+            raise CannotRename(reason=f"`{wanted}` is a word of the language")
+
+# Searches the project with the changes made: it must have no error, and the new name must be
+# said in the places changed and nowhere else, or it is mixed up with another one.
+manual fn try_out(edits: &Edits, path: &str, line: u32, col: u32, wanted: &str, open: &dict[str, str]) raises CannotRename:
+    const changed: (dict[str, str], vector[Place]) = apply(edits, wanted, open)
+    mut at: Place = Place(path=path.copy(), line=line, col=col)
+    for i in range(len(edits.places)):
+        const old: Place = edits.places[i].copy()
+        if old.path == path and old.line == line and old.col <= col and col <= old.col + u32(len(edits.name)):
+            at = changed[1][i].copy()
+    const after: Optional[Search] = search(path, line, at.col, &changed[0])
+    if after is None:
+        raise CannotRename(reason=f"`{wanted}` would no longer be known here")
+    const wrong: Optional[str] = after.wrong.copy()
+    if wrong is not None:
+        raise CannotRename(reason=f"with the name `{wanted}`, the project would have an error: {wrong}")
+    for each in &after.places:
+        if each not in changed[1]:
+            raise CannotRename(reason=f"`{wanted}` would be mixed up with the one of {each.path}:{each.line}")
+    if len(after.places) != len(changed[1]):
+        raise CannotRename(reason=f"`{wanted}` would be mixed up with another `{wanted}`")
+
+# The texts with the changes made, over the open files, and where each place is then.
+manual fn apply(edits: &Edits, wanted: &str, open: &dict[str, str]) -> (dict[str, str], vector[Place]):
+    mut lines: dict[str, vector[str]] = edits.lines.copy()
+    mut moved: vector[Place] = []
+    for each in &edits.places:
+        # The places before it on the line have changed length already.
+        mut col: size = size(each.col)
+        for other in &moved:
+            if other.path == each.path and other.line == each.line:
+                col = col + len(wanted) - len(edits.name)
+        const line: str = lines[each.path][size(each.line) - 1].copy()
+        lines[each.path][size(each.line) - 1] = f"{line[0:col - 1]}{wanted}{line[col - 1 + len(edits.name):len(line)]}"
+        moved.push(Place(path=each.path.copy(), line=each.line, col=u32(col)))
+    mut texts: dict[str, str] = open.copy()
+    for path in lines.keys():
+        texts[path.copy()] = "\n".join(&lines[path]) + "\n"
+    return (texts, moved)

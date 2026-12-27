@@ -1,0 +1,59 @@
+# expect: 0 wrong
+# expect: 0 left, and None
+# expect: ['b', 'd', 'a'] {'b': 2, 'd': 4, 'a': 5}
+# Entries added and taken out in a long mixed order: what a dict holds is compared, at each
+# step, with a plain list of the same entries.
+from io import print
+import random
+
+manual fn position(names: &vector[i64], key: i64) -> Optional[size]:
+    for i in range(len(names)):
+        if names[i] == key:
+            return i
+    return None
+
+manual fn same(d: &dict[i64, i64], names: &vector[i64], values: &vector[i64]) -> bool:
+    if d.keys() != names or d.values() != values:
+        return False
+    for i in range(len(names)):
+        if d[names[i]] != values[i]:
+            return False
+    return True
+
+manual fn main():
+    random.seed(7)
+    mut d: dict[i64, i64] = dict()
+    mut names: vector[i64] = []
+    mut values: vector[i64] = []
+    mut wrong: i64 = 0
+    for turn in range(4000):
+        const key: i64 = i64(random.int(0, 60)) * 1024
+        const at: Optional[size] = position(&names, key)
+        if random.int(0, 1) == 0:
+            const removed: Optional[i64] = d.remove(&key)
+            if at is None:
+                if removed is not None:
+                    wrong += 1
+            else:
+                if removed is None or removed != values[at]:
+                    wrong += 1
+                names.remove(at)
+                values.remove(at)
+        else:
+            d[key] = i64(turn)
+            if at is None:
+                names.push(key)
+                values.push(i64(turn))
+            else:
+                values[at] = i64(turn)
+        if not same(&d, &names, &values):
+            wrong += 1
+    print(f"{wrong} wrong")
+    for key in &names:
+        _ = d.remove(&key)
+    print(f"{len(d)} left, and {d.remove(&0)}")
+    mut letters: dict[str, i64] = {"a": 1, "b": 2, "c": 3, "d": 4}
+    _ = letters.remove("a")
+    _ = letters.remove("c")
+    letters["a"] = 5
+    print(f"{letters.keys()} {letters}")

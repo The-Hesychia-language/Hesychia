@@ -1,0 +1,83 @@
+# expect: 3 6 3
+# expect: 7 9 2
+# expect: same yes
+# expect: [1, 2] 3
+# expect: 12 done
+# Brackets over several lines, with more after the one that closes them, however the lines are
+# indented.
+from io import print
+
+manual struct Pair:
+    a: i64
+    b: i64
+
+    method sum(
+        &self,
+        more: i64 = 0
+    ) -> i64:
+        return self.a + self.b + more
+
+manual fn add(
+    a: i64,  # the first, (one
+    # and the second
+    b: i64
+) -> i64:
+    return a + b
+
+manual fn triple(
+    n: i64) -> i64:
+    return n * 3
+
+manual fn aligned(a: i64,
+                  b: i64) -> i64:
+    return a + b
+
+manual fn shown(text: &str,
+  end: &str = "") -> str:
+    return f"{text}{end}"
+
+manual fn main():
+    print(f"{add(1, 2)} {triple(2)} {aligned(1, 2)}")
+    const p: Pair = Pair(
+        a=3,
+        b=4
+    )
+    const more: i64 = p.sum(
+        more=2
+    ) + 0
+    const less: i64 = add(
+1,
+1
+    ) + 0
+    print(f"{p.sum()} {more} {less}")
+    if add(
+        1,
+        2
+    ) == 3 and (
+        True
+    ):
+        print("same", end=" ")
+    while add(
+        1, 1
+            ) == 3:
+        break
+    if not (
+        False
+    ): print("yes")
+    const items: vector[i64] = [
+        1,
+        2,
+
+    ]
+    print(f"{items} {len(items) + 1}")
+    mut total: i64 = add(
+        1,
+        2
+    ) * (
+        4
+    ) + 0
+    for word in [
+        "done"
+    ]:
+        print(shown(&f"{total} ",
+            end=&word))

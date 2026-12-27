@@ -285,6 +285,8 @@ f"{ratio:.1%}"   # 25.6%         f"{x:+.1f}"    # +3.1           f"{big:.2e}"  #
 
 ### Smaller rules
 
+Inside `()`, `[]` or `{}`, a line goes on to the next ones, indented as you like, with a last `,` if you want one; what follows the closing bracket is still on the same line, as in `) -> i64:`. A text, f-strings included, stays on its line.
+
 `deallocate(b)` takes the value out of a `heap[T]` and gives its memory back, the reverse of `allocate(x)`; `&b` lends what a `heap` holds where a `&T` is expected. An enum's type parameters can have bounds (`enum Tree[T: Order]`). `x = f(x)` can move `x` in a loop, since it is filled again. `while True:` without a `break` counts as never ending, so a function may end with one. A `comptime` constant can be a `char` (`comptime QUOTE: char = '"'`), or a variant without fields of an enum (`comptime MODE: Mode = Mode.Safe`), which `comptime if` compares with `==` and `!=`.
 
 A value can be moved inside a loop when the loop is left right after, by `return` or `break`, with no `continue` in between. A value given where an `Optional[T]` is expected is converted to `T` first, as `managed` converts. A parameter's name cannot be declared again at the top of its function. `_` discards a value wherever a name would bind it (`a, _ = pair`, `for _ in range(3)`, `const (x, _): (i32, str) = ...`), as often as needed, and `_ = f()` lets the result go at once; `_` is never read.
@@ -293,7 +295,7 @@ A local variable may take a prelude name (`sum = 0`). `for a, b in pairs:` takes
 
 ### Modules and imports
 
-Only the parts of the standard library a program uses end up in its binary. A file is a module and a folder is a package, relative to the folder of the main file: `import shop.cart` reads `shop/cart.hsy` and makes its items available as `cart.name`, its types too, wherever a type is written (`cart.Item`, `fs.Stat`, `raises io.IoError`). As in Python, `from a import b` takes the module `a.b` when the module `a` has no item `b`, or when there is no module `a`, only a folder of modules (`from offsec import cyclic`). Imports may be circular.
+Only the parts of the standard library a program uses end up in its binary. A file is a module and a folder is a package, relative to the folder of the main file: `import shop.cart` reads `shop/cart.hsy` and makes its items available as `cart.name`, its types too, wherever a type is written (`cart.Item`, `fs.Stat`, `raises io.IoError`). As in Python, `from a import b` takes the module `a.b` when the module `a` has no item `b`, or when there is no module `a`, only a folder of modules (`from offsec import cyclic`). Imports may be circular. A `comptime` constant may be made from those of an imported module (`shapes.BASE`, or `BASE` with `from shapes import BASE`), but not from one of a module that imports its own in return: the constant goes in a third module.
 
 What a module of a package takes with `from` from another module of the same package is reachable through it too, under the name it gives it: with `from parts import Square` in its `src/lib.hsy`, the package `shapes` offers `shapes.Square` beside what `lib.hsy` defines. Names from the standard library or from another package stay in the module that imports them.
 
@@ -629,7 +631,7 @@ hsy build examples/milestone.hsy --release -o milestone
 | `... --bin <name>` | Builds or runs only that `[[bin]]`; `hsy run` needs it when the project has several |
 | `hsy build ... --target <triple>` | Builds for another machine: `x86_64-windows-gnu`, `aarch64-linux-gnu`, `x86_64-linux-musl`, `aarch64-macos`... A project puts the binary in `target/<triple>/debug/`; Windows binaries end in `.exe`, are linked statically, and give their main thread 8 MiB of stack, as Linux and macOS do |
 | `... --warn-copies` | Shows each copy that `managed` code inserts, and why |
-| `hsy lsp` | The language server editors start, on standard input and output: errors as you type, hover, go to definition, completion |
+| `hsy lsp` | The language server editors start, on standard input and output: errors as you type, hover, go to definition, completion, the parameters of a call |
 
 The C compiler is `cc` for the host, and the usual cross compiler for another target: `<arch>-w64-mingw32-gcc` for Windows, `<arch>-linux-<env>-gcc` for Linux. `CC_<triple>` (with `_` for `-`, as in `CC_x86_64_windows_gnu`) names another one; so does `CC` when the command builds for a single target. MSVC cannot build the generated C, and macOS needs `CC_<triple>`.
 
@@ -732,9 +734,36 @@ The extension for [Zed](https://zed.dev) lives in its own repository, [Zed-LSP](
 - the compiler's errors and warnings as you type;
 - on hover, the declaration of a function, method, type, field or enum case with the comment above it, the type of a variable, and what a built-in such as `print` does;
 - go to definition, into the standard library too;
-- completion of what a module exports, the fields and methods of a value, the cases of an enum, and the names in scope.
+- completion of what a module exports, the fields and methods of a value, the cases of an enum, and the names in scope;
+- the parameters of the call being typed, the one at the cursor marked: by its place, or by its name after `name=`;
+- quick fixes: the change that the hint of an error asks for, such as `&v`, `v.copy()`, `check`, `mut`, an import or the right spelling of a name;
+- find references, rename, and the other uses of the name at the cursor marked in the file;
+- inlay hints: in the code, the type of each variable declared without one; in `manual`, where types are written, those are the variables of a loop, of a `case` or of a `with`. In generic code, a type is shown as it is written there, `T`, whatever it is used with. The copies that `managed` code makes are shown too, as the `.copy()` that `manual` would write, once there are no errors, with `"initialization_options": {"inlayHints": {"copies": true}}`. Zed shows hints when `"inlay_hints": {"enabled": true}` is in its settings.
 
 A comment written right above a declaration is what hover shows: document a function there.
+
+A quick fix is tried out before the editor has it: the file is checked with the change made, and one that leaves the error, or puts another in its place, is not offered. Not every hint has one: some leave a choice that only you can make.
+
+Find references and rename work on the whole project: every `.hsy` file under the folder of `hesychia.toml`, or for a lone file those of its folder. A rename changes a method along with the trait that asks for it and the types that implement it, and the code for other platforms. It is refused, with the reason, rather than left incomplete:
+
+- when the project has an error, since what a name is there is not known;
+- when the name is also in code that is not checked, such as a generic function that nothing calls;
+- when the new name would give an error, or be mixed up with another one: the project is checked with the changes before the editor has them;
+- for `main`, `init`, a module (rename its file), what comes from the standard library or a dependency, and an `extern fn` without `@symbol`, whose name is that of the C function.
+
+A rename changes code, not data: `print` shows a struct with its new names, and `json`, `csv`, `toml` and `args` read and write a field under its new name.
+
+Completion, hover, go to definition and signature help go on working in a file with errors. A line that does not parse yet, such as `p.`, is left out while the rest of the file is looked at.
+
+Every error is shown at once, one per function at most, where `hsy build` stops at the first. Some wait for others to be fixed, since they may only be their echo:
+
+- those of a function that has a syntax error, after it;
+- those of a function that catches what a `managed` one raises, while that one, or one it calls, has an error: what it raises is not known;
+- all of them, while the line of a declaration does not parse, or while a signature or a field has an error.
+
+Warnings come once there are no errors.
+
+The files of the standard library can be opened as well, from go to definition or in `stdlib/` of this repository, where each one is checked with the others of its folder.
 
 ## Working on Hesychia
 
@@ -763,11 +792,11 @@ tests/check.sh programs lsp    # some of them
 
 | Suite | What it checks |
 | --- | --- |
-| `programs` | Every program in `tests/run` is built in debug and release, its output compared with its `# expect:` lines (`# expect-debug:` / `# expect-release:` for one mode); its generated C must compile with `-Wall -Wextra -Werror`, and, when `valgrind` is installed, the debug build must free all its memory and touch only valid memory. Programs in `tests/fail` must be rejected with their `# error:` text; `tests/mistakes` holds common mistakes, and the full message of each program of both, with its hint and position, must be the one in `tests/messages.txt`; programs in `tests/panic` must stop at runtime (built in release, or in debug with `# build: debug`), with their `# stderr:` text. Helper modules live in `lib/` subfolders. The `app_*` programs are small whole programs: a word count through files and CSV, a search tree, accounts with errors and JSON, a pipeline of threads |
+| `programs` | Every program in `tests/run` is built in debug and release, its output compared with its `# expect:` lines (`# expect-debug:` / `# expect-release:` for one mode); its generated C must compile with `-Wall -Wextra -Werror`, and, when `valgrind` is installed, the debug build must also end well under it, within 5 minutes, free all its memory and touch only valid memory (`# no-valgrind:` says why a program cannot run there). Programs in `tests/fail` must be rejected with their `# error:` text; `tests/mistakes` holds common mistakes, and the full message of each program of both, with its hint and position, must be the one in `tests/messages.txt`; programs in `tests/panic` must stop at runtime (built in release, or in debug with `# build: debug`), with their `# stderr:` text. Helper modules live in `lib/` subfolders. The `app_*` programs are small whole programs: a word count through files and CSV, a search tree, accounts with errors and JSON, a pipeline of threads |
 | `testing` | `hsy test` on `tests/testing/checks.hsy`: what each test prints, a filter by name, and the tests left out of `hsy run` |
 | `projects` | `hsy new`, path and Git dependencies and the lock, `hsy add`, `remove`, `update` and `list`, `.env` read by `hsy run`, settings (targets, C libraries, `heap_threshold`), `[[bin]]` and its attached files, and a quine of a project, in `target/tmp/projects` |
 | `toml` | The module `toml` on about 800 texts, valid, invalid and damaged: `tests/toml/reader.hsy` must print the values `tests/toml/cases.json` expects, or refuse the text |
-| `lsp` | `hsy lsp`, driven as an editor drives it: hover, go to definition, errors published, and completion while a line is typed |
+| `lsp` | `hsy lsp`, driven as an editor drives it: hover, go to definition, signature help, inlay hints, quick fixes, rename, errors published, all at once and without echoes, completion while a line is typed or in a file with errors, and the standard library's own files |
 | `bootstrap` | The C in `bootstrap/` is what the compiler writes for its own sources, for every target: run `bootstrap/update.sh` after a change to `compiler/` |
 | `fuzz` | Not run by default, long: every test program, damaged in small ways (lines removed, swapped or cut, pieces of the language put in at random), is compiled: the compiler must accept it or reject it with a message, finish within 20 seconds, and write C that compiles. `HSY_FUZZ` sets the damaged copies per program (8 by default), `HSY_FUZZ_SEED` the seed, `HSY_FUZZ_ONLY` a part of the names to keep; what fails stays in `target/tmp/fuzz-<seed>` |
 | `record` | Not run by default: writes `tests/messages.txt` again, after a change to a message; its diff shows each one before and after |

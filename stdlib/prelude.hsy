@@ -1128,14 +1128,42 @@ manual struct dict[K: Hash + Equal, V](Index, IndexSet, Contains, Len, Show):
 
     # Takes `key` out, and gives its value back.
     method remove(&mut self, key: &K) -> Optional[V]:
-        const entry: Optional[size] = self.entry_of(key)
-        if entry is None:
+        if len(self.slots) == 0:
             return None
+        const at: size = self.slot_of(key, key.hash())
+        if self.slots[at].entry == 0:
+            return None
+        const entry: size = self.slots[at].entry - 1
+        self.free_slot(at)
+        # The entries added after it move one place back.
+        for later in range(entry + 1, len(self.names)):
+            self.slots[self.slot_of_entry(later)].entry = later
         self.names.remove(entry)
         self.hashes.remove(entry)
-        const value: V = self.entries.remove(entry)
-        self.rebuild(len(self.slots))
-        return value
+        return self.entries.remove(entry)
+
+    # The slot that leads to an entry.
+    priv method slot_of_entry(&self, entry: size) -> size:
+        const mask: size = len(self.slots) - 1
+        mut at: size = size(self.hashes[entry]) & mask
+        while self.slots[at].entry != entry + 1:
+            at = (at + 1) & mask
+        return at
+
+    # Empties a slot. A slot after it moves back into the hole when its probe would cross it,
+    # so that every key is still found before an empty slot.
+    priv method free_slot(&mut self, at: size):
+        const count: size = len(self.slots)
+        const mask: size = count - 1
+        mut hole: size = at
+        mut next: size = (at + 1) & mask
+        while self.slots[next].entry != 0:
+            const home: size = size(self.slots[next].hash) & mask
+            if (next + count - home) & mask >= (next + count - hole) & mask:
+                self.slots[hole] = DictSlot(entry=self.slots[next].entry, hash=self.slots[next].hash)
+                hole = next
+            next = (next + 1) & mask
+        self.slots[hole] = DictSlot(entry=0, hash=0)
 
     method clear(&mut self):
         self.names.clear()

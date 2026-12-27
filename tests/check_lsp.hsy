@@ -16,6 +16,8 @@ manual struct Session:
     # By request number: its result, and the diagnostics published before it.
     results: dict[size, Value]
     diagnostics: dict[size, Value]
+    # The message of a request refused.
+    refusals: dict[size, str]
 
     method send(&mut self, body: &str):
         self.out += f"Content-Length: {byte_len(body)}\r\n\r\n{body}"
@@ -52,13 +54,17 @@ manual struct Session:
     method hover(&self, id: size) -> str:
         return text_member(&self.result(id), "contents.value")
 
-# A session on the program, opened as an editor opens it.
-manual fn open(path: &str) -> Session:
-    mut s: Session = Session(uri="file://" + path.replace("\\", "/"), out="", next=0, results=dict(), diagnostics=dict())
+# A session on the program, or on `text`, opened as an editor opens it.
+manual fn open(path: &str, text: &str) -> Session:
+    return open_with(path, text, "null")
+
+# The same, with the options of the editor's settings.
+manual fn open_with(path: &str, text: &str, options: &str) -> Session:
+    mut s: Session = Session(uri="file://" + path.replace("\\", "/"), out="", next=0, results=dict(), diagnostics=dict(), refusals=dict())
     if not s.uri.starts_with("file:///"):
         s.uri = "file:///" + s.uri.byte_slice(7, byte_len(s.uri))
-    _ = s.request("initialize", "{\"capabilities\":{}}")
-    s.notify("textDocument/didOpen", &f"{{\"textDocument\":{{\"uri\":{json_text(&s.uri)},\"languageId\":\"hesychia\",\"version\":1,\"text\":{json_text(&PROGRAM)}}}}}")
+    _ = s.request("initialize", &f"{{\"capabilities\":{{}},\"initializationOptions\":{options}}}")
+    s.notify("textDocument/didOpen", &f"{{\"textDocument\":{{\"uri\":{json_text(&s.uri)},\"languageId\":\"hesychia\",\"version\":1,\"text\":{json_text(text)}}}}}")
     return s
 
 # Runs the server on the session's messages, then reads its answers.
@@ -105,6 +111,7 @@ manual fn finish(c: &mut Check, s: &mut Session, dir: &str) -> bool:
                 result = given
             s.results[size(id)] = result
             s.diagnostics[size(id)] = diagnostics.copy()
+            s.refusals[size(id)] = text_member(&message, "error.message")
     return True
 
 manual fn diagnostic_count(diagnostics: &Value) -> size:
@@ -115,7 +122,7 @@ manual fn diagnostic_count(diagnostics: &Value) -> size:
             return 0
 
 manual fn hover_shows_declarations_their_comments_and_types(c: &mut Check, dir: &str, path: &str):
-    mut s: Session = open(path)
+    mut s: Session = open(path, &PROGRAM)
     const moved: size = s.at("textDocument/hover", 19, "moved")
     const sum: size = s.at("textDocument/hover", 20, "twice_sum")
     const field: size = s.at("textDocument/hover", 20, "x,")
@@ -141,7 +148,7 @@ manual fn hover_shows_declarations_their_comments_and_types(c: &mut Check, dir: 
     c.expect(published is not None and diagnostic_count(&published) == 0, "the program has diagnostics")
 
 manual fn definition_leads_to_the_declaration(c: &mut Check, dir: &str, path: &str):
-    mut s: Session = open(path)
+    mut s: Session = open(path, &PROGRAM)
     const local: size = s.at("textDocument/definition", 20, "twice_sum")
     const stdlib: size = s.at("textDocument/definition", 21, "split")
     if not finish(c, &mut s, dir):
@@ -151,7 +158,7 @@ manual fn definition_leads_to_the_declaration(c: &mut Check, dir: &str, path: &s
     c.expect(text_member(&s.result(stdlib), "uri").ends_with("prelude.hsy"), &f"definition of split: {json.to_text(&s.result(stdlib))}")
 
 manual fn errors_are_published(c: &mut Check, dir: &str, path: &str):
-    mut s: Session = open(path)
+    mut s: Session = open(path, &PROGRAM)
     s.change(&PROGRAM.replace("twice_sum(q.x, 4)", "twice_sum(q.x)"))
     const shutdown: size = s.request("shutdown", "null")
     if not finish(c, &mut s, dir):
@@ -170,7 +177,7 @@ manual fn errors_are_published(c: &mut Check, dir: &str, path: &str):
     c.expect(number_member(&first, "range.start.character") == 12.0 and number_member(&first, "range.end.character") == 21.0, &f"what the error underlines: {json.to_text(&first)}")
 
 manual fn completion_works_while_the_line_is_typed(c: &mut Check, dir: &str, path: &str):
-    mut s: Session = open(path)
+    mut s: Session = open(path, &PROGRAM)
     # The file is looked at once as it opened, as an editor leaves time for.
     _ = s.at("textDocument/hover", 18, "p =")
     s.change(&PROGRAM.replace("    q = p.moved(3)\n", "    q = p.moved(3)\n    p.\n"))
@@ -190,6 +197,388 @@ manual fn completion_works_while_the_line_is_typed(c: &mut Check, dir: &str, pat
     c.expect("moved" in labels and "x" in labels, &f"completion after p.: {labels}")
     c.expect(s.hover(hover).contains("twice_sum"), &f"hover after the change: {s.hover(hover)}")
 
+manual fn labels_of(answer: &Value) -> vector[str]:
+    mut labels: vector[str] = []
+    match answer:
+        case Value.List(items):
+            for item in items:
+                labels.push(text_member(item, "label"))
+        case _:
+            pass
+    return labels
+
+# The message of the only diagnostic published before the answer `id`; how many there are when
+# there is not exactly one.
+manual fn only_message(s: &Session, id: size) -> str:
+    const published: Optional[Value] = s.diagnostics.get(&id)
+    if published is None:
+        return "nothing published"
+    match &published:
+        case Value.List(items):
+            if len(items) == 1:
+                return text_member(&items[0], "message")
+            return f"{len(items)} diagnostics"
+        case _:
+            return "not a list"
+
+manual fn completion_works_in_a_file_with_errors(c: &mut Check, dir: &str, path: &str):
+    mut s: Session = open(path, &PROGRAM)
+    # An error in the function above, then a variable no earlier look has seen.
+    const wrong: str = PROGRAM.replace("(a + b) * 2", "a + oops")
+    s.change(&wrong)
+    const typed: size = s.at("textDocument/hover", 18, "p =")
+    s.change(&wrong.replace("    q = p.moved(3)\n", "    q = p.moved(3)\n    r = p\n    r.\n"))
+    const variable: size = s.position("textDocument/completion", 21, 6)
+    s.change(&wrong.replace("    q = p.moved(3)\n", "    q = p.moved(3)\n    p.moved(1).\n"))
+    const chained: size = s.position("textDocument/completion", 20, 15)
+    s.change(&wrong.replace("    q = p.moved(3)\n", "    q = p.moved(3)\n    twice_sum(\n"))
+    const named: size = s.position("textDocument/completion", 20, 14)
+    if not finish(c, &mut s, dir):
+        return
+    c.expect(only_message(&s, typed).contains("oops"), &f"the error published: {only_message(&s, typed)}")
+    c.expect(error_lines(&s, variable) == [21, 15], &f"the lines of both errors: {error_lines(&s, variable)}")
+    c.expect("moved" in labels_of(&s.result(variable)), &f"completion after r.: {labels_of(&s.result(variable))}")
+    c.expect("moved" in labels_of(&s.result(chained)), &f"completion after p.moved(1).: {labels_of(&s.result(chained))}")
+    const names: vector[str] = labels_of(&s.result(named))
+    c.expect("p" in names and "twice_sum" in names, &f"completion in an open call: {names}")
+
+manual fn names_after_an_error_are_known(c: &mut Check, dir: &str, path: &str):
+    mut s: Session = open(path, &PROGRAM)
+    s.change("manual fn first() -> i64:\n    return oops\n\nmanual fn second():\n    const text: str = \"a\"\n    _ = text.upper()\n\nmanual fn main():\n    _ = first()\n    second()\n")
+    const hover: size = s.position("textDocument/hover", 5, 9)
+    if not finish(c, &mut s, dir):
+        return
+    c.expect(s.hover(hover).contains("text: str"), &f"hover after an error: {s.hover(hover)}")
+    c.expect(only_message(&s, hover).contains("oops"), &f"the error published: {only_message(&s, hover)}")
+
+# The lines, from 0, of the diagnostics published before the answer `id`.
+manual fn error_lines(s: &Session, id: size) -> vector[size]:
+    mut found: vector[size] = []
+    const published: Optional[Value] = s.diagnostics.get(&id)
+    if published is None:
+        return found
+    match &published:
+        case Value.List(items):
+            for item in items:
+                found.push(size(number_member(item, "range.start.line")))
+        case _:
+            pass
+    return found
+
+# The lines of the errors shown for `text`.
+manual fn errors_in(c: &mut Check, dir: &str, path: &str, text: &str) -> vector[size]:
+    mut s: Session = open(path, text)
+    const shutdown: size = s.request("shutdown", "null")
+    if not finish(c, &mut s, dir):
+        return []
+    return error_lines(&s, shutdown)
+
+manual fn every_error_is_shown(c: &mut Check, dir: &str, path: &str):
+    const wrong: str = PROGRAM.replace("self.x + dx", "self.z + dx").replace("(a + b) * 2", "a + oops").replace("twice_sum(q.x, 4)", "twice_sum(q.x)")
+    const all: vector[size] = errors_in(c, dir, path, &wrong)
+    c.expect(all == [11, 15, 20], &f"the lines of three errors: {all}")
+    # A line being typed hides neither the errors of the other functions nor another one.
+    const typed: vector[size] = errors_in(c, dir, path, &wrong.replace("a + oops", "a."))
+    c.expect(typed == [15, 11, 20], &f"the lines of a syntax error and two others: {typed}")
+    # At the top level, what the line declares is not known: the rest waits.
+    const top: vector[size] = errors_in(c, dir, path, &(wrong + "\nmanaged fn more(\n"))
+    c.expect(top == [24], &f"the lines with a declaration being typed: {top}")
+
+comptime RAISING: str = "manual struct Bad:\n    why: str\n\nmanaged fn deep(n: i64) -> i64:\n    if n > 3:\n        raise Bad(\"no\")\n    return n\n\nmanaged fn middle(n: i64) -> i64:\n    return deep(n) + 1\n\nmanaged fn main():\n    try:\n        _ = middle(2)\n    except Bad as _:\n        pass\n"
+
+# What `deep` raises is not known while it has an error: that `main` catches it is no error.
+manual fn an_error_has_no_echo(c: &mut Check, dir: &str, path: &str):
+    const fine: vector[size] = errors_in(c, dir, path, &RAISING)
+    c.expect(len(fine) == 0, &f"the lines of errors in a right program: {fine}")
+    const unknown: vector[size] = errors_in(c, dir, path, &RAISING.replace("    if n > 3:", "    oops()\n    if n > 3:"))
+    c.expect(unknown == [4], &f"the lines of an error in `deep`: {unknown}")
+    const typed: vector[size] = errors_in(c, dir, path, &RAISING.replace("    if n > 3:", "    n.\n    if n > 3:"))
+    c.expect(typed == [4], &f"the lines of a syntax error in `deep`: {typed}")
+
+manual fn the_standard_library_opens_without_errors(c: &mut Check, dir: &str):
+    for name in ["prelude", "io", "fs", "json", "http", "ai/llm"]:
+        const file: str = fs.join(&c.root, f"stdlib/{name}.hsy")
+        mut text: str = ""
+        try:
+            const bytes: vector[u8] = check fs.read_bytes(&file)
+            const read: Optional[str] = str.from_bytes(&bytes)
+            if read is not None:
+                text = read
+        except fs.IoError as e:
+            c.fail(&f"{file}: {e.reason}")
+            return
+        mut s: Session = open(&file, &text)
+        const shutdown: size = s.request("shutdown", "null")
+        if not finish(c, &mut s, dir):
+            return
+        c.expect(only_message(&s, shutdown) == "0 diagnostics", &f"{name}.hsy: {only_message(&s, shutdown)}")
+
+# The signature shown for a request, with the parameter the cursor is at between `<` and `>`;
+# "" when nothing is shown.
+manual fn signature(s: &Session, id: size) -> str:
+    const result: Value = s.result(id)
+    const all: Optional[Value] = member(&result, "signatures")
+    if all is None:
+        return ""
+    match &all:
+        case Value.List(signatures):
+            const label: str = text_member(&signatures[0], "label")
+            const active: size = size(number_member(&result, "activeParameter"))
+            const parameters: Optional[Value] = member(&signatures[0], "parameters")
+            if parameters is None:
+                return label
+            return marked(&label, &parameters, active)
+        case _:
+            return "not a list"
+
+manual fn marked(label: &str, parameters: &Value, active: size) -> str:
+    match parameters:
+        case Value.List(items):
+            if active >= len(items):
+                return label.copy()
+            const place: Optional[Value] = member(&items[active], "label")
+            if place is None:
+                return label.copy()
+            match &place:
+                case Value.List(ends):
+                    const (start, end): (size, size) = (offset_of(&ends[0]), offset_of(&ends[1]))
+                    return f"{label[0:start]}<{label[start:end]}>{label[end:len(label)]}"
+                case _:
+                    return "not a place"
+        case _:
+            return "not a list"
+
+manual fn offset_of(value: &Value) -> size:
+    match value:
+        case Value.Number(n):
+            return size(n)
+        case _:
+            return 0
+
+# Asks for the signature with `typed` as a line of `main`, the cursor where its `|` is.
+manual fn signature_at(s: &mut Session, typed: &str) -> size:
+    const cursor: Optional[size] = typed.find("|")
+    if cursor is None:
+        panic("a `|` marks the cursor")
+    s.change(&PROGRAM.replace("    q = p.moved(3)\n", f"    q = p.moved(3)\n    {typed.replace("|", "")}\n"))
+    const above: vector[str] = typed.byte_slice(0, cursor).split("\n")
+    mut character: size = byte_len(above[len(above) - 1])
+    if len(above) == 1:
+        character += 4
+    return s.position("textDocument/signatureHelp", 19 + len(above), character)
+
+manual fn signature_help_follows_the_cursor(c: &mut Check, dir: &str, path: &str):
+    const sum: str = "managed fn twice_sum(<a: i64>, b: i64) -> i64"
+    const second: str = "managed fn twice_sum(a: i64, <b: i64>) -> i64"
+    const cases: vector[(str, str)] = [
+        ("twice_sum(|", sum.copy()),
+        ("twice_sum(|)", sum.copy()),
+        ("twice_sum(1, |", second.copy()),
+        ("twice_sum(b=1, a=|)", sum.copy()),
+        ("twice_sum(a == |", sum.copy()),
+        ("twice_sum(\n        1,\n        |", second.copy()),
+        ("print(twice_sum((1), |", second.copy()),
+        ("print(f\"{twice_sum(1, |)}\")", second.copy()),
+        ("print(\"twice_sum(1, |\")", "print(<value>, end=\"\\n\", to=io.stdout)"),
+        ("print(twice_sum(1, 2), |", "print(value, <end=\"\\n\">, to=io.stdout)"),
+        ("p.moved(1).moved(|", "method moved(self, <dx: i64>) -> Point"),
+        ("Point(1, |", "Point(x: i64, <y: i64>)"),
+        ("[1].push(|", ""),
+        ("x = (1 + |", ""),
+        ("x = twice_sum(1, 2)|", ""),
+        ("# twice_sum(|", ""),
+        ("unknown(|", ""),
+    ]
+    # `twice_sum` declared over several lines is shown on one.
+    const spread: str = PROGRAM.replace("twice_sum(a: i64, b: i64) ->", "twice_sum(\n    a: i64,  # first, (one\n    b: i64,\n) ->")
+    mut s: Session = open(path, &spread)
+    s.change(&spread.replace("twice_sum(q.x, 4)", "twice_sum(q.x, 4"))
+    const over_lines: size = s.position("textDocument/signatureHelp", 23, 28)
+    mut asked: vector[size] = []
+    for each in &cases:
+        asked.push(signature_at(&mut s, &each[0]))
+    if not finish(c, &mut s, dir):
+        return
+    c.expect(signature(&s, over_lines) == second, &f"signature declared over several lines: {signature(&s, over_lines)}")
+    for i in range(len(cases)):
+        const shown: str = signature(&s, asked[i])
+        c.expect(shown == cases[i][1], &f"signature at {cases[i][0]}: {shown}")
+
+comptime HINTED: str = "from io import print\n\nmanaged struct Pair:\n    name: str\n\nmanaged fn main():\n    p = Pair(\"é😀\")\n    n = 1\n    n = 2.5\n    q = p\n    all = [p.name for i in range(2)]\n    for word in all:\n        print(word)\n    a, b = (\"é😀\", n)\n    print(f\"{a}{b}{q.name}{p.name}\")\n"
+
+# The text with its hints in it, between `<` and `>`: the labels of a line, last one first, are
+# put where they stand. No line of `HINTED` has a wide character before a hint.
+manual fn with_hints(text: &str, hints: &Value) -> str:
+    mut lines: vector[str] = text.split("\n")
+    match hints:
+        case Value.List(items):
+            mut col: size = 200
+            while col > 0:
+                col -= 1
+                for item in items:
+                    if size(number_member(item, "position.character")) == col:
+                        const at: size = size(number_member(item, "position.line"))
+                        const line: str = lines[at].copy()
+                        lines[at] = f"{line[0:col]}<{text_member(item, "label")}>{line[col:len(line)]}"
+        case _:
+            pass
+    return "\n".join(&lines)
+
+manual fn ask_hints(s: &mut Session, text: &str) -> size:
+    const last: size = len(text.split("\n"))
+    return s.request("textDocument/inlayHint", &f"{{\"textDocument\":{{\"uri\":{json_text(&s.uri)}}},\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":{last},\"character\":0}}}}}}")
+
+manual fn hints_show_what_is_not_written(c: &mut Check, dir: &str, path: &str):
+    mut s: Session = open(path, &HINTED)
+    const shown: size = ask_hints(&mut s, &HINTED)
+    const typed: str = HINTED.replace("    q = p\n", "    p.\n    q = p\n")
+    s.change(&typed)
+    const kept: size = ask_hints(&mut s, &typed)
+    if not finish(c, &mut s, dir):
+        return
+    const all: str = with_hints(&HINTED, &s.result(shown))
+    for each in ["    p<: Pair> = ", "    n<: f64> = 1\n    n = 2.5\n", "    q<: Pair> = p\n", "    all<: vector[str]> = [p.name for i<: i32> in", "    for word<: str> in all:", "    a<: str>, b<: f64> = ", "    name: str\n"]:
+        c.expect(all.contains(&each), &f"no {each} in the hints:\n{all}")
+    const while_typing: str = with_hints(&typed, &s.result(kept))
+    c.expect(while_typing.contains("    p.\n    q<: Pair> = p\n") and while_typing.contains("    for word<: str> in all:"), &f"hints under a line being typed:\n{while_typing}")
+
+comptime GENERIC: str = "from io import print\n\nmanual struct Box[T]:\n    items: vector[T]\n\n    method count(&self) -> i64:\n        mut n: i64 = 0\n        for each in &self.items:\n            n += 1\n        return n\n\n    method unused(&self):\n        for i in range(2):\n            pass\n        for item in &self.items:\n            pass\n\nmanual fn per_type[T](v: &vector[T]):\n    comptime if is_int(T):\n        for early in v:\n            pass\n    for late in v:\n        pass\n\nmanual fn main():\n    const a: Box[i64] = Box([1])\n    const b: Box[str] = Box([\"a\"])\n    per_type(&a.items)\n    per_type(&b.items)\n    print(f\"{a.count()} {b.count()}\")\n"
+
+# Generic code is shown as it is written, whether it is used with several types or not at all.
+manual fn hints_of_generic_code(c: &mut Check, dir: &str, path: &str):
+    mut s: Session = open(path, &GENERIC)
+    const shown: size = ask_hints(&mut s, &GENERIC)
+    const wrong: str = GENERIC.replace("    print(", "    oops()\n    print(")
+    s.change(&wrong)
+    const with_error: size = ask_hints(&mut s, &wrong)
+    if not finish(c, &mut s, dir):
+        return
+    for all in [with_hints(&GENERIC, &s.result(shown)), with_hints(&wrong, &s.result(with_error))]:
+        for each in ["for each<: &T> in", "for i<: i32> in", "for item<: &T> in", "for late<: &T> in"]:
+            c.expect(all.contains(&each), &f"no {each} in the hints:\n{all}")
+
+manual fn hints_show_copies_when_asked(c: &mut Check, dir: &str, path: &str):
+    mut s: Session = open_with(path, &HINTED, "{\"inlayHints\":{\"copies\":true}}")
+    const shown: size = ask_hints(&mut s, &HINTED)
+    if not finish(c, &mut s, dir):
+        return
+    const all: str = with_hints(&HINTED, &s.result(shown))
+    c.expect(all.contains("    q<: Pair> = p<.copy()>\n") and all.contains("[p.name<.copy()> for"), &f"the copies in the hints:\n{all}")
+
+comptime SHAPES: str = "comptime BASE: i64 = 10\n\nmanaged struct Point:\n    x: i64\n    y: i64\n\n    method moved(self, dx: i64) -> Point:\n        return Point(self.x + dx, self.y)\n\ntrait Area:\n    method area(&self) -> i64\n\nmanual struct Square(Area):\n    side: i64\n\n    method area(&self) -> i64:\n        return self.side * self.side\n\nmanual fn area_of[T: Area](shape: &T) -> i64:\n    return shape.area()\n\nmanual fn system() -> str:\n    comptime if target.os == \"windows\":\n        return for_windows()\n    else:\n        return \"other\"\n\nmanual fn for_windows() -> str:\n    return \"windows\"\n\nmanual fn unused[T](x: &T) -> i64:\n    comptime if is_int(T):\n        return 0\n    else:\n        return never()\n\nmanual fn never() -> i64:\n    return 1\n"
+
+comptime USES: str = "from io import print\nfrom shapes import Point\nimport shapes\n\nmanaged fn main():\n    # The x of a comment.\n    p = Point(x=1, y=2)\n    p.x += shapes.BASE\n    x = p.moved(dx=2).x\n    print(f\"x {x} {p.x}\")\n    print(f\"{shapes.area_of(shapes.Square(side=x))}\")\n"
+
+# Asks for a new name for the word at `mark` in the first line of `text` that has `line`.
+manual fn ask_rename(s: &mut Session, text: &str, line: &str, mark: &str, wanted: &str) -> size:
+    const lines: vector[str] = text.split("\n")
+    for i in range(len(lines)):
+        if lines[i].contains(line):
+            const at: Optional[size] = lines[i].find(mark)
+            if at is not None:
+                return s.request("textDocument/rename", &f"{{\"textDocument\":{{\"uri\":{json_text(&s.uri)}}},\"position\":{{\"line\":{i},\"character\":{at}}},\"newName\":{json_text(wanted)}}}")
+    panic("the line is in the text")
+
+# How many places a rename changes in a file of the project; its refusal is in `refusals`.
+manual fn changes_in(s: &Session, id: size, file: &str) -> size:
+    match s.result(id):
+        case Value.Object(fields):
+            match fields.get("changes"):
+                case Value.Object(files):
+                    for uri in files.keys():
+                        if uri.ends_with(file):
+                            return diagnostic_count(&files[uri])
+                case _:
+                    pass
+        case _:
+            pass
+    return 0
+
+manual fn a_rename_changes_the_whole_project(c: &mut Check, dir: &str):
+    const project: str = fs.join(dir, "renamed")
+    const shapes: str = fs.join(&project, "src/shapes.hsy")
+    write(&fs.join(&project, "hesychia.toml"), "[project]\nname = \"renamed\"\n")
+    write(&fs.join(&project, "src/main.hsy"), &USES)
+    write(&shapes, &SHAPES)
+    mut s: Session = open(&shapes, &SHAPES)
+    const field: size = ask_rename(&mut s, &SHAPES, "    x: i64", "x", "left")
+    const param: size = ask_rename(&mut s, &SHAPES, "method moved", "dx", "by")
+    const asked: size = ask_rename(&mut s, &SHAPES, "    method area", "area", "surface")
+    const windows: size = ask_rename(&mut s, &SHAPES, "return for_windows", "for_windows", "on_windows")
+    const constant: size = ask_rename(&mut s, &SHAPES, "comptime BASE", "BASE", "ROOT")
+    const taken: size = ask_rename(&mut s, &SHAPES, "    x: i64", "x", "y")
+    const word: size = ask_rename(&mut s, &SHAPES, "    x: i64", "x", "while")
+    const unknown: size = ask_rename(&mut s, &SHAPES, "manual fn never", "never", "ever")
+    if not finish(c, &mut s, dir):
+        return
+    const cases: vector[(size, str, size, size)] = [(field, "the field `x`", 2, 4), (param, "the parameter `dx`", 2, 1), (asked, "the method of a trait", 3, 0), (windows, "a function for Windows", 2, 0), (constant, "a constant", 1, 1)]
+    for each in &cases:
+        const found: (size, size) = (changes_in(&s, each[0], "shapes.hsy"), changes_in(&s, each[0], "main.hsy"))
+        c.expect(found[0] == each[2] and found[1] == each[3], &f"{each[1]} is renamed in {found[0]} and {found[1]} places, not {each[2]} and {each[3]}")
+    const refused: vector[(size, str)] = [(taken, "with the name `y`, the project would have an error"), (word, "is a word of the language"), (unknown, "in code that is not checked")]
+    for each in &refused:
+        const said: str = s.refusals[each[0]].copy()
+        c.expect(said.contains(&each[1]), &f"a rename refused for {each[1]}: {said}")
+
+comptime BOX: str = "manual struct Box:\n    n: i32\n    text: str\n\nmanual fn take(owned b: Box) -> i32:\n    return b.n\n\nmanual fn look(b: &Box) -> i32:\n    return b.n\n\nmanual struct Bad:\n    why: str\n\nmanual fn risky() -> i32 raises Bad:\n    raise Bad(\"no\")\n\n"
+
+# The quick fixes of every error of `text`, or none if `only` names another kind of action.
+manual fn ask_fixes(s: &mut Session, text: &str, only: &str) -> size:
+    const last: size = len(text.split("\n"))
+    return s.request("textDocument/codeAction", &f"{{\"textDocument\":{{\"uri\":{json_text(&s.uri)}}},\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":{last},\"character\":0}}}},\"context\":{{\"diagnostics\":[],\"only\":[{json_text(only)}]}}}}")
+
+# The index of the character that is `units` UTF-16 units into a line.
+manual fn character_at(line: &str, units: f64) -> size:
+    mut before: f64 = 0.0
+    mut at: size = 0
+    for c in line:
+        if before >= units:
+            break
+        before += 2.0 if c > '\u{FFFF}' else 1.0
+        at += 1
+    return at
+
+# The line that each quick fix changes, as it leaves it, with `|` between them.
+manual fn fixed_lines(uri: &str, text: &str, actions: &Value) -> str:
+    const lines: vector[str] = text.split("\n")
+    mut out: vector[str] = []
+    match actions:
+        case Value.List(items):
+            for item in items:
+                match member(item, "edit.changes"):
+                    case Value.Object(files):
+                        match &files[uri]:
+                            case Value.List(edits):
+                                const line: str = lines[size(number_member(&edits[0], "range.start.line"))].copy()
+                                const start: size = character_at(&line, number_member(&edits[0], "range.start.character"))
+                                const end: size = character_at(&line, number_member(&edits[0], "range.end.character"))
+                                out.push(f"{line[0:start]}{text_member(&edits[0], "newText")}{line[end:len(line)]}")
+                            case _:
+                                pass
+                    case _:
+                        pass
+        case _:
+            pass
+    return "|".join(&out)
+
+manual fn an_error_has_its_fixes(c: &mut Check, dir: &str, path: &str):
+    mut cases: vector[(str, str)] = [("fn main():\n    pass\n", "managed fn main():|manual fn main():"), ("managed fn main():\n    x = 1\n    if x > 0 && x < 3:\n        pass\n", "    if x > 0 and x < 3:"), ("managed fn main():\n    print(\"é\")\n", "from io import print\n\nmanaged fn main():"), ("from io import stdin\n\nmanaged fn main():\n    print(\"é\")\n", "from io import stdin, print"), ("import time\n\nmanaged fn main():\n    time.slep(len(\"é😀\"))\n", "    time.sleep(len(\"é😀\"))"), ("managed fn main():\n    whle True:\n        pass\n", "    while True:"), ("managed fn twice(n: i64) -> i64:\n    return n * 2\n\nmanaged fn main():\n    _ = (\"é😀\", twice(\"2\"))\n", "    _ = (\"é😀\", twice(i64(\"2\")))"), ("manual fn sum[T](a: &T, b: &T) -> T:\n    return a + b\n\nmanual fn main():\n    _ = sum(1, 2)\n", "manual fn sum[T: Add](a: &T, b: &T) -> T:"), ("managed fn main():\n    _ = nowhere\n", "")]
+    const boxed: vector[(str, str)] = [("manual fn main():\n    const words: vector[str] = [\"é😀\", \"b\"]\n    const word: str = words[len(\"]\") - 1]\n", "    const word: str = words[len(\"]\") - 1].copy()"), ("manual fn main():\n    const b: Box = Box(1, \"a\")\n    _ = take(b)\n    _ = take(b)\n", "    _ = take(b.copy())"), ("manual fn main():\n    const b: Box = Box(1, \"a\")\n    _ = look(b)\n", "    _ = look(&b)"), ("manual fn main():\n    const b: Box = Box(1, \"a\")\n    b.n = 2\n", "    mut b: Box = Box(1, \"a\")"), ("manual fn main():\n    x = 1\n", "    const x: i32 = 1|    mut x: i32 = 1"), ("manual fn all() -> i32:\n    return 1 + risky()\n\nmanual fn main():\n    pass\n", "    return 1 + check risky()"), ("manual fn all() -> i32:\n    return check risky()\n\nmanual fn main():\n    pass\n", "manual fn all() -> i32 raises Bad:")]
+    for each in &boxed:
+        cases.push((BOX + each[0], each[1].copy()))
+    mut s: Session = open(path, "managed fn main():\n    pass\n")
+    mut asked: vector[size] = []
+    for each in &cases:
+        s.change(&each[0])
+        asked.push(ask_fixes(&mut s, &each[0], "quickfix"))
+    const other: size = ask_fixes(&mut s, &cases[0][0], "source.organizeImports")
+    if not finish(c, &mut s, dir):
+        return
+    for i in range(len(cases)):
+        const shown: str = fixed_lines(&s.uri, &cases[i][0], &s.result(asked[i]))
+        c.expect(shown == cases[i][1], &f"the fixes of\n{cases[i][0]}\ngive: {shown}")
+    c.expect(diagnostic_count(&s.result(other)) == 0, "quick fixes for another kind of action")
+
 manual fn check_lsp(c: &mut Check):
     const dir: str = workspace(c, "lsp")
     const path: str = fs.join(&dir, "main.hsy")
@@ -198,3 +587,14 @@ manual fn check_lsp(c: &mut Check):
     definition_leads_to_the_declaration(c, &dir, &path)
     errors_are_published(c, &dir, &path)
     completion_works_while_the_line_is_typed(c, &dir, &path)
+    completion_works_in_a_file_with_errors(c, &dir, &path)
+    names_after_an_error_are_known(c, &dir, &path)
+    the_standard_library_opens_without_errors(c, &dir)
+    every_error_is_shown(c, &dir, &path)
+    an_error_has_no_echo(c, &dir, &path)
+    signature_help_follows_the_cursor(c, &dir, &path)
+    hints_show_what_is_not_written(c, &dir, &path)
+    hints_of_generic_code(c, &dir, &path)
+    hints_show_copies_when_asked(c, &dir, &path)
+    a_rename_changes_the_whole_project(c, &dir)
+    an_error_has_its_fixes(c, &dir, &path)

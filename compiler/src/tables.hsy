@@ -45,6 +45,9 @@ manual struct Export:
 manual struct Constant:
     ty: Type
     value: Value
+    # Where it is declared, for the editor.
+    module: size = 0
+    name: str = ""
 
 # A module constant: made before `main`, then only read.
 manual struct Global:
@@ -115,6 +118,8 @@ manual struct ParamSig:
     name: str
     ty: Type
     default: Optional[Value]
+    # Where it is written, for a parameter of a nested function.
+    span: Optional[Span] = None
 
 manual fn placeholder() -> FnSig:
     return FnSig(params=[], ret=simple(Kind.Void), errors=[], generics=[], values=[], variadic=False, c_name="", receiver=None)
@@ -178,6 +183,8 @@ manual enum RefTarget:
     # `owner` is the struct or enum of a field or a case.
     Item(module: size, owner: Optional[str], name: str)
     Module(module: size)
+    # The parameter of a `name=value`, in a call of the function or method declared there.
+    Param(of: Where)
     # A function or method the compiler provides, such as `print` or `vector.push`.
     Builtin(key: str)
 
@@ -186,10 +193,15 @@ manual struct Ref:
     at: Where
     name: str
     target: RefTarget
+    # Read in generic code as it is written, where a variable may be a `T`, and not as one of
+    # its uses has it.
+    generic: bool = False
 
-# `RefTarget.Item`, by its parts.
+# `RefTarget.Item`, by its parts. The owner `Pair[i32]` is declared as `Pair`.
 manual fn ref_item(module: size, owned owner: Optional[str], name: &str) -> RefTarget:
-    return RefTarget.Item(module, owner, name.copy())
+    if owner is None:
+        return RefTarget.Item(module, None, name.copy())
+    return RefTarget.Item(module, owner.split("[")[0].copy(), name.copy())
 
 # The place of `span` in the code being read.
 manual fn here_at(tables: &Tables, span: Span) -> Where:
@@ -267,6 +279,10 @@ manual struct Tables:
     # The names each module takes from others of its package with `from`, reachable through it
     # too: the module and the name each comes from.
     passed_on: vector[dict[str, (size, str)]]
+    # What each module imports, for the constants computed before `namespaces`: the module, and
+    # the name there, None for the module itself. And whether the names of each are known yet.
+    imported: vector[dict[str, (size, Optional[str])]]
+    registered: vector[bool]
     # What each module sees: built once every module's names are known.
     namespaces: vector[dict[str, Symbol]]
     module_paths: vector[str]
@@ -293,6 +309,10 @@ manual struct Tables:
     fn_spans: dict[size, Where]
     module_sources: vector[size]
     here: size = 0
+    # For the editor: the functions that miss lines still being typed, by their line in the
+    # file of the module `typed_module`, the one looked at.
+    typed_functions: vector[u32] = []
+    typed_module: size = 0
 
     # A name as seen from inside `module`: its namespace once built, its own items before.
     method symbol(&self, module: size, name: &str) -> Optional[Symbol]:
@@ -302,7 +322,44 @@ manual struct Tables:
             const export: Optional[Export] = self.exports[module].get(name)
             if export is not None:
                 return export.symbol.copy()
+        if module < len(self.imported):
+            const taken: Optional[(size, Optional[str])] = self.imported[module].get(name)
+            if taken is not None:
+                return self.imported_symbol(taken[0], &taken[1])
         return None
+
+    # `item` of `origin`, or `origin` itself. An item that is private is refused later on, with
+    # the import.
+    method imported_symbol(&self, origin: size, item: &Optional[str]) -> Optional[Symbol]:
+        if item is None:
+            return Symbol.Module(origin)
+        const source: (size, str) = self.source_of_name(origin, &item)
+        const export: Optional[Export] = self.exports[source[0]].get(&source[1])
+        if export is None:
+            return None
+        return export.symbol.copy()
+
+    # Refuses `name` if it is imported from a module that has no such item.
+    method check_import(&self, module: size, name: &str, span: Span) raises Diagnostic:
+        if module >= len(self.imported):
+            return
+        const taken: Optional[(size, Optional[str])] = self.imported[module].get(name)
+        if taken is None:
+            return
+        const item: Optional[str] = taken[1].copy()
+        if item is not None:
+            _ = check self.export(taken[0], &item, span)
+
+    # The module `name` comes from, when it imports `module` too: the constants of one of the two
+    # have to be computed before those of the other are known.
+    method in_circle(&self, module: size, name: &str) -> Optional[size]:
+        const first: str = name.split(".")[0].copy()
+        if module >= len(self.imported):
+            return None
+        const taken: Optional[(size, Optional[str])] = self.imported[module].get(&first)
+        if taken is None or self.registered[taken[0]]:
+            return None
+        return taken[0]
 
     # The module that defines what `module` calls `name`, and the name there: `module` itself, or
     # one it takes the name from. Modules may take a name from each other in a circle.
@@ -700,6 +757,13 @@ manual fn comptime_name(tables: &Tables, module: size, file: size, name: &str, e
         case Symbol.Struct(_) | Symbol.Enum(_):
             return Value.TypeValue(check resolve_in(tables, module, &texpr, extra, run))
         case _:
+            const circle: Optional[size] = tables.in_circle(module, name)
+            if circle is not None:
+                raise error(file, span, f"`{name}` is not known yet: `{tables.module_paths[circle]}` imports this module too", "move the constant to a module that both import")
+            try:
+                check tables.check_import(module, name, span)
+            except Diagnostic as e:
+                raise located(file, e)
             const dot: Optional[size] = name.find(".")
             if dot is not None:
                 return check variant_value(tables, module, file, &name.byte_slice(0, dot), &name.byte_slice(dot + 1, byte_len(name)), span)
@@ -720,6 +784,8 @@ manual fn variant_value(tables: &Tables, module: size, file: size, owner: &str, 
     match tables.symbol(module, owner):
         case Symbol.Enum(found):
             id = found
+        case Symbol.Module(source):
+            return check module_constant(tables, source, file, variant, &whole, span)
         case _:
             raise error(file, span, f"`{whole}` is not a compile-time constant")
     const def: EnumDef = tables.types.enums[id].copy()
@@ -729,6 +795,24 @@ manual fn variant_value(tables: &Tables, module: size, file: size, owner: &str, 
                 raise error(file, span, f"`{whole}` has fields, it is not a compile-time constant")
             return Value.Variant(named_type(Kind.Enum, id, &def.name, def.plain), index)
     raise error(file, span, f"`{owner}` has no variant `{variant}`", closest_variant(&def, variant))
+
+# `limits.MAX`: a constant that another module exports.
+manual fn module_constant(tables: &Tables, source: size, file: size, name: &str, whole: &str, span: Span) -> Value raises Located:
+    mut symbol: Symbol = Symbol.Module(source)
+    try:
+        symbol = check tables.export(source, name, span)
+    except Diagnostic as e:
+        raise located(file, e)
+    match symbol:
+        case Symbol.Const(i):
+            return tables.consts[i].value.copy()
+        case Symbol.Global(i):
+            const known: Optional[Value] = tables.globals[i].known.copy()
+            if known is not None:
+                return known
+            return Value.Global(tables.globals[i].module, tables.globals[i].name.copy())
+        case _:
+            raise error(file, span, f"`{whole}` is not a compile-time constant")
 
 # A case of the enum whose name is close to `variant`.
 manual fn closest_variant(def: &EnumDef, variant: &str) -> Optional[str]:
@@ -1389,6 +1473,7 @@ manual fn resolve_in(tables: &Tables, module: size, texpr: &TExpr, extra: &vecto
     if len(args) == 0:
         const found: Optional[Type] = scalar(&name)
         if found is not None:
+            note_run(run, span, &name, RefTarget.Builtin(name.copy()))
             return found
         for e in extra:
             if e[0] == name:
@@ -1650,6 +1735,18 @@ manual fn qualified_type(tables: &Tables, module: size, file: size, name: &str, 
         symbol = check tables.export(source, &item, span)
     except Diagnostic as e:
         raise located(file, e)
+    note_run(run, span, &first, RefTarget.Module(source))
+    match symbol:
+        case Symbol.Struct(id):
+            note_run(run, span, &item, ref_item(tables.types.structs[id].module, None, &item))
+        case Symbol.Enum(id):
+            note_run(run, span, &item, ref_item(tables.types.enums[id].module, None, &item))
+        case Symbol.GenericStruct(template):
+            note_run(run, span, &item, ref_item(tables.struct_templates[template].module, None, &item))
+        case Symbol.GenericEnum(template):
+            note_run(run, span, &item, ref_item(tables.enum_templates[template].module, None, &item))
+        case _:
+            pass
     match symbol:
         case Symbol.Struct(id):
             if len(args) == 0:

@@ -1,0 +1,195 @@
+# A text being typed, made to parse: each line with a syntax error is replaced, one at a time,
+# by something harmless. Lines are never added or removed, so that every other place in the file
+# is still where the editor has it.
+
+from diag import Diagnostic
+from lexer import lex
+from parser import parse
+from token import Token
+from ast import ParsedFile
+from text import decode, char_text
+from lsp_text import lines_of, is_word_char
+from lsp_brackets import Bracket, open_brackets, has_comment
+
+# Past this many wrong lines, the file is not looked at.
+comptime MAX_REPAIRS: i32 = 20
+
+# A line changed, from 1, and the syntax error it was changed for. `opened`: only an empty
+# block was missing under it, and what it declares is all there.
+manual struct Repair:
+    line: u32
+    error: Diagnostic
+    opened: bool
+
+# The text made to parse, and what was changed, in order: nothing when it parsed as typed. When
+# it could not be made to parse, `text` is as it was typed.
+manual struct Recovered:
+    text: str
+    repairs: vector[Repair]
+    parses: bool
+
+manual fn recovered(text: &str) -> Recovered:
+    const first: Optional[Diagnostic] = syntax_error(text)
+    if first is None:
+        return Recovered(text=text.copy(), repairs=[], parses=True)
+    mut lines: vector[str] = lines_of(text)
+    mut wrong: Diagnostic = first
+    mut repairs: vector[Repair] = []
+    for _ in range(MAX_REPAIRS):
+        const changed: Optional[Repair] = repair(&mut lines, &wrong)
+        if changed is None:
+            break
+        repairs.push(changed)
+        const repaired: str = "\n".join(&lines) + "\n"
+        const next: Optional[Diagnostic] = syntax_error(&repaired)
+        if next is None:
+            return Recovered(text=repaired, repairs=repairs, parses=True)
+        wrong = next
+    if len(repairs) == 0:
+        repairs.push(Repair(line=wrong.span.line, error=wrong.copy(), opened=False))
+    return Recovered(text=text.copy(), repairs=repairs, parses=False)
+
+manual fn syntax_error(text: &str) -> Optional[Diagnostic]:
+    try:
+        const tokens: vector[Token] = check lex(text)
+        const _parsed: ParsedFile = check parse(tokens)
+        return None
+    except Diagnostic as e:
+        return e
+
+# Changes the line an error is on, or the header above it that waits for its block. None when
+# there is nothing to change.
+manual fn repair(lines: &mut vector[str], wrong: &Diagnostic) -> Optional[Repair]:
+    if len(lines) == 0:
+        return None
+    mut at: size = 0
+    if wrong.span.line > 0:
+        at = min(&(size(wrong.span.line) - 1), len(lines) - 1)
+    const header: Optional[size] = empty_header(lines, at, wrong)
+    if header is not None:
+        lines[header] = lines[header].strip(side=Side.End) + " pass"
+        return Repair(line=u32(header + 1), error=wrong.copy(), opened=True)
+    const whole: str = without_open_dots(&lines[at])
+    if whole != lines[at]:
+        lines[at] = whole
+        return Repair(line=u32(at + 1), error=wrong.copy(), opened=False)
+    const closed: str = with_brackets_closed(&lines[at])
+    if closed != lines[at]:
+        lines[at] = closed
+        return Repair(line=u32(at + 1), error=wrong.copy(), opened=False)
+    const harmless: str = harmless_line(lines, at)
+    if harmless == lines[at]:
+        return None
+    lines[at] = harmless
+    return Repair(line=u32(at + 1), error=wrong.copy(), opened=False)
+
+# The line of a header such as `if a:` with no block under it, when that is the error at `at`.
+manual fn empty_header(lines: &vector[str], at: size, wrong: &Diagnostic) -> Optional[size]:
+    if not wrong.message.starts_with("expected an indented block"):
+        return None
+    # The end of the file is reported on its last line, which may be the header.
+    mut i: size = at + 1
+    while i > 0:
+        i -= 1
+        const line: str = lines[i].strip()
+        if byte_len(line) == 0 or line.starts_with("#"):
+            continue
+        if line.ends_with(":"):
+            return i
+        if i < at:
+            return None
+    return None
+
+# `p.` → `p`, `f(p.)` → `f(p)`: a name still to be typed after a `.` is left out, and what is
+# before the `.` can then be asked about. The dots of numbers and texts are not touched.
+manual fn without_open_dots(line: &str) -> str:
+    const chars: vector[u32] = decode(line)
+    mut out: str = ""
+    mut quoted: bool = False
+    for i in range(len(chars)):
+        if chars[i] == 34 and (i == 0 or chars[i - 1] != 92):
+            quoted = not quoted
+        if chars[i] == 35 and not quoted:
+            return out + rest_of(&chars, i)
+        const follows: bool = i > 0 and (closes(chars[i - 1]) or (is_word_char(chars[i - 1]) and not in_number(&chars, i)))
+        const open: bool = i + 1 >= len(chars) or not is_word_char(chars[i + 1])
+        if chars[i] == 46 and not quoted and follows and open:
+            continue
+        out += char_text(chars[i])
+    return out
+
+# `f(a, g(b` → `f(a, g(b))`: what is called can then be asked about. A line whose text or
+# comment is where it ends is left as it is.
+manual fn with_brackets_closed(line: &str) -> str:
+    const open: vector[Bracket] = open_brackets(&[line.copy()])
+    mut closers: str = ""
+    for i in range(len(open)):
+        const kind: u32 = open[len(open) - 1 - i].kind
+        if kind == 40:
+            closers += ")"
+        elif kind == 91:
+            closers += "]"
+        elif kind == 123:
+            closers += "}"
+        else:
+            return line.copy()
+    if byte_len(closers) == 0 or has_comment(line):
+        return line.copy()
+    mut kept: str = line.strip(side=Side.End)
+    while kept.ends_with(","):
+        kept = kept.byte_slice(0, byte_len(kept) - 1).strip(side=Side.End)
+    return kept + closers
+
+manual fn rest_of(chars: &vector[u32], start: size) -> str:
+    mut out: str = ""
+    for i in range(start, len(chars)):
+        out += char_text(chars[i])
+    return out
+
+# `)`, `]`, `}` or `"`.
+manual fn closes(c: u32) -> bool:
+    return c == 41 or c == 93 or c == 125 or c == 34
+
+# The word that ends before `end` starts with a digit.
+manual fn in_number(chars: &vector[u32], end: size) -> bool:
+    mut start: size = end
+    while start > 0 and is_word_char(chars[start - 1]):
+        start -= 1
+    return chars[start] >= 48 and chars[start] <= 57
+
+# What stands for a line that does not parse: `pass`, or a header of its kind when a block is
+# under it; a comment outside any block.
+manual fn harmless_line(lines: &vector[str], at: size) -> str:
+    const line: str = lines[at].copy()
+    const indent: size = indent_of(&line)
+    const space: str = line.byte_slice(0, indent)
+    const block: bool = has_block(lines, at, indent)
+    const words: vector[str] = line.strip().split(" ")
+    if indent == 0:
+        if not block:
+            return "#"
+        for kind in ["struct", "enum", "trait"]:
+            if kind in words:
+                return f"manual {kind} HsyUnfinished:"
+        return "manual fn hsy_unfinished():"
+    if not block:
+        return space + "pass"
+    if words[0] == "method" or words[0] == "priv":
+        return space + "method hsy_unfinished(&self):"
+    if words[0] == "elif":
+        return space + "elif True:"
+    if words[0] == "case":
+        return space + "case _:"
+    if words[0] == "match":
+        return space + "match 0:"
+    return space + "if True:"
+
+manual fn indent_of(line: &str) -> size:
+    return byte_len(line) - byte_len(line.strip(side=Side.Start))
+
+# The next line with something on it is indented deeper.
+manual fn has_block(lines: &vector[str], at: size, indent: size) -> bool:
+    for i in range(at + 1, len(lines)):
+        if byte_len(lines[i].strip()) > 0:
+            return indent_of(&lines[i]) > indent
+    return False

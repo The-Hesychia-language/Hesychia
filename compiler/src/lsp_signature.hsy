@@ -1,0 +1,193 @@
+# Signature help: the parameters of the call being typed, and the one the cursor is at.
+
+from text import decode
+from lsp_analysis import Analysis, Decl, Kind
+from lsp_text import lines_of, declaration
+from lsp_brackets import Bracket, open_brackets, has_comment, one_line, word_before
+from lsp_complete import Item, KEYWORDS, complete
+
+# A call is looked for this many lines above the cursor at most.
+comptime MAX_LINES: size = 60
+
+# `parameters`: where each one is in `label`, from a column to another, from 1, in characters.
+manual struct Help:
+    label: str
+    doc: str
+    parameters: vector[(u32, u32)]
+    active: size
+
+# What is called at a `(`: the name, the line it is on and the column after it.
+manual struct Callee:
+    name: str
+    line: u32
+    col: u32
+    bracket: Bracket
+
+# The call around `line`/`col` (from 1, in characters) of `now`, the text in the editor, from
+# what `a` knows of the file.
+manual fn signature_help(a: &Analysis, now: &str, line: u32, col: u32) -> Optional[Help]:
+    const callee: Optional[Callee] = callee_at(now, line, col)
+    if callee is None:
+        return None
+    for each in complete(a, now, callee.line, callee.col):
+        if each.label == callee.name:
+            return help_for(a, &each, &callee.bracket)
+    return None
+
+# The innermost call open at the cursor. It may start on a line above: the closest lines that
+# leave one open are taken, as a wrong line further up may never close its own.
+manual fn callee_at(now: &str, line: u32, col: u32) -> Optional[Callee]:
+    const lines: vector[str] = lines_of(now)
+    if line == 0 or size(line) > len(lines):
+        return None
+    mut last: str = before(&lines[size(line) - 1], col)
+    if has_comment(&last):
+        return None
+    mut read: vector[str] = [last]
+    mut first: size = size(line) - 1
+    for _ in range(MAX_LINES):
+        const found: Optional[Callee] = innermost(&read, first)
+        if found is not None:
+            if byte_len(found.name) == 0:
+                return None
+            return found
+        # Nothing opens above a line of the top level.
+        if first == 0 or starts_declaration(&lines[first]):
+            return None
+        first -= 1
+        read.insert(0, lines[first].copy())
+    return None
+
+manual fn starts_declaration(line: &str) -> bool:
+    return byte_len(line) > 0 and not line.starts_with(" ") and not line.starts_with(")")
+
+# The line up to the cursor.
+manual fn before(line: &str, col: u32) -> str:
+    mut kept: size = 0
+    for _c in line:
+        if kept + 1 >= size(col):
+            break
+        kept += 1
+    return line[0:kept]
+
+# The innermost `(` that calls something in `read`, whose first line is `first`, from 0. The
+# name is "" in the header of a declaration, where nothing is called.
+manual fn innermost(read: &vector[str], first: size) -> Optional[Callee]:
+    const open: vector[Bracket] = open_brackets(read)
+    mut i: size = len(open)
+    while i > 0:
+        i -= 1
+        if open[i].kind != 40:
+            continue
+        const chars: vector[u32] = decode(&read[open[i].line])
+        const end: size = without_type_arguments(&chars, open[i].at)
+        mut name: str = ""
+        if end > 0 and chars[end - 1] != 32:
+            name = word_before(&chars, end)
+        # `(a, b)`, `not (a)`: brackets around a value.
+        if byte_len(name) == 0 or name in KEYWORDS.split(" "):
+            continue
+        const above: str = word_before(&chars, end - len(decode(&name)))
+        if above == "fn" or above == "method":
+            name = ""
+        return Callee(name=name, line=u32(first + open[i].line + 1), col=u32(end + 1), bracket=open[i].copy())
+    return None
+
+# `empty[i64](` → where `empty` ends.
+manual fn without_type_arguments(chars: &vector[u32], end: size) -> size:
+    if end == 0 or chars[end - 1] != 93:
+        return end
+    mut depth: i32 = 0
+    mut at: size = end
+    while at > 0:
+        at -= 1
+        if chars[at] == 93:
+            depth += 1
+        elif chars[at] == 91:
+            depth -= 1
+        if depth == 0:
+            return at
+    return end
+
+manual fn help_for(a: &Analysis, called: &Item, bracket: &Bracket) -> Optional[Help]:
+    mut shown: str = one_line(&called.detail)
+    const d: Optional[Decl] = called.decl.copy()
+    if d is not None:
+        shown = one_line(&declaration(&a.text(d.file), d.span.line))
+        if d.kind == Kind.Struct:
+            shown = constructor(a, &d)
+    const open: Optional[size] = shown.find("(")
+    if open is None:
+        return None
+    const parameters: vector[(u32, u32)] = parameters_of(&shown)
+    const at: size = active(&shown, &parameters, bracket)
+    return Help(label=shown, doc=called.doc.copy(), parameters=parameters, active=at)
+
+# How a struct is made: `Point(x: i64, y: i64)`, from its `init` or else from its fields.
+manual fn constructor(a: &Analysis, d: &Decl) -> str:
+    mut fields: vector[str] = []
+    for member in &a.decls:
+        const owner: Optional[str] = member.owner.copy()
+        if owner is None or owner != d.name or member.module != d.module:
+            continue
+        const shown: str = one_line(&declaration(&a.text(member.file), member.span.line))
+        if member.kind == Kind.Method and member.name == "init":
+            mut given: vector[str] = []
+            for each in parameters_of(&shown):
+                given.push(shown[size(each[0]) - 1:size(each[1]) - 1])
+            return f"{d.name}({", ".join(&given)})"
+        if member.kind == Kind.Field:
+            fields.push(shown.replace("priv ", ""))
+    return f"{d.name}({", ".join(&fields)})"
+
+# Where the parameters of a signature are, `self` left out.
+manual fn parameters_of(shown: &str) -> vector[(u32, u32)]:
+    const chars: vector[u32] = decode(shown)
+    mut found: vector[(u32, u32)] = []
+    mut depth: i32 = 0
+    mut quoted: bool = False
+    mut start: size = 0
+    for i in range(len(chars)):
+        const c: u32 = chars[i]
+        if c == 34 and chars[i - 1] != 92:
+            quoted = not quoted
+        if quoted:
+            continue
+        const closes: bool = c == 41 or c == 93 or c == 125
+        if closes:
+            depth -= 1
+        if (closes and depth == 0 and c == 41) or (c == 44 and depth == 1 and start > 0):
+            add_parameter(&chars, start, i, &mut found)
+            start = i + 1
+            if closes:
+                return found
+        if c == 40 or c == 91 or c == 123:
+            depth += 1
+            if c == 40 and depth == 1:
+                start = i + 1
+    return found
+
+manual fn add_parameter(chars: &vector[u32], from_index: size, end: size, found: &mut vector[(u32, u32)]):
+    mut start: size = from_index
+    while start < end and chars[start] == 32:
+        start += 1
+    if start == end or word_before(chars, end) == "self":
+        return
+    found.push((u32(start + 1), u32(end + 1)))
+
+# The parameter the cursor is at, by number: the one named, or as many as the commas before. A
+# last one such as `args...` takes all the others.
+manual fn active(shown: &str, parameters: &vector[(u32, u32)], bracket: &Bracket) -> size:
+    const named: Optional[str] = bracket.named.copy()
+    for i in range(len(parameters)):
+        const text: str = shown[size(parameters[i][0]) - 1:size(parameters[i][1]) - 1]
+        if named is not None and parameter_name(&text) == named:
+            return i
+        if i + 1 == len(parameters) and text.ends_with("...") and bracket.commas > i:
+            return i
+    return bracket.commas
+
+# `owned label: str = ""` → `label`.
+manual fn parameter_name(text: &str) -> str:
+    const words: vector[str] = text.split(":")[0].split("=")[0].strip().split(" ")
+    return words[len(words) - 1].copy()

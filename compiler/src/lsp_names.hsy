@@ -1,0 +1,189 @@
+# What each occurrence of a name is, in the files of a program: the ground of find references
+# and rename.
+
+from text import decode
+from tables import Ref, RefTarget, Where
+from lsp_analysis import Analysis, Decl, Slot, Kind
+from lsp_brackets import words_in_code, word_before
+from lsp_hints import name_place
+from lsp_text import lines_of
+
+# Where a name is written: its file, and its line and column from 1, in characters. A
+# declaration is known by the place of its name.
+@derive(Equal)
+manual struct Place:
+    path: str
+    line: u32
+    col: u32
+
+# An occurrence, and the declaration it leads to: None when it is not one of the program's.
+manual struct Known:
+    at: Place
+    declared: Optional[Place]
+
+# A program, looked at for one name: the lines of the files that have it, by source.
+manual struct View:
+    name: str
+    lines: vector[vector[str]]
+
+manual fn view(a: &Analysis, name: &str) -> View:
+    mut lines: vector[vector[str]] = []
+    for text in &a.texts:
+        if text.find(name) is None:
+            lines.push([])
+        else:
+            lines.push(lines_of(text))
+    return View(name=name.copy(), lines=lines)
+
+# The place of the name at `at` or after it on the line: the compiler sometimes knows no more
+# than where the expression around it starts.
+manual fn place_of(a: &Analysis, v: &View, at: &Where) -> Optional[Place]:
+    if at.file >= len(v.lines) or at.line == 0 or size(at.line) > len(v.lines[at.file]):
+        return None
+    for col in words_in_code(&v.lines[at.file][size(at.line) - 1], &v.name):
+        if col >= at.col:
+            return Place(path=a.paths[at.file].copy(), line=at.line, col=col)
+    return None
+
+# Every occurrence the compiler knows, in all the files of the program.
+manual fn known_names(a: &Analysis, v: &View) -> vector[Known]:
+    mut found: vector[Known] = []
+    for r in &a.refs:
+        if r.name == v.name:
+            add_ref(a, v, r, &mut found)
+    for d in &a.decls:
+        if d.name == v.name:
+            add_declared(a, v, &Where(file=d.file, line=d.span.line, col=d.span.col), &mut found)
+    for s in &a.slots:
+        if s.name == v.name:
+            add_declared(a, v, &s.at, &mut found)
+    for t in &a.trait_uses:
+        if t.name == v.name:
+            const at: Optional[Place] = place_of(a, v, &t.at)
+            if at is not None:
+                found.push(Known(at=at, declared=declared_at(a, v, &a.named(t.module, &t.name))))
+    for module in range(len(a.modules)):
+        const file: Optional[size] = a.modules[module].file
+        if file is not None:
+            add_imports(a, v, file, &mut found)
+            add_top_level(a, v, module, file, &mut found)
+    return found
+
+# The names on the lines of the top level, and of the fields: there are no variables there, so each is one the
+# module knows. The compiler reads these expressions, such as the value of a constant, without
+# keeping what their names are.
+manual fn add_top_level(a: &Analysis, v: &View, module: size, file: size, found: &mut vector[Known]):
+    const declared: Optional[Place] = declared_at(a, v, &a.named(module, &v.name))
+    const fields: set[u32] = field_lines(a, file)
+    for i in range(len(v.lines[file])):
+        const line: str = v.lines[file][i].copy()
+        const inside: bool = line.starts_with(" ") and u32(i + 1) not in fields
+        if inside or line.starts_with("import ") or line.starts_with("from "):
+            continue
+        for col in words_in_code(&line, &v.name):
+            const at: Place = Place(path=a.paths[file].copy(), line=u32(i + 1), col=col)
+            if is_known(found, &at):
+                continue
+            mut leads_to: Optional[Place] = declared.copy()
+            if line[0:size(col) - 1].ends_with("."):
+                leads_to = member_at(a, v, module, &line, size(col) - 2)
+            if leads_to is not None:
+                found.push(Known(at=at, declared=leads_to))
+
+# The case of an enum, or the constant of a module, named after the `.` at `dot`.
+manual fn member_at(a: &Analysis, v: &View, module: size, line: &str, dot: size) -> Optional[Place]:
+    const owner: str = word_before(&decode(line), dot)
+    const imported: Optional[size] = a.module_named(&owner)
+    if imported is not None:
+        return declared_at(a, v, &a.named(imported, &v.name))
+    const of: Optional[Decl] = a.named(module, &owner)
+    if of is None:
+        return None
+    const name: Optional[str] = of.name.copy()
+    return declared_at(a, v, &a.find(of.module, &name, &v.name))
+
+manual fn field_lines(a: &Analysis, file: size) -> set[u32]:
+    mut lines: set[u32] = set[u32]()
+    for d in &a.decls:
+        if d.file == file and d.kind == Kind.Field:
+            lines.add(d.span.line)
+    return lines
+
+manual fn is_known(found: &vector[Known], at: &Place) -> bool:
+    for each in found:
+        if each.at == at:
+            return True
+    return False
+
+manual fn add_declared(a: &Analysis, v: &View, at: &Where, found: &mut vector[Known]):
+    const place: Optional[Place] = place_of(a, v, at)
+    if place is not None:
+        found.push(Known(at=place.copy(), declared=place))
+
+manual fn add_ref(a: &Analysis, v: &View, r: &Ref, found: &mut vector[Known]):
+    const at: Optional[Place] = place_of(a, v, &r.at)
+    if at is None:
+        return
+    const declared: Optional[Place] = target_place(a, v, r)
+    found.push(Known(at=at.copy(), declared=declared.copy()))
+    # The variable of a comprehension has the place of its value, and is named after the `for`.
+    if declared is not None and declared == at:
+        const named: Optional[u32] = name_place(&v.lines[r.at.file][size(r.at.line) - 1], &v.name, r.at.col)
+        if named is not None and named != at.col:
+            found.push(Known(at=Place(path=at.path.copy(), line=at.line, col=named), declared=declared))
+
+# The declaration a name leads to.
+manual fn target_place(a: &Analysis, v: &View, r: &Ref) -> Optional[Place]:
+    match &r.target:
+        case RefTarget.Local(at, _) | RefTarget.Decl(at):
+            return place_of(a, v, &at)
+        case RefTarget.Param(of):
+            return slot_place(a, v, &a.slot(&of, &r.name))
+        case RefTarget.Item(module, owner, name):
+            const d: Optional[Decl] = a.find(module, &owner, &name)
+            if d is not None or owner is None:
+                return declared_at(a, v, &d)
+            return case_field(a, v, module, &owner, &name)
+        case _:
+            return None
+
+manual fn declared_at(a: &Analysis, v: &View, d: &Optional[Decl]) -> Optional[Place]:
+    if d is None:
+        return None
+    return place_of(a, v, &Where(file=d.file, line=d.span.line, col=d.span.col))
+
+manual fn slot_place(a: &Analysis, v: &View, s: &Optional[Slot]) -> Optional[Place]:
+    if s is None:
+        return None
+    return place_of(a, v, &s.at)
+
+# The field `name` of the case `owner`, written `Shape.Circle`.
+manual fn case_field(a: &Analysis, v: &View, module: size, owner: &str, name: &str) -> Optional[Place]:
+    const parts: vector[str] = owner.split(".")
+    if len(parts) != 2:
+        return None
+    const type_name: Optional[str] = parts[0].copy()
+    const d: Optional[Decl] = a.find(module, &type_name, &parts[1])
+    if d is None:
+        return None
+    return slot_place(a, v, &a.slot(&Where(file=d.file, line=d.span.line, col=d.span.col), name))
+
+# `from shapes import Circle as Round`: `Circle` is that of `shapes`. The other names of an
+# import are those of modules, or new names.
+manual fn add_imports(a: &Analysis, v: &View, file: size, found: &mut vector[Known]):
+    for i in range(len(v.lines[file])):
+        const line: str = v.lines[file][i].copy()
+        const is_from: bool = line.starts_with("from ")
+        if not is_from and not line.starts_with("import "):
+            continue
+        const words: vector[u32] = words_in_code(&line, "import")
+        for col in words_in_code(&line, &v.name):
+            const at: Place = Place(path=a.paths[file].copy(), line=u32(i + 1), col=col)
+            mut declared: Optional[Place] = None
+            if is_from and len(words) > 0 and col > words[0] and not line[0:size(col) - 1].strip().ends_with(" as"):
+                const from_module: str = line[5:size(words[0]) - 1].replace(" ", "")
+                const module: Optional[size] = a.module_named(&from_module)
+                if module is not None:
+                    const none: Optional[str] = None
+                    declared = declared_at(a, v, &a.find(module, &none, &v.name))
+            found.push(Known(at=at, declared=declared))

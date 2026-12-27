@@ -364,6 +364,7 @@ manual fn check_projects(c: &mut Check):
     a_library_is_tested(c)
     a_refused_enum_keeps_its_c(c)
     a_package_offers_names_of_its_modules(c)
+    constants_are_made_from_imported_ones(c)
 
 # An enum that names a case twice is refused; `--emit-c` still writes the C, with a warning above
 # the enum, and builds no program.
@@ -404,3 +405,26 @@ manual fn a_package_offers_names_of_its_modules(c: &mut Check):
         write(&main, &f"import shapes\n\nmanaged fn main():\n    shapes.{name}\n")
         const refused: Ran = hsy(c, &app, &["run"])
         c.expect(refused.err.contains("module `shapes` has no item"), &f"shapes.{name} gave:\n{refused.out}{refused.err}")
+
+# A `comptime` constant is made from those of the modules it imports, whatever the order of the
+# files. Modules that import each other may not make a constant from one another's.
+manual fn constants_are_made_from_imported_ones(c: &mut Check):
+    const dir: str = workspace(c, "projects/imported_constants")
+    write(&fs.join(&dir, "deep.hsy"), "comptime DEPTH: i64 = 21\n")
+    write(&fs.join(&dir, "shapes.hsy"), "from deep import DEPTH\n\nmanaged enum Mode:\n    Safe\n    Fast\n\ncomptime BASE: i64 = DEPTH * 2\ncomptime TITLE: str = \"Shapes\"\ncomptime MODE: Mode = Mode.Fast\ncomptime TABLE: array[i64, 2] = [DEPTH, BASE]\n\ncomptime fn twice(n: i64) -> i64:\n    return n * 2\n")
+    write(&fs.join(&dir, "main.hsy"), "from io import print\nimport shapes\nimport shapes as s\nfrom shapes import BASE, TITLE as NAME, Mode, MODE, twice\n\ncomptime LIMIT: i64 = BASE + 1\ncomptime QUALIFIED: i64 = shapes.BASE * s.BASE\ncomptime CALLED: i64 = twice(BASE)\ncomptime FULL: str = \"<\" + NAME + shapes.TITLE + \">\"\ncomptime ITEMS: array[i64, 2] = [BASE, shapes.BASE + 1]\ncomptime CHOSEN: Mode = MODE\ncomptime assert(BASE == 42, \"base\")\n\ncomptime if BASE > 40:\n    managed fn word() -> str:\n        return \"big\"\nelse:\n    managed fn word() -> str:\n        return \"small\"\n\nmanaged fn main():\n    print(f\"{LIMIT} {QUALIFIED} {CALLED} {FULL} {ITEMS[1]} {word()} {CHOSEN == Mode.Fast}\")\n")
+    const ran: Ran = hsy(c, &dir, &["run", "main.hsy"])
+    c.expect(unix(&ran.out) == "43 1764 84 <ShapesShapes> 43 big True\n", &f"constants made from imported ones printed:\n{ran.out}{ran.err}")
+    const circle: str = "from io import print\nfrom two import B\n\ncomptime A: i64 = 1\n\nmanaged fn main():\n    print(f\"{A} {B}\")\n"
+    write(&fs.join(&dir, "main.hsy"), &circle)
+    for each in [("2", ""), ("A + 1", "`A` is not known yet: `main` imports this module too")]:
+        write(&fs.join(&dir, "two.hsy"), &f"from main import A\n\ncomptime B: i64 = {each[0]}\n")
+        const met: Ran = hsy(c, &dir, &["run", "main.hsy"])
+        if each[1] == "":
+            c.expect(unix(&met.out) == "1 2\n", &f"constants of a circle printed:\n{met.out}{met.err}")
+        else:
+            c.expect(not met.ok() and met.err.contains(&each[1]), &f"a constant made in a circle gave:\n{met.out}{met.err}")
+    write(&fs.join(&dir, "two.hsy"), "comptime B: i64 = 2\n")
+    write(&fs.join(&dir, "main.hsy"), "from two import C\n\ncomptime A: i64 = C\n\nmanaged fn main():\n    pass\n")
+    const unknown: Ran = hsy(c, &dir, &["run", "main.hsy"])
+    c.expect(unknown.err.contains("module `two` has no item `C`"), &f"a constant made from an unknown name gave:\n{unknown.err}")

@@ -64,6 +64,12 @@ error: cannot borrow `x` with `&mut`
 9 |     change(&mut x)
   |                 ^
   = hint: its variable must be `mut`, or reached through `&mut`
+== tests/fail/bracket_closed_too_early.hsy
+error: expected a name, found `)`
+ --> tests/fail/bracket_closed_too_early.hsy:4:1
+  |
+4 | ) -> i64:
+  | ^
 == tests/fail/builtin_method_no_type_args.hsy
 error: `copy` does not take type arguments
  --> tests/fail/builtin_method_no_type_args.hsy:9:30
@@ -1563,9 +1569,9 @@ error: `values` is lent to a thread with `&mut` until the end of the `scope`
    = hint: use it after the `with` block
 == tests/fail/secret_type.hsy
 error: a `Secret` holds a `str` or a `vector[u8]`
-    --> <stdlib>/prelude.hsy:1264:13
+    --> <stdlib>/prelude.hsy:1292:13
      |
-1264 |             comptime assert(False, "a `Secret` holds a `str` or a `vector[u8]`")
+1292 |             comptime assert(False, "a `Secret` holds a `str` or a `vector[u8]`")
      |             ^^^^^^^^
 == tests/fail/select_limit_else.hsy
 error: a `select` with `else` does not wait

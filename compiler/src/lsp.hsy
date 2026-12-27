@@ -8,26 +8,40 @@ from io import print, stdin, stdout, IoError
 import io
 import json
 from json import Value, JsonError
-from diag import Span
+from diag import Span, Diagnostic
 from tables import Where
 from lsp_analysis import Analysis, Found, analyze
 from mark import mark_at
-from lsp_text import uri_to_path, path_to_uri, line_at, from_utf16, to_utf16, same_line
+from lsp_brackets import words_in_code
+from lsp_text import lines_of, uri_to_path, path_to_uri, line_at, from_utf16, to_utf16, same_line
 from lsp_query import Hit, hit_at, hover, definition
 from lsp_complete import Item, complete
+from lsp_names import Place
+from lsp_rename import Search, Edits, CannotRename, search, same_file, rename, word_under
+from platform import host
+from lsp_fixes import Fix, fixes
+from lsp_hints import Hint, inlay_hints
+from lsp_signature import Help, signature_help
 
-comptime VERSION: str = "0.1.0"
+comptime VERSION: str = "0.2.0"
 
 manual struct Doc:
     path: str
     text: str
-    # The latest look at the file, and the latest one without errors: each empty or one.
+    # The latest look at the file that loaded, when it has errors, and the latest one without:
+    # each empty or one.
     now: vector[Analysis]
     good: vector[Analysis]
+    # The errors of the file as it is now, and the fixes found for those asked about, by index:
+    # an editor asks again each time the cursor moves.
+    errors: vector[Diagnostic]
+    fixes: dict[size, vector[Fix]]
 
 manual struct Server:
     docs: dict[str, Doc]
     dirty: vector[str]
+    # The editor asked for the copies of `managed` code among the hints.
+    shows_copies: bool
 
 # Standard input, read in blocks: what came in at once is answered together.
 manual struct Input:
@@ -43,7 +57,7 @@ manual fn run() -> i32:
         _ = c_setmode(0, 32768)
         _ = c_setmode(1, 32768)
     mut input: Input = Input(buffer=[], at=0, ended=False)
-    mut server: Server = Server(docs=dict(), dirty=[])
+    mut server: Server = Server(docs=dict(), dirty=[], shows_copies=False)
     while True:
         const message: Optional[Value] = read_message(&mut input)
         if message is None:
@@ -67,7 +81,9 @@ manual fn run() -> i32:
             mut name: str = ""
             if asked is not None:
                 name = asked
-            answer(&server, &id, &name, &params)
+            if name == "initialize":
+                server.shows_copies = asks_for_copies(&params)
+            answer(&mut server, &id, &name, &params)
 
 # JSON-RPC.
 
@@ -165,6 +181,9 @@ manual fn send(body: &str):
 manual fn reply(id: &Value, result: &str):
     send(&f"{{\"jsonrpc\":\"2.0\",\"id\":{json.to_text(id)},\"result\":{result}}}")
 
+manual fn refuse(id: &Value, code: i32, message: &str):
+    send(&f"{{\"jsonrpc\":\"2.0\",\"id\":{json.to_text(id)},\"error\":{{\"code\":{code},\"message\":{quoted(message)}}}}}")
+
 manual fn notify(asked: &str, params: &str):
     send(&f"{{\"jsonrpc\":\"2.0\",\"method\":{quoted(asked)},\"params\":{params}}}")
 
@@ -202,6 +221,17 @@ manual fn number_field(value: &Value, key: &str) -> Optional[u32]:
         case _:
             return None
 
+# `initializationOptions.inlayHints.copies`, set in the editor's settings.
+manual fn asks_for_copies(params: &Value) -> bool:
+    const options: Optional[Value] = field(params, "initializationOptions")
+    if options is None:
+        return False
+    const hints: Optional[Value] = field(&options, "inlayHints")
+    if hints is None:
+        return False
+    const copies: Optional[Value] = field(&hints, "copies")
+    return copies is not None and copies == Value.Bool(True)
+
 # `params.textDocument.uri`.
 manual fn uri_of(params: &Value) -> str:
     const document: Optional[Value] = field(params, "textDocument")
@@ -232,7 +262,7 @@ manual fn notified(server: &mut Server, asked: &str, params: &Value):
             const given: Optional[str] = text_field(&document, "text")
             if given is not None:
                 text = given
-        server.docs[uri.copy()] = Doc(path=path, text=text, now=[], good=[])
+        server.docs[uri.copy()] = Doc(path=path, text=text, now=[], good=[], errors=[], fixes=dict())
         mark(server, &uri)
     elif asked == "textDocument/didChange":
         const changes: Optional[Value] = field(params, "contentChanges")
@@ -264,25 +294,36 @@ manual fn notified(server: &mut Server, asked: &str, params: &Value):
 manual fn analyze_dirty(server: &mut Server):
     if len(server.dirty) == 0:
         return
-    mut open: dict[str, str] = dict()
-    for each in server.docs.values():
-        open[each.path.copy()] = each.text.copy()
+    const open: dict[str, str] = open_texts(server)
     const dirty: vector[str] = server.dirty.take()
     for uri in &dirty:
         if uri not in server.docs:
             continue
         const path: str = server.docs[uri].path.copy()
         const text: str = server.docs[uri].text.copy()
-        const found: Analysis = analyze(&path, &text, &open)
+        const found: Analysis = analyze(&path, &text, &open, &host())
         publish(uri, &found)
-        server.docs[uri].now.clear()
+        server.docs[uri].errors.clear()
+        server.docs[uri].fixes.clear()
+        for each in &found.diagnostics:
+            if each.error and each.file == found.file:
+                server.docs[uri].errors.push(each.diagnostic.copy())
         if found.checked:
+            server.docs[uri].now.clear()
             server.docs[uri].good.clear()
             server.docs[uri].good.push(found)
-        else:
+        elif len(found.decls) > 0:
+            server.docs[uri].now.clear()
             server.docs[uri].now.push(found)
 
-manual fn answer(server: &Server, id: &Value, asked: &str, params: &Value):
+# The files open in the editor, by path.
+manual fn open_texts(server: &Server) -> dict[str, str]:
+    mut open: dict[str, str] = dict()
+    for each in server.docs.values():
+        open[each.path.copy()] = each.text.copy()
+    return open
+
+manual fn answer(server: &mut Server, id: &Value, asked: &str, params: &Value):
     if asked == "initialize":
         reply(id, &capabilities())
     elif asked == "shutdown":
@@ -293,13 +334,26 @@ manual fn answer(server: &Server, id: &Value, asked: &str, params: &Value):
         reply(id, &definition_of(server, params))
     elif asked == "textDocument/completion":
         reply(id, &completion_of(server, params))
+    elif asked == "textDocument/signatureHelp":
+        reply(id, &signature_of(server, params))
+    elif asked == "textDocument/references":
+        reply(id, &references_of(server, params))
+    elif asked == "textDocument/documentHighlight":
+        reply(id, &highlights_of(server, params))
+    elif asked == "textDocument/prepareRename":
+        reply(id, &renamed_at(server, params))
+    elif asked == "textDocument/rename":
+        answer_rename(server, id, params)
+    elif asked == "textDocument/inlayHint":
+        reply(id, &hints_of(server, params))
+    elif asked == "textDocument/codeAction":
+        reply(id, &actions_of(server, params))
     else:
-        const message: str = quoted(&f"`{asked}` is not supported")
-        send(&f"{{\"jsonrpc\":\"2.0\",\"id\":{json.to_text(id)},\"error\":{{\"code\":-32601,\"message\":{message}}}}}")
+        refuse(id, -32601, &f"`{asked}` is not supported")
 
 manual fn capabilities() -> str:
     const sync: str = "{\"openClose\":true,\"change\":1,\"save\":true}"
-    const provided: str = f"{{\"textDocumentSync\":{sync},\"hoverProvider\":true,\"definitionProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\"]}}}}"
+    const provided: str = f"{{\"textDocumentSync\":{sync},\"hoverProvider\":true,\"codeActionProvider\":{{\"codeActionKinds\":[\"quickfix\"]}},\"inlayHintProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":{{\"prepareProvider\":true}},\"definitionProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\"]}},\"signatureHelpProvider\":{{\"triggerCharacters\":[\"(\",\",\"]}}}}"
     return f"{{\"capabilities\":{provided},\"serverInfo\":{{\"name\":\"hsy\",\"version\":{quoted(&VERSION)}}}}}"
 
 # The file and the cursor of a request: its URI, and (line, column) from 1 in characters.
@@ -334,7 +388,7 @@ manual fn hover_of(server: &Server, params: &Value) -> str:
 
 # The line of a look at the file for the cursor's line, and what is there.
 manual fn hit_in(a: &Analysis, doc: &str, line: u32, col: u32) -> Optional[Hit]:
-    const then: Optional[u32] = same_line(doc, &a.text(a.file), line)
+    const then: Optional[u32] = same_line(doc, &a.typed, line)
     if then is None:
         return None
     return hit_at(a, then, col)
@@ -378,7 +432,7 @@ manual fn definition_by(look: &Analysis, doc: &str, line: u32, col: u32) -> Opti
     mut shown: str = ""
     if place.file == look.file:
         # A place in this file is given where its line is now.
-        const now: Optional[u32] = same_line(&look.text(look.file), doc, place.line)
+        const now: Optional[u32] = same_line(&look.typed, doc, place.line)
         if now is None:
             return None
         shown = range_of(doc, now, place.col)
@@ -391,42 +445,242 @@ manual fn completion_of(server: &Server, params: &Value) -> str:
     if at is None:
         return "[]"
     const doc: str = server.docs[at[0]].text.copy()
-    # While a file is typed it rarely loads: the last look that loaded knows its names.
-    mut found: Optional[str] = completion_in(&server.docs[at[0]].now, &doc, at[1], at[2])
-    if found is None:
-        found = completion_in(&server.docs[at[0]].good, &doc, at[1], at[2])
-    if found is None:
-        return "[]"
-    return found
-
-manual fn completion_in(looks: &vector[Analysis], doc: &str, line: u32, col: u32) -> Optional[str]:
-    if len(looks) == 0:
-        return None
-    return completion_by(&looks[0], doc, line, col)
-
-manual fn completion_by(look: &Analysis, doc: &str, line: u32, col: u32) -> Optional[str]:
-    if len(look.decls) == 0:
-        return None
+    # The latest look first: the last one without errors may know names it missed.
     mut entries: vector[str] = []
+    mut seen: set[str] = set()
+    for look in &server.docs[at[0]].now:
+        add_entries(look, &doc, at[1], at[2], &mut seen, &mut entries)
+    for look in &server.docs[at[0]].good:
+        add_entries(look, &doc, at[1], at[2], &mut seen, &mut entries)
+    return "[" + ",".join(&entries) + "]"
+
+# What a look at the file offers at the cursor, but the names already `seen`.
+manual fn add_entries(look: &Analysis, doc: &str, line: u32, col: u32, seen: &mut set[str], entries: &mut vector[str]):
     for item in complete(look, doc, line, col):
+        if item.label in seen:
+            continue
+        seen.add(item.label.copy())
         mut entry: str = f"{{\"label\":{quoted(&item.label)},\"kind\":{item.kind},\"detail\":{quoted(&item.detail)}"
         if byte_len(item.doc) > 0:
             entry += f",\"documentation\":{{\"kind\":\"markdown\",\"value\":{quoted(&item.doc)}}}"
         entries.push(entry + "}")
-    return "[" + ",".join(&entries) + "]"
 
-# The compiler's errors and warnings for the file; an error in another file is shown on the
-# first line.
-manual fn publish(uri: &str, a: &Analysis):
-    const source: str = a.text(a.file)
+manual fn signature_of(server: &Server, params: &Value) -> str:
+    const at: Optional[(str, u32, u32)] = cursor(server, params)
+    if at is None:
+        return "null"
+    const doc: str = server.docs[at[0]].text.copy()
+    for look in &server.docs[at[0]].now:
+        const found: Optional[Help] = signature_help(look, &doc, at[1], at[2])
+        if found is not None:
+            return help_text(&found)
+    for look in &server.docs[at[0]].good:
+        const found: Optional[Help] = signature_help(look, &doc, at[1], at[2])
+        if found is not None:
+            return help_text(&found)
+    return "null"
+
+manual fn help_text(help: &Help) -> str:
     mut shown: vector[str] = []
-    for d in &a.diagnostics:
-        if not d.error and d.file != a.file:
+    for each in &help.parameters:
+        const start: u32 = to_utf16(&help.label, each[0])
+        const end: u32 = to_utf16(&help.label, each[1])
+        shown.push(f"{{\"label\":[{start},{end}]}}")
+    mut signature: str = f"{{\"label\":{quoted(&help.label)},\"parameters\":[" + ",".join(&shown) + "]"
+    if byte_len(help.doc) > 0:
+        signature += f",\"documentation\":{{\"kind\":\"markdown\",\"value\":{quoted(&help.doc)}}}"
+    return f"{{\"signatures\":[{signature}}}],\"activeSignature\":0,\"activeParameter\":{help.active}}}"
+
+# The latest look first. In a function with an error, it does not know the types after it: those
+# of the last look without errors stay, so that the text does not move at each key.
+manual fn hints_of(server: &Server, params: &Value) -> str:
+    const uri: str = uri_of(params)
+    const range: Optional[Value] = field(params, "range")
+    if uri not in server.docs or range is None:
+        return "[]"
+    const first: u32 = line_of(&range, "start")
+    const last: u32 = line_of(&range, "end")
+    const doc: str = server.docs[uri].text.copy()
+    mut hints: vector[Hint] = []
+    mut typed: set[u32] = set()
+    for look in &server.docs[uri].now:
+        hints = inlay_hints(look, &doc, first, last, server.shows_copies)
+    for each in &hints:
+        typed.add(each.line)
+    for look in &server.docs[uri].good:
+        for each in inlay_hints(look, &doc, first, last, server.shows_copies):
+            if not each.is_type or each.line not in typed:
+                hints.push(each)
+    return hints_text(&doc, &hints)
+
+# The line, from 1, of an end of a range.
+manual fn line_of(range: &Value, end: &str) -> u32:
+    const place: Optional[Value] = field(range, end)
+    if place is None:
+        return 0
+    const line: Optional[u32] = number_field(&place, "line")
+    if line is None:
+        return 0
+    return line + 1
+
+manual fn hints_text(doc: &str, hints: &vector[Hint]) -> str:
+    mut shown: vector[str] = []
+    for each in hints:
+        const units: u32 = to_utf16(&line_at(doc, each.line), each.col)
+        mut entry: str = f"{{\"position\":{{\"line\":{each.line - 1},\"character\":{units}}},\"label\":{quoted(&each.label)}"
+        # In the protocol, a type is 1; a copy is of no kind it names.
+        if each.is_type:
+            entry += ",\"kind\":1"
+        if byte_len(each.tooltip) > 0:
+            entry += f",\"tooltip\":{quoted(&each.tooltip)}"
+        shown.push(entry + "}")
+    return "[" + ",".join(&shown) + "]"
+
+# The quick fixes of the errors on the lines asked for.
+manual fn actions_of(server: &mut Server, params: &Value) -> str:
+    const uri: str = uri_of(params)
+    const asked: Optional[Value] = field(params, "range")
+    if uri not in server.docs or asked is None or not asks_for_fixes(params):
+        return "[]"
+    const doc: str = server.docs[uri].text.copy()
+    const open: dict[str, str] = open_texts(server)
+    mut shown: vector[str] = []
+    for i in range(len(server.docs[uri].errors)):
+        const d: Diagnostic = server.docs[uri].errors[i].copy()
+        if d.span.line < line_of(&asked, "start") or d.span.line > line_of(&asked, "end"):
             continue
-        mut message: str = d.diagnostic.message.copy()
-        const hint: Optional[str] = d.diagnostic.hint.copy()
-        if hint is not None:
-            message += f"\nhint: {hint}"
+        if i not in server.docs[uri].fixes:
+            server.docs[uri].fixes[i] = fixes(&server.docs[uri].path, &doc, &open, &d)
+        const found: vector[Fix] = server.docs[uri].fixes[i].copy()
+        const preferred: str = "true" if len(found) == 1 else "false"
+        for fix in &found:
+            const line: str = line_at(&doc, fix.line)
+            const start: str = f"{{\"line\":{fix.line - 1},\"character\":{to_utf16(&line, fix.start)}}}"
+            const end: str = f"{{\"line\":{fix.line - 1},\"character\":{to_utf16(&line, fix.end)}}}"
+            const edit: str = f"{{\"range\":{{\"start\":{start},\"end\":{end}}},\"newText\":{quoted(&fix.text)}}}"
+            shown.push(f"{{\"title\":{quoted(&fix.title)},\"kind\":\"quickfix\",\"diagnostics\":[{error_text(&doc, &d)}],\"isPreferred\":{preferred},\"edit\":{{\"changes\":{{{quoted(&uri)}:[{edit}]}}}}}}")
+    return "[" + ",".join(&shown) + "]"
+
+# Whether the editor wants quick fixes: of every kind of action, or of the kinds it names.
+manual fn asks_for_fixes(params: &Value) -> bool:
+    const context: Optional[Value] = field(params, "context")
+    if context is None:
+        return True
+    const only: Optional[Value] = field(&context, "only")
+    if only is None:
+        return True
+    match &only:
+        case Value.List(kinds):
+            for kind in kinds:
+                if kind == Value.Text("quickfix") or kind == Value.Text(""):
+                    return True
+            return False
+        case _:
+            return True
+
+# An error of the file, in the protocol's words.
+manual fn error_text(source: &str, d: &Diagnostic) -> str:
+    return f"{{\"range\":{range_of(source, d.span.line, d.span.col, d.token)},\"severity\":1,\"source\":\"hsy\",\"message\":{quoted(&said(d))}}}"
+
+# The message of an error, with its hint.
+manual fn said(d: &Diagnostic) -> str:
+    const hint: Optional[str] = d.hint.copy()
+    if hint is None:
+        return d.message.copy()
+    return f"{d.message}\nhint: {hint}"
+
+# Every place of the project that says the name at the cursor, its declaration included when
+# the editor asks for it.
+manual fn references_of(server: &Server, params: &Value) -> str:
+    const at: Optional[(str, u32, u32)] = cursor(server, params)
+    if at is None:
+        return "null"
+    const open: dict[str, str] = open_texts(server)
+    const found: Optional[Search] = search(&server.docs[at[0]].path, at[1], at[2], &open)
+    if found is None:
+        return "null"
+    mut declared: bool = True
+    const context: Optional[Value] = field(params, "context")
+    if context is not None:
+        const asked: Optional[Value] = field(&context, "includeDeclaration")
+        declared = asked is None or asked == Value.Bool(True)
+    mut shown: vector[str] = []
+    for place in &found.places:
+        if declared or place not in found.declared:
+            shown.push(f"{{\"uri\":{quoted(&path_to_uri(&place.path))},\"range\":{range_text(&found.lines[place.path], place, &found.name)}}}")
+    return "[" + ",".join(&shown) + "]"
+
+manual fn range_text(lines: &vector[str], place: &Place, name: &str) -> str:
+    const line: str = lines[size(place.line) - 1].copy()
+    const start: u32 = to_utf16(&line, place.col)
+    const end: u32 = to_utf16(&line, place.col + u32(len(name)))
+    return f"{{\"start\":{{\"line\":{place.line - 1},\"character\":{start}}},\"end\":{{\"line\":{place.line - 1},\"character\":{end}}}}}"
+
+# The same name in the file, from the last look at it.
+manual fn highlights_of(server: &Server, params: &Value) -> str:
+    const at: Optional[(str, u32, u32)] = cursor(server, params)
+    if at is None:
+        return "null"
+    const lines: vector[str] = lines_of(&server.docs[at[0]].text)
+    mut shown: vector[str] = []
+    for look in &server.docs[at[0]].now:
+        for place in same_file(look, &lines, at[1], at[2]):
+            shown.push(f"{{\"range\":{range_text(&lines, &place, &word_under(&lines, at[1], at[2]))}}}")
+    if len(shown) == 0:
+        for look in &server.docs[at[0]].good:
+            for place in same_file(look, &lines, at[1], at[2]):
+                shown.push(f"{{\"range\":{range_text(&lines, &place, &word_under(&lines, at[1], at[2]))}}}")
+    return "[" + ",".join(&shown) + "]"
+
+# The range of the name at the cursor, which the editor lets the user change; null elsewhere.
+manual fn renamed_at(server: &Server, params: &Value) -> str:
+    const at: Optional[(str, u32, u32)] = cursor(server, params)
+    if at is None:
+        return "null"
+    const lines: vector[str] = lines_of(&server.docs[at[0]].text)
+    const name: str = word_under(&lines, at[1], at[2])
+    if byte_len(name) == 0:
+        return "null"
+    for col in words_in_code(&lines[size(at[1]) - 1], &name):
+        if col <= at[2] and at[2] <= col + u32(len(name)):
+            return range_text(&lines, &Place(path=server.docs[at[0]].path.copy(), line=at[1], col=col), &name)
+    return "null"
+
+manual fn answer_rename(server: &Server, id: &Value, params: &Value):
+    const at: Optional[(str, u32, u32)] = cursor(server, params)
+    const wanted: Optional[str] = text_field(params, "newName")
+    if at is None or wanted is None:
+        reply(id, "null")
+        return
+    try:
+        const edits: Edits = check rename(&server.docs[at[0]].path, at[1], at[2], &wanted, &open_texts(server))
+        reply(id, &edits_text(&edits, &wanted))
+    except CannotRename as e:
+        refuse(id, -32803, &e.reason)
+
+manual fn edits_text(edits: &Edits, wanted: &str) -> str:
+    mut files: vector[str] = []
+    for path in edits.lines.keys():
+        mut shown: vector[str] = []
+        for place in &edits.places:
+            if place.path == path:
+                shown.push(f"{{\"range\":{range_text(&edits.lines[path], place, &edits.name)},\"newText\":{quoted(wanted)}}}")
+        if len(shown) > 0:
+            files.push(f"{quoted(&path_to_uri(&path))}:[" + ",".join(&shown) + "]")
+    return "{\"changes\":{" + ",".join(&files) + "}}"
+
+# The compiler's errors and warnings for the file; the first error of each other file is shown
+# on the first line.
+manual fn publish(uri: &str, a: &Analysis):
+    const source: str = a.typed.copy()
+    mut shown: vector[str] = []
+    mut others: set[size] = set()
+    for d in &a.diagnostics:
+        if d.file != a.file:
+            if not d.error or d.file in others:
+                continue
+            others.add(d.file)
+        mut message: str = said(&d.diagnostic)
         mut span: Span = d.diagnostic.span.copy()
         if d.file != a.file:
             mut path: str = "?"
