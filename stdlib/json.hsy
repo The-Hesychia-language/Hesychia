@@ -5,10 +5,13 @@ import scan
 from io import File, IoError, print, stdout
 from scan import Class, Scanner, ScanError
 
-# A JSON value. Objects keep their keys in the order they were read or added.
+# A JSON value. Objects keep their keys in the order they were read or added. A number written
+# without point nor exponent is an `I64`, exact to its last digit, when it fits; any other is a
+# `Number`, which keeps about 16 digits.
 manual enum Value:
     Null
     Bool(flag: bool)
+    I64(whole: i64)
     Number(number: f64)
     Text(text: str)
     List(items: vector[Value])
@@ -94,8 +97,9 @@ priv manual fn read_text(s: &mut Scanner) -> str raises JsonError:
             raise error(s, at, "an unknown escape")
     return ""
 
-priv manual fn read_number(s: &mut Scanner) -> f64 raises JsonError:
+priv manual fn read_number(s: &mut Scanner) -> Value raises JsonError:
     const start: size = s.mark()
+    mut whole: bool = True
     s.eat("-")
     const digits: str = s.take_while(Class.Digit)
     if byte_len(digits) == 0:
@@ -103,19 +107,28 @@ priv manual fn read_number(s: &mut Scanner) -> f64 raises JsonError:
     if byte_len(digits) > 1 and digits.starts_with("0"):
         raise error(s, start, "a number does not start with `0` and another digit")
     if s.eat("."):
+        whole = False
         if byte_len(s.take_while(Class.Digit)) == 0:
             raise error(s, s.mark(), "expected digits after the point")
     if s.eat("e") or s.eat("E"):
+        whole = False
         if not s.eat("+"):
             s.eat("-")
         if byte_len(s.take_while(Class.Digit)) == 0:
             raise error(s, s.mark(), "expected digits in the exponent")
     const digits_text: str = s.since(start)
+    # Only a float has a `-0`.
+    if whole and digits_text != "-0":
+        try:
+            return Value.I64(check i64(digits_text))
+        except ParseError as _:
+            # Past 64 bits: the nearest float.
+            pass
     try:
         const number: f64 = check f64(digits_text)
         if number - number != 0.0:
             raise error(s, s.mark(), "a number too large")
-        return number
+        return Value.Number(number)
     except ParseError as _e:
         raise error(s, start, "not a number")
 
@@ -167,7 +180,7 @@ priv manual fn read_value(s: &mut Scanner, depth: size) -> Value raises JsonErro
                 return Value.Object(fields)
             if not s.eat(","):
                 raise error(s, s.mark(), "expected `,` or `}`")
-    return Value.Number(check read_number(s))
+    return check read_number(s)
 
 # The value written in `text`.
 priv manual fn parse_value(text: &str) -> Value raises JsonError:
@@ -224,16 +237,15 @@ priv manual fn dump_into(out: &mut str, value: &Value, indent: size, depth: size
                 out += "true"
             else:
                 out += "false"
+        case Value.I64(whole):
+            out += f"{whole}"
         case Value.Number(number):
-            # JSON has no infinity nor NaN: `null`, as JavaScript writes them. Integers are written
-            # without a point, as JSON writers usually do.
+            # JSON has no infinity nor NaN: `null`, as JavaScript writes them. A whole float keeps
+            # its `.0`, and is read back as a float.
             if number - number != 0.0:
                 out += "null"
                 return
-            if number < 9007199254740992.0 and number > -9007199254740992.0 and number == f64(i64(number)):
-                out += f"{i64(number)}"
-            else:
-                out += f"{number}"
+            out += f"{number}"
         case Value.Text(text):
             dump_text(out, text)
         case Value.List(items):
@@ -321,18 +333,29 @@ priv manual fn fill[T](out: &mut T, value: &Value) raises JsonError:
         match value:
             case Value.Number(number):
                 out = number
+            case Value.I64(whole):
+                out = f64(whole)
             case _:
                 raise refused("expected a number")
     elif T == f32:
         match value:
             case Value.Number(number):
                 out = f32(number)
+            case Value.I64(whole):
+                out = f32(whole)
             case _:
                 raise refused("expected a number")
     elif is_int(T):
         match value:
+            case Value.I64(whole):
+                const fit: Optional[T] = T.checked(whole)
+                if fit is None:
+                    raise refused(f"{whole} does not fit the field's type")
+                out = fit
             case Value.Number(number):
-                if number > 9007199254740992.0 or number < -9007199254740992.0 or number != f64(i64(number)):
+                if number > 9007199254740992.0 or number < -9007199254740992.0:
+                    raise refused(f"{number} does not fit the field's type")
+                if number != f64(i64(number)):
                     raise refused("expected a whole number")
                 const fit: Optional[T] = T.checked(i64(number))
                 if fit is None:
@@ -431,7 +454,12 @@ manual fn to_value[T](x: &T) -> Value:
         return Value.Text(x.copy())
     elif T == bool:
         return Value.Bool(x)
-    elif is_float(T) or is_int(T):
+    elif is_int(T):
+        const whole: Optional[i64] = i64.checked(x)
+        if whole is not None:
+            return Value.I64(whole)
+        return Value.Number(f64(x))
+    elif is_float(T):
         return Value.Number(f64(x))
     elif T == Optional:
         const held: T = x.copy()

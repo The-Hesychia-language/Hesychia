@@ -803,7 +803,7 @@ priv manual fn as_json(value: &Value) -> json.Value:
         case Value.Text(text):
             return json.Value.Text(text.copy())
         case Value.Int(number):
-            return json.Value.Number(f64(number))
+            return json.Value.I64(number)
         case Value.Float(number):
             return json.Value.Number(number)
         case Value.Bool(flag):
@@ -877,7 +877,6 @@ priv manual fn to_value[T](x: &T) -> Optional[Value] raises TomlError:
     else:
         comptime assert(False, "toml writes texts, numbers, `bool`, structs, enums, `vector`, `dict`, `Optional` and `Value`")
 
-# JSON has one kind of number: a whole one is an integer.
 priv manual fn from_json(value: &json.Value) -> Optional[Value] raises TomlError:
     match value:
         case json.Value.Null:
@@ -886,9 +885,9 @@ priv manual fn from_json(value: &json.Value) -> Optional[Value] raises TomlError
             return Value.Text(text.copy())
         case json.Value.Bool(flag):
             return Value.Bool(flag)
+        case json.Value.I64(whole):
+            return Value.Int(whole)
         case json.Value.Number(number):
-            if number < 9007199254740992.0 and number > -9007199254740992.0 and number == f64(i64(number)):
-                return Value.Int(i64(number))
             return Value.Float(number)
         case json.Value.List(items):
             return check to_value(items)

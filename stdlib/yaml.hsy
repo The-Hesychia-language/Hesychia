@@ -817,9 +817,22 @@ priv manual fn resolved(r: &Reader, at: size, owned text: str) -> Value raises Y
     const number: Optional[f64] = number_of(&text)
     if number is None:
         return Value.Text(text)
-    if is_whole(&text) and (number > 9007199254740992.0 or number < -9007199254740992.0):
-        raise r.error_at(at, "a whole number past 2^53 would lose digits: quote it")
+    # Only a float has a `-0`.
+    if is_whole(&text) and not (number == 0.0 and text.starts_with("-")):
+        const whole: Optional[i64] = whole_of(&text)
+        if whole is None:
+            raise r.error_at(at, "a whole number past 64 bits would lose digits: quote it")
+        return Value.I64(whole)
     return Value.Number(number)
+
+# The whole number that `text`, which `is_whole`, writes; `None` when an `i64` does not hold it.
+priv manual fn whole_of(text: &str) -> Optional[i64]:
+    try:
+        if text.starts_with("0x") or text.starts_with("0o"):
+            return i64.checked(check u64(text.byte_slice(2, byte_len(text)), base=u32(16 if text.byte(1) == 120 else 8)))
+        return check i64(text)
+    except ParseError as _:
+        return None
 
 priv manual fn is_digit(b: u8) -> bool:
     return b >= 48 and b <= 57
@@ -1034,6 +1047,8 @@ priv manual fn write_value(out: &mut str, value: &Value, depth: size):
                 write_literal(out, text, depth)
             else:
                 out += written_text(text) + "\n"
+        case Value.I64(whole):
+            out += f"{whole}\n"
         case Value.Number(number):
             out += written_number(number) + "\n"
         case Value.Bool(flag):

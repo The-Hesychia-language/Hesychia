@@ -45,10 +45,10 @@ priv manual fn push_node(nodes: &mut vector[Node], kind: u8) -> size:
     nodes.push(Node(kind=kind, nullable=False, high=0, low=0, texts=[], children=[]))
     return len(nodes) - 1
 
-# The whole numbers `json` reads exactly, as floats.
-comptime EXACT: u64 = 9007199254740992
+# The largest whole number `json` reads exactly, that of an `i64`.
+comptime EXACT: u64 = 9223372036854775807
 
-# The largest value of the integer type `T` and the largest below zero, both within EXACT.
+# The largest value of the integer type `T` and the largest below zero, both within an `i64`.
 priv manual fn int_limits[T]() -> (u64, u64):
     comptime if T == u8:
         return (255, 0)
@@ -65,7 +65,7 @@ priv manual fn int_limits[T]() -> (u64, u64):
     elif T == i32:
         return (2147483647, 2147483648)
     else:
-        return (EXACT, EXACT)
+        return (EXACT, EXACT + 1)
 
 # The node of `T`, added to `nodes` with those it holds.
 priv manual fn node_of[T](nodes: &mut vector[Node], _slot: &T) -> size:
@@ -306,13 +306,13 @@ priv manual fn number_fits(node: &Node, f: &mut Frame, next: size, b: u8) -> boo
         if next == 1:
             f.negative = True
             return node.low > 0
-        const value: u64 = f.value * 10 + u64(b - 48)
         mut limit: u64 = node.high
         if f.negative:
             limit = node.low
-        if value > limit:
+        const digit: u64 = u64(b - 48)
+        if digit > limit or f.value > (limit - digit) // 10:
             return False
-        f.value = value
+        f.value = f.value * 10 + digit
         return True
     if next == 3:
         # A digit of the whole part (not a leading 0).

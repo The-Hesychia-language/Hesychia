@@ -398,8 +398,8 @@ priv manual fn safetensor(name: &str, entry: &json.Value, base: ptr[u8], length:
                     case json.Value.List(items):
                         for item in &items:
                             match item:
-                                case json.Value.Number(n):
-                                    if n < 0.0 or n > 281474976710656.0:
+                                case json.Value.I64(n):
+                                    if n < 0 or n > 281474976710656:
                                         raise LlmError(reason=f"`{name}`: a size out of range")
                                     if key == "shape":
                                         shape.push(u64(n))

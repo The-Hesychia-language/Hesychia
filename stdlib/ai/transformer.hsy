@@ -173,6 +173,8 @@ priv manual fn number(value: &json.Value, key: &str) -> Optional[f64]:
                 match &fields[key]:
                     case json.Value.Number(n):
                         return n
+                    case json.Value.I64(n):
+                        return f64(n)
                     case _:
                         pass
         case _:
@@ -192,17 +194,17 @@ priv manual fn text(value: &json.Value, key: &str) -> str:
             pass
     return ""
 
-# The numbers of a JSON value: one number, or a list of them.
+# The whole numbers of a JSON value: one number, or a list of them.
 manual fn numbers(value: &json.Value) -> vector[i64]:
     mut out: vector[i64] = []
     match value:
-        case json.Value.Number(n):
-            out.push(i64.truncate(n))
+        case json.Value.I64(n):
+            out.push(n)
         case json.Value.List(items):
             for item in &items:
                 match item:
-                    case json.Value.Number(n):
-                        out.push(i64.truncate(n))
+                    case json.Value.I64(n):
+                        out.push(n)
                     case _:
                         pass
         case _:

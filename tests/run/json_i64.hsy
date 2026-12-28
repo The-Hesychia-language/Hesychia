@@ -1,0 +1,59 @@
+from io import print
+import json
+import toml
+import yaml
+from json import Value
+
+managed struct Message:
+    id: i64
+    author: u64
+    score: f64
+
+manual fn kind_of(value: &Value) -> str:
+    match value:
+        case Value.I64(n):
+            return f"I64 {n}"
+        case Value.Number(n):
+            return f"Number {n}"
+        case _:
+            return "other"
+
+# Whole numbers keep every digit, to the ends of `i64`, through each format.
+managed fn main():
+    m = json.parse[Message]("{\"id\":-9223372036854775808,\"author\":1152921504606846977,\"score\":3}")
+    print(f"{m}")
+    print(json.to_text(m))
+    print(json.to_text(json.parse("[9223372036854775807,9007199254740993,1.5,2e3,-0]")))
+    for text in ["1", "-7", "1.0", "1e2", "-0", "9223372036854775808", "0"]:
+        print(kind_of(json.parse(text)))
+    try:
+        json.parse[Message]("{\"id\":9223372036854775808,\"author\":1,\"score\":1}")
+    except json.JsonError as e:
+        print(e.reason)
+    try:
+        json.parse[Message]("{\"id\":1,\"author\":-1,\"score\":1}")
+    except json.JsonError as e:
+        print(e.reason)
+    v = json.to_value(m)
+    print(yaml.to_text(v), end="")
+    print(toml.to_text(v), end="")
+    print(f"{yaml.parse[Message](yaml.to_text(m)) == m} {toml.parse[Message](toml.to_text(m)) == m} {yaml.parse("a: 0x1F") == yaml.parse("a: 31")}")
+# expect: Message(id=-9223372036854775808, author=1152921504606846977, score=3.0)
+# expect: {"id":-9223372036854775808,"author":1152921504606846977,"score":3.0}
+# expect: [9223372036854775807,9007199254740993,1.5,2000.0,-0.0]
+# expect: I64 1
+# expect: I64 -7
+# expect: Number 1.0
+# expect: Number 100.0
+# expect: Number -0.0
+# expect: Number 9.223372036854776e+18
+# expect: I64 0
+# expect: id: 9.223372036854776e+18 does not fit the field's type
+# expect: author: -1 does not fit the field's type
+# expect: id: -9223372036854775808
+# expect: author: 1152921504606846977
+# expect: score: 3.0
+# expect: id = -9223372036854775808
+# expect: author = 1152921504606846977
+# expect: score = 3.0
+# expect: True True True

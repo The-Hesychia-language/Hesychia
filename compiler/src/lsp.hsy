@@ -215,10 +215,8 @@ manual fn number_field(value: &Value, key: &str) -> Optional[u32]:
     if found is None:
         return None
     match &found:
-        case Value.Number(n):
-            if n < 0.0:
-                return None
-            return u32(n)
+        case Value.I64(n):
+            return u32.checked(n)
         case _:
             return None
 

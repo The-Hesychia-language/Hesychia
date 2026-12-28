@@ -40,7 +40,7 @@ managed fn main():
     richest = max([a.balance for a in accounts])
     print(f"{total} {richest}")
     fields = dict[str, Value]()
-    fields["total"] = Value.Number(f64(total))
+    fields["total"] = Value.I64(i64(total))
     fields["owners"] = Value.List([Value.Text(a.owner) for a in accounts])
     json.dump(Value.Object(fields))
 # expect: refused: bob has 50, not 500

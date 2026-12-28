@@ -371,8 +371,8 @@ manual fn from_json(text: &str, bos: Optional[i64], eos: &vector[i64], add_bos: 
                 kinds.push(1)
             for name, id in vocab.items():
                 match id:
-                    case json.Value.Number(n):
-                        if n < 0.0 or size(n) >= len(tokens):
+                    case json.Value.I64(n):
+                        if n < 0 or size(n) >= len(tokens):
                             raise LlmError(reason=f"tokenizer.json: the id of `{name}` is out of range")
                         tokens[size(n)] = name
                     case _:
@@ -384,7 +384,10 @@ manual fn from_json(text: &str, bos: Optional[i64], eos: &vector[i64], add_bos: 
             for item in &added:
                 const content: str = text_field(item, "content")
                 match field(item, "id"):
-                    case json.Value.Number(n):
+                    case json.Value.I64(n):
+                        # Far more than any model has: a damaged file would fill the memory.
+                        if n < 0 or n > 16777216:
+                            raise LlmError(reason=f"tokenizer.json: the id of `{content}` is out of range")
                         while len(tokens) <= size(n):
                             tokens.push("")
                             kinds.push(1)
