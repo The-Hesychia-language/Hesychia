@@ -565,6 +565,70 @@ priv manual fn look(path: &str) -> (i32, u32):
 # Links are kept as links, not followed. The owners of the files are left out. An archive already at
 # `path` is replaced, once the new one is whole, and never put in itself.
 manual fn create(path: &str, source: &str) -> i64 raises ArchiveError | IoError:
+    return check pack(path, source, path)
+
+# The date a backup is named with, in UTC, so that names sort by age even when clocks change.
+priv comptime STAMP: str = "yyyy-mm-dd-HHMMSS"
+
+# Packs `source`, a file or a folder, in the folder `into`, made if needed, under its name and the
+# date in UTC, and gives the path of the archive: `backups/site-2026-12-28-141500.tar.gz`.
+#
+# With `keep`, only the newest `keep` backups of `source` are left there; by default none is ever
+# removed. Those removed are files named exactly as this function names them, and only once the new
+# one is written. If `into` is in `source`, it is left out of the archive.
+manual fn backup(source: &str, into: &str, keep: size = 0) -> str raises ArchiveError | IoError:
+    mut top: str = source.copy()
+    while byte_len(top) > 1 and (top.ends_with("/") or (target.os == "windows" and top.ends_with("\\"))):
+        top = top.byte_slice(0, byte_len(top) - 1)
+    mut name: str = fs.name(&top)
+    if name == "." or name == "..":
+        raise ArchiveError(path=source.copy(), reason="name the folder itself: a backup is called by its name")
+    if name == "" or name == "/":
+        name = "root"
+    check fs.make_dir(into, parents=True)
+    mut path: str = stamped(into, &name)
+    while fs.exists(&path):
+        # Another was made in this very second.
+        time.sleep(0.1)
+        path = stamped(into, &name)
+    _ = check pack(&path, &top, into)
+    if keep > 0:
+        mut mine: vector[str] = []
+        for each in check fs.list_dir(into):
+            if is_backup(&fs.name(&each), &name) and fs.kind(&each, Kind.File):
+                mine.push(each)
+        mine.sort()
+        while len(mine) > keep:
+            const oldest: str = mine.remove(0)
+            # A clock set back would make the new one the oldest.
+            if fs.name(&oldest) != fs.name(&path):
+                check fs.remove(&oldest)
+    return path
+
+priv manual fn stamped(into: &str, name: &str) -> str:
+    mut date: str = ""
+    try:
+        date = check time.format(time.timestamp(), &STAMP)
+    except time.TimeError as _:
+        panic("the format of backups is one")
+    return fs.join(into, f"{name}-{date}.tar.gz")
+
+# Whether `file` is `<name>-` and a date as `backup` writes it.
+priv manual fn is_backup(file: &str, name: &str) -> bool:
+    const shape: str = "0000-00-00-000000.tar.gz"
+    if not file.starts_with(&(name + "-")) or byte_len(file) != byte_len(name) + 1 + byte_len(shape):
+        return False
+    for i in range(byte_len(shape)):
+        const b: u8 = file.byte(byte_len(name) + 1 + i)
+        if shape.byte(i) == 48:
+            if b < 48 or b > 57:
+                return False
+        elif b != shape.byte(i):
+            return False
+    return True
+
+# As `create`; what is at `without`, the archive itself or the folder it goes in, is left out.
+priv manual fn pack(path: &str, source: &str, without: &str) -> i64 raises ArchiveError | IoError:
     const format: Format = check format_of(path)
     mut items: vector[Item] = []
     mut from_paths: vector[str] = []
@@ -574,7 +638,7 @@ manual fn create(path: &str, source: &str) -> i64 raises ArchiveError | IoError:
     mut name: str = fs.name(&top)
     if name == "." or name == ".." or name == "/":
         name = ""
-    check gather(&top, &name, path, &mut items, &mut from_paths)
+    check gather(&top, &name, without, &mut items, &mut from_paths)
     mut out: vector[u8] = []
     try:
         if format == Format.Zip:
@@ -593,12 +657,12 @@ manual fn create(path: &str, source: &str) -> i64 raises ArchiveError | IoError:
     return files
 
 # Adds what is at `from_path`, as `name`, and what it holds, by name.
-priv manual fn gather(from_path: &str, name: &str, archive: &str, items: &mut vector[Item], from_paths: &mut vector[str]) raises ArchiveError | IoError:
+priv manual fn gather(from_path: &str, name: &str, without: &str, items: &mut vector[Item], from_paths: &mut vector[str]) raises ArchiveError | IoError:
     const (kind, mode): (i32, u32) = look(from_path)
     const info: fs.Stat = check fs.stat(from_path, follow=False)
     if kind == 3:
         raise ArchiveError(path=from_path.copy(), reason="neither a file, a folder nor a link")
-    if kind == 0 and c_same(from_path.to_c(), archive.to_c()) != 0:
+    if kind != 2 and c_same(from_path.to_c(), without.to_c()) != 0:
         return
     mut item: Item = Item(entry=Entry(path=name.copy(), kind=Kind.File, size=0, modified=info.modified, target=""), mode=mode, at=0, count=0)
     if kind == 2:
@@ -615,7 +679,7 @@ priv manual fn gather(from_path: &str, name: &str, archive: &str, items: &mut ve
         inner.sort()
         for each in &inner:
             const own: str = fs.name(each)
-            check gather(each, &(own if name == "" else f"{name}/{own}"), archive, items, from_paths)
+            check gather(each, &(own if name == "" else f"{name}/{own}"), without, items, from_paths)
 
 # `value` in octal, on `count` bytes, the last one a zero.
 priv manual fn put_octal(block: &mut vector[u8], at: size, count: size, value: u64):
