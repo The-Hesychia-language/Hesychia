@@ -36,7 +36,7 @@ managed fn main():
 | Text and data | `json`, `csv`, `sql`, `sqlite`, `toml`, `yaml`, `re`, `scan`, `html`, `args` |
 | Network | `http`, `net`, `url` |
 | Security | `crypto` (encryption, passwords, signatures), `binary`, `elf`, `pe`, `defsec` (hardening checks, integrity, sandbox, signatures), `offsec` (payloads, ROP, shellcode) |
-| AI | `ai.llm` (language models on your machine or behind an API), `ai.embed` (semantic search) |
+| AI | `ai` (a question in one line), `ai.llm` (language models on your machine or behind an API), `ai.embed` (semantic search) |
 
 Inspecting the protections of a binary takes a few lines:
 

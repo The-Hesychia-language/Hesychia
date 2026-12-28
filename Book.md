@@ -1903,6 +1903,27 @@ interactive(p)
 
 ## 20. AI
 
+### `ai`
+Ask a question. Name the model once, in the `.env` of your project: a file on your machine, or a server and the name of a model there.
+```
+AI_MODEL=models/qwen3-4b.gguf
+```
+```
+AI_MODEL=https://api.openai.com/v1 gpt-4o-mini
+AI_KEY=...
+```
+```python
+import ai
+
+print(f"{ai.ask("What is a linker?")}")
+```
+Have it answer from your documents: a file, a folder, or a pattern such as `"docs/**/*.md"`.
+```python
+answer = ai.ask("How do I deploy?", about="docs/")
+print(f"{answer.text} {answer.sources}")
+```
+When they hold more than the model reads at once, a second model finds the parts that matter: name it in `AI_SEARCH`, a model of embeddings (see `ai.embed`).
+
 ### `ai.llm`
 Run a language model on this machine, from a GGUF file or a Hugging Face folder.
 ```python
