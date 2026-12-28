@@ -1,0 +1,14 @@
+from io import IoError
+
+manual fn twice[T](f: &fn(i32) -> T) -> T:
+    _ = f(1)
+    return f(2)
+
+manual fn risky(n: i32) -> i32 raises IoError:
+    if n > 1:
+        raise IoError(path="", reason="no")
+    return n
+
+manual fn main():
+    _ = twice(risky)
+# error: `risky` raises: it cannot be given as a value yet

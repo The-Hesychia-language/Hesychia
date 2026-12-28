@@ -6542,6 +6542,22 @@ manual fn unify(tables: &Tables, pattern: &Type, found: &Type, names: &vector[st
             if names[i] == pattern.name and bound[i] is None:
                 bound[i] = typed(Kind.Const, [], "", 0, found.n)
 
+# A function given as an argument that is not a value, as one that raises, tells nothing of the type
+# parameters: its own error is the one to show.
+manual fn explain_functions(tables: &mut Tables, c: &mut Checker, args: &vector[ExprId]) raises Located | Unsupported:
+    for arg in args:
+        match expr_kind(tables, c, arg):
+            case ExprKind.Name(name):
+                if local(c, &name) is None:
+                    match tables.symbol(c.module, &name):
+                        case Symbol.Fn(index):
+                            if len(tables.fns[index].errors) > 0:
+                                raise error(c.file, expr_span(tables, c, arg), f"`{name}` raises: it cannot be given as a value yet", "catch what it raises inside it")
+                        case _:
+                            pass
+            case _:
+                pass
+
 # The type an argument would have, found on a copy so the real one is checked once. None when
 # it cannot be typed alone, such as `None`.
 manual fn probe(tables: &mut Tables, c: &mut Checker, arg: ExprId, param: &Type) -> Optional[Type] raises Unsupported:
@@ -6672,6 +6688,7 @@ manual fn check_generic_call(tables: &mut Tables, c: &mut Checker, call: ExprId,
             ty = check generic_default(tables, c, index, position)
         const given: Optional[Type] = ty
         if given is None:
+            check explain_functions(tables, c, args)
             raise error(c.file, span, f"cannot infer `{name}` in this call to `{callee}`", f"write it: `{callee}[i32](...)`")
         for t in &sig.generics[position][1]:
             if not meets(tables, c, &given, t):
