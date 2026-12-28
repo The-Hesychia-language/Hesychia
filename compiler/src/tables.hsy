@@ -7,6 +7,7 @@ from ast import Ast, ExprId, TypeId, StmtId, ExprKind, TypeKind, StmtKind, UnOp,
 from types import counted, Value, Type, Kind, typed, TypeTable, StructDef, EnumDef, simple, wrapping, named_type, scalar, shown, fits, wrapper_kind, item_of, has_param, SCALARS, WRAPPERS
 from text import decode, char_text
 from suggest import Closest, closest
+from signer import satisfies
 
 # Statements one call may run, its inner calls included, before the compiler gives up.
 comptime STEPS: u64 = 1000000
@@ -1143,7 +1144,7 @@ manual fn check_fits(value: &Value, ty: &Type, span: Span) raises Diagnostic:
         raise Diagnostic(span=span, message=f"this value does not fit in `{shown(ty)}`")
 
 # The `comptime fn`s every module has: `item(T)`, the tests `is_struct`, `is_enum`, `is_int`,
-# `is_float` and `is_optional`, and `panic`. A `dict[K, V]` or a `set[T]` holds what its last
+# `is_float`, `is_optional` and `is_ordered` (`<` compares two of them), and `panic`. A `dict[K, V]` or a `set[T]` holds what its last
 # type argument names.
 manual fn builtin_call(tables: &Tables, file: size, callee: &str, args: &vector[Value], span: Span) -> Value raises Located:
     if len(args) == 1:
@@ -1170,6 +1171,8 @@ manual fn builtin_call(tables: &Tables, file: size, callee: &str, args: &vector[
                     return Value.Bool(ty.kind == Kind.Float)
                 if callee == "is_optional":
                     return Value.Bool(ty.kind == Kind.Optional)
+                if callee == "is_ordered":
+                    return Value.Bool(is_ordered(tables, ty))
             case Value.Str(message):
                 if callee == "panic":
                     raise error(file, span, message.copy())
@@ -1178,6 +1181,12 @@ manual fn builtin_call(tables: &Tables, file: size, callee: &str, args: &vector[
     if callee == "item":
         raise error(file, span, "`item` takes one type")
     raise error(file, span, f"`{callee}` cannot be called at compile time")
+
+manual fn is_ordered(tables: &Tables, ty: &Type) -> bool:
+    for id in range(len(tables.traits)):
+        if tables.traits[id].module is None and tables.traits[id].name == "Order":
+            return satisfies(tables, ty, id)
+    return False
 
 manual fn unary(file: size, op: UnOp, owned value: Value, span: Span) -> Value raises Located:
     match value:

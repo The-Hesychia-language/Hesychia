@@ -1300,3 +1300,235 @@ manual struct Secret[T](Drop, Show, Equal):
                 wipe(ptr(&mut self.revealed[0]), len(self.revealed))
         else:
             comptime assert(False, "a `Secret` holds a `str` or a `vector[u8]`")
+
+# --- lists in one call ----------------------------------------------------------------------
+# `sorted`, `group`, `tally` and `unique` compare the items of a list, or with `by` one field of
+# them: `by="age"` for a list of structs, a column for a list of `dict[str, V]`. A field is a
+# number, a text, a `bool`, a `char`, an enum whose cases carry no data (in the order they are
+# declared), a type with `Order`, or an `Optional` of one, `None` first. A field that does not
+# exist, or cannot be compared, is a mistake of the program, which stops.
+
+# Whether `before` compares two `T`.
+priv comptime fn sortable(T: type) -> bool:
+    return is_ordered(T) or T == bool or is_enum(T) or is_optional(T)
+
+# Whether `a` goes before `b`; NaN after every number.
+priv manual fn before[K](a: &K, b: &K) -> bool:
+    comptime if is_float(K):
+        return a < b or (b != b and a == a)
+    elif is_ordered(K):
+        return a < b
+    elif K == bool:
+        return not a and b
+    elif is_optional(K):
+        if b is None:
+            return False
+        if a is None:
+            return True
+        return before(&a, &b)
+    elif is_enum(K):
+        return case_number(a) < case_number(b)
+    else:
+        panic("a field of this type cannot be compared")
+
+priv manual fn case_number[K](x: &K) -> size:
+    mut number: size = 0
+    comptime for v in variants(K):
+        comptime for _f in fields(v):
+            panic("an enum whose cases carry data cannot be compared")
+        if is_case(x, v):
+            return number
+        number += 1
+    return number
+
+# The key of the item `i`: what is `at` bytes after its start.
+priv manual fn key_of[T, K](values: &vector[T], i: size, at: offset) -> ptr[K]:
+    return ptr[K](ptr[u8](ptr(&values[i])) + size(at))
+
+# The positions of the items in the order of their keys; those of equal ones stay in order, with
+# `reverse` too. A merge sort, runs of one item first.
+priv manual fn key_order[T, K](values: &vector[T], at: offset, reverse: bool) -> vector[size]:
+    const n: size = len(values)
+    mut order: vector[size] = []
+    mut spare: vector[size] = []
+    for i in range(n):
+        order.push(i)
+        spare.push(i)
+    mut width: size = 1
+    while width < n:
+        mut start: size = 0
+        while start < n:
+            const middle: size = start + width if start + width < n else n
+            const end: size = middle + width if middle + width < n else n
+            mut a: size = start
+            mut b: size = middle
+            for k in range(start, end):
+                mut second: bool = a == middle
+                if a < middle and b < end:
+                    const x: ptr[K] = key_of[T, K](values, order[a], at)
+                    const y: ptr[K] = key_of[T, K](values, order[b], at)
+                    second = before(&x[0], &y[0]) if reverse else before(&y[0], &x[0])
+                if second:
+                    spare[k] = order[b]
+                    b += 1
+                else:
+                    spare[k] = order[a]
+                    a += 1
+            start = end
+        const kept: vector[size] = order.take()
+        order = spare.take()
+        spare = kept
+        width *= 2
+    return order
+
+# For each item, the position of the first with the same key.
+priv manual fn key_firsts[T, K](values: &vector[T], at: offset) -> vector[size]:
+    const order: vector[size] = key_order[T, K](values, at, False)
+    mut firsts: vector[size] = order.copy()
+    mut first: size = 0
+    for k in range(len(order)):
+        if k == 0:
+            first = order[0]
+        else:
+            const x: ptr[K] = key_of[T, K](values, order[k - 1], at)
+            const y: ptr[K] = key_of[T, K](values, order[k], at)
+            if before(&x[0], &y[0]):
+                first = order[k]
+        firsts[order[k]] = first
+    return firsts
+
+# What is wanted of the keys of a list.
+priv manual enum Wanted:
+    Order
+    Reverse
+    Firsts
+
+priv manual fn by_key[T, K](values: &vector[T], _key: &K, at: offset, wanted: Wanted) -> vector[size]:
+    match wanted:
+        case Wanted.Order:
+            return key_order[T, K](values, at, False)
+        case Wanted.Reverse:
+            return key_order[T, K](values, at, True)
+        case Wanted.Firsts:
+            return key_firsts[T, K](values, at)
+
+# Stops the program when no field, or no column, is called `by`.
+priv manual fn check_field[T](values: &vector[T], by: &str):
+    mut names: vector[str] = []
+    comptime if is_struct(T) and T == dict:
+        mut seen: set[str] = set()
+        for i in range(len(values)):
+            for name in values[i].keys():
+                if name == by:
+                    return
+                if name not in seen:
+                    seen.add(name.copy())
+                    names.push(f"`{name}`")
+        if len(values) == 0:
+            return
+    elif is_struct(T):
+        comptime for f in fields(T):
+            if f.name == by:
+                return
+            names.push(f"`{f.name}`")
+    else:
+        panic(f"`by=` names a field, and these items have none: leave it out")
+    panic(f"no field `{by}`: there are {", ".join(&names)}")
+
+priv manual fn arrange[T](values: &vector[T], by: &str, wanted: Wanted) -> vector[size]:
+    if by != "":
+        check_field(values, by)
+    if len(values) == 0:
+        return []
+    if by == "":
+        comptime if sortable(T):
+            return by_key(values, &values[0], 0, wanted)
+        elif is_struct(T):
+            panic("say which field to compare, as `by=\"name\"`")
+        else:
+            comptime assert(False, "these items cannot be compared")
+    comptime if is_struct(T) and T == dict:
+        mut column: vector[Optional[item(T)]] = []
+        for i in range(len(values)):
+            column.push(values[i].get(by))
+        return by_key(&column, &column[0], 0, wanted)
+    elif is_struct(T):
+        const start: ptr[u8] = ptr[u8](ptr(&values[0]))
+        comptime for f in fields(T):
+            if f.name == by:
+                return by_key(values, &field(values[0], f), ptr[u8](ptr(&field(values[0], f))) - start, wanted)
+    return []
+
+# A sorted copy of `values`, the smallest first, or the largest with `reverse=True`:
+# `sorted(users, by="age")`. Equal ones stay in their order.
+manual fn sorted[T](values: &vector[T], by: &str = "", reverse: bool = False) -> vector[T]:
+    mut out: vector[T] = []
+    for i in arrange(values, by, Wanted.Reverse if reverse else Wanted.Order):
+        out.push(values[i].copy())
+    return out
+
+# `values` without repeats, the first of each kept, in their order: `unique(users, by="email")`.
+manual fn unique[T](values: &vector[T], by: &str = "") -> vector[T]:
+    const firsts: vector[size] = arrange(values, by, Wanted.Firsts)
+    mut out: vector[T] = []
+    for i in range(len(firsts)):
+        if firsts[i] == i:
+            out.push(values[i].copy())
+    return out
+
+# How many times each value comes, the most frequent first: `for word, times in tally(words):`.
+# With `by`, the items whose field is the same count together, and the first of them stands for all.
+manual fn tally[T](values: &vector[T], by: &str = "") -> vector[(T, size)]:
+    const firsts: vector[size] = arrange(values, by, Wanted.Firsts)
+    mut times: vector[size] = []
+    for _ in range(len(firsts)):
+        times.push(0)
+    for first in &firsts:
+        times[first] += 1
+    mut out: vector[(T, size)] = []
+    for i in arrange(&times, "", Wanted.Reverse):
+        if times[i] > 0:
+            out.push((values[i].copy(), times[i]))
+    return out
+
+# The items by the text of their field `by`, as `print` writes it, in the order each text first
+# comes: `group(users, by="city")["Lyon"]`.
+manual fn group[T](values: &vector[T], by: &str) -> dict[str, vector[T]]:
+    check_field(values, by)
+    mut out: dict[str, vector[T]] = dict()
+    for i in range(len(values)):
+        const name: str = field_text(&values[i], by)
+        if name not in out:
+            out[name.copy()] = []
+        out[name].push(values[i].copy())
+    return out
+
+priv manual fn field_text[T](x: &T, by: &str) -> str:
+    comptime if is_struct(T) and T == dict:
+        return key_text(&x.get(by))
+    elif is_struct(T):
+        comptime for f in fields(T):
+            if f.name == by:
+                return key_text(&field(x, f))
+    return ""
+
+# A text is itself, in an `Optional` too, where f-strings put it in quotes.
+priv manual fn key_text[K](x: &K) -> str:
+    comptime if is_optional(K):
+        if x is None:
+            return "None"
+        return key_text(&x)
+    else:
+        return f"{x}"
+
+# `values` cut into lists of `count` items, the last one shorter when they do not share evenly:
+# `for part in batches(rows, 100):`.
+manual fn batches[T](values: &vector[T], count: size) -> vector[vector[T]]:
+    if count == 0:
+        panic("batches of 0 items")
+    mut out: vector[vector[T]] = []
+    mut start: size = 0
+    while start < len(values):
+        out.push(values[start:start + count])
+        start += count
+    return out
