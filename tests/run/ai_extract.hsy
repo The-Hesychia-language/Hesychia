@@ -1,0 +1,106 @@
+import ai
+import ai.llm
+import fs
+import http
+import json
+import os
+import time
+from io import print, IoError
+from thread import spawn
+
+managed enum Currency:
+    Eur
+    Usd
+
+managed struct Invoice:
+    # Who sells
+    supplier: str
+    total: f64
+    currency: Currency
+    lines: vector[str]
+    due: Optional[str]
+
+managed struct Tiny:
+    ok: bool
+    mood: Currency
+
+managed struct Said:
+    role: str
+    content: str
+
+managed struct Asked:
+    messages: vector[Said]
+
+managed struct Choice:
+    message: Said
+
+managed struct Reply:
+    choices: vector[Choice]
+
+# Shows what it was asked, and answers as a model would.
+managed fn model(request: http.Request) -> Reply:
+    said = "{}"
+    try:
+        body = str.from_any_bytes(request.body)
+        asked = json.parse[Asked](body)
+        rules = asked.messages[0].content
+        print(f"{asked.messages[1].content.strip()} | {rules.contains("Who sells")} {body.contains("json_schema")}")
+        if asked.messages[1].content.contains("ACME"):
+            said = "{\"supplier\": \"ACME\", \"total\": 12.5, \"currency\": \"usd\", \"lines\": [\"bolts\"]}"
+    except json.JsonError as e:
+        print(e.reason)
+    return Reply(choices=[Choice(message=Said(role="assistant", content=said))])
+
+managed fn serve():
+    try:
+        http.serv(model, port=27305)
+    except IoError as e:
+        print(e.reason)
+
+managed fn refused(about: str, text: str):
+    try:
+        print(ai.extract[Invoice](about, text=text).supplier)
+    except ai.LlmError as e:
+        print(e.reason)
+    except IoError as e:
+        print(e.reason)
+
+managed fn main():
+    _server = spawn(serve)
+    time.sleep(0.5)
+    os.set_env("AI_KEY", "")
+    os.set_env("AI_MODEL", "http://127.0.0.1:27305/v1 tiny")
+    scratch = fs.temp_dir()
+    path = fs.join(scratch.path(), "invoice.txt")
+    fs.save(path, "ACME: bolts, $12.50")
+    invoice = ai.extract[Invoice](path)
+    print(f"{invoice.supplier} {invoice.total} {invoice.currency} {invoice.lines[0]} {invoice.due is None}")
+    print(ai.extract[Invoice](text="From ACME").supplier)
+    long = ""
+    for _ in range(7000):
+        long += "0123456789"
+    # A text is never taken for a path, nor a path for a text.
+    refused("", "invoice.txt")
+    refused("no-such-*.txt", "")
+    refused("", "")
+    refused(path, "both")
+    refused("", long)
+    # A model on this machine can write nothing but the form asked.
+    chat_path = fs.join(scratch.path(), "chat.gguf")
+    fs.write_bytes(chat_path, embed_bytes("lib/tiny_chat.gguf"))
+    if True:
+        chat = llm.load(chat_path, device=llm.Device.Cpu)
+        found = ai.extract[Tiny](text="the cat", model=chat, max_tokens=60)
+        print(f"{found.mood == Currency.Eur or found.mood == Currency.Usd}")
+    os.exit(0)
+# expect: ACME: bolts, $12.50 | True True
+# expect: ACME 12.5 Currency.Usd bolts True
+# expect: From ACME | True True
+# expect: ACME
+# expect: invoice.txt | True True
+# expect: the model's JSON does not read: supplier: missing
+# expect: no text to read at `no-such-*.txt`
+# expect: give a file, or a text with `text=`, and not both
+# expect: give a file, or a text with `text=`, and not both
+# expect: the text is longer than the model reads at once: give it in parts
+# expect: True

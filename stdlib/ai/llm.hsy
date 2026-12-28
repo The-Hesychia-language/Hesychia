@@ -656,6 +656,11 @@ priv manual fn is_optional_slot[X](_slot: &X) -> bool:
     else:
         return False
 
+# The JSON Schema of `T`: what to show a model that is to write one, with the comments of its fields.
+manual fn json_schema[T]() -> str:
+    const sample: T = empty[T]()
+    return type_schema(&sample)
+
 # The JSON Schema of the type of `_slot`, for the description of a tool.
 priv manual fn type_schema[X](_slot: &X) -> str:
     comptime if X == str:
