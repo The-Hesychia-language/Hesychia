@@ -4,7 +4,6 @@ enum { HSY_BLACK, HSY_GRAY, HSY_WHITE, HSY_PURPLE };
 typedef struct hsy_rc_list { hsy_rc** items; size_t len, cap; } hsy_rc_list;
 /* Per thread, as `shared` values are: nothing that holds one goes to another thread. */
 static _Thread_local hsy_rc_list hsy_roots, hsy_walk, hsy_white, hsy_unreleased;
-static _Thread_local int hsy_collecting;
 static _Thread_local unsigned hsy_releasing;
 
 static void hsy_rc_add(hsy_rc_list* list, hsy_rc* s) {
@@ -37,7 +36,7 @@ HSY_UNUSED static void hsy_rc_inc(hsy_rc* s) {
 /* `s` lost an owner, or its last name was moved into another value: it may now only be held by
    a cycle, which the next collection finds out. */
 static void hsy_rc_suspect(hsy_rc* s) {
-    if (s->color == HSY_PURPLE) return;
+    if (s->color == HSY_PURPLE || s->garbage) return;
     s->color = HSY_PURPLE;
     if (s->buffered) return;
     s->buffered = 1;
@@ -52,8 +51,9 @@ static void hsy_rc_release(hsy_rc* s) {
 }
 
 static void hsy_rc_dec(hsy_rc* s) {
-    if (hsy_collecting) return;
-    if (--s->count > 0) {
+    s->count--;
+    if (s->garbage) return;
+    if (s->count > 0) {
         hsy_rc_suspect(s);
         return;
     }
@@ -132,6 +132,8 @@ static void hsy_collect_white(hsy_rc* s) {
     for (; next < hsy_white.len; next++) hsy_white.items[next]->children(hsy_white.items[next], hsy_white_child);
 }
 
+static void hsy_count_child(hsy_rc* t) { t->count++; }
+
 static void hsy_collect_cycles(void) {
     size_t kept = 0;
     hsy_rc** roots = hsy_roots.items;
@@ -151,19 +153,26 @@ static void hsy_collect_cycles(void) {
         roots[i]->buffered = 0;
         hsy_collect_white(roots[i]);
     }
-    // The values of a garbage cycle are released without counting: they all go.
-    hsy_collecting = 1;
+    /* The values of a garbage cycle all go. Their owners are counted again first, as the values
+       they share with the rest of the program lose them like any other. Every `drop` that can reach
+       one of them runs before the first is released, and finds them whole. */
+    for (size_t i = 0; i < hsy_white.len; i++) hsy_white.items[i]->garbage = 1;
+    for (size_t i = 0; i < hsy_white.len; i++) hsy_white.items[i]->children(hsy_white.items[i], hsy_count_child);
+    for (size_t i = 0; i < hsy_white.len; i++) hsy_white.items[i]->children(hsy_white.items[i], hsy_rc_ended);
     for (size_t i = 0; i < hsy_white.len; i++) {
         HSY_HELD(hsy_white.items[i], hsy_white.items[i]->size);
         hsy_white.items[i]->release(hsy_white.items[i]);
     }
-    hsy_collecting = 0;
-    for (size_t i = 0; i < hsy_white.len; i++) free(hsy_white.items[i]);
+    for (size_t i = 0; i < hsy_white.len; i++) {
+        if (hsy_white.items[i]->count > 0) hsy_panic("a `drop` kept a `shared` value that was being released");
+        free(hsy_white.items[i]);
+    }
     hsy_white.len = 0;
 }
 
 HSY_UNUSED static void hsy_shared_exit(void) {
-    hsy_collect_cycles();
+    /* Again for the values that the ones collected were the last to hold. */
+    do hsy_collect_cycles(); while (hsy_roots.len > 0);
     hsy_rc_list* lists[] = {&hsy_roots, &hsy_walk, &hsy_white, &hsy_unreleased};
     for (size_t i = 0; i < sizeof lists / sizeof *lists; i++) {
         free(lists[i]->items);
