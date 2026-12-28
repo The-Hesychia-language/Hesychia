@@ -19,6 +19,38 @@ typedef struct hsy_tls {
     pthread_mutex_t lock;
 } hsy_tls;
 
+/* OpenSSL writes to its socket with `write`, and one whose other side has left then sends this
+   program the SIGPIPE that would end it, where the system has no option of the socket against it:
+   any client could stop a server. The signal is held back in this thread around each call that
+   may write, and taken when it came from there. */
+#if defined(_WIN32) || defined(SO_NOSIGPIPE)
+typedef int hsy_tls_hold;
+static void hsy_tls_quiet(hsy_tls_hold* h) { (void)h; }
+static void hsy_tls_loud(hsy_tls_hold* h) { (void)h; }
+#else
+#include <signal.h>
+#include <time.h>
+typedef struct { sigset_t before; bool waiting; } hsy_tls_hold;
+static void hsy_tls_quiet(hsy_tls_hold* h) {
+    sigset_t only, now;
+    sigemptyset(&only);
+    sigaddset(&only, SIGPIPE);
+    sigpending(&now);
+    h->waiting = sigismember(&now, SIGPIPE) == 1;
+    pthread_sigmask(SIG_BLOCK, &only, &h->before);
+}
+static void hsy_tls_loud(hsy_tls_hold* h) {
+    int reason = errno;
+    sigset_t only;
+    sigemptyset(&only);
+    sigaddset(&only, SIGPIPE);
+    struct timespec now = { 0, 0 };
+    if (!h->waiting) while (sigtimedwait(&only, NULL, &now) < 0 && errno == EINTR) {}
+    pthread_sigmask(SIG_SETMASK, &h->before, NULL);
+    errno = reason;
+}
+#endif
+
 /* Keeps the reason of a TLS failure: the certificate check, the library's, or the system's. */
 static void hsy_tls_failed(SSL* ssl, int result, const char* doing) {
     long verified = ssl ? SSL_get_verify_result(ssl) : X509_V_OK;
@@ -52,7 +84,10 @@ static long hsy_tls_recv(void* tls, uint8_t* out, size_t n) {
         if (!waiting && !hsy_net_ready(t->sock, t->seconds, false)) return -1;
         pthread_mutex_lock(&t->lock);
         long result = -1;
+        hsy_tls_hold hold;
+        hsy_tls_quiet(&hold);
         int got = SSL_read(t->ssl, out, n > 65536 ? 65536 : (int)n);
+        hsy_tls_loud(&hold);
         int kind = got > 0 ? SSL_ERROR_NONE : SSL_get_error(t->ssl, got);
         if (got > 0) result = got;
         else if (kind == SSL_ERROR_ZERO_RETURN) result = 0;
@@ -67,7 +102,10 @@ static long hsy_tls_send(void* tls, const uint8_t* data, size_t n) {
     hsy_tls* t = tls;
     while (n > 0) {
         pthread_mutex_lock(&t->lock);
+        hsy_tls_hold hold;
+        hsy_tls_quiet(&hold);
         int sent = SSL_write(t->ssl, data, n > 65536 ? 65536 : (int)n);
+        hsy_tls_loud(&hold);
         if (sent <= 0) hsy_tls_failed(t->ssl, sent, "write");
         pthread_mutex_unlock(&t->lock);
         if (sent <= 0) return -1;
@@ -79,7 +117,10 @@ static long hsy_tls_send(void* tls, const uint8_t* data, size_t n) {
 
 static void hsy_tls_close(void* tls) {
     hsy_tls* t = tls;
+    hsy_tls_hold hold;
+    hsy_tls_quiet(&hold);
     SSL_shutdown(t->ssl);
+    hsy_tls_loud(&hold);
     SSL_free(t->ssl);
     SSL_CTX_free(t->ctx);
     pthread_mutex_destroy(&t->lock);
@@ -179,7 +220,10 @@ uint8_t* hsy_tls_wrap(int64_t s, const char* host, int32_t verify, const char* a
         if ((ip ? X509_VERIFY_PARAM_set1_ip_asc(param, host) : X509_VERIFY_PARAM_set1_host(param, host, 0)) != 1)
             goto failed;
     }
+    hsy_tls_hold hold;
+    hsy_tls_quiet(&hold);
     int done = SSL_connect(ssl);
+    hsy_tls_loud(&hold);
     if (done != 1) {
         hsy_tls_failed(ssl, done, "handshake");
         SSL_free(ssl);
@@ -231,7 +275,10 @@ static uint8_t* hsy_tls_accept(int64_t s, uint8_t* context) {
         hsy_sock_close((hsy_sock)s);
         return NULL;
     }
+    hsy_tls_hold hold;
+    hsy_tls_quiet(&hold);
     int done = SSL_accept(ssl);
+    hsy_tls_loud(&hold);
     if (done != 1) {
         hsy_tls_failed(ssl, done, "handshake");
         SSL_free(ssl);
