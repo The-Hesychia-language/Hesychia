@@ -1,0 +1,27 @@
+from io import print
+managed struct Bad:
+    why: str
+managed fn risky(x: str, n: i32) -> str:
+    if n % 3 == 0:
+        raise Bad(why=x + "!")
+    return x + "r"
+managed fn say(x: str) -> bool:
+    print(f"say {x}")
+    return len(x) > 1
+managed fn put(a: str, b: bool, c: str) -> str:
+    return f"{a} {b} {c}"
+managed fn main():
+    a = "a" + "a"
+    for n in range(4):
+        try:
+            print((a.upper() if n > 1 else a + "z") + risky("x", n) + risky("y", n + 1))
+            print(put(a.upper(), say("x") and say("yy") or say("zz"), risky("q", n + 1)))
+        except Bad as e:
+            print(e.why)
+# expect: x!
+# expect: aazxryr
+# expect: say x
+# expect: say zz
+# expect: AA True qr
+# expect: y!
+# expect: x!
