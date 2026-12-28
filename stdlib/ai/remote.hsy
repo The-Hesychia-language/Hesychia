@@ -1,0 +1,78 @@
+# ai.remote: what `ai.llm` and `ai.embed` share to ask a model served elsewhere, behind the API of
+# OpenAI. Programs use `llm.connect` and `embed.connect`.
+
+import http
+import json
+from ai.llm import LlmError
+
+# A model served elsewhere, behind the chat API of OpenAI (`POST <base>/chat/completions`),
+# which OpenAI, Mistral, Ollama, vLLM and llama-server all answer.
+manual struct Remote:
+    base: str
+    name: str
+    key: Optional[Secret[str]]
+    timeout: f64
+
+# The model `name` at `base`, the `/` at the end of its address left out.
+manual fn at(base: &str, name: &str, owned key: Optional[Secret[str]], timeout: f64) -> Remote:
+    mut url: str = base.copy()
+    while url.ends_with("/"):
+        url = url.byte_slice(0, byte_len(url) - 1)
+    return Remote(base=url, name=name.copy(), key=key, timeout=timeout)
+
+manual fn key_header(r: &Remote) -> dict[str, str]:
+    mut headers: dict[str, str] = dict()
+    if r.key is not None:
+        headers["Authorization"] = f"Bearer {r.key.revealed}"
+    return headers
+
+# What a server that refuses says: the message of its JSON, or the text it sent.
+manual fn refusal(url: &str, status: i64, text: &str) -> LlmError:
+    mut said: str = text.copy()
+    try:
+        const value: json.Value = check json.parse(text)
+        const message: str = text_of(&member(&member(&value, "error"), "message"))
+        if message != "":
+            said = message
+    except json.JsonError as _:
+        pass
+    return LlmError(reason=f"{url} answered {status}: {said}")
+
+# Sends `body` to `<base><path>` and reads the JSON of the answer.
+manual fn post_json(r: &Remote, path: &str, body: &str) -> json.Value raises LlmError:
+    const url: str = r.base + path
+    const headers: dict[str, str] = key_header(r)
+    mut answer: http.Response = empty[http.Response]()
+    try:
+        answer = check http.post(&url, &body.bytes(), content_type="application/json", headers=&headers, timeout=r.timeout)
+    except http.HttpError as e:
+        raise LlmError(reason=f"{url}: {e.reason}")
+    const text: str = str.from_any_bytes(&answer.body)
+    mut value: json.Value = json.Value.Null
+    try:
+        value = check json.parse(&text)
+    except json.JsonError as _:
+        pass
+    const status: i64 = http.code(&answer.status)
+    if status != 200:
+        raise refusal(&url, status, &text)
+    if value == json.Value.Null:
+        raise LlmError(reason=f"{url} did not answer JSON")
+    return value
+
+# The field `key` of an object, `Null` when there is none.
+manual fn member(value: &json.Value, key: &str) -> json.Value:
+    match value:
+        case json.Value.Object(fields):
+            if key in fields:
+                return fields[key].copy()
+        case _:
+            pass
+    return json.Value.Null
+
+manual fn text_of(value: &json.Value) -> str:
+    match value:
+        case json.Value.Text(t):
+            return t.copy()
+        case _:
+            return ""

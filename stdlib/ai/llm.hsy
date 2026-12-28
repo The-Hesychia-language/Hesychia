@@ -47,6 +47,7 @@ import ai.kernels
 import ai.gpu
 import ai.weights
 import ai.schema
+from ai.remote import Remote, at, key_header, refusal, post_json, member, text_of
 import json
 import http
 import fs
@@ -1162,14 +1163,6 @@ priv manual fn assign[X](slot: &mut X, value: &json.Value) raises json.JsonError
 
 # --- a distant model -------------------------------------------------------------------
 
-# A model served elsewhere, behind the chat API of OpenAI (`POST <base>/chat/completions`),
-# which OpenAI, Mistral, Ollama, vLLM and llama-server all answer.
-priv manual struct Remote:
-    base: str
-    name: str
-    key: Optional[Secret[str]]
-    timeout: f64
-
 # The model `name` served at `base` (`https://api.openai.com/v1`, `http://localhost:11434/v1`
 # for Ollama), sent `key` as a bearer token when there is one. `chat`, `chat[T]` (through the
 # server's `json_schema`), `chat_tools[T]`, `chat_stream`, `generate` and `stream` (both through
@@ -1178,10 +1171,7 @@ priv manual struct Remote:
 # raises `LlmError` where it can fail, and stops the program otherwise. Nothing is sent before
 # the first request.
 manual fn connect(base: &str, name: &str, owned key: Optional[Secret[str]] = None, timeout: f64 = 300.0) -> Model:
-    mut url: str = base.copy()
-    while url.ends_with("/"):
-        url = url.byte_slice(0, byte_len(url) - 1)
-    return Model(inner=[], context=0, runner=[], remote=[Remote(base=url, name=name.copy(), key=key, timeout=timeout)])
+    return Model(inner=[], context=0, runner=[], remote=[at(base, name, key, timeout)])
 
 # Stops the program when `model` is distant: for what needs the model's own weights.
 priv manual fn need_local(model: &Model, what: &str):
@@ -1191,24 +1181,6 @@ priv manual fn need_local(model: &Model, what: &str):
 priv manual fn refuse_remote(model: &Model, what: &str) raises LlmError:
     if len(model.remote) > 0:
         raise LlmError(reason=f"llm.{what} needs a model loaded on this machine, not one from `connect`")
-
-priv manual fn key_header(r: &Remote) -> dict[str, str]:
-    mut headers: dict[str, str] = dict()
-    if r.key is not None:
-        headers["Authorization"] = f"Bearer {r.key.revealed}"
-    return headers
-
-# What a server that refuses says: the message of its JSON, or the text it sent.
-priv manual fn refusal(url: &str, status: i64, text: &str) -> LlmError:
-    mut said: str = text.copy()
-    try:
-        const value: json.Value = check json.parse(text)
-        const message: str = text_of(&member(&member(&value, "error"), "message"))
-        if message != "":
-            said = message
-    except json.JsonError as _:
-        pass
-    return LlmError(reason=f"{url} answered {status}: {said}")
 
 # Sends `body`, a JSON object, to `<base><path>` with `"stream": true`, and writes to `to` each
 # piece of the text as it comes: events, a line `data: {...}` each, and `data: [DONE]` last.
@@ -1264,38 +1236,6 @@ priv manual fn read_event(url: &str, data: &str) -> (str, bool) raises LlmError:
             pass
     return ("", False)
 
-# Sends `body` to `<base><path>` and reads the JSON of the answer.
-priv manual fn post_json(r: &Remote, path: &str, body: &str) -> json.Value raises LlmError:
-    const url: str = r.base + path
-    const headers: dict[str, str] = key_header(r)
-    mut answer: http.Response = empty[http.Response]()
-    try:
-        answer = check http.post(&url, &body.bytes(), content_type="application/json", headers=&headers, timeout=r.timeout)
-    except http.HttpError as e:
-        raise LlmError(reason=f"{url}: {e.reason}")
-    const text: str = str.from_any_bytes(&answer.body)
-    mut value: json.Value = json.Value.Null
-    try:
-        value = check json.parse(&text)
-    except json.JsonError as _:
-        pass
-    const status: i64 = http.code(&answer.status)
-    if status != 200:
-        raise refusal(&url, status, &text)
-    if value == json.Value.Null:
-        raise LlmError(reason=f"{url} did not answer JSON")
-    return value
-
-# The field `key` of an object, `Null` when there is none.
-priv manual fn member(value: &json.Value, key: &str) -> json.Value:
-    match value:
-        case json.Value.Object(fields):
-            if key in fields:
-                return fields[key].copy()
-        case _:
-            pass
-    return json.Value.Null
-
 # The first answer of a reply of the server: `choices[0]`.
 priv manual fn first_choice(value: &json.Value) -> json.Value raises LlmError:
     match member(value, "choices"):
@@ -1305,13 +1245,6 @@ priv manual fn first_choice(value: &json.Value) -> json.Value raises LlmError:
         case _:
             pass
     raise LlmError(reason="the server's answer has no `choices`")
-
-priv manual fn text_of(value: &json.Value) -> str:
-    match value:
-        case json.Value.Text(t):
-            return t.copy()
-        case _:
-            return ""
 
 # The settings of a request, after `"model"`.
 priv manual fn settings_json(max_tokens: size, temperature: f32, top_p: f32, stop: &Optional[vector[str]], seed: Optional[u64]) -> str:
