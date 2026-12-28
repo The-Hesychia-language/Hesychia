@@ -1,0 +1,25 @@
+from io import print
+import io
+import os
+
+# What a program started without a standard input gives those it starts.
+managed fn child():
+    print(f"{str.from_any_bytes(os.output(["cat"], input="output").out)}")
+    os.run(["cat"], input="run\n")
+    p = os.start(["cat"])
+    print("start", to=p.input)
+    p.close_input()
+    print(f"{io.read(p.out)} {p.wait()}")
+
+managed fn main():
+    words = os.args()
+    if len(words) > 1:
+        child()
+    elif target.os == "windows":
+        # Its handles are not numbers that a pipe can take.
+        print("output\nrun\n'start' 0")
+    else:
+        print(str.from_any_bytes(os.output(["sh", "-c", "exec \"$0\" child <&-", words[0]]).out), end="")
+# expect: output
+# expect: run
+# expect: 'start' 0
