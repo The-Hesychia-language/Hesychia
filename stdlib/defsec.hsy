@@ -23,7 +23,9 @@ import elf
 import binary
 import fs
 import pe
+import defsec.integrity
 from io import IoError
+from defsec.integrity import Changes, IntegrityError, Snapshot
 from elf import Elf, SegmentKind, SectionKind, DynamicTag, Kind, Machine, PF_X, PF_W, SHF_ALLOC, SHF_EXECINSTR, DF_BIND_NOW, DF_1_NOW, DF_1_PIE
 from binary import Order, Width, BinaryError, read_u32
 from pe import Pe
@@ -453,3 +455,29 @@ manual fn inspect(path: &str, threshold: f64 = 7.2) -> Report raises IoError:
         except pe.PeError as e:
             raise IoError(path=path.copy(), reason=e.reason.copy())
     raise IoError(path=path.copy(), reason="not a program: neither an ELF nor a Windows one")
+
+# What changed in `folder` since the snapshot kept in the file `snapshot`, signed with `key`:
+#
+#     changes = defsec.watch("/etc", "etc.snap", key=key)
+#     if not changes.clean():
+#         print(f"{changes}")
+#
+# The first time, `create=True` makes the snapshot, and nothing has changed. It is given for that
+# run only: without it, a snapshot that is missing raises `IoError`, as whoever changes the folder
+# may also remove it, and one that was changed, or signed with another key, raises `IntegrityError`.
+# The snapshot stays as it is, so a change is told again at each run, until `accept=True` takes the
+# folder as it is now for the next ones. Keep the file out of `folder`, and the key off the machine
+# or out of reach of those you watch for. `defsec.integrity` does each step of this.
+manual fn watch[K](folder: &str, snapshot: &str, key: &Secret[K], create: bool = False, accept: bool = False) -> Changes raises IoError | IntegrityError:
+    if not fs.exists(snapshot):
+        if not create:
+            raise IoError(path=snapshot.copy(), reason="no snapshot: it was removed, or this is the first run, which `create=True` is for")
+        const first: Snapshot = check integrity.snapshot(folder)
+        check integrity.save(&first, snapshot, key)
+        return integrity.compare(&first, &first)
+    const before: Snapshot = check integrity.load(snapshot, key)
+    const now: Snapshot = check integrity.snapshot(folder)
+    const changes: Changes = integrity.compare(&before, &now)
+    if accept and not changes.clean():
+        check integrity.save(&now, snapshot, key)
+    return changes

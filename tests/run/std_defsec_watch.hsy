@@ -1,0 +1,42 @@
+import defsec
+import fs
+from defsec.integrity import IntegrityError
+from io import print, IoError
+
+managed fn look(folder: str, file: str, word: str, create: bool, accept: bool):
+    try:
+        changes = defsec.watch(folder, file, key=Secret(word), create=create, accept=accept)
+        print("clean" if changes.clean() else f"{changes}")
+    except IoError as e:
+        print(e.reason)
+    except IntegrityError as e:
+        print(e.reason)
+
+managed fn main():
+    scratch = fs.temp_dir()
+    folder = fs.join(scratch.path(), "etc")
+    file = fs.join(scratch.path(), "etc.snap")
+    fs.make_dir(folder)
+    fs.save(fs.join(folder, "hosts"), "a")
+    look(folder, file, "k", False, False)
+    look(folder, file, "k", True, False)
+    look(folder, file, "k", False, False)
+    fs.save(fs.join(folder, "hosts"), "b")
+    fs.save(fs.join(folder, "new"), "c")
+    # Told at each run, `create` or not, until it is accepted.
+    look(folder, file, "k", True, False)
+    look(folder, file, "k", False, True)
+    look(folder, file, "k", False, False)
+    look(folder, file, "other", False, False)
+    fs.save(file, fs.load(file).replace("hosts", "ghost"))
+    look(folder, file, "k", True, True)
+# expect: no snapshot: it was removed, or this is the first run, which `create=True` is for
+# expect: clean
+# expect: clean
+# expect: + new
+# expect: ~ hosts (content)
+# expect: + new
+# expect: ~ hosts (content)
+# expect: clean
+# expect: its signature does not match: the file was changed, or the key is another
+# expect: its signature does not match: the file was changed, or the key is another
