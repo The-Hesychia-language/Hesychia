@@ -112,6 +112,16 @@ manual struct ExternFn:
     ret: Optional[TypeId]
     span: Span
 
+    # Its name in the C written: of the symbol too, as two modules may give one name to two C
+    # functions.
+    method c_name(&self) -> str:
+        if self.symbol == self.name:
+            return f"hsy_extern_{self.name}"
+        mut plain: str = ""
+        for c in &self.symbol:
+            plain += f"{c}" if (c >= '0' and c <= '9') or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') else "_"
+        return f"hsy_extern_{self.name}__{plain}"
+
 manual struct Param:
     # Declared `owned`.
     is_owned: bool
