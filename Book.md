@@ -1305,6 +1305,14 @@ data = fs.read_bytes("in.bin")
 path = fs.join("data", "sales.csv")
 ```
 
+Set permissions, and make links:
+```python
+fs.set_mode("deploy.sh", 0o755)
+fs.link("current", to="releases/42")
+print(fs.read_link("current"))         # releases/42
+```
+On Windows, `set_mode` takes `0o444` and `0o666`, and links need its developer mode; anything else raises `IoError`.
+
 ### `fs.map`
 A file's bytes in memory, read from the disk as they are used.
 ```python
@@ -1370,6 +1378,12 @@ t = time.parse("2026-12-23T09:53:00+02:00")
 u = time.parse("23/12/2026", format="dd/mm/yyyy")
 print(f"{time.date(t)} {(t - u) / 3600.0}")
 ```
+They are written in UTC, or where the computer is, in the format you choose:
+```python
+print(f"{time.date(t, zone=time.Zone.Local)}")
+print(time.format(t, "yyyy-mm-dd HH:MM:SS", zone=time.Zone.Local))
+```
+Small letters are the date, capitals the time: `mm` is the month, `MM` the minutes.
 
 ### `os`
 Command line, environment and processes.
@@ -1735,6 +1749,13 @@ print(f"{file.header.entry}")
 sym = elf.find_symbol(file, "main")
 ```
 
+Find where a program keeps the address of a function it imports (its entry of the GOT):
+```python
+address = elf.got(file, "puts")      # None if it is not imported
+for r in file.relocations:
+    print(f"{r.at:x} {r.symbol}")
+```
+
 ### `elf` editing
 Patch an ELF in place and emit the result.
 ```python
@@ -1997,6 +2018,14 @@ for hit in embed.search(model, index, "un animal qui dort", count=2):
 embed.save(index, "notes.idx")
 index = embed.load_index(model, "notes.idx")
 ```
+
+### A distant model of embeddings
+The same functions on a model served elsewhere: OpenAI, Mistral, or Ollama.
+```python
+model = embed.connect("https://api.openai.com/v1", "text-embedding-3-small", key=os.secret("OPENAI_API_KEY"))
+index = embed.index(model, notes)
+```
+`chunks` and `count_tokens` need a model loaded on your machine.
 
 ### Long documents
 Cut a document into parts that fit the model, overlapping a little, then index them.
