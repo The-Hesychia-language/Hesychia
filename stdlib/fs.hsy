@@ -52,6 +52,8 @@ priv extern fn error_is_taken() -> i32
 priv extern fn move_new(old: ptr[u8], new: ptr[u8]) -> i32
 @symbol("hsy_sync")
 priv extern fn sync(stream: ptr[u8]) -> i32
+@symbol("hsy_is_file")
+priv extern fn c_is_file(path: ptr[u8]) -> i32
 @symbol("hsy_copy_mode")
 priv extern fn copy_mode(path: ptr[u8], like: ptr[u8]) -> i32
 @symbol("hsy_replace")
@@ -437,6 +439,9 @@ priv manual fn copy_dir(source: &str, dest: &str, overwrite: bool) raises IoErro
     else:
         check make_dir(dest)
     for path in &inner:
+        # A read of a pipe would wait for someone to write to it.
+        if exists(path) and not is_folder(path) and c_is_file(c_path(&path)) == 0:
+            raise IoError(path=f"{path}", reason="neither a file nor a folder")
         check copy(path, &join(dest, &name(path)), True, overwrite)
 
 # --- bytes and information ------------------------------------------------------

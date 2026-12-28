@@ -36,19 +36,24 @@ priv extern fn access_permissions() -> ptr[u8]
 priv extern fn access_target() -> ptr[u8]
 @symbol("hsy_access_end")
 priv extern fn access_end()
+@symbol("hsy_is_file")
+priv extern fn is_file(path: ptr[u8]) -> i32
 
 # A snapshot that cannot be loaded: its signature does not match, or it does not read.
 manual struct IntegrityError:
     path: str
     reason: str
 
+# `Special` is the rest: a pipe, a socket, a device. Its content is not read, as a read of a pipe
+# waits for someone to write to it.
 @derive(Equal, Order)
 manual enum Kind:
     File
     Dir
     Link
+    Special
 
-# A file, folder or link of a snapshot; `path` from the folder, with `/`. `digest` is the
+# A file, folder, link or special file of a snapshot; `path` from the folder, with `/`. `digest` is the
 # SHA-256 of a file's content in hexadecimal, empty for the rest; `target` where a link points.
 @derive(Equal, Order)
 manual struct Entry:
@@ -141,6 +146,8 @@ priv manual fn walk(folder: &str, relative: &str, out: &mut vector[Entry]) raise
             case fs.Kind.Dir:
                 out.push(Entry(path=path.copy(), kind=Kind.Dir, size=0, digest="", target="", owner=owner, permissions=permissions))
                 check walk(full, &path, out)
+            case _ if is_file(full.to_c()) == 0:
+                out.push(Entry(path=path, kind=Kind.Special, size=0, digest="", target="", owner=owner, permissions=permissions))
             case _:
                 const digest: vector[u8] = check crypto.hash_file(full, Algo.Sha256)
                 out.push(Entry(path=path, kind=Kind.File, size=info.size, digest=binary.to_hex(&digest), target="", owner=owner, permissions=permissions))
@@ -206,10 +213,8 @@ manual fn load[T](path: &str, key: &Secret[T]) -> Snapshot raises IoError | Inte
     const line_end: Optional[size] = text.find("\n")
     if line_end is None or not text.starts_with(&SIGNED):
         raise IntegrityError(path=path.copy(), reason="not a signed snapshot")
-    const mark: str = SIGNED.copy()
-    const start: size = byte_len(mark)
-    const written: str = text.byte_slice(start, line_end)
-    const body: str = text.byte_slice(line_end + 1, byte_len(text))
+    const written: str = text[len(SIGNED):line_end]
+    const body: str = text[line_end + 1:]
     const bytes: Secret[vector[u8]] = key_bytes(key)
     const tag: vector[u8] = crypto.hmac(&bytes.revealed, &body.bytes(), Algo.Sha256)
     mut expected: vector[u8] = []
