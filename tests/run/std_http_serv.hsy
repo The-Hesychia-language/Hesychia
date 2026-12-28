@@ -24,6 +24,12 @@ managed fn chosen(request: http.Request) -> http.Response:
         return http.Response(status=http.Status.Other(418), headers={"Content-Type": "text/plain", "X-Pot": "1"}, body="short".bytes())
     return http.Response(status=http.Status.NoContent)
 
+# What it raises is for the logs only.
+managed fn failing(request: http.Request) -> str:
+    if request.path == "/bad":
+        raise IoError(path="/etc/secret", reason="denied")
+    return "fine"
+
 managed fn users():
     try:
         http.serv(user, port=27301)
@@ -42,6 +48,12 @@ managed fn responses():
     except IoError as e:
         print(e.reason)
 
+managed fn failures():
+    try:
+        http.serv(failing, port=27306)
+    except IoError as e:
+        print(e.reason)
+
 managed fn show(url: str, headers: dict[str, str]):
     r = http.get(url, headers=headers)
     pot = http.header(r, "x-pot")
@@ -51,6 +63,7 @@ managed fn main():
     _a = spawn(users)
     _b = spawn(pages)
     _c = spawn(responses)
+    _d = spawn(failures)
     time.sleep(0.5)
     print(f"{http.call[User]("http://127.0.0.1:27301/al", send=[1, 2]).age}")
     show("http://127.0.0.1:27301/none", {})
@@ -72,6 +85,9 @@ managed fn main():
     if status is not None:
         print(status.strip())
     show("http://127.0.0.1:27302/after", {})
+    # A function that raises ends its own request only.
+    show("http://127.0.0.1:27306/bad", {})
+    show("http://127.0.0.1:27306/good", {})
     # A port already taken.
     try:
         http.serv(page, port=27302)
@@ -90,4 +106,6 @@ managed fn main():
 # expect: True
 # expect: HTTP/1.1 400 Bad Request
 # expect: 200 [text/html] <p>GET /after</p>
+# expect: 500 [text/plain] Internal Server Error
+# expect: 200 [text/html] fine
 # expect: taken

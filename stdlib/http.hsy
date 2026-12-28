@@ -21,6 +21,7 @@ import csv
 import html
 import io
 import json
+import log
 import os
 import time
 import net
@@ -1376,15 +1377,15 @@ manual fn is_local(request: &Request) -> bool:
 # "404 Not Found". Anything else that `json.to_text` writes is sent as JSON.
 #
 # Requests are answered one at a time, each in its turn: `answer` never runs twice at once, and a slow
-# one makes the others wait. `answer` cannot raise: it catches what goes wrong, and says so with a
-# `Response`. A client is waited for `timeout` seconds at each step, and a body over `limit` bytes is
-# refused.
+# one makes the others wait. When `answer` raises, the client is told "500 Internal Server Error" and
+# nothing more, what was raised goes to `log.error`, and the server goes on. A client is waited for
+# `timeout` seconds at each step, and a body over `limit` bytes is refused.
 #
 # Only programs of this machine can ask, unless `host` is the address of a network, `"0.0.0.0"` for
 # all; and requests that the page of another site makes a browser send are refused, as `is_local`
 # tells them. On a network, anyone who reaches the port can ask, and what goes through is not
 # encrypted: put it behind a server made for that.
-manual fn serv[T](answer: &fn(&Request) -> T, port: i32, host: &str = "127.0.0.1", timeout: f64 = 5.0, limit: size = 52428800) raises IoError:
+manual fn serv[T, E](answer: &fn(&Request) -> T raises E, port: i32, host: &str = "127.0.0.1", timeout: f64 = 5.0, limit: size = 52428800) raises IoError:
     const listener: net.Listener = check net.listen(host, port, timeout=timeout)
     const local: bool = host == "127.0.0.1" or host == "localhost" or host == "::1"
     mut waiting: net.Waiting = net.Waiting()
@@ -1400,9 +1401,29 @@ manual fn serv[T](answer: &fn(&Request) -> T, port: i32, host: &str = "127.0.0.1
             if local and not is_local(&request):
                 check respond(&conn, &"this server answers its own machine only".bytes(), content_type="text/plain; charset=utf-8", status=Status.Forbidden)
                 continue
-            check send_value(&conn, &answer(&request))
+            const given: Optional[Made[T]] = made(answer, &request)
+            if given is None:
+                check respond(&conn, &"Internal Server Error".bytes(), content_type="text/plain; charset=utf-8", status=Status.ServerError)
+                continue
+            check send_value(&conn, &given.value)
         except IoError as _:
             pass
+
+# What `answer` made, which may be an `Optional` of its own.
+priv manual struct Made[T]:
+    value: T
+
+# What `answer` gives for `request`, or `None` when it raised, once logged. Whoever runs the server
+# may read the reason: the client may not.
+priv manual fn made[T, E](answer: &fn(&Request) -> T raises E, request: &Request) -> Optional[Made[T]]:
+    try:
+        return Made(value=check answer(request))
+    except e:
+        mut fields: dict[str, str] = dict()
+        comptime if is_writable(E):
+            fields["raised"] = f"{e}"
+        log.error(f"no answer to {request.verb} {request.path}", &fields)
+        return None
 
 # Answers with `value`, as `serv` says.
 priv manual fn send_value[T](conn: &File, value: &T) raises IoError:
