@@ -1338,6 +1338,10 @@ archive.extract("backup.tar.gz", "restored")     # gives restored/site
 for entry in archive.list("release.zip"):
     print(f"{entry.path} {entry.size}")
 ```
+Keep dated backups, here the 7 newest:
+```python
+archive.backup("site", into="backups", keep=7)   # backups/site-2026-12-28-141500.tar.gz
+```
 Everything extracted stays inside the folder you name. A file already there is kept and raises `ArchiveError`, unless you say `overwrite=True`; past 1 GiB, say how much you accept with `limit=`.
 
 Bytes in memory:
@@ -1656,7 +1660,22 @@ while True:
         break
     print(line)
 ```
-Answer a browser on this machine, for a program whose window is a page:
+Read a page of the web:
+```python
+page = http.page("https://example.com")
+print(f"{page.title} {len(page.links)} {len(page.images)}")
+print(page.text)
+```
+Answer requests, until Ctrl-C:
+```python
+managed fn answer(request: http.Request) -> Optional[User]:
+    return find_user(request.path)        # sent as JSON; None is "404 Not Found"
+
+http.serv(answer, port=8080)
+```
+A text is sent as a page, and an `http.Response` as it is, to choose the status. Your function catches its own errors. Only your machine can ask, unless you say `host="0.0.0.0"`.
+
+The same step by step:
 ```python
 listener = net.listen("127.0.0.1", 8080, timeout=5.0)
 while True:
@@ -1807,7 +1826,15 @@ import defsec
 
 print(f"{defsec.inspect("app.exe")}")      # all of it, from the path
 ```
-Or one part at a time, from a program already read by `elf.parse` or `pe.parse`:
+See what changed in a folder since a snapshot:
+```python
+changes = defsec.watch("/etc", "etc.snap", key=key)     # create=True the first time
+if not changes.clean():
+    print(f"{changes}")
+```
+A change is told at each run, until `accept=True` takes the folder as it is.
+
+One part at a time, from a program already read by `elf.parse` or `pe.parse`:
 ```python
 print(f"{defsec.checksec(file)}")          # ASLR: yes | DEP: yes | CFG: no | canary: yes | ...
 print(f"{defsec.packing(file, data)}")     # packed: yes | UPX: yes | ...
@@ -1922,7 +1949,19 @@ Have it answer from your documents: a file, a folder, or a pattern such as `"doc
 answer = ai.ask("How do I deploy?", about="docs/")
 print(f"{answer.text} {answer.sources}")
 ```
-When they hold more than the model reads at once, a second model finds the parts that matter: name it in `AI_SEARCH`, a model of embeddings (see `ai.embed`).
+Turn a file into your struct, or a text with `text=`:
+```python
+managed struct Invoice:
+    supplier: str
+    total: f64
+    # The day it is due, as 2026-12-31
+    due: Optional[str]
+
+invoice = ai.extract[Invoice]("invoice.txt")
+```
+The comment above a field tells the model what goes there. Make a field `Optional` when the text may not mention it.
+
+When your documents hold more than the model reads at once, a second model finds the parts that matter: name it in `AI_SEARCH`, a model of embeddings (see `ai.embed`).
 
 ### `ai.llm`
 Run a language model on this machine, from a GGUF file or a Hugging Face folder.

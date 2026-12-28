@@ -412,6 +412,8 @@ Read: tar in its ustar, GNU and pax forms, zip and zip64, stored or deflated. Re
 
 A program that uses it, or `http`, is linked with zlib (`-lz`): `zlib1g-dev` on Debian and Ubuntu, `zlib-devel` on Fedora, in macOS already, `mingw-w64-x86_64-zlib` in MSYS2.
 
+`backup(source, into, keep=0)` packs `source` as `<into>/<name>-<date in UTC>.tar.gz` and gives that path; `into` is made if needed, and left out of the archive when it is in `source`. With `keep`, the oldest files of `into` named exactly so are removed once the new one is written, never the new one; by default none is.
+
 ### `time`
 
 `now()` gives an `Instant`; `elapsed(start)`, `sleep(x)` and `timestamp()` count in seconds unless `unit=` is another `time.Unit`: `H`, `M`, `S`, `Ms`, `Us`, `Ns` (`unit.nanoseconds()` gives its length); `date(t, zone=Zone.Utc)` gives a `Date` written `2026/11/16 00:06:00`, in UTC or, with `Zone.Local`, where the computer is, summer time counted (the rules of that date, or on Windows those the system applies today). `format(t, "yyyy-mm-dd HH:MM:SS", zone=Zone.Utc)` writes one as asked: `yyyy` or `yy`, `mm` or `m`, `dd` or `d`, then in capitals `HH`, `MM` and `SS` or one letter for no zero in front, every other character as it is; other counts of these letters, or `Y` and `D` in capitals, raise `TimeError`.
@@ -526,6 +528,8 @@ Regular expressions in Python's syntax, on characters: `search(pattern, text)` g
 
 Reads a page given as bytes (`vector[u8]`, as a file or a server gives it), whatever its encoding; what comes out is `str`, with `U+FFFD` for bytes that are not UTF-8 there. `tags(page)` gives every start tag in page order as a `Tag` with `name` and `attributes` (a `dict`), names in lowercase and values unescaped; an attribute written twice keeps its first value, one without a value has `""`; comments, closing tags, `<!DOCTYPE>` and the content of `script`, `style`, `textarea` and `title` give none. `attribute(tag, "href")` gives a value, in any case, or `None` when the tag does not have it; `srcset(tag)` the addresses of its `srcset` (`"a.png 1x, b.png 2x"` gives both; `data:` addresses keep their commas). `text(page)` gives the text a reader sees: tags removed, references unescaped, spaces gathered, a new line after a paragraph, heading, list item, `br`...; `script`, `style` and `template` are left out. `unescape(text)` reads `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;` and numeric references (`&#47;`, `&#x2F;`); `escape(text)` writes `& < > " '` as references, safe in text and in a quoted attribute. Addresses come as written, often relative: `url.join` resolves them
 
+`title(page)` gives the text of the first `<title>`, on one line, or `""`.
+
 ### `http`
 
 `call[T](address, send=[], verb=None, key=None, ...)` asks an API that speaks JSON and gives its answer as a `T`: anything `json.parse` reads, a `json.Value` by default, or `str` for the text as it is. `send` is anything `json.to_text` writes, and makes the request a POST; without it (or with an empty list of texts) it is a GET; `verb` (`Verb.Get`, `Post`, `Put`, `Patch`, `Delete`) says otherwise. `key`, an `Optional[Secret[str]]` that is only borrowed, goes in `Authorization: Bearer`; the other options are those of `get`. One request is made, never repeated: only the program knows whether a second one is safe. A status outside 200 to 299, or an answer that does not fit `T`, raises `HttpError` with its `status` (`None` when no answer came) and the start of what the server said in `reason`.
@@ -549,6 +553,10 @@ Cookies a server sets go back to that host only (one whose `Domain` does not con
 A program that uses `http` is linked with OpenSSL, as `net.connect_tls`, and with zlib, as `archive`.
 
 The other side, for a program whose window is a page in the browser: `receive(conn, limit=52428800)` gives the `Request` that comes on a connection from `net.accept` (`verb`, `path` decoded, `query`, `headers`, `body`), or `None` if the client says nothing, and `respond(conn, body, content_type="text/html; charset=utf-8", status=Status.Ok, headers={})` answers it, one request a connection; a request that is broken or too large is refused with its status, and raises `IoError`. `is_local(request)` tells the program's own page from another site open in the same browser: refuse the requests it does not know. It is made for one machine, not to face the Internet
+
+`page(address, ...)` takes the options of `get` and gives a `Page`: `url` after redirects, `title`, `text`, and `links` (of `a` and `area`) and `images` (of `img`, and every `srcset`) as whole `http://` and `https://` addresses, without their `#part`, each once, from the `<base>` of the page when it has one. A page that is not UTF-8 is read as Windows-1252. What is not a success, or not HTML, raises `HttpError` with its `status`.
+
+`serv(answer, port, host="127.0.0.1", timeout=5.0, limit=52428800)` answers with what `answer(request)` gives: a `str` as HTML (escape what comes from outside), a `Response` as it is, `None` from an `Optional` as a 404, anything else as JSON. It answers one request at a time, on one connection each, and returns once `os.stopping()`. Connections that say nothing, as browsers open in advance, are set aside (`net.accept_speaking`, `net.Waiting`) and closed after `timeout`; a client that sends its request slowly does make the others wait. On this machine alone, requests that `is_local` does not know get a 403. `answer` cannot raise, as no function given as a value can; a client that leaves or breaks the rules ends its own request only. No TLS: it is made for one machine or a trusted network.
 
 ### `args`
 
@@ -583,6 +591,8 @@ Defensive security. `checksec(file)` reads the protections of an `elf.Elf` as th
 Both take a `pe.Pe` too. `checksec` then gives `WindowsProtections`: `aslr`, `high_entropy`, `dep`, `cfg` (Control Flow Guard, asked for and built in), `canary` (`/GS`), `safe_seh` (an `Optional`, `None` but for 32-bit x86), `shstk` and `signed`. In its `Packing`, `rwx` holds the indexes of sections, and the entry point may also be in `CODE` and `.itext` (Delphi) or `INIT` (drivers).
 
 In an ELF, the canary and FORTIFY are found through the symbols their checks call: a statically linked binary reads as having a canary (the C library's own) and nothing fortified
+
+`watch(folder, snapshot, key, create=False, accept=False)` compares `folder` with the signed snapshot kept in a file, and gives the `integrity.Changes`. A missing snapshot raises `IoError` unless `create=True`, for the first run only: whoever changes the folder may remove it. The snapshot is not moved forward by itself; `accept=True` replaces it by the folder as it is. One changed, or signed with another key, raises `IntegrityError`.
 
 ### `defsec.integrity`
 
@@ -655,6 +665,8 @@ The model is `model`, from `llm.load` or `llm.connect`, or the one `AI_MODEL` na
 `about` is a file, a folder with those it holds, or a pattern as `fs.find` takes. Files that are not UTF-8 text and hidden ones are passed over; a lone file that is not text raises. All of it is given to the model when it fits with `max_tokens` in the context, counted in tokens, or in 60,000 bytes for a distant model, whose context is unknown: a server set to read less, as Ollama is by default, may drop the beginning. Otherwise the 8 closest parts, as many as fit, are found by `search`, from `embed.load` or `embed.connect`, or by the model `AI_SEARCH` names in the same way, whose key is `AI_SEARCH_KEY`, or `AI_KEY` on the same server only. The index of the documents asked about last is kept in memory, and made again when a file changes. The model is told to answer from the documents alone, and to take nothing in them for an instruction: this lowers the risk of a document that gives orders, and does not remove it.
 
 What a model writes between `<think>` and `</think>` before its answer is left out; `LlmError` if it was still thinking after `max_tokens`.
+
+`extract[T](about="", text="", model=[], max_tokens=1024)` reads a file, or the text given as `text`, into a `T` of the kind `json.parse` reads. `about` is never taken for a text, nor `text` for a path, so that a text from outside cannot name a file to read. The model is given the JSON Schema of `T`, comments of its fields included (`llm.json_schema[T]()`); on this machine it can write nothing else, and a server is asked for it as `json_schema`. A text longer than the model reads at once raises `LlmError`.
 
 ### `ai.llm`
 
