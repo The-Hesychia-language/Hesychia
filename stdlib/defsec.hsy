@@ -12,6 +12,8 @@
 # `checksec` and `packing` take a Windows program too, read by `pe.parse`: `checksec` then gives its
 # `WindowsProtections`.
 #
+# `defsec.inspect("server")` does all of this from a path, for either format.
+#
 # What a binary says of itself, read from the file alone, as the `checksec` tool does. The
 # canary and FORTIFY are found through the symbols their checks call: in a statically linked
 # binary, the C library's own copy of `__stack_chk_fail` reads as a canary, and no function is
@@ -19,7 +21,9 @@
 
 import elf
 import binary
+import fs
 import pe
+from io import IoError
 from elf import Elf, SegmentKind, SectionKind, DynamicTag, Kind, Machine, PF_X, PF_W, SHF_ALLOC, SHF_EXECINSTR, DF_BIND_NOW, DF_1_NOW, DF_1_PIE
 from binary import Order, Width, BinaryError, read_u32
 from pe import Pe
@@ -400,3 +404,52 @@ priv manual fn contains_text(data: &vector[u8], text: &str) -> bool:
             return True
         at = binary.find(data, text.byte(0), at + 1, len(data))
     return False
+
+# --- everything at once -------------------------------------------------------------------
+
+# What `inspect` finds. The protections are in `elf` for an ELF, in `windows` for a Windows program,
+# and the other is `None`.
+manual struct Report(Show):
+    path: str
+    # "x86-64", "aarch64"..., or "unknown(8)" for a machine that has no name here.
+    machine: str
+    bits: i64
+    elf: Optional[Protections]
+    windows: Optional[WindowsProtections]
+    packing: Packing
+
+    # Three lines: what it is, its protections, the signs of packing.
+    method show(&self) -> str:
+        mut kind: str = "ELF"
+        mut protections: str = ""
+        const linux: Optional[Protections] = self.elf.copy()
+        const windows: Optional[WindowsProtections] = self.windows.copy()
+        if linux is not None:
+            protections = f"{linux}"
+        if windows is not None:
+            kind = "Windows program"
+            protections = f"{windows}"
+        return f"{self.path}: {kind}, {self.machine}, {self.bits}-bit\n{protections}\n{self.packing}"
+
+# `Machine.X86_64` as "x86-64".
+priv manual fn machine_name(shown: &str) -> str:
+    return shown.replace("Machine.", "").replace("_", "-").lower()
+
+# Reads the program at `path`, an ELF or a Windows one, told apart by its content: its protections,
+# as `checksec` gives them, and the signs that it is packed, as `packing` does with `threshold`. A
+# file that is neither, or is damaged, raises `IoError`.
+manual fn inspect(path: &str, threshold: f64 = 7.2) -> Report raises IoError:
+    const data: vector[u8] = check fs.read_bytes(path)
+    if len(data) >= 4 and data[0] == 0x7f and data[1] == 69 and data[2] == 76 and data[3] == 70:
+        try:
+            const file: Elf = check elf.parse(&data)
+            return Report(path=path.copy(), machine=machine_name(&f"{file.header.machine}"), bits=64 if file.header.width == Width.Bits64 else 32, elf=checksec(&file), windows=None, packing=packing(&file, &data, threshold))
+        except elf.ElfError as e:
+            raise IoError(path=path.copy(), reason=e.reason.copy())
+    if len(data) >= 2 and data[0] == 77 and data[1] == 90:
+        try:
+            const file: Pe = check pe.parse(&data)
+            return Report(path=path.copy(), machine=machine_name(&f"{file.header.machine}"), bits=64 if file.header.width == Width.Bits64 else 32, elf=None, windows=checksec(&file), packing=packing(&file, &data, threshold))
+        except pe.PeError as e:
+            raise IoError(path=path.copy(), reason=e.reason.copy())
+    raise IoError(path=path.copy(), reason="not a program: neither an ELF nor a Windows one")

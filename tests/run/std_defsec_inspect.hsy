@@ -1,0 +1,37 @@
+from io import print, IoError
+import defsec
+import fs
+
+managed fn show(path: str, data: vector[u8]):
+    fs.write_bytes(path, data)
+    try:
+        report = defsec.inspect(path)
+        print(f"{report}".replace(path, "app"))
+        print(f"{report.bits} {report.elf is None} {report.windows is None} {report.packing.packed}")
+    except IoError as e:
+        print(e.reason)
+
+managed fn main():
+    scratch = fs.temp_dir()
+    path = fs.join(scratch.path(), "app")
+    show(path, embed_bytes("lib/std_pe_64.bin"))
+    show(path, embed_bytes("lib/std_pe_32.bin"))
+    show(path, embed_bytes("lib/std_elf_got.bin"))
+    show(path, embed_bytes("lib/std_pe_64.bin")[:100])
+    show(path, embed_bytes("lib/std_elf_got.bin")[:20])
+    show(path, "hello".bytes())
+# expect: app: Windows program, x86-64, 64-bit
+# expect: ASLR: yes | high entropy: yes | DEP: yes | CFG: no | canary: no | SafeSEH: n/a | SHSTK: no | signed: no
+# expect: packed: no | UPX: no | RWX segments: 0 | entry: .text
+# expect: 64 True False False
+# expect: app: Windows program, x86, 32-bit
+# expect: ASLR: yes | high entropy: no | DEP: yes | CFG: no | canary: no | SafeSEH: no | SHSTK: no | signed: no
+# expect: packed: no | UPX: no | RWX segments: 0 | entry: .text
+# expect: 32 True False False
+# expect: app: ELF, x86-64, 64-bit
+# expect: RELRO: partial | canary: no | NX: yes | PIE: library | FORTIFY: 0 | RPATH: none | RUNPATH: none | stripped: yes | IBT: yes | SHSTK: yes
+# expect: packed: no | UPX: no | RWX segments: 0 | entry: no section
+# expect: 64 False True False
+# expect: no `PE` header: a program for DOS, or a damaged file
+# expect: 8 bytes at 24 go past the end of 20 bytes
+# expect: not a program: neither an ELF nor a Windows one
