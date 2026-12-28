@@ -144,7 +144,8 @@ manual fn date(t: Optional[f64] = None, zone: Zone = Zone.Utc) -> Date:
         days -= 1
     # Days to a civil date, after Howard Hinnant's algorithm.
     days += 719468
-    const era: i64 = days // 146097
+    # Towards zero again: back to the start of the era before the year 0.
+    const era: i64 = (days if days >= 0 else days - 146096) // 146097
     const day_of_era: i64 = days - era * 146097
     const year_of_era: i64 = (day_of_era - day_of_era // 1460 + day_of_era // 36524 - day_of_era // 146096) // 365
     const day_of_year: i64 = day_of_era - (365 * year_of_era + year_of_era // 4 - year_of_era // 100)

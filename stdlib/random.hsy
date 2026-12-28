@@ -46,10 +46,12 @@ priv manual fn bits() -> u64:
 manual fn int(low: i64, high: i64) -> i64:
     if high < low:
         panic("random.int: low is above high")
-    const span: u64 = u64(high - low) + 1
+    # Modulo 2^64: `high - low` may be more than an `i64` holds, and `span` is 0 for all of them.
+    const first: u64 = u64.reinterpret(low)
+    const span: u64 = u64.reinterpret(high).wrapping_sub(first).wrapping_add(1)
     if span == 0:
-        return i64(bits())
-    return low + i64(bits() % span)
+        return i64.reinterpret(bits())
+    return i64.reinterpret(first.wrapping_add(bits() % span))
 
 # A real number from `low` up to `high`, `high` excluded; from 0 up to 1 by default.
 manual fn float(low: f64 = 0.0, high: f64 = 1.0) -> f64:

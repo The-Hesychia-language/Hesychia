@@ -227,6 +227,9 @@ priv manual fn needs_quotes(field: &str, split: u8) -> bool:
 
 priv manual fn row_text(row: &vector[str], sep: &str) -> str:
     const split: u8 = sep.byte(0)
+    if len(row) == 1 and row[0] == "":
+        # An empty line is passed over when it is read: quotes keep the row.
+        return "\"\""
     mut out: str = ""
     for c in range(len(row)):
         if c > 0:

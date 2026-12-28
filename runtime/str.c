@@ -146,7 +146,12 @@ HSY_UNUSED static void hsy_str_push_int(hsy_str* s, __int128 v) {
 HSY_UNUSED static void hsy_str_push_float_as(hsy_str* s, double v, bool single) {
     char buf[64];
     int n = 0, digits = 1;
-    if (v != v || v - v != 0) {
+    if (v != v) {
+        /* Without the sign some processors give it. */
+        hsy_str_append(s, "nan", 3);
+        return;
+    }
+    if (v - v != 0) {
         n = snprintf(buf, sizeof buf, "%g", v);
         hsy_str_append(s, buf, (size_t)n);
         return;

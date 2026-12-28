@@ -1,0 +1,30 @@
+from io import print, File, IoError
+import http
+import net
+from thread import spawn
+from net import Listener
+
+# Sets a cookie without a path, then says which cookies come back.
+manual fn serve(owned listener: Listener):
+    try:
+        for _ in range(3):
+            const conn: File = check net.accept(&listener)
+            const asked: Optional[http.Request] = check http.receive(&conn)
+            if asked is not None:
+                const sent: Optional[str] = asked.headers.get("cookie")
+                const said: str = "none" if sent is None else sent
+                check http.respond(&conn, &said.bytes(), headers=&{"Set-Cookie": "a=1"})
+    except IoError as e:
+        print(f"server: {e.reason}")
+
+# The cookie goes with the requests for the folder it was set in, whatever letters its name has.
+managed fn main():
+    listener = net.listen("127.0.0.1", 27257, timeout=5.0)
+    t = spawn(serve, listener)
+    s = http.Session()
+    for path in ["/%C3%A9t%C3%A9/a/page", "/%C3%A9t%C3%A9/a/other", "/x"]:
+        print(str.from_any_bytes(s.get(f"http://127.0.0.1:27257{path}").body))
+    t.join()
+# expect: none
+# expect: a=1
+# expect: none

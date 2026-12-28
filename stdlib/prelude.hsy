@@ -958,7 +958,8 @@ priv manual fn formatted[T](x: &T, fill: char, align: char, plus: bool, zero: bo
     mut number: bool = True
     comptime if T == f32 or T == f64:
         mut value: f64 = f64(x.copy())
-        if value < 0.0:
+        # -0.0 has its sign too.
+        if value < 0.0 or (value == 0.0 and u64.reinterpret(value) != 0):
             sign = "-"
             value = -value
         body = float_text(value, precision, kind)
@@ -1801,7 +1802,7 @@ manual fn progress(done: i64, total: i64, label: &str = ""):
     if is_terminal(2) == 0:
         print(f"{name}{done}/{total} in {duration_text(times[0])}", to=stderr)
         return
-    const share: f64 = 1.0 if done >= total else f64(done) / f64(total)
+    const share: f64 = 1.0 if done >= total else f64(max(&done, 0)) / f64(total)
     const full: size = size(share * 24.0)
     mut line: str = f"{name}[{repeated('#', full)}{repeated('-', 24 - full)}] {share * 100.0:3.0f}%"
     if step == 2:

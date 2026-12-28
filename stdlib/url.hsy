@@ -306,7 +306,11 @@ manual fn to_text(u: &Url) -> str:
             out += encoded(&u.host, "")
         if u.port is not None:
             out += f":{u.port}"
-    out += path_text(u)
+    const path: str = path_text(u)
+    if len(u.host) == 0 and path.starts_with("//"):
+        # An empty host, or what follows would be read as one.
+        out += "//"
+    out += path
     const query: str = encode_form(&u.query)
     if byte_len(query) > 0:
         out += "?"
@@ -331,7 +335,8 @@ priv manual fn without_dots(path: &str) -> str:
             open = True
         elif parts[i] == ".":
             open = True
-        elif i == 0 or len(parts[i]) > 0 or i == len(parts) - 1:
+        else:
+            # An empty part is one like another: "/web/https://example.com/" keeps its `//`.
             kept.push(parts[i].copy())
     if open:
         kept.push("")
