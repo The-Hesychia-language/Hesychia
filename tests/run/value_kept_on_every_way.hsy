@@ -1,0 +1,105 @@
+from io import print
+managed struct Bad:
+    why: str
+managed fn keep(b: str) -> vector[str]:
+    return [b]
+managed fn risky(n: i32) -> str:
+    if n > 0:
+        raise Bad(why="w")
+    return "r"
+managed fn give(s: str, n: i32) -> str:
+    if n > 0:
+        raise Bad(why="w")
+    return s
+managed fn main():
+    n = 1
+    t1 = "one"
+    a = keep(t1)
+    try:
+        x = risky(n)
+        t1 = x
+    except Bad as _e:
+        pass
+    print(f"1 {t1} {a}")
+    t2 = "two"
+    try:
+        a = keep(t2)
+        x = risky(n)
+        t2 = x
+    except Bad as _e:
+        print(f"2 {t2}")
+    t3 = "three"
+    try:
+        t3 = give(t3, n)
+    except Bad as _e:
+        print(f"3 {t3}")
+    t4 = "four"
+    for i in range(3):
+        try:
+            t4 = give(t4, 2 - i)
+        except Bad as _e:
+            pass
+    print(f"4 {t4}")
+    t5 = "five"
+    while True:
+        a = keep(t5)
+        if n > 0:
+            break
+        t5 = "x"
+    print(f"5 {t5}")
+    t6 = "six"
+    for i in range(3):
+        if i > 0:
+            print(f"6 {t6}")
+        a = keep(t6)
+        if i < 5:
+            continue
+        t6 = "x"
+    t7 = "seven"
+    a = keep(t7)
+    if risky(n - 1) == "r" and n > 0:
+        a = keep("z")
+    while risky(n - 1) != "r":
+        t7 = "x"
+    print(f"7 {t7}")
+    none = 0
+    q1 = "one"
+    a = keep(q1)
+    for i in range(none):
+        q1 = "x"
+    print(f"{q1} {a}")
+    q2 = "two"
+    b = keep(q2)
+    while none > 0:
+        q2 = "x"
+    print(f"{q2} {b}")
+    q3 = "three"
+    c = keep(q3)
+    if none > 0:
+        q3 = "x"
+    print(f"{q3} {c}")
+    q4 = "four"
+    d = keep(q4)
+    match none:
+        case 1:
+            q4 = "x"
+        case _:
+            pass
+    print(f"{q4} {d}")
+    w = "w"
+    z = keep(w)
+    w = "again " + w
+    print(f"{w} {z}")
+# expect: 1 one ['one']
+# expect: 2 two
+# expect: 3 three
+# expect: 4 four
+# expect: 5 five
+# expect: 6 six
+# expect: 6 six
+# expect: 7 seven
+# expect: one ['one']
+# expect: two ['two']
+# expect: three ['three']
+# expect: four ['four']
+# expect: again w ['w']
