@@ -14,6 +14,9 @@ managed fn altered(after: str, offset: i64, byte: u8):
             data[at + len(word) + offset] = byte
             break
     fs.write_bytes("hsy-ai-sizes.gguf", data)
+    load()
+
+managed fn load():
     try:
         embed.load("hsy-ai-sizes.gguf")
         print("loaded")
@@ -27,7 +30,22 @@ managed fn main():
     altered("blk.0.attn_q_norm.weight", 4, 1)
     altered("blk.1.attn_k_norm.weight", 4, 7)
     altered("qwen3.attention.head_count_kv", 4, 3)
+    # Sizes no model has: a product past 64 bits, and counts that would fill the memory.
+    altered("blk.0.attn_q_norm.weight", 11, 127)
+    altered("qwen3.block_count", 7, 255)
+    altered("qwen3.embedding_length", 7, 127)
+    # A file of one setting: the alignment of its tensors, of 0.
+    data = "GGUF".bytes()
+    data.extend([3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 17, 0, 0, 0, 0, 0, 0, 0])
+    data.extend("general.alignment".bytes())
+    data.extend([4, 0, 0, 0, 0, 0, 0, 0])
+    fs.write_bytes("hsy-ai-sizes.gguf", data)
+    load()
     fs.remove("hsy-ai-sizes.gguf")
 # expect: layer 0: `attn_q_norm.weight` has 1 numbers, where 8 were expected
 # expect: layer 1: `attn_k_norm.weight` has 7 numbers, where 8 were expected
 # expect: 4 heads cannot share 3 key-value heads
+# expect: the tensor `blk.0.attn_q_norm.weight` has a dimension of 9151314442816847880
+# expect: `qwen3.block_count` is 4278190082: the file is damaged
+# expect: `qwen3.embedding_length` is 2130706464: the file is damaged
+# expect: a GGUF alignment of 0

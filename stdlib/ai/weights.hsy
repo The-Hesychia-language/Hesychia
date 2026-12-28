@@ -289,11 +289,11 @@ priv manual fn read_gguf_map(owned map: fs.Map, path: &str) -> Weights raises Ll
     if "general.alignment" in meta:
         match &meta["general.alignment"]:
             case Meta.Int(v):
+                if v < 1 or v > 1048576:
+                    raise LlmError(reason=f"a GGUF alignment of {v}")
                 alignment = size(v)
             case _:
                 pass
-    if alignment == 0:
-        raise LlmError(reason="the GGUF alignment is 0")
     const start: size = (r.pos + alignment - 1) // alignment * alignment
     mut tensors: dict[str, Tensor] = dict[str, Tensor]()
     for info in infos:
@@ -312,9 +312,10 @@ priv manual fn placed(owned name: str, dtype: DType, owned shape: vector[u64], b
     for d in &shape:
         if d == 0 or d > u64(1) << 40:
             raise LlmError(reason=f"the tensor `{name}` has a dimension of {d}")
-        count = count * d
-        if count > u64(1) << 48:
+        # Tested before: the product may not fit.
+        if count > (u64(1) << 48) // d:
             raise LlmError(reason=f"the tensor `{name}` is too large")
+        count = count * d
     if shape[0] % u64(numbers) != 0:
         raise LlmError(reason=f"the rows of `{name}` are not whole blocks")
     const bytes: u64 = count // u64(numbers) * u64(block_bytes)

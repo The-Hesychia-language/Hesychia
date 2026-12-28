@@ -430,7 +430,7 @@ manual fn from_json(text: &str, bos: Optional[i64], eos: &vector[i64], add_bos: 
         case _:
             raise LlmError(reason="tokenizer.json: the model has no merge list")
     t.whole_words = flag_field(&model, "ignore_merges")
-    if bos is not None and bos >= 0:
+    if bos is not None and bos >= 0 and bos < i64(len(t.tokens)):
         t.bos = u32(bos)
     t.add_bos = add_bos and t.bos is not None
     for id in eos:
