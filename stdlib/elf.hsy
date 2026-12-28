@@ -190,7 +190,8 @@ manual struct Note:
 # when its table is absent (a stripped binary has no `.symtab`, an object file no segments).
 # `dynamic` holds the entries of the dynamic section (empty in a static binary or an object
 # file), read through `PT_DYNAMIC`, or the `.dynamic` section when there are no segments;
-# `notes` the notes of the note sections, or of the `PT_NOTE` segments when there are none.
+# `notes` the notes of the note sections, or of the `PT_NOTE` segments when there are none;
+# `relocations` those of the relocation sections, or of the dynamic section when there are none.
 manual struct Elf:
     header: Header
     sections: vector[Section]
@@ -199,6 +200,19 @@ manual struct Elf:
     dynamic_symbols: vector[Symbol]
     dynamic: vector[Dynamic]
     notes: vector[Note]
+    relocations: vector[Relocation]
+
+# A place the loader, or the linker for an object file, fills in: at the address `at` (in an object
+# file, an offset in the section `section`), from the address of `symbol` (`""` for none) and `addend`,
+# as `kind` says, a number whose meaning depends on the machine (`R_X86_64_JUMP_SLOT` is 7).
+# `section` is `""` when the file does not name it. `addend` is 0 where the file keeps it in the
+# place itself, as on 32-bit x86 and ARM.
+manual struct Relocation:
+    at: u64
+    kind: u32
+    symbol: str
+    addend: i64
+    section: str
 
 # A fatal parse problem: `at` the byte offset, `reason` what was wrong.
 manual struct ElfError:
@@ -627,6 +641,112 @@ priv manual fn parse_notes(data: &vector[u8], order: Order, segments: &vector[Se
                 parse_notes_at(data, order, s.offset, s.filesz, &mut out)
     return out
 
+# The value of the first entry of the dynamic section of this tag.
+priv manual fn dynamic_value(entries: &vector[Dynamic], owned tag: DynamicTag) -> Optional[u64]:
+    for d in entries:
+        if d.tag == tag:
+            return d.value
+    return None
+
+# A table of relocations: where it is and its size, whether each holds an addend, and where the
+# symbols they name and the names of these are.
+priv manual struct Places:
+    start: u64
+    length: u64
+    addends: bool
+    symbols: Optional[u64]
+    strings: u64
+    section: str
+
+# Adds the relocations of a table to `out`, stopping at the end of the file.
+priv manual fn parse_places(data: &vector[u8], width: Width, order: Order, machine: i64, table: &Places, out: &mut vector[Relocation]):
+    const wide: bool = width == Width.Bits64
+    const word: u64 = 8 if wide else 4
+    const entry: u64 = word * 3 if table.addends else word * 2
+    const total: u64 = u64(len(data))
+    if table.start > total:
+        return
+    const count: u64 = min(&table.length, total - table.start) // entry
+    for k in range(count):
+        const base: size = size(table.start + k * entry)
+        try:
+            mut at: u64 = 0
+            mut kind: u32 = 0
+            mut index: u64 = 0
+            mut addend: i64 = 0
+            if wide:
+                at = check read_u64(data, base, order)
+                const info: u64 = check read_u64(data, base + 8, order)
+                index = info >> 32
+                kind = u32.truncate(info)
+                if table.addends:
+                    addend = i64.reinterpret(check read_u64(data, base + 16, order))
+                if machine == 8 and order == Order.Little:
+                    # 64-bit MIPS writes the symbol, then the kinds a byte each, the first last.
+                    index = u64(check read_u32(data, base + 8, order))
+                    kind = u32(check read_u8(data, base + 15))
+            else:
+                at = u64(check read_u32(data, base, order))
+                const info: u64 = u64(check read_u32(data, base + 4, order))
+                index = info >> 8
+                kind = u32(info & 255)
+                if table.addends:
+                    addend = i64(i32.reinterpret(u32(check read_u32(data, base + 8, order))))
+            mut name: str = ""
+            if index > 0 and table.symbols is not None:
+                const record: u64 = table.symbols + index * (24 if wide else 16)
+                if record + 4 <= total:
+                    name = cstr(data, size(table.strings), size(check read_u32(data, size(record), order)))
+            out.push(Relocation(at=at, kind=kind, symbol=name, addend=addend, section=table.section.copy()))
+        except BinaryError as _e:
+            return
+
+priv manual fn parse_relocations(data: &vector[u8], width: Width, order: Order, machine: i64, segments: &vector[Segment], sections: &vector[Section], entries: &vector[Dynamic]) -> vector[Relocation]:
+    mut out: vector[Relocation] = []
+    for s in sections:
+        if s.kind != SectionKind.Rela and s.kind != SectionKind.Rel:
+            continue
+        mut table: Places = Places(start=s.offset, length=s.size, addends=s.kind == SectionKind.Rela, symbols=None, strings=0, section="")
+        if size(s.link) < len(sections) and s.link != 0:
+            const names: Section = sections[size(s.link)].copy()
+            if size(names.link) < len(sections):
+                table.symbols = names.offset
+                table.strings = sections[size(names.link)].offset
+        if size(s.info) < len(sections):
+            table.section = sections[size(s.info)].name.copy()
+        parse_places(data, width, order, machine, &table, &mut out)
+    if len(sections) > 0:
+        return out
+    # Without sections, as after `sstrip`: what the loader itself reads.
+    mut symbols: Optional[u64] = None
+    mut strings: u64 = 0
+    const symbols_at: Optional[u64] = dynamic_value(entries, DynamicTag.SymTab)
+    const strings_at: Optional[u64] = dynamic_value(entries, DynamicTag.StrTab)
+    if symbols_at is not None and strings_at is not None:
+        const found: Optional[u64] = file_offset(segments, strings_at)
+        if found is not None:
+            symbols = file_offset(segments, symbols_at)
+            strings = found
+    # DT_RELASZ, DT_RELSZ, and DT_PLTREL, which says what the table of DT_JMPREL holds: DT_RELA (7) or DT_REL.
+    const holds: Optional[u64] = dynamic_value(entries, DynamicTag.Unknown(20))
+    const with_addends: bool = holds is not None and holds == 7
+    const tables: vector[(DynamicTag, DynamicTag, bool)] = [(DynamicTag.Rela, DynamicTag.Unknown(8), True), (DynamicTag.Rel, DynamicTag.Unknown(18), False), (DynamicTag.JmpRel, DynamicTag.PltRelSz, with_addends)]
+    mut first: u64 = 0
+    mut last: u64 = 0
+    for t in &tables:
+        const at: Optional[u64] = dynamic_value(entries, t[0].copy())
+        const length: Optional[u64] = dynamic_value(entries, t[1].copy())
+        if at is not None and length is not None:
+            # On some machines, such as RISC-V, the table of all holds that of the calls.
+            if t[0] == DynamicTag.JmpRel and at >= first and at < last:
+                continue
+            first = at
+            last = at.wrapping_add(length)
+            const start: Optional[u64] = file_offset(segments, at)
+            if start is not None:
+                parse_places(data, width, order, machine, &Places(start=start, length=length, addends=t[2], symbols=symbols, strings=strings, section=""), &mut out)
+    return out
+
 priv manual fn parse_body(data: &vector[u8], width: Width, order: Order) -> Elf raises BinaryError:
     const kind_v: i64 = check read_u16(data, 16, order)
     const machine_v: i64 = check read_u16(data, 18, order)
@@ -666,7 +786,8 @@ priv manual fn parse_body(data: &vector[u8], width: Width, order: Order) -> Elf 
     const dynamic_symbols: vector[Symbol] = parse_symbols(data, width, order, &sections, SectionKind.DynSym)
     const dynamic: vector[Dynamic] = parse_dynamic(data, width, order, &segments, &sections)
     const notes: vector[Note] = parse_notes(data, order, &segments, &sections)
-    return Elf(header=header, sections=sections, segments=segments, symbols=symbols, dynamic_symbols=dynamic_symbols, dynamic=dynamic, notes=notes)
+    const relocations: vector[Relocation] = parse_relocations(data, width, order, machine_v, &segments, &sections, &dynamic)
+    return Elf(header=header, sections=sections, segments=segments, symbols=symbols, dynamic_symbols=dynamic_symbols, dynamic=dynamic, notes=notes, relocations=relocations)
 
 # Parses `data` into an `Elf`. Raises `ElfError` on a fatal problem (bad magic, a truncated
 # header, or a table pointing past the end of the data).
@@ -710,6 +831,52 @@ manual fn find_symbol(file: &Elf, name: &str) -> Optional[Symbol]:
         if s.name == name:
             return s.copy()
     return None
+
+# Where the program keeps the address of `name`, a function or a variable of another library: its
+# entry of the GOT, which the loader fills in, and which calls go through. `None` when the program
+# does not import it, or for a machine other than x86, ARM and RISC-V. In a position-independent
+# program (`Kind.Dyn`), it counts from where the program is loaded.
+manual fn got(file: &Elf, name: &str) -> Optional[u64]:
+    if file.header.kind == Kind.Rel or name == "":
+        return None
+    # The kinds of an entry for calls (`JUMP_SLOT`) and of one for any use (`GLOB_DAT`).
+    mut calls: u32 = 0
+    mut uses: u32 = 0
+    match &file.header.machine:
+        case Machine.X86:
+            calls = 7
+            uses = 6
+        case Machine.X86_64:
+            calls = 7
+            uses = 6
+        case Machine.Arm:
+            calls = 22
+            uses = 21
+        case Machine.Aarch64:
+            calls = 1026
+            uses = 1025
+        case Machine.RiscV:
+            # RISC-V has no `GLOB_DAT`: a plain address (`R_RISCV_64` or `_32`), in the GOT, which
+            # only the sections tell.
+            calls = 5
+            uses = 2 if file.header.width == Width.Bits64 else 1
+        case Machine.Unknown(_):
+            return None
+    mut found: Optional[u64] = None
+    for r in &file.relocations:
+        if r.symbol != name:
+            continue
+        if r.kind == calls:
+            return r.at
+        if r.kind == uses and found is None and (file.header.machine != Machine.RiscV or in_got(file, r.at)):
+            found = r.at
+    return found
+
+priv manual fn in_got(file: &Elf, at: u64) -> bool:
+    for s in &file.sections:
+        if s.name.starts_with(".got") and at >= s.addr and at - s.addr < s.size:
+            return True
+    return False
 
 # A field of a program header, for `Editor.set_segment_field`.
 manual enum SegmentField:

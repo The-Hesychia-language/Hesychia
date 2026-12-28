@@ -1,0 +1,50 @@
+from io import print
+import elf
+
+manual fn hex(at: Optional[u64]) -> str:
+    return "none" if at is None else f"0x{at:x}"
+
+manual fn show(file: &elf.Elf):
+    for r in &file.relocations:
+        print(f"{r.at:x} {r.kind} {r.symbol} {r.addend} {r.section}")
+    for name in ["puts", "free_like", "stdin_like", "run", ""]:
+        print(f"{name}: {hex(elf.got(file, &name))}")
+
+managed fn main():
+    # A library that calls `puts`, calls and points to `free_like`, and reads `stdin_like`.
+    data = embed_bytes("lib/std_elf_got.bin")
+    show(elf.parse(data))
+    # The same without its table of sections: what the loader reads says it all.
+    for i in range(40, 48):
+        data[i] = 0
+    data[60] = 0
+    data[61] = 0
+    show(elf.parse(data))
+    # An object file, whose places are in its sections.
+    show(elf.parse(embed_bytes("lib/std_elf_object.bin")))
+# expect: 5d8 6 stdin_like 0 
+# expect: 5e0 6 free_like 0 
+# expect: 600 7 puts 0 .got.plt
+# expect: puts: 0x600
+# expect: free_like: 0x5e0
+# expect: stdin_like: 0x5d8
+# expect: run: none
+# expect: : none
+# expect: 5d8 6 stdin_like 0 
+# expect: 5e0 6 free_like 0 
+# expect: 600 7 puts 0 
+# expect: puts: 0x600
+# expect: free_like: 0x5e0
+# expect: stdin_like: 0x5d8
+# expect: run: none
+# expect: : none
+# expect: 7 42 free_like -4 .text
+# expect: 17 2 .LC0 -4 .text
+# expect: 1c 4 puts -4 .text
+# expect: 26 4 free_like -4 .text
+# expect: 2d 42 stdin_like -4 .text
+# expect: puts: none
+# expect: free_like: none
+# expect: stdin_like: none
+# expect: run: none
+# expect: : none
