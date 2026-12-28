@@ -45,7 +45,7 @@ manual fn parse[R](text: &str, sep: &str = ",") -> vector[row(R)] raises CsvErro
     elif R == vector:
         return rows
     else:
-        return check structs[R](&rows)
+        return check structs[R, Compiled](&rows, &Compiled.Yes)
 
 # Each line of `text` cut into its fields. Empty lines are passed over.
 priv manual fn fields_of(text: &str, sep: &str) -> vector[vector[str]] raises CsvError:
@@ -106,8 +106,15 @@ priv manual fn records(rows: &vector[vector[str]]) -> vector[dict[str, str]] rai
 priv manual fn refused(reason: &str) -> CsvError:
     return CsvError(line=0, column="", reason=f"{reason}")
 
+# How a type that no cell holds is refused: when the program is compiled, for `parse` and
+# `to_text`, or when it runs, for `read_as` and `write_as`.
+priv manual enum Compiled:
+    Yes
+priv manual enum Running:
+    Yes
+
 # Sets `out` from the text of a cell.
-priv manual fn fill[T](out: &mut T, cell: &str) raises CsvError:
+priv manual fn fill[T, When](out: &mut T, cell: &str, when: &When) raises CsvError:
     comptime if T == str:
         out = cell.copy()
     elif T == bool:
@@ -150,8 +157,10 @@ priv manual fn fill[T](out: &mut T, cell: &str) raises CsvError:
             out = None
         else:
             mut one: item(T) = empty[item(T)]()
-            check fill(&mut one, cell)
+            check fill(&mut one, cell, when)
             out = one
+    elif When == Running:
+        raise refused("a table has only texts, numbers, `bool` and enums in its cells")
     else:
         comptime assert(False, "csv reads texts, numbers, `bool`, enums and `Optional` into the fields of a struct")
 
@@ -163,7 +172,7 @@ priv manual fn holds_optional[T](_slot: &T) -> bool:
         return False
 
 # The rows after the header, each read as an `R`.
-priv manual fn structs[R](rows: &vector[vector[str]]) -> vector[R] raises CsvError:
+priv manual fn structs[R, When](rows: &vector[vector[str]], when: &When) -> vector[R] raises CsvError:
     mut out: vector[R] = []
     if len(rows) == 0:
         return out
@@ -176,7 +185,7 @@ priv manual fn structs[R](rows: &vector[vector[str]]) -> vector[R] raises CsvErr
             const at: Optional[size] = header.find(&f.name)
             if at is not None:
                 try:
-                    check fill(&mut field(made, f), &rows[r][at])
+                    check fill(&mut field(made, f), &rows[r][at], when)
                 except CsvError as e:
                     raise CsvError(line=r + 1, column=f.name, reason=e.reason.copy())
             elif not f.has_default and not holds_optional(&field(made, f)):
@@ -185,7 +194,7 @@ priv manual fn structs[R](rows: &vector[vector[str]]) -> vector[R] raises CsvErr
     return out
 
 # The cell that `value` is written as.
-priv manual fn cell_of[T](value: &T) -> str:
+priv manual fn cell_of[T, When](value: &T, when: &When) -> str raises CsvError:
     comptime if T == str:
         return value.copy()
     elif T == bool:
@@ -201,9 +210,11 @@ priv manual fn cell_of[T](value: &T) -> str:
         const held: T = value.copy()
         if held is None:
             return ""
-        return cell_of(&held)
+        return check cell_of(&held, when)
     elif is_int(T) or is_float(T):
         return f"{value}"
+    elif When == Running:
+        raise refused("a table has only texts, numbers, `bool` and enums in its cells")
     else:
         comptime assert(False, "csv writes texts, numbers, `bool`, enums and `Optional` from the fields of a struct")
 
@@ -251,16 +262,22 @@ manual fn to_text[T](rows: &vector[T], sep: &str = ",") -> str raises CsvError:
         for row in rows:
             out += row_text(row, sep) + "\n"
     else:
-        mut names: vector[str] = []
-        comptime for f in fields(T):
-            names.push(f.name)
-        out += row_text(&names, sep) + "\n"
-        for r in range(len(rows)):
-            mut cells: vector[str] = []
-            comptime for f in fields(T):
-                cells.push(cell_of(&field(rows[r], f)))
-            out += row_text(&cells, sep) + "\n"
+        check write_structs(&mut out, rows, sep, &Compiled.Yes)
     return out
+
+priv manual fn write_structs[T, When](out: &mut str, rows: &vector[T], sep: &str, when: &When) raises CsvError:
+    mut names: vector[str] = []
+    comptime for f in fields(T):
+        names.push(f.name)
+    out += row_text(&names, sep) + "\n"
+    for r in range(len(rows)):
+        mut cells: vector[str] = []
+        comptime for f in fields(T):
+            try:
+                cells.push(check cell_of(&field(rows[r], f), when))
+            except CsvError as e:
+                raise CsvError(line=r + 2, column=f.name, reason=e.reason.copy())
+        out += row_text(&cells, sep) + "\n"
 
 # Writes `rows`, as `to_text` gives them.
 manual fn dump[T](rows: &vector[T], to: &File = stdout, sep: &str = ",") raises CsvError:
@@ -395,3 +412,36 @@ priv manual fn name_columns(header: &mut vector[str]):
             n += 1
         names.push(name)
     header = names
+
+# --- a format known when the program runs ---------------------------------------------------
+# What `fs.load` and `fs.save` use: they learn that a file is a table from its name, so a type no
+# table holds raises here, where `parse` and `to_text` refuse it when the program is compiled.
+
+# `text` read as a `T`: `vector[User]`, `vector[dict[str, str]]` or `vector[vector[str]]`. The
+# separator is the one `guess_sep` finds.
+manual fn read_as[T](text: &str) -> T raises CsvError:
+    comptime if T == vector[dict[str, str]]:
+        return check parse[dict](text, &guess_sep(text))
+    elif T == vector[vector[str]]:
+        return check parse[vector](text, &guess_sep(text))
+    elif T == vector:
+        comptime if is_struct(item(T)):
+            return check structs[item(T), Running](&check fields_of(text, &guess_sep(text)), &Running.Yes)
+        else:
+            raise refused("a table is read as a list of structs, `vector[User]`")
+    else:
+        raise refused("a table is read as a list of structs, `vector[User]`")
+
+# `rows`, one of the types `read_as` gives, as `to_text` writes them.
+manual fn write_as[T](rows: &T) -> str raises CsvError:
+    comptime if T == vector[dict[str, str]] or T == vector[vector[str]]:
+        return check to_text(rows)
+    elif T == vector:
+        comptime if is_struct(item(T)):
+            mut out: str = ""
+            check write_structs(&mut out, rows, ",", &Running.Yes)
+            return out
+        else:
+            raise refused("a table is written from a list of structs, `vector[User]`")
+    else:
+        raise refused("a table is written from a list of structs, `vector[User]`")

@@ -228,6 +228,7 @@ static int64_t hsy_net_open(const char* host, int32_t port, int type, bool bind_
 int64_t hsy_net_connect(const char* host, int32_t port, double seconds);
 int64_t hsy_net_listen(const char* host, int32_t port);
 int64_t hsy_net_accept(int64_t listener, double seconds);
+int64_t hsy_net_first(const int64_t* socks, size_t count, double seconds);
 int64_t hsy_net_udp(const char* host, int32_t port, double seconds);
 int hsy_net_send(int64_t s, const uint8_t* data, size_t n, const char* host, int32_t port);
 int64_t hsy_net_receive(int64_t s, uint8_t* out, size_t size);
@@ -235,6 +236,27 @@ const uint8_t* hsy_net_peer(int64_t s);
 const uint8_t* hsy_net_sender(void);
 void hsy_net_close(int64_t s);
 uint8_t* hsy_net_wrap(int64_t s);
+
+/* Which of `count` sockets, 60 at most, can be read first, `seconds` being waited; -1 for none. */
+int64_t hsy_net_first(const int64_t* socks, size_t count, double seconds) {
+#ifdef _WIN32
+    fd_set set;
+    FD_ZERO(&set);
+    for (size_t i = 0; i < count; i++) FD_SET((hsy_sock)socks[i], &set);
+    struct timeval limit;
+    limit.tv_sec = (long)seconds;
+    limit.tv_usec = (long)((seconds - (double)(long)seconds) * 1e6);
+    if (select(0, &set, NULL, NULL, &limit) <= 0) return -1;
+    for (size_t i = 0; i < count; i++) if (FD_ISSET((hsy_sock)socks[i], &set)) return (int64_t)i;
+#else
+    struct pollfd ends[60];
+    for (size_t i = 0; i < count; i++) ends[i] = (struct pollfd){ (int)socks[i], POLLIN, 0 };
+    /* A signal ends the wait early: the caller looks whether it asks to stop. */
+    if (poll(ends, (nfds_t)count, (int)(seconds * 1000.0)) <= 0) return -1;
+    for (size_t i = 0; i < count; i++) if (ends[i].revents) return (int64_t)i;
+#endif
+    return -1;
+}
 
 int64_t hsy_net_connect(const char* host, int32_t port, double seconds) {
     return hsy_net_open(host, port, SOCK_STREAM, false, seconds);

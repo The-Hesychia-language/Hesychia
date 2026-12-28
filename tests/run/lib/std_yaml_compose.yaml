@@ -1,0 +1,17 @@
+# A comment.
+version: "3.8"
+x-common: &common
+  restart: unless-stopped
+  environment: {MODE: prod, "DEBUG": 'no'}
+services:
+  web:
+    <<: *common
+    image: nginx:1.27   # with a tag
+    ports:
+    - "80:80"
+    - 443:443
+  db:
+    <<: *common
+    image: postgres
+    restart: always
+    replicas: 2

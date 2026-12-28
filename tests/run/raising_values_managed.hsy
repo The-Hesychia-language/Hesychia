@@ -1,0 +1,48 @@
+from io import IoError, print
+
+# What a `managed` function raises is inferred, as a value too.
+manual fn retry[T, E](work: &fn() -> T raises E, times: i64) -> T raises E:
+    for _ in range(times - 1):
+        try:
+            return check work()
+        except _:
+            print("again")
+    return check work()
+
+managed fn half(n: i32) -> i32:
+    if n > 2:
+        raise IoError(path="", reason="too large")
+    return n // 2
+
+managed fn wrong() -> i32:
+    return half(9)
+
+managed fn apply(f: fn(i32) -> i32 raises IoError) -> i32:
+    return f(8)
+
+managed fn plain(n: i32) -> i32:
+    return n
+
+managed fn main():
+    try:
+        print(f"{retry(wrong, 3)}")
+    except IoError as e:
+        print(e.reason)
+    try:
+        print(f"{retry(lambda () -> i32: half(4), 2)}")
+    except IoError as e:
+        print(e.reason)
+    print(f"{retry(lambda () -> i32: 4, 2)}")
+    print(f"{apply(plain)}")
+    try:
+        print(f"{apply(half)}")
+    except IoError as e:
+        print(e.reason)
+# expect: again
+# expect: again
+# expect: too large
+# expect: again
+# expect: too large
+# expect: 4
+# expect: 8
+# expect: too large

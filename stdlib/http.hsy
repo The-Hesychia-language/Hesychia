@@ -8,26 +8,38 @@
 # Whatever its status, what the server answers is a `Response`: a 404 is an answer, not an
 # error. A request that gets no answer (no connection, a rejected certificate, a timeout, a
 # body over `limit`, a broken answer) raises `HttpError`. A program that uses `http` is linked
-# with OpenSSL, as `https://` addresses need it (see `net.connect_tls`).
+# with OpenSSL, as `https://` addresses need it (see `net.connect_tls`), and with zlib.
+#
+# Answers are asked for compressed by gzip, and `Response.body` holds them uncompressed: `limit`
+# counts the uncompressed bytes.
 #
 # `receive` and `respond` are the other side: a program that answers a browser, as a tool whose
 # window is a page does (see "answering requests" below).
 
+import archive
+import csv
+import html
 import io
+import json
+import log
+import os
 import time
 import net
 import url
 from io import File, IoError
 from url import Url, Scheme, UrlError
+from json import Value as Json
 
 # What a request's body is unless `content_type=` says otherwise: a form, as
 # `"q=" + url.encode(term)` builds one.
 comptime FORM: str = "application/x-www-form-urlencoded"
 
-# A request that got no answer: why, and the address it was for.
+# A request that got no answer: why, and the address it was for. From `call`, which wants an
+# answer of its own kind, `status` is that of the answer refused; `None` when there was none.
 manual struct HttpError:
     url: str
     reason: str
+    status: Optional[Status] = None
 
 # The status of an answer: the common ones by name, any other as `Other(code)`.
 # `http.code(status)` gives the number.
@@ -50,11 +62,13 @@ manual enum Status:
 
 # What the server answered. Header names are in lowercase; a header sent twice has its values
 # joined with ", ". `final_url` is the address the answer came from, after redirects.
+#
+# A function given to `serv` can make one, to choose the status: `http.Response(status=http.Status.NotFound)`.
 manual struct Response:
     status: Status
-    headers: dict[str, str]
-    final_url: str
-    body: vector[u8]
+    headers: dict[str, str] = {}
+    final_url: str = ""
+    body: vector[u8] = []
 
 # The number of a status: 200 for `Status.Ok`.
 manual fn code(status: &Status) -> i64:
@@ -116,6 +130,10 @@ manual fn media_type(response: &Response) -> str:
 # with an endless header.
 priv comptime HEAD_LIMIT: size = 65536
 
+# The same for what a body holds between its pieces: a byte less, as `read_line` takes a full
+# HEAD_LIMIT for the start of an answer, where a closed connection means that none came.
+priv comptime PIECE_LIMIT: size = HEAD_LIMIT - 1
+
 # What a connection that closed before sending a byte raises: on a kept connection, the
 # server had closed it while idle, and the request is sent again on a new one.
 priv manual fn no_answer() -> str:
@@ -143,7 +161,7 @@ priv manual fn read_line(conn: &File, budget: &mut size) -> str raises IoError:
         if len(got) == 0:
             if len(line) == 0 and budget == HEAD_LIMIT:
                 raise IoError(path="", reason=no_answer())
-            raise broken("the connection closed in the headers")
+            raise broken("the connection closed before the end of the answer")
         if budget == 0:
             raise broken(f"the headers are longer than {HEAD_LIMIT} bytes")
         budget -= 1
@@ -235,25 +253,30 @@ priv manual fn hex_digit(b: u8) -> Optional[size]:
         return size(b - 55)
     return None
 
+# The size that comes before a piece of body, in hex, 0 before its end; past `limit`, raises.
+priv manual fn read_size(conn: &File, budget: &mut size, limit: size) -> size raises IoError:
+    const line: str = check read_line(conn, budget)
+    mut n: size = 0
+    mut digits: size = 0
+    mut i: size = 0
+    while i < byte_len(line) and hex_digit(line.byte(i)) is not None:
+        const digit: Optional[size] = hex_digit(line.byte(i))
+        if digit is not None:
+            if n > limit:
+                raise broken(f"the body is larger than {limit} bytes")
+            n = n * 16 + digit
+        digits += 1
+        i += 1
+    if digits == 0:
+        raise broken(f"not the size of a piece of body: {line}")
+    return n
+
 # A body sent in pieces, each after its size in hex: "1a\r\n...\r\n0\r\n\r\n".
 priv manual fn read_chunks(conn: &File, body: &mut vector[u8], limit: size) raises IoError:
-    mut budget: size = HEAD_LIMIT
+    mut budget: size = PIECE_LIMIT
     mut last: bool = False
     while not last:
-        const line: str = check read_line(conn, &mut budget)
-        mut n: size = 0
-        mut digits: size = 0
-        mut i: size = 0
-        while i < byte_len(line) and hex_digit(line.byte(i)) is not None:
-            const digit: Optional[size] = hex_digit(line.byte(i))
-            if digit is not None:
-                if n > limit:
-                    raise broken(f"the body is larger than {limit} bytes")
-                n = n * 16 + digit
-            digits += 1
-            i += 1
-        if digits == 0:
-            raise broken(f"not the size of a piece of body: {line}")
+        const n: size = check read_size(conn, &mut budget, limit)
         if n == 0:
             last = True
         else:
@@ -261,14 +284,35 @@ priv manual fn read_chunks(conn: &File, body: &mut vector[u8], limit: size) rais
             const end: str = check read_line(conn, &mut budget)
             if byte_len(end) > 0:
                 raise broken("a piece of body is longer than its size")
-            budget = HEAD_LIMIT
+            budget = PIECE_LIMIT
     # Trailers, which come as headers, and are left.
     mut trailers: dict[str, str] = dict[str, str]()
     check read_headers(conn, &mut trailers, &mut budget)
 
+# The body before the server compressed it by gzip, and `headers` as they would be then; any other
+# body as it is. `Content-Encoding` and `Content-Length` told of the compressed one.
+priv manual fn unzipped(owned body: vector[u8], headers: &mut dict[str, str], limit: size) -> vector[u8] raises IoError:
+    const coding: Optional[str] = headers.get(&"content-encoding")
+    if coding is None:
+        return body
+    const name: str = coding.strip().lower()
+    if name != "gzip" and name != "x-gzip":
+        return body
+    try:
+        const out: vector[u8] = check archive.decompress(&body, limit)
+        headers.remove(&"content-encoding")
+        headers.remove(&"content-length")
+        return out
+    except archive.ArchiveError as e:
+        if e.reason.contains("limit"):
+            raise broken(f"the body is larger than {limit} bytes")
+        raise broken("the compressed body is cut or damaged")
+
 # The answer that comes on `conn` to a request of `verb`, and whether the connection can take
-# another request: an HTTP/1.1 answer whose end was known, without `Connection: close`.
-priv manual fn read_response(conn: &File, verb: &str, address: &str, limit: size) -> (Response, bool) raises IoError:
+# another request: an HTTP/1.1 answer whose end was known, without `Connection: close`. With
+# `streamed`, the body of an answer that is no redirect is left on the connection; with `unpacked`,
+# one compressed by gzip is given as it was before.
+priv manual fn read_response(conn: &File, verb: &str, address: &str, limit: size, streamed: bool, unpacked: bool) -> (Response, bool) raises IoError:
     mut budget: size = HEAD_LIMIT
     mut n: i64 = 100
     mut headers: dict[str, str] = dict[str, str]()
@@ -281,6 +325,8 @@ priv manual fn read_response(conn: &File, verb: &str, address: &str, limit: size
         headers = dict[str, str]()
         check read_headers(conn, &mut headers, &mut budget)
     mut body: vector[u8] = []
+    if streamed and not is_redirect(n):
+        return (Response(status=status_of(n), headers=headers, final_url=address.copy(), body=body), False)
     if verb != "HEAD" and n != 204 and n != 304:
         const coding: Optional[str] = headers.get(&"transfer-encoding")
         const length: Optional[str] = headers.get(&"content-length")
@@ -292,6 +338,8 @@ priv manual fn read_response(conn: &File, verb: &str, address: &str, limit: size
         else:
             check read_body(conn, &mut body, None, limit)
             reusable = False
+        if unpacked and len(body) > 0:
+            body = check unzipped(body, &mut headers, limit)
     const connection: Optional[str] = headers.get(&"connection")
     if connection is not None and connection.lower().contains("close"):
         reusable = False
@@ -629,6 +677,8 @@ priv manual struct Ask:
     redirects: i64
     limit: size
     verify: bool
+    # Whether the body is left to read on the connection, which the session then holds.
+    streamed: bool = False
 
 # Headers `http` writes itself, which a request cannot give: each with what to use instead.
 priv manual fn managed_header(lower: &str) -> Optional[str]:
@@ -639,7 +689,7 @@ priv manual fn managed_header(lower: &str) -> Optional[str]:
     if lower == "cookie":
         return "cookies come from the session: see `Session.set_cookie`"
     if lower == "accept-encoding":
-        return "`http` reads no compressed answer"
+        return "`http` asks for compressed answers itself, and gives their body uncompressed"
     return None
 
 # The headers of a request: the session's, then the request's in their place, name for name
@@ -703,13 +753,16 @@ priv manual fn without_credentials(headers: &vector[(str, str)]) -> vector[(str,
     return kept
 
 # Writes one request to `conn`.
-priv manual fn send(conn: &File, s: &Session, verb: &str, u: &Url, body: &vector[u8], content_type: &str, headers: &vector[(str, str)]) raises IoError:
+priv manual fn send(conn: &File, s: &Session, verb: &str, u: &Url, body: &vector[u8], content_type: &str, headers: &vector[(str, str)], packed: bool) raises IoError:
     const defaults: vector[(str, str)] = [("User-Agent", "hesychia-http"), ("Accept", "*/*")]
     mut head: str = f"{verb} {target_of(u)} HTTP/1.1\r\nHost: {host_of(u)}\r\n"
     for pair in &defaults:
         if not has_header(headers, &pair[0]):
             head += f"{pair[0]}: {pair[1]}\r\n"
-    head += "Accept-Encoding: identity\r\n"
+    if packed:
+        head += "Accept-Encoding: gzip\r\n"
+    else:
+        head += "Accept-Encoding: identity\r\n"
     for pair in headers:
         head += f"{pair[0]}: {pair[1]}\r\n"
     if s.single:
@@ -739,6 +792,9 @@ priv manual fn has_header(headers: &vector[(str, str)], name: &str) -> bool:
 priv manual fn exchange(s: &mut Session, ask: &Ask, verb: &str, u: &Url, body: &vector[u8], headers: &vector[(str, str)]) -> Response raises IoError:
     const to: str = place_of(u)
     const address: str = url.to_text(u)
+    # A piece of a file is asked for as it is: a piece of a compressed one cannot be read. A
+    # streamed answer too, which is read as it comes.
+    const packed: bool = not ask.streamed and not has_header(headers, "Range")
     mut conn: Optional[File] = None
     if s.conn_to == to and len(s.conns) > 0:
         conn = s.conns.pop()
@@ -750,9 +806,9 @@ priv manual fn exchange(s: &mut Session, ask: &Ask, verb: &str, u: &Url, body: &
         # later in the answer is raised.
         mut written: bool = False
         try:
-            check send(&conn, s, verb, u, body, &ask.content_type, headers)
+            check send(&conn, s, verb, u, body, &ask.content_type, headers, packed)
             written = True
-            const (response, reusable): (Response, bool) = check read_response(&conn, verb, &address, ask.limit)
+            const (response, reusable): (Response, bool) = check read_response(&conn, verb, &address, ask.limit, ask.streamed, packed)
             if reusable and not s.single:
                 s.conns.push(conn)
                 s.conn_to = to.copy()
@@ -761,9 +817,12 @@ priv manual fn exchange(s: &mut Session, ask: &Ask, verb: &str, u: &Url, body: &
             if written and e.reason != no_answer():
                 raise e
     const fresh: File = check open(u, ask.timeout, ask.verify)
-    check send(&fresh, s, verb, u, body, &ask.content_type, headers)
-    const (response, reusable): (Response, bool) = check read_response(&fresh, verb, &address, ask.limit)
-    if reusable and not s.single:
+    check send(&fresh, s, verb, u, body, &ask.content_type, headers, packed)
+    const (response, reusable): (Response, bool) = check read_response(&fresh, verb, &address, ask.limit, ask.streamed, packed)
+    if ask.streamed:
+        # Taken by `post_stream`, never by another request: `conn_to` stays empty.
+        s.conns.push(fresh)
+    elif reusable and not s.single:
         s.conns.push(fresh)
         s.conn_to = to
     return response
@@ -861,6 +920,284 @@ manual fn patch(address: &str, body: &vector[u8], content_type: &str = FORM, hea
 manual fn delete(address: &str, headers: &dict[str, str] = {}, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Response raises HttpError:
     mut s: Session = single()
     return check s.delete(address, headers, timeout, redirects, limit, verify)
+
+# --- an API in one call -----------------------------------------------------------------------
+
+# What `call` asks for: `Get` reads, `Post` creates, `Put` and `Patch` change, `Delete` removes.
+manual enum Verb:
+    Get
+    Post
+    Put
+    Patch
+    Delete
+
+# Asks an API that speaks JSON, and gives its answer as a `T`:
+#
+#     user = http.call[User]("https://api.site.com/users/1")
+#     made = http.call[User]("https://api.site.com/users", send=new_user, key=key)
+#
+# `T` is anything `json.parse` reads, a `json.Value` by default, or `str` for the text of the
+# answer as it is. `send` is anything `json.to_text` writes; with it, the request is a POST, and
+# a GET without, unless `verb=` says otherwise. `key` goes in `Authorization: Bearer`. The rest is
+# as for `get`.
+#
+# One request is made, whatever happens: only the program knows whether a second one is safe. An
+# answer that is not a success (200 to 299), or that does not fit `T`, raises `HttpError` with its
+# `status`, and what the server said in `reason`.
+manual fn call[T = Json, S = vector[str]](address: &str, send: &S = [], verb: Optional[Verb] = None, key: &Optional[Secret[str]] = None, headers: &dict[str, str] = {}, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> T raises HttpError:
+    mut all: dict[str, str] = headers.copy()
+    if key is not None and not names(headers, "authorization"):
+        all["Authorization"] = f"Bearer {key.revealed}"
+    if not names(headers, "accept"):
+        all["Accept"] = "application/json"
+    mut body: vector[u8] = []
+    mut sent: bool = True
+    comptime if S == vector[str]:
+        sent = len(send) > 0
+    if sent:
+        body = json.to_text(send).bytes()
+    mut how: Verb = Verb.Post if sent else Verb.Get
+    if verb is not None:
+        how = verb
+    const kind: str = "application/json"
+    mut s: Session = single()
+    mut answer: Response = empty[Response]()
+    match how:
+        case Verb.Get:
+            if sent:
+                raise HttpError(url=address.copy(), reason="a GET sends nothing: leave `send` out, or `verb`")
+            answer = check s.get(address, &all, timeout, redirects, limit, verify)
+        case Verb.Post:
+            answer = check s.post(address, &body, &kind, &all, timeout, redirects, limit, verify)
+        case Verb.Put:
+            answer = check s.put(address, &body, &kind, &all, timeout, redirects, limit, verify)
+        case Verb.Patch:
+            answer = check s.patch(address, &body, &kind, &all, timeout, redirects, limit, verify)
+        case Verb.Delete:
+            if sent:
+                raise HttpError(url=address.copy(), reason="a DELETE sends nothing: leave `send` out")
+            answer = check s.delete(address, &all, timeout, redirects, limit, verify)
+    const text: str = str.from_any_bytes(&answer.body)
+    const n: i64 = code(&answer.status)
+    if n < 200 or n > 299:
+        # The start of what it says: an error page can be long.
+        const said: str = text.strip()
+        const start: str = said[:300]
+        raise HttpError(url=answer.final_url.copy(), reason=f"answered {n}" if said == "" else f"answered {n}: {start}", status=answer.status.copy())
+    comptime if T == str:
+        return text
+    else:
+        comptime if T == Json:
+            # Nothing, as a 204 answers.
+            if text.strip() == "":
+                return json.Value.Null
+        try:
+            return check json.parse[T](&text)
+        except json.JsonError as e:
+            raise HttpError(url=answer.final_url.copy(), reason=f"the answer is not the one expected: {e.reason}", status=answer.status.copy())
+
+priv manual fn names(headers: &dict[str, str], lower: &str) -> bool:
+    for name in headers.keys():
+        if name.lower() == lower:
+            return True
+    return False
+
+# --- a page in one call ----------------------------------------------------------------------
+
+# A page of the web. `url` is where it was in the end, after redirects, `text` what a reader sees.
+# `links` are the addresses it leads to and `images` those it shows, each once, whole and in the
+# order of the page; those that are not `http://` or `https://`, such as `mailto:`, are left out.
+manual struct Page:
+    url: str
+    title: str
+    text: str
+    links: vector[str]
+    images: vector[str]
+
+# The page at `address`, read: `http.page("https://example.com").title`. The options are those of
+# `get`. An answer that is not a success, or is no page of HTML, raises `HttpError` with its `status`.
+manual fn page(address: &str, headers: &dict[str, str] = {}, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Page raises HttpError:
+    const answer: Response = check get(address, headers, timeout, redirects, limit, verify)
+    const n: i64 = code(&answer.status)
+    if n < 200 or n > 299:
+        raise HttpError(url=answer.final_url.copy(), reason=f"answered {n}", status=answer.status.copy())
+    const kind: str = media_type(&answer)
+    if kind != "" and kind != "text/html" and kind != "application/xhtml+xml":
+        raise HttpError(url=answer.final_url.copy(), reason=f"not a page: `{kind}`", status=answer.status.copy())
+    # Old pages are not in UTF-8.
+    const bytes: vector[u8] = csv.decode(&answer.body).bytes()
+    mut out: Page = Page(url=answer.final_url.copy(), title=html.title(&bytes), text=html.text(&bytes), links=[], images=[])
+    mut seen: set[str] = set[str]()
+    mut shown: set[str] = set[str]()
+    try:
+        mut base: Url = check url.parse(&answer.final_url)
+        mut moved: bool = False
+        for tag in html.tags(&bytes):
+            const href: Optional[str] = html.attribute(&tag, "href")
+            if tag.name == "base" and href is not None and not moved:
+                # What the links of the page start from, when it is not its own address.
+                try:
+                    base = check url.join(&base, &href.strip())
+                    moved = True
+                except UrlError as _:
+                    pass
+            elif (tag.name == "a" or tag.name == "area") and href is not None:
+                add_address(&base, &href, &mut out.links, &mut seen)
+            elif tag.name == "img" or tag.name == "source":
+                const source: Optional[str] = html.attribute(&tag, "src")
+                # The `src` of a `source` is a film or a sound: only its `srcset` holds pictures.
+                if source is not None and tag.name == "img":
+                    add_address(&base, &source, &mut out.images, &mut shown)
+                for each in html.srcset(&tag):
+                    add_address(&base, &each, &mut out.images, &mut shown)
+    except UrlError as e:
+        raise HttpError(url=answer.final_url.copy(), reason=e.reason.copy(), status=answer.status.copy())
+    return out
+
+# Adds the address `link` stands for on a page at `base`, without its `#part`, unless it is `seen`.
+priv manual fn add_address(base: &Url, link: &str, out: &mut vector[str], seen: &mut set[str]):
+    if link.strip() == "":
+        return
+    try:
+        mut whole: Url = check url.join(base, &link.strip())
+        if whole.scheme != Scheme.Http and whole.scheme != Scheme.Https:
+            return
+        whole.fragment = ""
+        const text: str = url.to_text(&whole)
+        if text not in seen:
+            seen.add(text.copy())
+            out.push(text)
+    except UrlError as _:
+        # An address that is none leads nowhere.
+        pass
+
+# --- an answer read as it comes ----------------------------------------------------------------
+
+# An answer whose body is read line by line, as the server sends it: what `post_stream` gives.
+# The connection closes with it.
+manual struct Stream:
+    status: Status
+    # Names in lowercase, as in a `Response`.
+    headers: dict[str, str]
+    # The address after redirects.
+    final_url: str
+    priv conn: File
+    # Bytes read and not given yet: `ready`, from `at`.
+    priv ready: vector[u8]
+    priv at: size
+    # What is left of the piece of body being read, or of the body; `None` for one that lasts
+    # until the connection closes.
+    priv left: Optional[size]
+    # Whether the body comes in pieces, each after its size.
+    priv pieces: bool
+    priv ended: bool
+    priv limit: size
+
+    # The next line, without its end, as soon as it has come; `None` after the last. A line over
+    # `limit` bytes, a silence over `timeout` or a connection cut before the end of the body
+    # raises.
+    method line(&mut self) -> Optional[str] raises HttpError:
+        try:
+            return check next_line(self)
+        except IoError as e:
+            self.ended = True
+            raise HttpError(url=self.final_url.copy(), reason=e.reason.copy())
+
+priv manual fn next_line(s: &mut Stream) -> Optional[str] raises IoError:
+    mut line: vector[u8] = []
+    while True:
+        while s.at < len(s.ready):
+            const b: u8 = s.ready[s.at]
+            s.at += 1
+            if b == 10:
+                if len(line) > 0 and line[len(line) - 1] == 13:
+                    line.pop()
+                return str.from_any_bytes(&line)
+            if len(line) == s.limit:
+                raise broken(f"a line is longer than {s.limit} bytes")
+            line.push(b)
+        if not check read_more(s):
+            if len(line) > 0:
+                return str.from_any_bytes(&line)
+            return None
+
+# Waits for the next bytes of the body, into `ready`; False once it has ended.
+priv manual fn read_more(s: &mut Stream) -> bool raises IoError:
+    if s.ended:
+        return False
+    mut budget: size = PIECE_LIMIT
+    mut wanted: size = 65536
+    mut left: Optional[size] = s.left
+    if left is not None:
+        mut count: size = left
+        if count == 0 and s.pieces:
+            count = check read_size(&s.conn, &mut budget, 1 << 40)
+            if count == 0:
+                mut trailers: dict[str, str] = dict[str, str]()
+                check read_headers(&s.conn, &mut trailers, &mut budget)
+        if count == 0:
+            s.ended = True
+            return False
+        if count < wanted:
+            wanted = count
+        left = count
+    const piece: vector[u8] = check io.sys_read(&s.conn, wanted)
+    if len(piece) == 0:
+        if left is not None:
+            raise broken("the connection closed before the end of the body")
+        s.ended = True
+        return False
+    if left is not None:
+        const rest: size = left - len(piece)
+        if rest == 0 and s.pieces:
+            const end: str = check read_line(&s.conn, &mut budget)
+            if byte_len(end) > 0:
+                raise broken("a piece of body is longer than its size")
+        left = rest
+    s.left = left
+    s.ready = piece
+    s.at = 0
+    return True
+
+# The answer to a POST of `body` to `address`, as `post` gives one, but for its body, read line
+# by line as the server sends it, for one that answers little by little (events, a language
+# model, a log):
+#
+#     answer = http.post_stream(address, body, content_type="application/json")
+#     while True:
+#         line = answer.line()
+#         if line is None:
+#             break
+#         print(line)
+#
+# `timeout` limits each wait, not the whole answer, and `limit` the length of a line.
+manual fn post_stream(address: &str, body: &vector[u8], content_type: &str = FORM, headers: &dict[str, str] = {}, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Stream raises HttpError:
+    mut s: Session = single()
+    const ask: Ask = Ask(verb="POST", body=body.copy(), content_type=content_type.copy(), headers=headers.copy(), timeout=timeout, redirects=redirects, limit=limit, verify=verify, streamed=True)
+    const head: Response = check request(&mut s, &ask, address)
+    const n: i64 = code(&head.status)
+    mut pieces: bool = False
+    mut left: Optional[size] = None
+    mut ended: bool = n == 204 or n == 304
+    const coding: Optional[str] = header(&head, "transfer-encoding")
+    const length: Optional[str] = header(&head, "content-length")
+    if coding is not None and coding.lower().contains("chunked"):
+        pieces = True
+        left = 0
+    elif length is not None:
+        try:
+            left = check length_of(&length)
+        except IoError as e:
+            raise HttpError(url=head.final_url.copy(), reason=e.reason.copy())
+    # A redirect given as it is was read whole, its connection closed.
+    mut ready: vector[u8] = []
+    if is_redirect(n):
+        ready = head.body.copy()
+        ended = True
+    const conn: Optional[File] = s.conns.pop()
+    if conn is None:
+        panic("http: a streamed answer without its connection")
+    return Stream(status=head.status.copy(), headers=head.headers.copy(), final_url=head.final_url.copy(), conn=conn, ready=ready, at=0, left=left, pieces=pieces, ended=ended, limit=limit)
 
 # --- answering requests ----------------------------------------------------------------------
 # A server for a page on this machine, over a listener of `net`:
@@ -1024,3 +1361,89 @@ manual fn is_local(request: &Request) -> bool:
         known = known or lower == name or lower.starts_with(&(name + ":"))
     const origin: Optional[str] = request.headers.get("origin")
     return known and (origin is None or origin.lower() == "http://" + lower)
+
+# --- a server in one call --------------------------------------------------------------------
+
+# Answers the requests that come to `port` with what `answer` gives for each, until the program is
+# asked to stop, by Ctrl-C or by the system:
+#
+#     managed fn answer(request: http.Request) -> User:
+#         return find_user(request.path)
+#
+#     http.serv(answer, port=8080)
+#
+# A `str` is sent as a page of HTML: what comes from outside goes through `html.escape` first. A
+# `Response` is sent as it is, to choose the status and the headers. An `Optional` that is `None` is
+# "404 Not Found". Anything else that `json.to_text` writes is sent as JSON.
+#
+# Requests are answered one at a time, each in its turn: `answer` never runs twice at once, and a slow
+# one makes the others wait. When `answer` raises, the client is told "500 Internal Server Error" and
+# nothing more, what was raised goes to `log.error`, and the server goes on. A client is waited for
+# `timeout` seconds at each step, and a body over `limit` bytes is refused.
+#
+# Only programs of this machine can ask, unless `host` is the address of a network, `"0.0.0.0"` for
+# all; and requests that the page of another site makes a browser send are refused, as `is_local`
+# tells them. On a network, anyone who reaches the port can ask, and what goes through is not
+# encrypted: put it behind a server made for that.
+manual fn serv[T, E](answer: &fn(&Request) -> T raises E, port: i32, host: &str = "127.0.0.1", timeout: f64 = 5.0, limit: size = 52428800) raises IoError:
+    const listener: net.Listener = check net.listen(host, port, timeout=timeout)
+    const local: bool = host == "127.0.0.1" or host == "localhost" or host == "::1"
+    mut waiting: net.Waiting = net.Waiting()
+    while not os.stopping():
+        # A client that leaves or breaks the rules ends its own request only.
+        try:
+            const conn: Optional[File] = check net.accept_speaking(&listener, &mut waiting, 0.5)
+            if conn is None:
+                continue
+            const request: Optional[Request] = check receive(&conn, limit)
+            if request is None:
+                continue
+            if local and not is_local(&request):
+                check respond(&conn, &"this server answers its own machine only".bytes(), content_type="text/plain; charset=utf-8", status=Status.Forbidden)
+                continue
+            const given: Optional[Made[T]] = made(answer, &request)
+            if given is None:
+                check respond(&conn, &"Internal Server Error".bytes(), content_type="text/plain; charset=utf-8", status=Status.ServerError)
+                continue
+            check send_value(&conn, &given.value)
+        except IoError as _:
+            pass
+
+# What `answer` made, which may be an `Optional` of its own.
+priv manual struct Made[T]:
+    value: T
+
+# What `answer` gives for `request`, or `None` when it raised, once logged. Whoever runs the server
+# may read the reason: the client may not.
+priv manual fn made[T, E](answer: &fn(&Request) -> T raises E, request: &Request) -> Optional[Made[T]]:
+    try:
+        return Made(value=check answer(request))
+    except e:
+        mut fields: dict[str, str] = dict()
+        comptime if is_writable(E):
+            fields["raised"] = f"{e}"
+        log.error(f"no answer to {request.verb} {request.path}", &fields)
+        return None
+
+# Answers with `value`, as `serv` says.
+priv manual fn send_value[T](conn: &File, value: &T) raises IoError:
+    comptime if T == str:
+        check respond(conn, &value.bytes())
+    elif T == Response:
+        mut kind: str = "text/html; charset=utf-8"
+        mut others: dict[str, str] = dict()
+        for name in &value.headers:
+            const lower: str = name.lower()
+            if lower == "content-type":
+                kind = value.headers[name].copy()
+            elif lower != "content-length" and lower != "connection" and lower != "transfer-encoding":
+                others[name.copy()] = value.headers[name].copy()
+        check respond(conn, &value.body, content_type=&kind, status=value.status.copy(), headers=&others)
+    elif T == Optional:
+        const held: T = value.copy()
+        if held is None:
+            check respond(conn, &"not found".bytes(), content_type="text/plain; charset=utf-8", status=Status.NotFound)
+        else:
+            check send_value(conn, &held)
+    else:
+        check respond(conn, &json.to_text(value).bytes(), content_type="application/json")

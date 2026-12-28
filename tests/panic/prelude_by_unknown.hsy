@@ -1,0 +1,11 @@
+from io import print
+
+managed struct User:
+    name: str
+    age: i64
+
+# A field that does not exist is a mistake of the program: it stops, and says which there are.
+managed fn main():
+    users = [User(name="Al", age=4)]
+    print(f"{len(sorted(users, by="aeg"))}")
+# stderr: no field `aeg`: there are `name`, `age`

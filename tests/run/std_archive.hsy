@@ -1,0 +1,122 @@
+from io import print
+import archive
+import fs
+
+managed fn read(path: str) -> str:
+    return str.from_any_bytes(fs.read_bytes(path))
+
+managed fn write(path: str, text: str):
+    fs.write_bytes(path, text.bytes())
+
+# Checks that `create` then `extract` give back the same tree, in each format.
+managed fn round_trip(folder: str, name: str):
+    path = fs.join(folder, name)
+    print(f"{name}: {archive.create(path, fs.join(folder, "site"))} files")
+    for entry in archive.list(path):
+        print(f"  {entry.kind} {entry.path} {entry.size}")
+    into = fs.join(folder, "out-" + name)
+    archive.extract(path, into)
+    print("  " + read(fs.join(into, "site/page/été.txt")))
+    print(f"  {fs.read_bytes(fs.join(into, "site/blob")) == fs.read_bytes(fs.join(folder, "site/blob"))} {fs.kind(fs.join(into, "site/empty"), fs.Kind.Dir)}")
+
+managed fn refused(path: str, into: str):
+    try:
+        archive.extract(path, into)
+        print("extracted")
+    except archive.ArchiveError as e:
+        print(f"{e.path}: {e.reason}")
+    print(f"  written: {fs.exists(into)}")
+
+managed fn reads(data: vector[u8], limit: size):
+    try:
+        archive.decompress(data, limit=limit)
+    except archive.ArchiveError as e:
+        print(e.reason)
+
+managed fn main():
+    scratch = fs.temp_dir()
+    folder = scratch.path()
+    site = fs.join(folder, "site")
+    fs.make_dir(fs.join(site, "page"), parents=True)
+    fs.make_dir(fs.join(site, "empty"))
+    write(fs.join(site, "page/été.txt"), "summer")
+    digits = ""
+    for _ in range(4096):
+        digits += "0123456789"
+    blob = digits.bytes()
+    fs.write_bytes(fs.join(site, "blob"), blob)
+    round_trip(folder, "a.tar")
+    round_trip(folder, "a.tar.gz")
+    round_trip(folder, "a.zip")
+
+    # A file already there is kept, unless `overwrite=True`.
+    into = fs.join(folder, "out-a.zip")
+    write(fs.join(into, "site/page/été.txt"), "mine")
+    try:
+        archive.extract(fs.join(folder, "a.zip"), into)
+    except archive.ArchiveError as e:
+        print(f"{e.reason.contains("is already there")}")
+    print(read(fs.join(into, "site/page/été.txt")))
+    archive.extract(fs.join(folder, "a.zip"), into, overwrite=True)
+    print(read(fs.join(into, "site/page/été.txt")))
+
+    # Nothing is written of an archive that would write outside the folder, or too much.
+    above = fs.join(folder, "above.tgz")
+    fs.write_bytes(above, embed_bytes("lib/std_archive_above.tar.gz"))
+    refused(above, fs.join(folder, "in"))
+    link = fs.join(folder, "link.tgz")
+    fs.write_bytes(link, embed_bytes("lib/std_archive_link.tar.gz"))
+    refused(link, fs.join(folder, "in"))
+    try:
+        archive.extract(fs.join(folder, "a.zip"), fs.join(folder, "in"), limit=1000)
+    except archive.ArchiveError as e:
+        print(e.reason)
+    print(f"{fs.exists(fs.join(folder, "in"))}")
+    try:
+        archive.list(fs.join(folder, "site/a.rar"))
+    except archive.ArchiveError as e:
+        print(e.reason)
+
+    small = archive.compress(blob)
+    print(f"{len(blob)} {len(small) < 1000} {archive.decompress(small) == blob}")
+    reads(small, 1000)
+    reads(small[:50], 100000)
+    reads("not gzip".bytes(), 1000)
+# expect: a.tar: 2 files
+# expect:   Kind.Dir site 0
+# expect:   Kind.File site/blob 40960
+# expect:   Kind.Dir site/empty 0
+# expect:   Kind.Dir site/page 0
+# expect:   Kind.File site/page/été.txt 6
+# expect:   summer
+# expect:   True True
+# expect: a.tar.gz: 2 files
+# expect:   Kind.Dir site 0
+# expect:   Kind.File site/blob 40960
+# expect:   Kind.Dir site/empty 0
+# expect:   Kind.Dir site/page 0
+# expect:   Kind.File site/page/été.txt 6
+# expect:   summer
+# expect:   True True
+# expect: a.zip: 2 files
+# expect:   Kind.Dir site 0
+# expect:   Kind.File site/blob 40960
+# expect:   Kind.Dir site/empty 0
+# expect:   Kind.Dir site/page 0
+# expect:   Kind.File site/page/été.txt 6
+# expect:   summer
+# expect:   True True
+# expect: True
+# expect: mine
+# expect: summer
+# expect: ../evil: `..` above the folder: it would not stay within the folder
+# expect:   written: False
+# expect: door: a link to `/etc`, which may lead out of the folder
+# expect:   written: False
+# expect: the archive holds more than the limit of 1000 bytes: `limit=` raises it
+# expect: False
+# expect: the name of an archive ends with `.tar`, `.tar.gz`, `.tgz` or `.zip`
+# expect: 40960 True True
+# expect: it holds more than the limit of 1000 bytes: `limit=` raises it
+# expect: the compressed data is cut
+# expect: this is not compressed data, or it is damaged

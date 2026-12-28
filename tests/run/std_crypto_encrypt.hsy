@@ -1,0 +1,81 @@
+import binary
+import crypto
+from binary import BinaryError
+from crypto import Cipher, CryptoError, Curve
+from io import print
+
+manual fn refused(sealed: &vector[u8], key: &Secret[vector[u8]], cipher: Cipher = Cipher.Aes256Gcm) -> str:
+    try:
+        return f"read {len(check crypto.decrypt(sealed, key, cipher))}"
+    except CryptoError as e:
+        return e.reason.copy()
+
+manual fn run() raises BinaryError | CryptoError:
+    const key: Secret[vector[u8]] = crypto.random_key()
+    const other: Secret[vector[u8]] = crypto.random_key()
+    print(f"{key} {len(key.revealed)} {key == other}")
+    for cipher in [Cipher.Aes256Gcm, Cipher.ChaCha20]:
+        mut same: bool = True
+        for count in [0, 1, 15, 16, 17, 100000]:
+            const data: vector[u8] = binary.fill(7, size(count))
+            const sealed: vector[u8] = check crypto.encrypt(&data, &key, cipher)
+            same = same and len(sealed) == size(count) + 28 and check crypto.decrypt(&sealed, &key, cipher) == data
+        print(f"{same}")
+    const data: vector[u8] = "attack at dawn".bytes()
+    const sealed: vector[u8] = check crypto.encrypt(&data, &key)
+    print(f"{sealed == check crypto.encrypt(&data, &key)}")
+    # Any byte changed, the nonce and the tag included, another key, another cipher, a cut.
+    mut read: size = 0
+    for i in range(len(sealed)):
+        mut changed: vector[u8] = sealed.copy()
+        changed[i] ^= 1
+        if refused(&changed, &key).starts_with("read"):
+            read += 1
+    print(f"{read}")
+    print(refused(&sealed, &other))
+    print(f"{refused(&sealed, &key, Cipher.ChaCha20) == refused(&sealed, &other)} {refused(&sealed[0:40], &key) == refused(&sealed, &other)}")
+    print(refused(&sealed[0:27], &key))
+    print(refused(&sealed, &Secret(binary.fill(1, 16))))
+    # What another program encrypted (Python's `cryptography`).
+    const known: Secret[vector[u8]] = Secret(binary.fill(1, 32))
+    print(str.from_any_bytes(&check crypto.decrypt(&check binary.from_hex("2f6e1c523a89eb5546b3d16d267b6464c7aa82d13e737102c3093926fa79e8aa62648e94e68fa5"), &known)))
+    print(str.from_any_bytes(&check crypto.decrypt(&check binary.from_hex("2f6e1c523a89eb5546b3d16d1f3868e3e520a13d56c9e39f5fcd16afc4657b986b8b79b7ffd2adc5055537"), &known, Cipher.ChaCha20)))
+
+    # Ed25519: the second example of RFC 8032, then a key of its own.
+    const secret: Secret[vector[u8]] = Secret(check binary.from_hex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"))
+    const public: vector[u8] = check crypto.public_key(&secret, Curve.Ed25519)
+    const signature: vector[u8] = check crypto.sign_data(&[0x72], &secret)
+    print(binary.to_hex(&public))
+    print(binary.to_hex(&signature))
+    print(f"{crypto.verify_data(&[0x72], &signature, &public)} {crypto.verify_data(&[0x73], &signature, &public)} {crypto.verify_data(&[0x72], &signature[0:63], &public)} {crypto.verify_data(&[0x72], &public, &public)}")
+    const mine: Secret[vector[u8]] = crypto.new_key(Curve.Ed25519)
+    const signed: vector[u8] = check crypto.sign_data(&[], &mine)
+    print(f"{crypto.verify_data(&[], &signed, &check crypto.public_key(&mine, Curve.Ed25519))} {crypto.verify_data(&[], &signed, &public)}")
+    try:
+        check crypto.sign(&binary.fill(0, 32), &mine, Curve.Ed25519)
+    except CryptoError as e:
+        print(e.reason)
+
+manual fn main():
+    try:
+        check run()
+    except BinaryError as e:
+        print(f"unexpected: {e.reason}")
+    except CryptoError as e:
+        print(f"unexpected: {e.reason}")
+# expect: *** 32 False
+# expect: True
+# expect: True
+# expect: False
+# expect: 0
+# expect: another key, or data changed since it was encrypted
+# expect: True True
+# expect: 27 bytes: encrypted data has 28 at least
+# expect: a key to encrypt with has 32 bytes, not 16: `random_key` or `password_key` make one
+# expect: from python
+# expect: from python too
+# expect: 3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c
+# expect: 92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00
+# expect: True False False False
+# expect: True False
+# expect: Ed25519 signs whole data, not a digest: use `sign_data`

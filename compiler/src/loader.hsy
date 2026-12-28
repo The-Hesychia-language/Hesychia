@@ -12,7 +12,7 @@ from sources import Own, Files, collect
 from stdlib import PRELUDE, MODULES, stdlib_source
 from suggest import Closest, closest
 from project import Project, ProjectError
-from paths import file_in, join, parent
+from paths import file_in, join, one_spelling, parent
 
 manual struct Module:
     # Dotted name, such as `net.http` for `net/http.hsy`.
@@ -383,7 +383,7 @@ manual fn read(found: &Found, owned full: str, span: Span, importer: &str, open:
     if path is None:
         return Pending(name=full.copy(), shown=stdlib_path(&full), text=standard_text(&full, open), package=None)
     if open is not None:
-        const opened: Optional[str] = open.get(&path)
+        const opened: Optional[str] = open.get(&one_spelling(&path))
         if opened is not None:
             return Pending(name=full, shown=path, text=opened, package=found.package)
     mut text: Optional[str] = None

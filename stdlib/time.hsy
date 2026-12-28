@@ -45,6 +45,8 @@ priv extern fn win_frequency(out: ptr[i64]) -> i32
 priv extern fn win_file_time(out: ptr[i64])
 @symbol("Sleep")
 priv extern fn win_sleep(ms: u32)
+@symbol("hsy_local_time")
+priv extern fn c_local_time(t: i64, out: ptr[i64]) -> i32
 
 # Nanoseconds on a clock that only moves forward.
 priv manual fn steady_now() -> i64:
@@ -98,7 +100,13 @@ manual fn sleep(duration: f64, unit: Unit = Unit.S):
         while c_nanosleep(ptr(&wanted), ptr(&wanted)) != 0:
             pass
 
-# A day and a time, in UTC; written `2026/11/16 00:06:00`.
+# Where the hour of a date is read: in UTC, the same everywhere, or where this computer is, summer
+# time counted.
+manual enum Zone:
+    Utc
+    Local
+
+# A day and a time; written `2026/11/16 00:06:00`.
 manual struct Date(Show):
     year: i64
     month: i64
@@ -115,13 +123,19 @@ priv manual fn two(n: i64) -> str:
         return f"0{n}"
     return f"{n}"
 
-# The date of a timestamp in seconds, before 1970 when it is negative; by default now.
-manual fn date(t: Optional[f64] = None) -> Date:
+# The date of a timestamp in seconds, before 1970 when it is negative; by default now. It is
+# in UTC, unless `zone=time.Zone.Local`.
+manual fn date(t: Optional[f64] = None, zone: Zone = Zone.Utc) -> Date:
     const at: f64 = timestamp() if t is None else t
     mut seconds: i64 = i64(at)
     # The second a moment is in started before it, before 1970 too.
     if f64(seconds) > at:
         seconds -= 1
+    if zone == Zone.Local:
+        mut parts: vector[i64] = [0, 0, 0, 0, 0, 0]
+        # A year too far for the system stays in UTC.
+        if c_local_time(seconds, ptr(&parts[0])) == 0:
+            return Date(year=parts[0], month=parts[1], day=parts[2], hour=parts[3], minute=parts[4], second=parts[5])
     mut days: i64 = seconds // 86400
     mut rest: i64 = seconds % 86400
     # The division is towards zero: before 1970, back to the start of the day.
@@ -143,6 +157,49 @@ manual fn date(t: Optional[f64] = None) -> Date:
     if month <= 2:
         year += 1
     return Date(year=year, month=month, day=day, hour=rest // 3600, minute=rest % 3600 // 60, second=rest % 60)
+
+# The date of the timestamp `t` written as `format` says: `yyyy` or `yy`, `mm` or `m`, `dd` or `d`
+# as `parse` reads them, and in capitals the time, `HH` or `H`, `MM` or `M`, `SS` or `S`, one
+# letter for no zero in front. Every other character stands for itself. `zone` as for `date`.
+# Other counts of these letters, or `Y` and `D` in capitals, raise `TimeError`.
+manual fn format(t: f64, format: &str, zone: Zone = Zone.Utc) -> str raises TimeError:
+    const d: Date = date(t, zone)
+    mut out: str = ""
+    mut f: Scanner = scan.over(format)
+    while not f.at_end():
+        const letter: str = f.next()
+        mut value: i64 = 0
+        if letter == "y":
+            value = d.year
+        elif letter == "m":
+            value = d.month
+        elif letter == "d":
+            value = d.day
+        elif letter == "H":
+            value = d.hour
+        elif letter == "M":
+            value = d.minute
+        elif letter == "S":
+            value = d.second
+        elif letter != "Y" and letter != "D":
+            out += letter
+            continue
+        mut count: size = 1
+        while f.eat(&letter):
+            count += 1
+        if letter == "y" and count == 4:
+            # `-1` for the year before 0: no date `parse` reads, but a true one.
+            mut year: str = f"{value}"
+            while value >= 0 and byte_len(year) < 4:
+                year = "0" + year
+            out += year
+        elif letter == "y" and count == 2:
+            out += two((value % 100 + 100) % 100)
+        elif letter == "y" or letter == "Y" or letter == "D" or count > 2:
+            raise TimeError(reason=f"`{format}` is not a format: it takes `yyyy` or `yy`, `mm`, `dd` for the date, `HH`, `MM`, `SS` for the time")
+        else:
+            out += two(value) if count == 2 else f"{value}"
+    return out
 
 # --- reading dates -----------------------------------------------------------------------
 

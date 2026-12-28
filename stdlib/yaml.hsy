@@ -1,0 +1,1132 @@
+# yaml: YAML text to values and back (YAML 1.2), as Compose, Kubernetes, Ansible and most
+# continuous integration tools are set up with.
+#
+#     import yaml
+#
+#     config = yaml.parse[Config](text)            # a struct, as `json.parse` reads one
+#     manifests = yaml.parse_all[Manifest](text)   # several documents, separated by `---`
+#     text = yaml.to_text(config)
+#
+# Without a type, a document is a `json.Value`: YAML holds what JSON does, and `json.to_text`
+# writes it as JSON.
+#
+# Read: block and flow collections, the five kinds of texts, comments, several documents, anchors
+# (`&x`, `*x`) and merges (`<<`). Refused, with where and why: tags (`!vault`), but `!!str`; keys
+# that are not texts (`? `); a key given twice; tabs that indent; whole numbers past 2^53, which a
+# `json.Value` would round.
+#
+# As in YAML 1.2, only `true` and `false` are booleans: `no`, `on` and `yes` are texts. A number
+# that starts with 0, as `0644`, stays a text too: it is 420 in YAML 1.1 and 644 in 1.2.
+
+import io
+import json
+import math
+from io import File, IoError, print, stdout
+from json import JsonError, Value
+
+# Text that is not well-formed YAML, or a value that does not fit a struct. `line` and `column`
+# say where the text goes wrong, counted from 1 in characters; both are 0 when it is the value
+# that does not fit, and `reason` then starts with where: "services.web.ports: expected a list".
+manual struct YamlError:
+    line: size
+    column: size
+    reason: str
+
+# The most levels one value may be in, so that a text made for it does not exhaust the stack.
+priv comptime DEEPEST: size = 200
+
+# The most that aliases may copy, in values: a few lines that name each other would otherwise fill
+# the memory.
+priv comptime MOST_COPIED: size = 1000000
+
+# What a value costs to copy: itself, what it holds, and its text.
+priv manual fn weight(value: &Value) -> size:
+    mut sum: size = 1
+    match value:
+        case Value.Text(text):
+            sum += byte_len(text) // 64
+        case Value.List(items):
+            for i in range(len(items)):
+                sum += weight(&items[i])
+        case Value.Object(entries):
+            for _key, item in entries.items():
+                sum += 1 + weight(&item)
+        case _:
+            pass
+    return sum
+
+# --- reading ------------------------------------------------------------------------------
+
+# The text and the place in it. `start` is where the line being read starts, so that `at - start` is
+# the column, from 0, which gives YAML its structure.
+priv manual struct Reader:
+    text: str
+    length: size
+    at: size
+    start: size
+    anchors: dict[str, Value]
+    copied: size
+    depth: size
+
+    # The byte `ahead` of the place, 0 past the end.
+    method byte(&self, ahead: size = 0) -> u8:
+        if self.at + ahead < self.length:
+            return self.text.byte(self.at + ahead)
+        return 0
+
+    method at_end(&self) -> bool:
+        return self.at >= self.length
+
+    method column(&self) -> size:
+        return self.at - self.start
+
+    method error_at(&self, at: size, reason: &str) -> YamlError:
+        mut line: size = 1
+        mut start: size = 0
+        for i in range(at):
+            if self.text.byte(i) == 10:
+                line += 1
+                start = i + 1
+        return YamlError(line=line, column=len(self.text.byte_slice(start, at)) + 1, reason=f"{reason}")
+
+    method error(&self, reason: &str) -> YamlError:
+        return self.error_at(self.at, reason)
+
+    # Goes to the start of the next line.
+    method next_line(&mut self):
+        while not self.at_end() and self.byte() != 10:
+            self.at += 1
+        if not self.at_end():
+            self.at += 1
+        self.start = self.at
+
+    method skip_spaces(&mut self):
+        while self.byte() == 32 or self.byte() == 9:
+            self.at += 1
+
+    # Whether nothing is left on the line but a comment, once its spaces are skipped.
+    method line_is_over(&mut self) -> bool:
+        self.skip_spaces()
+        if self.at_end() or self.byte() == 10:
+            return True
+        return self.byte() == 35 and (self.at == self.start or is_space(self.text.byte(self.at - 1)))
+
+    # Goes to the next thing written, past blank lines and comments. In a block, `flow` being False,
+    # a tab may not indent it.
+    method skip_blank(&mut self, flow: bool = False) raises YamlError:
+        while self.line_is_over():
+            if self.at_end():
+                return
+            self.next_line()
+        if not flow:
+            for i in range(self.start, self.at):
+                if self.text.byte(i) == 9 and only_spaces(&self.text, self.start, i):
+                    raise self.error_at(i, "a tab indents this line: YAML takes spaces only")
+
+    # What ends a line that holds a whole value.
+    method end_line(&mut self) raises YamlError:
+        if not self.line_is_over():
+            raise self.error("expected the end of the line")
+
+    # Whether a document starts or ends here, `---` or `...` at the start of a line.
+    method at_marker(&self) -> bool:
+        if self.at != self.start:
+            return False
+        const b: u8 = self.byte()
+        return (b == 45 or b == 46) and self.byte(1) == b and self.byte(2) == b and ends_word(self.byte(3))
+
+    # Whether `sign` is here on its own, a space or the end of the line after it.
+    method at_sign(&self, sign: u8) -> bool:
+        return self.byte() == sign and ends_word(self.byte(1))
+
+    method deeper(&mut self) raises YamlError:
+        self.depth += 1
+        if self.depth > DEEPEST:
+            raise self.error(f"more than {DEEPEST} levels")
+
+priv manual fn is_space(b: u8) -> bool:
+    return b == 32 or b == 9 or b == 10
+
+priv manual fn ends_word(b: u8) -> bool:
+    return is_space(b) or b == 0
+
+priv manual fn only_spaces(text: &str, start: size, end: size) -> bool:
+    for i in range(start, end):
+        if text.byte(i) != 32:
+            return False
+    return True
+
+# A sign of a flow collection: `,`, `[`, `]`, `{`, `}`.
+priv manual fn is_flow_sign(b: u8) -> bool:
+    return b == 44 or b == 91 or b == 93 or b == 123 or b == 125
+
+# What comes before a value: the name of its anchor, `""` for none, and whether `!!str` makes a
+# text of it.
+priv manual struct Marks:
+    anchor: str
+    text: bool
+
+priv manual fn read_marks(r: &mut Reader) -> Marks raises YamlError:
+    mut marks: Marks = Marks(anchor="", text=False)
+    while True:
+        const b: u8 = r.byte()
+        if b == 38:
+            if marks.anchor != "":
+                raise r.error("a value has one anchor")
+            r.at += 1
+            marks.anchor = check read_name(r)
+        elif b == 33:
+            const start: size = r.at
+            while not ends_word(r.byte()) and not is_flow_sign(r.byte()):
+                r.at += 1
+            const tag: str = r.text.byte_slice(start, r.at)
+            if tag != "!!str" and tag != "!":
+                raise r.error_at(start, &f"the tag `{tag}` is not read: only the program it is made for knows it")
+            marks.text = True
+        else:
+            return marks
+        if not ends_word(r.byte()) and not is_flow_sign(r.byte()):
+            raise r.error("expected a space")
+        r.skip_spaces()
+
+# The name of an anchor, or of an alias.
+priv manual fn read_name(r: &mut Reader) -> str raises YamlError:
+    const start: size = r.at
+    while not ends_word(r.byte()) and not is_flow_sign(r.byte()):
+        r.at += 1
+    if r.at == start:
+        raise r.error("expected the name of an anchor")
+    return r.text.byte_slice(start, r.at)
+
+priv manual fn read_alias(r: &mut Reader) -> Value raises YamlError:
+    const start: size = r.at
+    r.at += 1
+    const name: str = check read_name(r)
+    const known: Optional[Value] = r.anchors.get(&name)
+    if known is None:
+        raise r.error_at(start, &f"no anchor `&{name}` comes before")
+    r.copied += weight(&known)
+    if r.copied > MOST_COPIED:
+        raise r.error_at(start, "the aliases of this text copy too much")
+    return known
+
+priv manual fn keep(r: &mut Reader, marks: &Marks, value: &Value):
+    if marks.anchor != "":
+        r.anchors[marks.anchor.copy()] = value.copy()
+
+# --- blocks -------------------------------------------------------------------------------
+
+# The value that starts here, at `least` columns from the start of its line at least when it is on
+# another one. `parent` is the column of the collection it is in, -1 for the document, `key`
+# whether it follows a key: `- ` may then be at the column of that key, on a line of its own.
+priv manual fn read_block(r: &mut Reader, parent: i64, key: bool) -> Value raises YamlError:
+    check r.deeper()
+    const value: Value = check read_block_inside(r, parent, key)
+    r.depth -= 1
+    return value
+
+priv manual fn read_block_inside(r: &mut Reader, parent: i64, key: bool) -> Value raises YamlError:
+    mut same_line: bool = not r.line_is_over()
+    # The first line of a document, or after a `- `, may hold a whole collection; after a key, no.
+    mut free: bool = not key
+    if not same_line:
+        check r.skip_blank()
+        free = True
+    if not same_line and is_outside(r, parent, key):
+        return Value.Null
+    const before: size = r.at
+    const marks: Marks = check read_marks(r)
+    const marked: bool = r.at > before
+    if marked and r.line_is_over():
+        # The marks alone on the line: the value comes on the next ones.
+        check r.skip_blank()
+        same_line = False
+        free = True
+        if is_outside(r, parent, key):
+            const nothing: Value = Value.Text("") if marks.text else Value.Null
+            keep(r, &marks, &nothing)
+            return nothing
+    elif marked and starts_key(r):
+        # The marks are those of the first key.
+        if not free:
+            raise r.error("a mapping starts on a line of its own")
+        r.at = before
+        return check read_mapping(r)
+    mut value: Value = Value.Null
+    const b: u8 = r.byte()
+    if same_line and r.at > r.start and r.text.byte(r.at - 1) == 9 and (r.at_sign(45) or starts_key(r)):
+        raise r.error("a tab indents this collection: YAML takes spaces only")
+    if r.at_sign(45):
+        if not free or (marked and same_line):
+            raise r.error("a list starts on a line of its own")
+        value = check read_sequence(r)
+    elif r.at_sign(63):
+        raise r.error("a key after `? ` is not read: a key is a text, followed by `: `")
+    elif b == 124 or b == 62:
+        value = Value.Text(check read_literal(r, parent))
+    elif starts_key(r):
+        if not free:
+            raise r.error("a mapping starts on a line of its own; quote a text that holds `: `")
+        value = check read_mapping(r)
+    elif b == 42:
+        if marked:
+            raise r.error("an alias takes no anchor and no tag")
+        value = check read_alias(r)
+        check r.end_line()
+    elif b == 91 or b == 123:
+        value = check read_flow(r)
+        check r.end_line()
+    elif b == 34 or b == 39:
+        value = Value.Text(check read_quoted(r, parent))
+        check r.end_line()
+    else:
+        const start: size = r.at
+        const text: str = check read_plain(r, parent)
+        value = Value.Text(text) if marks.text else check resolved(r, start, text)
+    keep(r, &marks, &value)
+    return value
+
+# Whether what comes, on a line of its own, is no part of a value in the collection at `parent`.
+priv manual fn is_outside(r: &Reader, parent: i64, key: bool) -> bool:
+    if r.at_end() or r.at_marker():
+        return True
+    const column: i64 = i64(r.column())
+    if key and column == parent and r.at_sign(45):
+        return False
+    return column <= parent
+
+# Whether a key starts here: a text of one line, then `:` and a space or the end of the line.
+priv manual fn starts_key(r: &mut Reader) -> bool:
+    const at: size = r.at
+    mut found: bool = False
+    const b: u8 = r.byte()
+    if b == 42 or b == 38 or b == 33:
+        while not ends_word(r.byte()):
+            r.at += 1
+        r.skip_spaces()
+        # `*alias : value`, or marks before the key.
+        if b == 42:
+            found = r.at_sign(58)
+        else:
+            found = starts_key(r)
+    elif b == 34 or b == 39:
+        r.at += 1
+        while not r.at_end() and r.byte() != 10 and r.byte() != b:
+            if b == 34 and r.byte() == 92:
+                r.at += 1
+            r.at += 1
+            if b == 39 and r.byte() == 39 and r.byte(1) == 39:
+                r.at += 2
+        if r.byte() == b:
+            r.at += 1
+            r.skip_spaces()
+            found = r.at_sign(58)
+    elif b != 91 and b != 123 and b != 35:
+        while not r.at_end() and r.byte() != 10 and not found and not (r.byte() == 35 and is_space(r.text.byte(r.at - 1))):
+            if r.at_sign(58):
+                found = True
+            else:
+                r.at += 1
+    r.at = at
+    return found
+
+# The items at this column, each after its `- `.
+priv manual fn read_sequence(r: &mut Reader) -> Value raises YamlError:
+    const column: size = r.column()
+    mut items: vector[Value] = []
+    while True:
+        r.at += 1
+        r.skip_spaces()
+        items.push(check read_block(r, i64(column), False))
+        check r.skip_blank()
+        if r.at_end() or r.at_marker() or r.column() < column:
+            return Value.List(items)
+        if r.column() > column:
+            raise r.error("this line is indented too far")
+        if not r.at_sign(45):
+            # The key after a list at the column of its own.
+            return Value.List(items)
+
+# The keys at this column, each with its value.
+priv manual fn read_mapping(r: &mut Reader) -> Value raises YamlError:
+    const column: size = r.column()
+    mut entries: dict[str, Value] = dict()
+    mut merged: vector[Value] = []
+    while True:
+        const start: size = r.at
+        if r.at_sign(63):
+            raise r.error("a key after `? ` is not read: a key is a text, followed by `: `")
+        if not starts_key(r):
+            raise r.error("expected a key, followed by `: `")
+        const marks: Marks = check read_marks(r)
+        if marks.anchor != "" and r.byte() == 42:
+            raise r.error("an alias takes no anchor and no tag")
+        const merge: bool = r.byte() == 60
+        const key: str = check read_key(r)
+        keep(r, &marks, &Value.Text(key.copy()))
+        r.skip_spaces()
+        r.at += 1
+        r.skip_spaces()
+        const value: Value = check read_block(r, i64(column), True)
+        if merge and key == "<<":
+            check add_merge(r, start, &mut merged, value)
+        else:
+            check add_entry(r, start, &mut entries, key, value)
+        check r.skip_blank()
+        if r.at_end() or r.at_marker() or r.column() < column:
+            return Value.Object(with_merged(entries, &merged))
+        if r.column() > column:
+            raise r.error("this line is indented too far")
+
+priv manual fn add_entry(r: &Reader, at: size, entries: &mut dict[str, Value], owned key: str, owned value: Value) raises YamlError:
+    if key in entries:
+        raise r.error_at(at, &f"the key `{key}` is given twice")
+    entries[key] = value
+
+# The value of `<<`: a mapping, or a list of them, the first ones first.
+priv manual fn add_merge(r: &Reader, at: size, merged: &mut vector[Value], owned value: Value) raises YamlError:
+    match &value:
+        case Value.Object(_entries):
+            merged.push(value.copy())
+        case Value.List(items):
+            for i in range(len(items)):
+                match &items[i]:
+                    case Value.Object(_entries):
+                        merged.push(items[i].copy())
+                    case _:
+                        raise r.error_at(at, "`<<` takes a mapping, or a list of them")
+        case _:
+            raise r.error_at(at, "`<<` takes a mapping, or a list of them")
+
+# The entries, and those of the merged mappings whose keys they do not have.
+priv manual fn with_merged(owned own: dict[str, Value], merged: &vector[Value]) -> dict[str, Value]:
+    mut entries: dict[str, Value] = own
+    for i in range(len(merged)):
+        match &merged[i]:
+            case Value.Object(others):
+                for key, value in others.items():
+                    if key not in entries:
+                        entries[key.copy()] = value.copy()
+            case _:
+                pass
+    return entries
+
+# A key, up to its `:`. A number or `true` is the text it is written with.
+priv manual fn read_key(r: &mut Reader) -> str raises YamlError:
+    const b: u8 = r.byte()
+    if b == 42:
+        const start: size = r.at
+        match check read_alias(r):
+            case Value.Text(text):
+                return text.copy()
+            case _:
+                raise r.error_at(start, "a key is a text")
+    if b == 34 or b == 39:
+        return check read_quoted(r, -1)
+    check starts_plain(r, False)
+    const start: size = r.at
+    while not r.at_sign(58):
+        r.at += 1
+    const key: str = r.text.byte_slice(start, r.at).strip(side=Side.End)
+    if key == "":
+        raise r.error_at(start, "a key is missing before `:`")
+    return key
+
+# --- texts --------------------------------------------------------------------------------
+
+# Refuses a text without quotes that starts with a sign that has another use.
+priv manual fn starts_plain(r: &Reader, flow: bool) raises YamlError:
+    const b: u8 = r.byte()
+    const next: u8 = r.byte(1)
+    if (b == 45 or b == 63 or b == 58) and not ends_word(next) and not (flow and is_flow_sign(next)):
+        return
+    if b == 58:
+        raise r.error("a key is missing before `:`")
+    for sign in "-?,[]{}#&*!|>'\"%@`":
+        if u32(b) == u32(sign):
+            raise r.error(f"a text that starts with `{sign}` needs quotes")
+
+# Goes to the end of a text without quotes on this line; where it ends, without its last spaces.
+priv manual fn plain_end(r: &mut Reader, flow: bool) -> size:
+    mut end: size = r.at
+    while not r.at_end():
+        const b: u8 = r.byte()
+        if b == 10 or (flow and is_flow_sign(b)):
+            return end
+        if b == 58 and (ends_word(r.byte(1)) or (flow and is_flow_sign(r.byte(1)))):
+            return end
+        if b == 35 and r.at > r.start and is_space(r.text.byte(r.at - 1)):
+            return end
+        r.at += 1
+        if not is_space(b):
+            end = r.at
+    return end
+
+# A text without quotes, over several lines when the next ones are further than `parent`: a line
+# break is then a space, and each blank line a line break.
+priv manual fn read_plain(r: &mut Reader, parent: i64, flow: bool = False) -> str raises YamlError:
+    check starts_plain(r, flow)
+    mut start: size = r.at
+    mut end: size = plain_end(r, flow)
+    mut out: str = r.text.byte_slice(start, end)
+    while r.byte() == 10 and not r.at_end():
+        const at: size = r.at
+        const line: size = r.start
+        mut breaks: size = 0
+        while r.byte() == 10 and not r.at_end():
+            breaks += 1
+            r.next_line()
+            r.skip_spaces()
+        const outside: bool = not flow and i64(only_indent(r)) <= parent
+        if r.at_end() or r.byte() == 35 or is_marker_line(r) or outside or (flow and (is_flow_sign(r.byte()) or r.at_sign(58))):
+            r.at = at
+            r.start = line
+            return out
+        start = r.at
+        end = plain_end(r, flow)
+        if not flow and r.byte() == 58:
+            raise r.error("a `: ` in a text without quotes: quote it, or check how this line is indented")
+        out += " " if breaks == 1 else repeated("\n", breaks - 1)
+        out += r.text.byte_slice(start, end)
+    if not flow and r.byte() == 58:
+        raise r.error("a mapping starts on a line of its own; quote a text that holds `: `")
+    return out
+
+# The spaces, without the tabs, that start the line.
+priv manual fn only_indent(r: &Reader) -> size:
+    mut n: size = 0
+    while r.start + n < r.length and r.text.byte(r.start + n) == 32:
+        n += 1
+    return n
+
+priv manual fn is_marker_line(r: &Reader) -> bool:
+    return r.at == r.start and r.at_marker()
+
+priv manual fn repeated(text: &str, count: size) -> str:
+    mut out: str = ""
+    for _ in range(count):
+        out += text
+    return out
+
+# A text between quotes, over several lines or not, which break as in a text without quotes.
+priv manual fn read_quoted(r: &mut Reader, parent: i64) -> str raises YamlError:
+    const quote: u8 = r.byte()
+    const opened: size = r.at
+    r.at += 1
+    mut out: vector[u8] = []
+    # What a line break may not take off: spaces written as escapes.
+    mut fixed: size = 0
+    while True:
+        if r.at_end():
+            raise r.error_at(opened, "this quote is never closed")
+        const b: u8 = r.byte()
+        if b == quote:
+            r.at += 1
+            if quote == 39 and r.byte() == 39:
+                out.push(39)
+                r.at += 1
+                continue
+            const text: Optional[str] = str.from_bytes(&out)
+            if text is None:
+                raise r.error_at(opened, "a text that is not UTF-8")
+            return text
+        if b == 10:
+            while len(out) > fixed and is_space(out[len(out) - 1]):
+                out.pop()
+            mut breaks: size = 0
+            while r.byte() == 10 and not r.at_end():
+                breaks += 1
+                r.next_line()
+                if r.at_marker():
+                    raise r.error_at(opened, "this quote is never closed")
+                r.skip_spaces()
+            if not r.at_end() and i64(only_indent(r)) <= parent:
+                raise r.error("this line of a quoted text is not indented enough")
+            if breaks == 1:
+                out.push(32)
+            else:
+                for _ in range(breaks - 1):
+                    out.push(10)
+            fixed = len(out)
+        elif quote == 34 and b == 92:
+            r.at += 1
+            check read_escape(r, &mut out)
+            fixed = len(out)
+        else:
+            out.push(b)
+            r.at += 1
+
+priv manual fn read_escape(r: &mut Reader, out: &mut vector[u8]) raises YamlError:
+    const sign: u8 = r.byte()
+    if sign == 10 and not r.at_end():
+        # The line goes on on the next one, blank lines apart.
+        r.next_line()
+        r.skip_spaces()
+        while r.byte() == 10 and not r.at_end():
+            out.push(10)
+            r.next_line()
+            r.skip_spaces()
+        return
+    r.at += 1
+    const known: str = "0abtnvfre \"/\\N_LP\t"
+    const codes: array[u32, 18] = [0, 7, 8, 9, 10, 11, 12, 13, 27, 32, 34, 47, 92, 0x85, 0xa0, 0x2028, 0x2029, 9]
+    for i in range(byte_len(known)):
+        if known.byte(i) == sign:
+            push_utf8(out, codes[i])
+            return
+    if sign == 120:
+        push_utf8(out, check read_code(r, 2))
+    elif sign == 85:
+        push_utf8(out, check read_code(r, 8))
+    elif sign == 117:
+        mut code: u32 = check read_code(r, 4)
+        # Two halves, as JSON writes the characters past U+FFFF.
+        if code >= 0xd800 and code < 0xdc00 and r.byte() == 92 and r.byte(1) == 117:
+            r.at += 2
+            const low: u32 = check read_code(r, 4)
+            if low < 0xdc00 or low > 0xdfff:
+                raise r.error("half of a character")
+            code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00)
+        if code >= 0xd800 and code < 0xe000:
+            raise r.error("half of a character")
+        push_utf8(out, code)
+    else:
+        r.at -= 1
+        raise r.error("no such escape: write `\\\\` for a backslash, or use single quotes")
+
+priv manual fn read_code(r: &mut Reader, count: size) -> u32 raises YamlError:
+    mut code: u32 = 0
+    for _ in range(count):
+        const b: u8 = r.byte()
+        mut digit: u32 = 0
+        if b >= 48 and b <= 57:
+            digit = u32(b) - 48
+        elif b >= 97 and b <= 102:
+            digit = u32(b) - 87
+        elif b >= 65 and b <= 70:
+            digit = u32(b) - 55
+        else:
+            raise r.error(f"this escape needs {count} hex digits")
+        if code > 0x10ffff:
+            raise r.error("no such character")
+        code = code * 16 + digit
+        r.at += 1
+    if code > 0x10ffff:
+        raise r.error("no such character")
+    return code
+
+# A text after `|`, its lines as they are, or `>`, those that follow each other joined by a space.
+# The last line break is kept, all of them with `+`, none with `-`.
+priv manual fn read_literal(r: &mut Reader, parent: i64) -> str raises YamlError:
+    const folded: bool = r.byte() == 62
+    r.at += 1
+    mut chomp: u8 = 0
+    mut given: i64 = 0
+    while r.byte() == 43 or r.byte() == 45 or (r.byte() >= 49 and r.byte() <= 57):
+        if r.byte() == 43 or r.byte() == 45:
+            if chomp != 0:
+                raise r.error("one of `+` and `-` only")
+            chomp = r.byte()
+        else:
+            if given != 0:
+                raise r.error("the indentation is one digit")
+            given = i64(r.byte()) - 48
+        r.at += 1
+    if not ends_word(r.byte()):
+        raise r.error("a text after `|` or `>` starts on the next line")
+    check r.end_line()
+    r.next_line()
+    mut least: i64 = parent + 1
+    if given > 0:
+        least = max(&parent, 0) + given
+    else:
+        # The indentation is that of the first line that holds something.
+        const at: size = r.at
+        mut widest: i64 = 0
+        while not r.at_end() and is_blank_line(r):
+            widest = max(&widest, i64(only_indent(r)))
+            r.next_line()
+        if not r.at_end():
+            const found: i64 = i64(only_indent(r))
+            if found >= least and not r.at_marker():
+                least = found
+                if widest > least:
+                    raise r.error("a blank line before this one is indented further")
+            else:
+                least = max(&least, widest)
+        else:
+            least = max(&least, widest)
+        r.at = at
+        r.start = at
+    const indent: size = size(least)
+    mut out: str = ""
+    # The line breaks not written yet: the one that ends the last line, then those of blank ones.
+    mut ending: str = ""
+    mut blanks: str = ""
+    mut last_spaced: bool = False
+    mut some: bool = False
+    while not r.at_end():
+        const found: size = only_indent(r)
+        const blank: bool = is_blank_line(r) and found <= indent and r.byte(found) != 9
+        if blank:
+            if r.at + found >= r.length:
+                break
+            blanks += "\n"
+            r.next_line()
+            continue
+        if found < indent or (indent == 0 and r.at_marker()):
+            break
+        r.at += indent
+        const start: size = r.at
+        const spaced: bool = r.byte() == 32 or r.byte() == 9
+        while not r.at_end() and r.byte() != 10:
+            r.at += 1
+        if folded and some and not last_spaced and not spaced:
+            out += " " if blanks == "" else ""
+        else:
+            out += ending
+        out += blanks
+        blanks = ""
+        out += r.text.byte_slice(start, r.at)
+        ending = "" if r.at_end() else "\n"
+        last_spaced = spaced
+        some = True
+        r.next_line()
+    if chomp != 45:
+        out += ending
+    if chomp == 43:
+        out += blanks
+    return out
+
+priv manual fn is_blank_line(r: &Reader) -> bool:
+    mut i: size = r.start
+    while i < r.length and (r.text.byte(i) == 32 or r.text.byte(i) == 9):
+        i += 1
+    return i >= r.length or r.text.byte(i) == 10
+
+# --- flow collections ---------------------------------------------------------------------
+
+# `[a, b]` or `{a: 1}`, over several lines or not.
+priv manual fn read_flow(r: &mut Reader) -> Value raises YamlError:
+    check r.deeper()
+    const opened: size = r.at
+    const listed: bool = r.byte() == 91
+    const closing: u8 = 93 if listed else 125
+    r.at += 1
+    mut items: vector[Value] = []
+    mut entries: dict[str, Value] = dict()
+    mut merged: vector[Value] = []
+    while True:
+        check skip_flow(r, opened)
+        if r.byte() == closing:
+            r.at += 1
+            r.depth -= 1
+            if listed:
+                return Value.List(items)
+            return Value.Object(with_merged(entries, &merged))
+        const start: size = r.at
+        if r.at_sign(63):
+            raise r.error("a key after `? ` is not read: a key is a text, followed by `: `")
+        const merge: bool = r.byte() == 60
+        const quoted: bool = r.byte() == 34 or r.byte() == 39
+        const key: Value = check read_flow_value(r, opened, not listed)
+        const key_end: size = r.at
+        check skip_flow(r, opened)
+        const paired: bool = r.byte() == 58 and (quoted or ends_word(r.byte(1)) or is_flow_sign(r.byte(1)))
+        if not paired and listed:
+            items.push(key)
+        else:
+            mut value: Value = Value.Null
+            if paired:
+                if listed and r.start > start:
+                    raise r.error_at(start, "a key and its `:` are on one line")
+                r.at += 1
+                check skip_flow(r, opened)
+                if r.byte() != 44 and r.byte() != closing:
+                    value = check read_flow_value(r, opened, False)
+            const name: str = check key_text(r, start, key_end, &key)
+            if listed:
+                mut one: dict[str, Value] = dict()
+                one[name] = value
+                items.push(Value.Object(one))
+            elif merge and name == "<<":
+                check add_merge(r, start, &mut merged, value)
+            else:
+                check add_entry(r, start, &mut entries, name, value)
+        check skip_flow(r, opened)
+        if r.byte() == 44:
+            r.at += 1
+        elif r.byte() != closing:
+            raise r.error(&("expected `,` or `]`" if listed else "expected `,` or `}`"))
+
+# Goes to the next sign of the collection opened at `opened`, which must be closed.
+priv manual fn skip_flow(r: &mut Reader, opened: size) raises YamlError:
+    check r.skip_blank(flow=True)
+    if r.at_end() or r.at_marker():
+        raise r.error_at(opened, "this bracket is never closed")
+
+# The text of a key read as a value: a number or `true` as it is written.
+priv manual fn key_text(r: &Reader, start: size, end: size, key: &Value) -> str raises YamlError:
+    match key:
+        case Value.Text(text):
+            return text.copy()
+        case Value.List(_items):
+            raise r.error_at(start, "a key is a text")
+        case Value.Object(_entries):
+            raise r.error_at(start, "a key is a text")
+        case _:
+            const text: str = r.text.byte_slice(start, end).strip()
+            if text == "":
+                raise r.error_at(start, "a key is missing before `:`")
+            return text
+
+# With `key`, a text without quotes stays one, whatever it looks like.
+priv manual fn read_flow_value(r: &mut Reader, opened: size, key: bool) -> Value raises YamlError:
+    const marks: Marks = check read_marks(r)
+    if marks.anchor != "" or marks.text:
+        check skip_flow(r, opened)
+    const b: u8 = r.byte()
+    mut value: Value = Value.Null
+    if b == 91 or b == 123:
+        value = check read_flow(r)
+    elif b == 42:
+        value = check read_alias(r)
+    elif b == 34 or b == 39:
+        value = Value.Text(check read_quoted(r, -1))
+    elif b == 44 or b == 93 or b == 125:
+        if marks.anchor == "" and not marks.text:
+            raise r.error("expected a value")
+        if marks.text:
+            value = Value.Text("")
+    else:
+        const start: size = r.at
+        const text: str = check read_plain(r, -1, flow=True)
+        value = Value.Text(text) if marks.text or key else check resolved(r, start, text)
+    keep(r, &marks, &value)
+    return value
+
+# --- what a text without quotes stands for ------------------------------------------------
+
+priv manual fn resolved(r: &Reader, at: size, owned text: str) -> Value raises YamlError:
+    if text == "" or text == "~" or text == "null" or text == "Null" or text == "NULL":
+        return Value.Null
+    if text == "true" or text == "True" or text == "TRUE":
+        return Value.Bool(True)
+    if text == "false" or text == "False" or text == "FALSE":
+        return Value.Bool(False)
+    const number: Optional[f64] = number_of(&text)
+    if number is None:
+        return Value.Text(text)
+    if is_whole(&text) and (number > 9007199254740992.0 or number < -9007199254740992.0):
+        raise r.error_at(at, "a whole number past 2^53 would lose digits: quote it")
+    return Value.Number(number)
+
+priv manual fn is_digit(b: u8) -> bool:
+    return b >= 48 and b <= 57
+
+# Whether `text` is a sign and digits, or digits of another base.
+priv manual fn is_whole(text: &str) -> bool:
+    return not text.contains(".") and (text.starts_with("0x") or not (text.contains("e") or text.contains("E")))
+
+# The number `text` writes, `None` when it writes none.
+priv manual fn number_of(text: &str) -> Optional[f64]:
+    const n: size = byte_len(text)
+    mut i: size = 0
+    if text.byte(0) == 43 or text.byte(0) == 45:
+        i = 1
+    const rest: str = text.byte_slice(i, n)
+    if rest == ".inf" or rest == ".Inf" or rest == ".INF":
+        return -math.inf if text.byte(0) == 45 else math.inf
+    if text == ".nan" or text == ".NaN" or text == ".NAN":
+        return math.nan
+    if text.starts_with("0x") or text.starts_with("0o"):
+        try:
+            return f64(check u64(text.byte_slice(2, n), base=u32(16 if text.byte(1) == 120 else 8)))
+        except ParseError as _:
+            return None
+    const digits: size = i
+    while i < n and is_digit(text.byte(i)):
+        i += 1
+    const before: size = i - digits
+    # `0644`, see the top.
+    if before > 1 and text.byte(digits) == 48 and i == n:
+        return None
+    mut after: size = 0
+    if i < n and text.byte(i) == 46:
+        i += 1
+        while i < n and is_digit(text.byte(i)):
+            i += 1
+            after += 1
+    if before + after == 0:
+        return None
+    if i < n and (text.byte(i) == 101 or text.byte(i) == 69):
+        i += 1
+        if i < n and (text.byte(i) == 43 or text.byte(i) == 45):
+            i += 1
+        const power: size = i
+        while i < n and is_digit(text.byte(i)):
+            i += 1
+        if i == power:
+            return None
+    if i < n:
+        return None
+    try:
+        return check f64(text)
+    except ParseError as _:
+        return None
+
+# --- documents ----------------------------------------------------------------------------
+
+# Every document of `text`; those that hold nothing, not even `null`, are left out.
+priv manual fn read_documents(text: &str) -> vector[Value] raises YamlError:
+    mut whole: str = text.replace("\r\n", "\n").replace("\r", "\n")
+    if whole.starts_with("\u{feff}"):
+        whole = whole.byte_slice(3, byte_len(whole))
+    const length: size = byte_len(whole)
+    mut r: Reader = Reader(text=whole, length=length, at=0, start=0, anchors=dict[str, Value](), copied=0, depth=0)
+    for i in range(length):
+        const b: u8 = r.text.byte(i)
+        if (b < 32 and b != 9 and b != 10) or b == 127:
+            raise r.error_at(i, "a control character")
+    mut out: vector[Value] = []
+    mut first: bool = True
+    while True:
+        check r.skip_blank()
+        # `%YAML 1.2`, before a `---`.
+        mut directed: bool = False
+        while r.byte() == 37 and r.column() == 0:
+            if not r.text.byte_slice(r.at, r.length).starts_with("%YAML "):
+                raise r.error("only the directive `%YAML` is read")
+            if directed:
+                raise r.error("`%YAML` is given twice")
+            directed = True
+            r.at += 6
+            r.skip_spaces()
+            while is_digit(r.byte()) or r.byte() == 46:
+                r.at += 1
+            check r.end_line()
+            r.next_line()
+            check r.skip_blank()
+        if r.at_end():
+            if directed:
+                raise r.error("`---` is missing after `%YAML`")
+            return out
+        r.anchors.clear()
+        if r.at_marker():
+            if r.byte() == 46:
+                if directed:
+                    raise r.error("`---` is missing after `%YAML`")
+                r.at += 3
+                check r.end_line()
+                first = True
+                continue
+            r.at += 3
+            # A value may follow on the same line, but for a mapping.
+            const inline: bool = not r.line_is_over()
+            if inline and (starts_key(&mut r) or r.at_sign(45)):
+                raise r.error("a collection starts on the line after `---`")
+        elif directed or not first:
+            raise r.error("expected `---` or the end of the text")
+        first = False
+        const start: size = r.at
+        const value: Value = check read_block(&mut r, -1, False)
+        if value != Value.Null or written(&r, start):
+            out.push(value)
+        check r.skip_blank()
+        if not r.at_end() and not r.at_marker():
+            raise r.error("expected the end of the document: check how this line is indented")
+
+# Whether something but blanks and comments is written from `start` to the place.
+priv manual fn written(r: &Reader, start: size) -> bool:
+    mut comment: bool = False
+    for i in range(start, r.at):
+        const b: u8 = r.text.byte(i)
+        if b == 10:
+            comment = False
+        elif b == 35:
+            comment = True
+        elif not comment and not is_space(b):
+            return True
+    return False
+
+priv manual fn read_as[T](value: &Value) -> T raises YamlError:
+    comptime if T == Value:
+        return value.copy()
+    else:
+        try:
+            return check json.from_value[T](value)
+        except JsonError as e:
+            raise YamlError(line=0, column=0, reason=e.reason.copy())
+
+# `text` read as a `T`: a `json.Value` by default, or `yaml.parse[Config](text)` for a struct,
+# each field from the key of its name, as `json.parse` does. An empty text is `null`. What does not
+# fit raises a `YamlError` whose reason says where: "services.web.ports: expected a list".
+manual fn parse[T = Value](text: &str) -> T raises YamlError:
+    const all: vector[Value] = check read_documents(text)
+    if len(all) > 1:
+        raise YamlError(line=0, column=0, reason=f"{len(all)} documents: `parse_all` reads them")
+    if len(all) == 0:
+        return check read_as[T](&Value.Null)
+    return check read_as[T](&all[0])
+
+# Every document of `text`, separated by `---`, as `parse` reads one: the manifests of Kubernetes.
+# Those that hold nothing, or comments only, are left out.
+manual fn parse_all[T = Value](text: &str) -> vector[T] raises YamlError:
+    const all: vector[Value] = check read_documents(text)
+    mut out: vector[T] = []
+    for i in range(len(all)):
+        try:
+            out.push(check read_as[T](&all[i]))
+        except YamlError as e:
+            raise YamlError(line=e.line, column=e.column, reason=f"document {i + 1}, {e.reason}")
+    return out
+
+# What is written in the file, read as `parse` reads it: `yaml.load[Config](f)`.
+manual fn load[T = Value](f: &File) -> T raises YamlError | IoError:
+    const text: Optional[str] = check io.read(f, end="")
+    if text is None:
+        return check parse[T]("")
+    return check parse[T](&text)
+
+# --- writing ------------------------------------------------------------------------------
+
+# `value` as YAML text, two spaces for each level: a `json.Value`, or anything `parse` reads. A text
+# another reader could take for something else (`no`, `1.10`, `12:30`) is written in quotes.
+manual fn to_text[T](value: &T) -> str:
+    mut out: str = ""
+    const made: Value = json.to_value(value)
+    write_value(&mut out, &made, 0)
+    return out
+
+# Writes `value` as YAML, as `to_text` gives it.
+manual fn dump[T](value: &T, to: &File = stdout):
+    print(to_text(value), end="", to=to)
+
+# Writes `value` after a key, a `- ` or nothing, up to the end of its last line.
+priv manual fn write_value(out: &mut str, value: &Value, depth: size):
+    match value:
+        case Value.List(items):
+            if len(items) == 0:
+                out += "[]\n"
+                return
+            for i in range(len(items)):
+                if i > 0:
+                    out += repeated("  ", depth)
+                out += "- "
+                write_value(out, &items[i], depth + 1)
+        case Value.Object(entries):
+            if len(entries) == 0:
+                out += "{}\n"
+                return
+            mut first: bool = True
+            for key, item in entries.items():
+                if not first:
+                    out += repeated("  ", depth)
+                first = False
+                out += written_text(&key) + ":"
+                if holds_lines(&item):
+                    out += "\n" + repeated("  ", depth + 1)
+                else:
+                    out += " "
+                write_value(out, &item, depth + 1)
+        case Value.Text(text):
+            if fits_literal(text):
+                write_literal(out, text, depth)
+            else:
+                out += written_text(text) + "\n"
+        case Value.Number(number):
+            out += written_number(number) + "\n"
+        case Value.Bool(flag):
+            out += "true\n" if flag else "false\n"
+        case Value.Null:
+            out += "null\n"
+
+priv manual fn holds_lines(value: &Value) -> bool:
+    match value:
+        case Value.List(items):
+            return len(items) > 0
+        case Value.Object(entries):
+            return len(entries) > 0
+        case _:
+            return False
+
+priv manual fn written_number(number: f64) -> str:
+    if math.is_nan(number):
+        return ".nan"
+    if number == math.inf:
+        return ".inf"
+    if number == -math.inf:
+        return "-.inf"
+    const text: str = json.to_text(&Value.Number(number))
+    # YAML 1.1 knows no `1e300`: it needs the point.
+    if text.contains("e") and not text.contains("."):
+        return text.replace("e", ".0e")
+    return text
+
+# Whether a text of several lines can be written after `|`.
+priv manual fn fits_literal(text: &str) -> bool:
+    if not text.contains("\n") or text.starts_with(" ") or text.starts_with("\n") or text.starts_with("\t"):
+        return False
+    for c in text:
+        if c != '\n' and c != '\t' and not is_printed(c):
+            return False
+    # A line of spaces alone could be taken for the indentation.
+    for line in text.split("\n"):
+        if byte_len(line) > 0 and byte_len(line.strip()) == 0:
+            return False
+    return True
+
+priv manual fn write_literal(out: &mut str, text: &str, depth: size):
+    mut body: str = text.copy()
+    if text.ends_with("\n\n"):
+        out += "|+\n"
+        body = text.byte_slice(0, byte_len(text) - 1)
+    elif text.ends_with("\n"):
+        out += "|\n"
+        body = text.byte_slice(0, byte_len(text) - 1)
+    else:
+        out += "|-\n"
+    for line in body.split("\n"):
+        if byte_len(line) > 0:
+            out += repeated("  ", max(&depth, 1)) + line
+        out += "\n"
+
+priv manual fn is_printed(c: char) -> bool:
+    const code: u32 = u32(c)
+    return code >= 32 and not (code >= 127 and code < 160) and code != 0x2028 and code != 0x2029 and code != 0xfeff
+
+# A text of one line, in quotes unless every reader takes it for a text without.
+priv manual fn written_text(text: &str) -> str:
+    if is_plain(text):
+        return text.copy()
+    mut out: str = ""
+    for c in json.to_text(text):
+        if is_printed(c):
+            out += f"{c}"
+        else:
+            out += f"\\u{u32(c):04x}"
+    return out
+
+priv manual fn is_plain(text: &str) -> bool:
+    const n: size = byte_len(text)
+    if n == 0 or text.byte(n - 1) == 32 or text.byte(n - 1) == 58 or text.contains(": ") or text.contains(" #"):
+        return False
+    # What YAML 1.1 takes for a boolean or nothing.
+    for word in ["true", "false", "yes", "no", "on", "off", "y", "n", "null", "~"]:
+        if text.lower() == word:
+            return False
+    const b: u8 = text.byte(0)
+    if not (b == 47 or b == 95 or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b >= 128 or is_digit(b)):
+        return False
+    # What could be a number, a date or a time: digits and their signs alone.
+    mut number: bool = is_digit(b)
+    for c in text:
+        if not is_printed(c):
+            return False
+        const code: u32 = u32(c)
+        const letter: bool = (code >= 65 and code <= 90) or (code >= 97 and code <= 122) or code >= 128
+        if not letter and not (code >= 48 and code <= 57) and not " _./+-@:()=,;<>$*&!|%?'\"#^".contains(f"{c}"):
+            return False
+        if not (code >= 48 and code <= 57) and not "+-._: abcdefoxABCDEFOXTZtz".contains(f"{c}"):
+            number = False
+    return not number

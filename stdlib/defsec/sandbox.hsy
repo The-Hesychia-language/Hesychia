@@ -142,12 +142,12 @@ priv manual fn prepare(command: &vector[str], read: &vector[str], write: &vector
 # and on Linux its loader and a script's interpreter, are found and allowed by themselves.
 # On Linux through Landlock and seccomp, on macOS through its sandbox, on Windows in an
 # AppContainer of its own: there, each path given gets an entry for it in its access list,
-# taken out once the program has ended.
-manual fn run(command: &vector[str], read: &vector[str] = [], write: &vector[str] = [], net: bool = False, run: bool = False, system: bool = True, cwd: &str = "", input: &str = "") -> i32 raises IoError | SandboxError:
+# taken out once the program has ended. `cwd=`, `input=` and `timeout=` are those of `os.run`.
+manual fn run(command: &vector[str], read: &vector[str] = [], write: &vector[str] = [], net: bool = False, run: bool = False, system: bool = True, cwd: &str = "", input: &str = "", timeout: f64 = 0.0) -> i32 raises IoError | SandboxError:
     const prepared: vector[str] = check prepare(command, read, write, net, run, system)
-    return check os.run(&prepared, cwd=cwd, input=input)
+    return check os.run(&prepared, cwd=cwd, input=input, timeout=timeout)
 
 # `run`, the program's output and errors taken, as `os.output` does.
-manual fn output(command: &vector[str], read: &vector[str] = [], write: &vector[str] = [], net: bool = False, run: bool = False, system: bool = True, cwd: &str = "", input: &str = "") -> Output raises IoError | SandboxError:
+manual fn output(command: &vector[str], read: &vector[str] = [], write: &vector[str] = [], net: bool = False, run: bool = False, system: bool = True, cwd: &str = "", input: &str = "", timeout: f64 = 0.0) -> Output raises IoError | SandboxError:
     const prepared: vector[str] = check prepare(command, read, write, net, run, system)
-    return check os.output(&prepared, cwd=cwd, input=input)
+    return check os.output(&prepared, cwd=cwd, input=input, timeout=timeout)

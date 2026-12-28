@@ -1,0 +1,139 @@
+# stats: numbers that sum up others.
+#
+#     import stats
+#
+#     managed fn main():
+#         grades = [12.0, 15.5, 9.0, 14.0]
+#         print(f"{stats.mean(grades):.2f} {stats.median(grades)}")
+#         print(f"{stats.quantile(grades, 0.9)}")       # nine in ten are under it
+#
+# They take a `vector` of whole numbers or of floats, and leave it as it is. What has no answer
+# raises `StatsError`: no value at all, or a NaN among them, which is a missing value most often,
+# and would make the result one too without a word.
+
+import math
+
+# Values that have no such summary, and why.
+manual struct StatsError:
+    reason: str
+
+# The values as `f64`, checked.
+priv manual fn numbers[T](values: &vector[T]) -> vector[f64] raises StatsError:
+    if len(values) == 0:
+        raise StatsError(reason="no values")
+    mut out: vector[f64] = []
+    for i in range(len(values)):
+        comptime if is_int(T) or is_float(T):
+            const x: f64 = f64(values[i])
+            if math.is_nan(x):
+                raise StatsError(reason=f"not a number, at {i}")
+            out.push(x)
+        else:
+            comptime assert(False, "stats takes a vector of numbers")
+    return out
+
+# The sum, what each addition loses being added at the end (Neumaier's method): a million times
+# 0.1 make 100000.
+priv manual fn total(values: &vector[f64]) -> f64:
+    mut sum: f64 = 0.0
+    mut lost: f64 = 0.0
+    for x in values:
+        const next: f64 = sum + x
+        if math.abs(sum) >= math.abs(x):
+            lost += (sum - next) + x
+        else:
+            lost += (x - next) + sum
+        sum = next
+    # With an infinity, what is lost is NaN.
+    if math.is_nan(lost):
+        return sum
+    return sum + lost
+
+priv manual fn mean_of(values: &vector[f64]) -> f64:
+    return total(values) / f64(len(values))
+
+# The average: the sum over the count.
+manual fn mean[T](values: &vector[T]) -> f64 raises StatsError:
+    return mean_of(&check numbers(values))
+
+# The value in the middle, half of the others under it: the mean of the two in the middle for an
+# even count. A few extreme values do not move it.
+manual fn median[T](values: &vector[T]) -> f64 raises StatsError:
+    return check quantile(values, 0.5)
+
+# The value under which a share `q` of the values is, from 0 to 1: 0.25 for the first quartile,
+# 0.9 for the ninth decile. Between two values, in proportion, as numpy and spreadsheets do.
+manual fn quantile[T](values: &vector[T], q: f64) -> f64 raises StatsError:
+    if not (q >= 0.0 and q <= 1.0):
+        raise StatsError(reason=f"a quantile is from 0 to 1, not {q}")
+    mut sorted: vector[f64] = check numbers(values)
+    sorted.sort()
+    return at_share(&sorted, q)
+
+priv manual fn at_share(sorted: &vector[f64], q: f64) -> f64:
+    const place: f64 = q * f64(len(sorted) - 1)
+    const under: size = size(place)
+    const part: f64 = place - f64(under)
+    if part == 0.0 or sorted[under] == sorted[under + 1]:
+        return sorted[under]
+    return sorted[under] + (sorted[under + 1] - sorted[under]) * part
+
+# The standard deviation: how far from the mean the values are, as a rule. The values are taken as
+# a sample of more (the squares over the count less one, for which two values are needed); with
+# `whole=True`, as all there are.
+manual fn deviation[T](values: &vector[T], whole: bool = False) -> f64 raises StatsError:
+    const x: vector[f64] = check numbers(values)
+    mut count: size = len(x)
+    if not whole:
+        if count < 2:
+            raise StatsError(reason="the deviation of a sample needs two values")
+        count -= 1
+    const middle: f64 = mean_of(&x)
+    mut squares: vector[f64] = []
+    for v in &x:
+        squares.push((v - middle) * (v - middle))
+    return math.sqrt(total(&squares) / f64(count))
+
+# How two series of as many values go together (Pearson's coefficient): 1 when one goes up in
+# proportion with the other, -1 when it goes down, near 0 when neither tells of the other. It says
+# nothing of which causes which.
+manual fn correlation[A, B](a: &vector[A], b: &vector[B]) -> f64 raises StatsError:
+    if len(a) != len(b):
+        raise StatsError(reason=f"{len(a)} values and {len(b)}: a correlation needs as many")
+    const x: vector[f64] = check numbers(a)
+    const y: vector[f64] = check numbers(b)
+    const x_mean: f64 = mean_of(&x)
+    const y_mean: f64 = mean_of(&y)
+    mut both: vector[f64] = []
+    mut x_squares: vector[f64] = []
+    mut y_squares: vector[f64] = []
+    for i in range(len(x)):
+        const dx: f64 = x[i] - x_mean
+        const dy: f64 = y[i] - y_mean
+        both.push(dx * dy)
+        x_squares.push(dx * dx)
+        y_squares.push(dy * dy)
+    const x_total: f64 = total(&x_squares)
+    const y_total: f64 = total(&y_squares)
+    # One root, which is exact more often, unless the product is out of range.
+    mut spread: f64 = math.sqrt(x_total * y_total)
+    if spread == 0.0 or spread == math.inf:
+        spread = math.sqrt(x_total) * math.sqrt(y_total)
+    if spread == 0.0:
+        raise StatsError(reason="a series whose values are all the same has no correlation")
+    # Rounding may go past 1 by a hair.
+    return max(&-1.0, min(&1.0, total(&both) / spread))
+
+# The mean once the extremes are brought back: a value under the quantile `cut` counts as that
+# quantile, one over the quantile `1 - cut` as that one. No value is left out, and none weighs
+# more than it should.
+manual fn winsorized_mean[T](values: &vector[T], cut: f64 = 0.05) -> f64 raises StatsError:
+    if not (cut >= 0.0 and cut < 0.5):
+        raise StatsError(reason=f"`cut` is from 0 to under 0.5, not {cut}")
+    mut x: vector[f64] = check numbers(values)
+    x.sort()
+    const low: f64 = at_share(&x, cut)
+    const high: f64 = at_share(&x, 1.0 - cut)
+    for i in range(len(x)):
+        x[i] = max(&low, min(&high, x[i]))
+    return mean_of(&x)

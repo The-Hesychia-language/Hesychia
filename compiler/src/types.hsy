@@ -2,7 +2,7 @@
 #
 # One record holds every type: `kind` says which, `args` holds the types inside it, and `name`,
 # `id`, `n` and `flag` what the kind needs. `Fn` keeps its parameters then its return type in
-# `args`.
+# `args`. That of a function that raises is a `Raises`: what it returns, then its errors.
 
 @derive(Equal, Show)
 manual enum Kind:
@@ -35,6 +35,7 @@ manual enum Kind:
     Const
     ArrayParam
     Errors
+    Raises
     Family
     Computed
 
@@ -217,10 +218,59 @@ manual fn shown(ty: &Type) -> str:
             mut params: vector[Type] = []
             for i in range(len(ty.args) - 1):
                 params.push(ty.args[i].copy())
-            const ret: Type = ty.args[len(ty.args) - 1].copy()
-            if ret.kind == Kind.Void:
-                return "fn(" + listed(&params, ", ") + ")"
-            return "fn(" + listed(&params, ", ") + ") -> " + shown(&ret)
+            const ret: Type = result_of(ty)
+            mut out: str = "fn(" + listed(&params, ", ") + ")"
+            if ret.kind != Kind.Void:
+                out += " -> " + shown(&ret)
+            const errors: vector[Type] = errors_of(ty)
+            if len(errors) > 0:
+                out += " raises " + listed(&errors, " | ")
+            return out
+        case Kind.Raises:
+            return listed(&ty.args, " raises ")
+
+# What a function gives as its last `args`: `ret`, with the errors it raises, if any. A set of
+# errors among them, as the `E` of `raises E` once known, gives each of its own.
+manual fn raising(ret: &Type, errors: &vector[Type]) -> Type:
+    const each: vector[Type] = each_error(errors)
+    if len(each) == 0:
+        return ret.copy()
+    mut args: vector[Type] = [ret.copy()]
+    args.extend(each)
+    return typed(Kind.Raises, args)
+
+# The errors of `errors`, each once, and those of the sets among them.
+manual fn each_error(errors: &vector[Type]) -> vector[Type]:
+    mut out: vector[Type] = []
+    for e in errors:
+        mut held: vector[Type] = [e.copy()]
+        if e.kind == Kind.Errors:
+            held = e.args.copy()
+        for one in held:
+            if not contains_type(&out, &one):
+                out.push(one)
+    return out
+
+manual fn contains_type(types: &vector[Type], ty: &Type) -> bool:
+    for t in types:
+        if t == ty:
+            return True
+    return False
+
+# What a function of type `ty` returns, and what it raises.
+manual fn result_of(ty: &Type) -> Type:
+    const last: Type = ty.args[len(ty.args) - 1].copy()
+    if last.kind == Kind.Raises:
+        return last.args[0].copy()
+    return last
+
+manual fn errors_of(ty: &Type) -> vector[Type]:
+    mut out: vector[Type] = []
+    const last: Type = ty.args[len(ty.args) - 1].copy()
+    if last.kind == Kind.Raises:
+        for i in range(1, len(last.args)):
+            out.push(last.args[i].copy())
+    return out
 
 manual fn listed(types: &vector[Type], separator: &str) -> str:
     mut parts: vector[str] = []
@@ -463,7 +513,7 @@ manual struct TypeTable:
                         if not self.writable_seen(&f.ty, seen):
                             return False
                 return True
-            case Kind.Tuple:
+            case Kind.Tuple | Kind.Errors:
                 for item in &ty.args:
                     if not self.writable_seen(item, seen):
                         return False

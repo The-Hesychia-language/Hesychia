@@ -1,0 +1,21 @@
+from io import print
+import os
+
+# Asked to stop by a signal, a program finishes what it does.
+managed fn main():
+    print(f"{os.stopping()}")
+    comptime if target.os != "windows":
+        turns = 0
+        while not os.stopping():
+            turns += 1
+            if turns == 3:
+                os.run(["sh", "-c", "kill -TERM $PPID"])
+        print(f"{turns} {os.stopping()}")
+        # The programs it starts are stopped as before.
+        p = os.start(["sleep", "30"])
+        print(f"{p.stop()}")
+    else:
+        print("3 True\n143")
+# expect: False
+# expect: 3 True
+# expect: 143

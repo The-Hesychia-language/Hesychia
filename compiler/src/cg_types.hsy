@@ -5,7 +5,7 @@
 # a type anywhere; full definitions follow in dependency order.
 
 from types import Type, Kind, TypeTable, FieldDef, EnumDef, typed, simple, int_type, shown, bits, signed
-from cg_runtime import runtime_alloc, runtime_deep, runtime_str, runtime_shared, runtime_shared_header, runtime_channel, runtime_thread_header, runtime_thread, runtime_scope_header, runtime_scope, runtime_parallel, runtime_select, runtime_conn_stub, runtime_net, runtime_tls, runtime_crypto, runtime_access, runtime_sandbox, runtime_arena, runtime_map, runtime_process, runtime_term, runtime_gpu, runtime_dots, runtime_pairs, runtime_case, vector_functions_text
+from cg_runtime import runtime_alloc, runtime_archive, runtime_deep, runtime_str, runtime_shared, runtime_shared_header, runtime_channel, runtime_thread_header, runtime_thread, runtime_scope_header, runtime_scope, runtime_parallel, runtime_select, runtime_conn_stub, runtime_net, runtime_tls, runtime_crypto, runtime_access, runtime_sandbox, runtime_arena, runtime_map, runtime_process, runtime_term, runtime_gpu, runtime_dots, runtime_pairs, runtime_case, vector_functions_text
 
 manual struct TypeRegistry:
     table: TypeTable
@@ -46,6 +46,7 @@ manual struct TypeRegistry:
     uses_pairs: bool
     uses_tls: bool
     uses_crypto: bool
+    uses_archive: bool
     uses_access: bool
     uses_sandbox: bool
     uses_case: bool
@@ -54,7 +55,7 @@ manual struct TypeRegistry:
     panic_handler: Optional[str]
 
 manual fn new_registry(owned table: TypeTable, owned panic_handler: Optional[str]) -> TypeRegistry:
-    return TypeRegistry(table=table, names=dict[str, str](), defined=dict[str, bool](), defining=0, waiting_vectors=[], waiting_blocks=[], forwards="", definitions="", prototypes="", functions="", made=dict[str, str](), uses_alloc=False, uses_deep=False, uses_str=False, uses_shared=False, uses_threads=False, uses_channels=False, uses_handles=False, uses_scope=False, uses_parallel=False, uses_select=False, uses_net=False, uses_arena=False, uses_map=False, uses_process=False, uses_term=False, uses_gpu=False, uses_dots=False, uses_pairs=False, uses_tls=False, uses_crypto=False, uses_access=False, uses_sandbox=False, uses_case=False, blocks="", panic_handler=panic_handler)
+    return TypeRegistry(table=table, names=dict[str, str](), defined=dict[str, bool](), defining=0, waiting_vectors=[], waiting_blocks=[], forwards="", definitions="", prototypes="", functions="", made=dict[str, str](), uses_alloc=False, uses_deep=False, uses_str=False, uses_shared=False, uses_threads=False, uses_channels=False, uses_handles=False, uses_scope=False, uses_parallel=False, uses_select=False, uses_net=False, uses_arena=False, uses_map=False, uses_process=False, uses_term=False, uses_gpu=False, uses_dots=False, uses_pairs=False, uses_tls=False, uses_crypto=False, uses_archive=False, uses_access=False, uses_sandbox=False, uses_case=False, blocks="", panic_handler=panic_handler)
 
 # --- integer types ---
 
@@ -123,6 +124,7 @@ manual fn is_aggregate(ty: &Type) -> bool:
         case _:
             return False
 
+# `ret`: what it returns, a `Raises` when it can raise.
 manual fn fn_type_of(params: &vector[Type], ret: &Type) -> Type:
     mut args: vector[Type] = params.copy()
     args.push(ret.copy())
@@ -260,6 +262,11 @@ manual fn name_of(r: &mut TypeRegistry, ty: &Type) -> str:
             return fn_pointer(r, &fn_params(ty), &fn_ret(ty))
         case Kind.Errors:
             return result_type(r, &simple(Kind.Void), &ty.args)
+        case Kind.Raises:
+            mut errors: vector[Type] = []
+            for i in range(1, len(ty.args)):
+                errors.push(ty.args[i].copy())
+            return result_type(r, &ty.args[0], &errors)
         case Kind.Optional:
             if is_pointer(&ty.args[0]):
                 return name_of(r, &ty.args[0])
@@ -533,6 +540,8 @@ manual fn render(r: &TypeRegistry) -> str:
         out += runtime_pairs()
     if r.uses_crypto:
         out += runtime_crypto()
+    if r.uses_archive:
+        out += runtime_archive()
     if r.uses_access:
         out += runtime_access()
     if r.uses_sandbox:
@@ -1175,6 +1184,12 @@ manual fn show_body(r: &mut TypeRegistry, ty: &Type) -> str:
                 out += append_text(",")
             out += append_text(")")
             return out
+        # A caught error is written as the one it is.
+        case Kind.Errors:
+            out += "    switch (v->err) {\n"
+            for i in range(len(ty.args)):
+                out += f"    case {i + 1}: {show_fn(r, &ty.args[i])}(out, &v->as.e{i}); break;\n"
+            return out + "    default: break;\n    }\n"
         case Kind.Struct:
             const name: str = r.table.structs[ty.id].name.split("[")[0].copy()
             const fields: vector[FieldDef] = r.table.structs[ty.id].fields.copy()

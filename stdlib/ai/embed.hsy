@@ -16,6 +16,8 @@
 # token: Qwen3-Embedding, or another of the Llama family pooled the same way (gte-Qwen2,
 # e5-mistral). A GGUF says so in `<arch>.pooling_type`, a Hugging Face folder in
 # `1_Pooling/config.json`; any other model is refused. Embeddings run on the processor.
+#
+# `connect` takes one served elsewhere instead, by OpenAI, Mistral or Ollama.
 
 import fs
 import json
@@ -25,6 +27,7 @@ import ai.tokenizer
 import ai.weights
 from io import IoError
 from ai.llm import LlmError
+from ai.remote import Remote, at, post_json, member
 
 # What a text is to the model.
 manual enum Kind:
@@ -35,14 +38,18 @@ manual enum Kind:
 
 # A model of embeddings, loaded from its file.
 manual struct Model:
-    priv inner: transformer.Model
+    # One of these two holds the model.
+    priv inner: vector[transformer.Model]
+    priv remote: vector[Remote]
     priv context: size
 
-    # How many numbers a vector of this model holds.
+    # How many numbers a vector of this model holds; 0 for one from `connect`, whose vectors tell.
     method dim(&self) -> size:
-        return self.inner.config.dim
+        if len(self.remote) > 0:
+            return 0
+        return self.inner[0].config.dim
 
-    # The most tokens a text may have.
+    # The most tokens a text may have; 0 for one from `connect`, whose server decides.
     method context(&self) -> size:
         return self.context
 
@@ -59,7 +66,60 @@ manual fn load[S = str](source: &S, context: size = 8192) -> Model raises LlmErr
         raise LlmError(reason="a context of 0 tokens")
     if len(inner.tokenizer.ends) == 0:
         raise LlmError(reason="the model names no end token, which it reads after each text")
-    return Model(inner=inner, context=limit)
+    return Model(inner=[inner], remote=[], context=limit)
+
+# The model `name` served at `base` (`https://api.openai.com/v1`, `http://localhost:11434/v1` for
+# Ollama), sent `key` as a bearer token when there is one, through `POST <base>/embeddings`.
+# `vector`, `index`, `add`, `search`, `save` and `load_index` work as for a model on this machine;
+# `count_tokens` and `chunks`, which need its words, stop the program. Nothing is sent before the
+# first request.
+manual fn connect(base: &str, name: &str, owned key: Optional[Secret[str]] = None, timeout: f64 = 300.0) -> Model:
+    return Model(inner=[], remote=[at(base, name, key, timeout)], context=0)
+
+# Stops the program when `model` is distant: for what needs its words.
+priv manual fn need_local(model: &Model, what: &str):
+    if len(model.remote) > 0:
+        panic(f"embed.{what} needs a model loaded on this machine, not one from `connect`")
+
+# How many texts a request holds: 32 of the 512 tokens `chunks` gives fit what every server takes.
+comptime BATCH: size = 32
+
+# The vectors of `texts`, asked of the server together, each of length 1.
+priv manual fn remote_vectors(r: &Remote, texts: &vector[str]) -> vector[vector[f32]] raises LlmError:
+    const body: str = f"{{\"model\": {json.to_text(&r.name)}, \"input\": {json.to_text(texts)}}}"
+    const answer: json.Value = check post_json(r, "/embeddings", &body)
+    mut out: vector[vector[f32]] = []
+    for _ in range(len(texts)):
+        out.push([])
+    match member(&answer, "data"):
+        case json.Value.List(items):
+            for i in range(len(items)):
+                # Each says which text it is of; in order when it does not.
+                mut place: size = i
+                match member(&items[i], "index"):
+                    case json.Value.Number(n):
+                        place = size(n) if n >= 0.0 and n < f64(len(texts)) else len(texts)
+                    case _:
+                        pass
+                match member(&items[i], "embedding"):
+                    case json.Value.List(numbers):
+                        mut v: vector[f32] = []
+                        for x in &numbers:
+                            match x:
+                                case json.Value.Number(n):
+                                    v.push(f32(n))
+                                case _:
+                                    raise LlmError(reason=f"{r.base}/embeddings gave a vector that holds something else than numbers")
+                        if place < len(texts):
+                            out[place] = unit(v)
+                    case _:
+                        pass
+        case _:
+            pass
+    for i in range(len(out)):
+        if len(out[i]) == 0 or len(out[i]) != len(out[0]):
+            raise LlmError(reason=f"{r.base}/embeddings did not give a vector for each text")
+    return out
 
 # Refuses a model that does not say it keeps the state of its last token.
 priv manual fn last_token_pooling(m: &transformer.Model) raises LlmError | IoError:
@@ -95,20 +155,27 @@ priv manual fn last_token_pooling(m: &transformer.Model) raises LlmError | IoErr
 
 # The vector of `text`, of length 1. A `Kind.Query` is written after `task`, the way the model
 # was trained to read questions (`Instruct: <task>\nQuery:<text>`), so that it lands near the
-# documents that answer it.
-manual fn vector(model: &Model, text: &str, kind: Kind = Kind.Document, task: &str = "Given a web search query, retrieve relevant passages that answer the query") -> vector[f32] raises LlmError:
+# documents that answer it: a web search unless `task` says otherwise. To a model from `connect`,
+# which may not read questions so, it is sent as it is unless there is a `task`.
+manual fn vector(model: &Model, text: &str, kind: Kind = Kind.Document, task: &str = "") -> vector[f32] raises LlmError:
     mut written: str = text.copy()
     if kind == Kind.Query:
-        written = f"Instruct: {task}\nQuery:{text}"
-    mut tokens: vector[u32] = tokenizer.encode(&model.inner.tokenizer, &written)
+        if task != "":
+            written = f"Instruct: {task}\nQuery:{text}"
+        elif len(model.remote) == 0:
+            written = f"Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:{text}"
+    if len(model.remote) > 0:
+        const got: vector[vector[f32]] = check remote_vectors(&model.remote[0], &[written])
+        return got[0].copy()
+    mut tokens: vector[u32] = tokenizer.encode(&model.inner[0].tokenizer, &written)
     # The model reads the end token last: its state is the vector.
-    const end: u32 = model.inner.tokenizer.ends[0]
+    const end: u32 = model.inner[0].tokenizer.ends[0]
     if len(tokens) == 0 or tokens[len(tokens) - 1] != end:
         tokens.push(end)
     if len(tokens) > model.context:
         raise LlmError(reason=f"the text has {len(tokens)} tokens, more than the context of {model.context}")
-    mut s: transformer.State = transformer.state(&model.inner, len(tokens), cache=True, head=False)
-    check transformer.forward(&model.inner, &mut s, &tokens)
+    mut s: transformer.State = transformer.state(&model.inner[0], len(tokens), cache=True, head=False)
+    check transformer.forward(&model.inner[0], &mut s, &tokens)
     return unit(s.hidden.copy())
 
 # `v` divided by its length.
@@ -126,7 +193,8 @@ priv manual fn unit(owned v: vector[f32]) -> vector[f32]:
 
 # How many tokens the model reads `text` as (without the end token `vector` adds).
 manual fn count_tokens(model: &Model, text: &str) -> size:
-    const tokens: vector[u32] = tokenizer.encode(&model.inner.tokenizer, text)
+    need_local(model, "count_tokens")
+    const tokens: vector[u32] = tokenizer.encode(&model.inner[0].tokenizer, text)
     return len(tokens)
 
 # `text` cut into parts of `size` tokens at most, each starting `overlap` tokens before the end
@@ -135,14 +203,15 @@ manual fn count_tokens(model: &Model, text: &str) -> size:
 # inside one, unless a word is longer than `size`. `size` is cut to what `vector` reads, the
 # context less the end token; an `overlap` that is not below `size` stops the program.
 manual fn chunks(model: &Model, text: &str, size: size = 512, overlap: size = 64) -> vector[str]:
+    need_local(model, "chunks")
     const most: size = min(&size, model.context - 1)
     if most == 0 or overlap >= most:
         panic(f"chunks of {most} tokens that overlap by {overlap}")
-    const tokens: vector[u32] = tokenizer.encode(&model.inner.tokenizer, text, start=False)
+    const tokens: vector[u32] = tokenizer.encode(&model.inner[0].tokenizer, text, start=False)
     # Where each token starts a word: its text begins with a space or a line break.
     mut word: vector[bool] = []
     for token in &tokens:
-        const bytes: vector[u8] = tokenizer.piece(&model.inner.tokenizer, token)
+        const bytes: vector[u8] = tokenizer.piece(&model.inner[0].tokenizer, token)
         word.push(len(bytes) > 0 and (bytes[0] == 32 or bytes[0] == 10 or bytes[0] == 9 or bytes[0] == 13))
     mut out: vector[str] = []
     mut start: size = 0
@@ -154,7 +223,7 @@ manual fn chunks(model: &Model, text: &str, size: size = 512, overlap: size = 64
                 cut -= 1
             if word[cut]:
                 end = cut
-        const part: str = tokenizer.decode(&model.inner.tokenizer, &tokens[start:end]).strip()
+        const part: str = tokenizer.decode(&model.inner[0].tokenizer, &tokens[start:end]).strip()
         if part != "":
             out.push(part)
         if end == len(tokens):
@@ -208,27 +277,45 @@ manual struct Hit:
 
 # The index of `texts`, in their order.
 manual fn index(model: &Model, texts: &vector[str]) -> Index raises LlmError:
-    mut out: Index = Index(dim=model.dim(), model=fingerprint(&model.inner), vectors=[])
-    for text in texts:
-        check add(model, &mut out, text)
+    mut out: Index = Index(dim=model.dim(), model=identity(model), vectors=[])
+    if len(model.remote) == 0:
+        for text in texts:
+            check add(model, &mut out, text)
+        return out
+    mut done: size = 0
+    while done < len(texts):
+        const end: size = min(&(done + BATCH), len(texts))
+        for v in check remote_vectors(&model.remote[0], &texts[done:end]):
+            check put(&mut out, &v)
+        done = end
     return out
+
+# Adds a vector, of as many numbers as the others.
+priv manual fn put(index: &mut Index, v: &vector[f32]) raises LlmError:
+    if index.dim == 0:
+        index.dim = len(v)
+    if len(v) != index.dim:
+        raise LlmError(reason=f"a vector of {len(v)} numbers, in an index of {index.dim}")
+    for x in v:
+        index.vectors.push(x)
 
 # Adds `text` after the texts of `index`.
 manual fn add(model: &Model, index: &mut Index, text: &str) raises LlmError:
     check same_model(model, index)
-    for x in check vector(model, text):
-        index.vectors.push(x)
+    check put(index, &check vector(model, text))
 
 priv manual fn same_model(model: &Model, index: &Index) raises LlmError:
-    if index.model != fingerprint(&model.inner) or index.dim != model.dim():
+    if index.model != identity(model) or (len(model.remote) == 0 and index.dim != model.dim()):
         raise LlmError(reason="the index was made with another model")
 
 # The `count` texts of `index` closest to `query`, the closest first. `query` is read as a
 # `Kind.Query` of `task`.
-manual fn search(model: &Model, index: &Index, query: &str, count: size = 5, task: &str = "Given a web search query, retrieve relevant passages that answer the query") -> vector[Hit] raises LlmError:
+manual fn search(model: &Model, index: &Index, query: &str, count: size = 5, task: &str = "") -> vector[Hit] raises LlmError:
     check same_model(model, index)
     const q: vector[f32] = check vector(model, query, Kind.Query, task)
     const dim: size = index.dim
+    if len(index) > 0 and len(q) != dim:
+        raise LlmError(reason=f"the question has a vector of {len(q)} numbers, the index of {dim}")
     # Each text as its score, in bits that sort as the floats do, then its position.
     mut ranked: vector[u64] = []
     for p in range(len(index)):
@@ -255,6 +342,15 @@ manual fn search(model: &Model, index: &Index, query: &str, count: size = 5, tas
             bits = ~bits
         hits.push(Hit(position=p, score=f32.reinterpret(bits)))
     return hits
+
+# A number that tells models apart: a distant one by its name, wherever it is served.
+manual fn identity(model: &Model) -> u64:
+    if len(model.remote) == 0:
+        return fingerprint(&model.inner[0])
+    mut h: u64 = 14695981039346656037
+    for b in model.remote[0].name.bytes():
+        h = (h ^ u64(b)).wrapping_mul(1099511628211)
+    return h
 
 # A number that tells models apart: their sizes, and the first bytes of their embeddings.
 priv manual fn fingerprint(m: &transformer.Model) -> u64:
@@ -291,9 +387,9 @@ manual fn load_index(model: &Model, path: &str) -> Index raises LlmError | IoErr
     const index_model: u64 = word_at(&data, 16)
     const dim: u64 = word_at(&data, 24)
     const count: u64 = word_at(&data, 32)
-    if index_model != fingerprint(&model.inner) or dim != u64(model.dim()):
+    if index_model != identity(model) or (len(model.remote) == 0 and dim != u64(model.dim())):
         raise LlmError(reason=f"{path} was made with another model")
-    if count % dim != 0 or count > u64(len(data) - 40) // 4 or u64(len(data)) != 40 + count * 4:
+    if (dim == 0 and count != 0) or (dim > 0 and count % dim != 0) or count > u64(len(data) - 40) // 4 or u64(len(data)) != 40 + count * 4:
         raise LlmError(reason=f"{path} is damaged")
     mut vectors: vector[f32] = []
     for i in range(size(count)):

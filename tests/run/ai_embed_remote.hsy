@@ -1,0 +1,102 @@
+import ai.embed
+import ai.llm
+import fs
+import http
+import net
+import io
+from io import print, File, IoError
+from net import Listener
+from thread import spawn
+
+# The vector of the test server for a text: how many `a`, `b` and `c` it holds.
+manual fn counts(text: &str) -> str:
+    mut n: vector[i64] = [0, 0, 0]
+    for b in text.bytes():
+        if b >= 97 and b <= 99:
+            n[size(b - 97)] += 1
+    return f"[{n[0]}, {n[1]}, {n[2]}]"
+
+# The texts between quotes in `"input": [...]`.
+manual fn inputs(body: &str) -> vector[str]:
+    const parts: vector[str] = body.split("\"input\": ")
+    const texts: vector[str] = parts[1].split("\"")
+    mut out: vector[str] = []
+    for i in range(len(texts)):
+        if i % 2 == 1:
+            out.push(texts[i].copy())
+    return out
+
+# Answers in the reverse order, as `index` allows.
+manual fn serve(owned listener: Listener, count: i64):
+    try:
+        for _ in range(count):
+            const conn: File = check net.accept(&listener)
+            const request: Optional[http.Request] = check http.receive(&conn)
+            if request is None:
+                return
+            const body: str = str.from_any_bytes(&request.body)
+            const texts: vector[str] = inputs(&body)
+            print(f"{request.path} {len(texts)} {texts[0]}")
+            mut items: vector[str] = []
+            for i in range(len(texts)):
+                const at: size = len(texts) - 1 - i
+                items.push(f"{{\"index\": {at}, \"embedding\": {counts(&texts[at])}}}")
+            mut answer: str = f"{{\"data\": [{", ".join(&items)}]}}"
+            mut status: str = "200 OK"
+            if body.contains("\"short\""):
+                answer = "{\"data\": []}"
+            elif body.contains("\"broken\""):
+                status = "401 Unauthorized"
+                answer = "{\"error\": {\"message\": \"bad key\"}}"
+            const bytes: vector[u8] = f"HTTP/1.1 {status}\r\nContent-Length: {byte_len(answer)}\r\nConnection: close\r\n\r\n{answer}".bytes()
+            check io.sys_write(&conn, &bytes)
+    except IoError as _:
+        pass
+
+managed fn main():
+    listener = net.listen("127.0.0.1", 27295, timeout=2.0)
+    t = spawn(serve, listener, 8)
+    base = "http://127.0.0.1:27295/v1"
+    model = embed.connect(base + "/", "tiny", key=Secret("k1"))
+    v = embed.vector(model, "aaabbbb")
+    print(f"{len(v)} {v[0]:.1f} {v[1]:.1f} {v[2]:.1f}")
+    notes = ["aab", "b", "ccca"]
+    for _ in range(37):
+        notes.push("bbbbba")
+    # 40 texts take two requests.
+    index = embed.index(model, notes)
+    embed.add(model, index, "cc")
+    for hit in embed.search(model, &index, "c", count=2):
+        print(f"{hit.position} {hit.score:.3f}")
+    embed.vector(model, "b", kind=embed.Kind.Query, task="find")
+    scratch = fs.temp_dir()
+    path = fs.join(scratch.path(), "notes.idx")
+    embed.save(&index, path)
+    print(f"{len(embed.load_index(model, path))}")
+    try:
+        embed.load_index(embed.connect(base, "other"), path)
+    except llm.LlmError as e:
+        print(f"{e.reason.contains("another model")}")
+    print(f"{len(embed.index(model, []))}")
+    for name in ["short", "broken"]:
+        try:
+            embed.vector(embed.connect(base, name), "a")
+        except llm.LlmError as e:
+            print(e.reason)
+    t.join()
+# expect: /v1/embeddings 1 aaabbbb
+# expect: 3 0.6 0.8 0.0
+# expect: /v1/embeddings 32 aab
+# expect: /v1/embeddings 8 bbbbba
+# expect: /v1/embeddings 1 cc
+# expect: /v1/embeddings 1 c
+# expect: 40 1.000
+# expect: 2 0.949
+# expect: /v1/embeddings 1 Instruct: find\nQuery:b
+# expect: 41
+# expect: True
+# expect: 0
+# expect: /v1/embeddings 1 a
+# expect: http://127.0.0.1:27295/v1/embeddings did not give a vector for each text
+# expect: /v1/embeddings 1 a
+# expect: http://127.0.0.1:27295/v1/embeddings answered 401: bad key

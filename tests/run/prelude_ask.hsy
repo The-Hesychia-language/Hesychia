@@ -1,0 +1,60 @@
+import os
+from io import print, IoError
+
+managed enum Mode:
+    DryRun
+    Real
+
+managed fn questions():
+    try:
+        name = ask("Name? ")
+        age = ask[i64]("Age? ", default=18)
+        ratio = ask[f64]("Ratio? ", default=0.5)
+        go = ask[bool]("Go? ")
+        mode = ask[Mode]("Mode? ", default=Mode.Real)
+        word = ask("Password? ", hidden=True)
+        print(f"<{name}> {age} {ratio} {go} {mode} <{word}>")
+        print(f"{ask[u8]("Small? ")}")
+        for i in range(3):
+            progress(i + 1, 3, "Copying")
+        print(ask("More? ", default="none"))
+        print(ask("Still? "))
+    except IoError as e:
+        print(e.reason)
+
+# The program answers itself, through a pipe.
+managed fn main():
+    if len(os.args()) > 1:
+        questions()
+        return
+    me = os.args()[0]
+    for answers in [" Al \nx\n\n\nmaybe\nY\nfast\ndry-run\n pw \n300\n7\n", "Al\n5\n2\nno\nREAL\n\n7", "Al\nx\n"]:
+        o = os.output([me, "child"], input=answers)
+        print(str.from_any_bytes(o.out).replace("\r", ""))
+        errors = str.from_any_bytes(o.err).replace("\r", "")
+        if errors != "":
+            print(errors.split(" in ")[0])
+# expect: Name? Age? [18] Not a whole number.
+# expect: Age? [18] Ratio? [0.5] Go? Answer y or n.
+# expect: Go? Mode? [real] Answer one of dry-run, real.
+# expect: Mode? [real] Password? <Al> 18 0.5 True Mode.DryRun < pw >
+# expect: Small? This number does not fit.
+# expect: Small? 7
+# expect: More? [none] 
+# expect: none
+# expect: Still? 
+# expect: nobody answered
+# expect: 
+# expect: Copying 3/3
+# expect: Name? Age? [18] Ratio? [0.5] Go? Mode? [real] Password? <Al> 5 2.0 False Mode.Real <>
+# expect: Small? 7
+# expect: More? [none] 
+# expect: none
+# expect: Still? 
+# expect: nobody answered
+# expect: 
+# expect: Copying 3/3
+# expect: Name? Age? [18] Not a whole number.
+# expect: Age? [18] 
+# expect: nobody answered
+# expect: 

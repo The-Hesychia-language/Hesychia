@@ -1,0 +1,41 @@
+from io import print
+import http
+import io
+import net
+from io import File, IoError
+from net import Listener
+from thread import spawn
+
+# Two requests on one connection, the second answered in part: the client must not send it again.
+manual fn serve(owned listener: Listener):
+    mut asked: i64 = 0
+    try:
+        for _ in range(2):
+            const conn: File = check net.accept(&listener)
+            for turn in range(2):
+                const request: Optional[http.Request] = check http.receive(&conn)
+                if request is None:
+                    break
+                asked += 1
+                mut text: str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+                if turn == 1:
+                    text = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\npart\r\n"
+                const bytes: vector[u8] = text.bytes()
+                check io.sys_write(&conn, &bytes)
+    except IoError as _:
+        pass
+    print(f"asked {asked} times")
+
+managed fn main():
+    listener = net.listen("127.0.0.1", 27292, timeout=1.0)
+    t = spawn(serve, listener)
+    session = http.Session()
+    print(str.from_any_bytes(session.post("http://127.0.0.1:27292/a", "1".bytes()).body))
+    try:
+        session.post("http://127.0.0.1:27292/b", "2".bytes())
+    except http.HttpError as e:
+        print(e.reason)
+    t.join()
+# expect: ok
+# expect: the connection closed before the end of the answer
+# expect: asked 2 times

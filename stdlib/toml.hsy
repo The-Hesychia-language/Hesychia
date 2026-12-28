@@ -1,9 +1,11 @@
-# toml: TOML text to values (TOML 1.0), as configuration files such as `hesychia.toml` hold.
+# toml: TOML text to values and back (TOML 1.0), as configuration files such as `hesychia.toml` hold.
 
 import io
+import json
 import scan
-from io import File, IoError
+from io import File, IoError, print, stdout
 from scan import Class, Scanner, ScanError
+from json import Value as Json
 
 # A TOML value. Tables keep their keys in the order they were read.
 manual enum Value:
@@ -680,6 +682,8 @@ priv manual fn fill_case[T](out: &mut T, value: &Value) raises TomlError:
 priv manual fn fill[T](out: &mut T, value: &Value) raises TomlError:
     comptime if T == Value:
         out = value.copy()
+    elif T == Json:
+        out = as_json(value)
     elif T == str:
         match value:
             case Value.Text(text) | Value.Date(text):
@@ -792,3 +796,217 @@ manual fn load[T = Value](f: &File) -> T raises TomlError | IoError:
     if text is None:
         return check parse[T]("")
     return check parse[T](&text)
+
+# A value as JSON has it: a date is its text.
+priv manual fn as_json(value: &Value) -> json.Value:
+    match value:
+        case Value.Text(text):
+            return json.Value.Text(text.copy())
+        case Value.Int(number):
+            return json.Value.Number(f64(number))
+        case Value.Float(number):
+            return json.Value.Number(number)
+        case Value.Bool(flag):
+            return json.Value.Bool(flag)
+        case Value.Date(text):
+            return json.Value.Text(text.copy())
+        case Value.List(items):
+            mut out: vector[json.Value] = []
+            for i in range(len(items)):
+                out.push(as_json(&items[i]))
+            return json.Value.List(out)
+        case Value.Table(entries):
+            mut out: dict[str, json.Value] = dict()
+            for key, item in entries.items():
+                out[key.copy()] = as_json(&item)
+            return json.Value.Object(out)
+
+# --- writing ------------------------------------------------------------------------------
+
+# `x`, anything `parse` reads, as a `Value`; `None` when there is nothing to write: TOML has no
+# `null`, so a key without a value is left out, and a list with a hole is refused.
+priv manual fn to_value[T](x: &T) -> Optional[Value] raises TomlError:
+    comptime if T == Value:
+        return x.copy()
+    elif T == Json:
+        return check from_json(x)
+    elif T == str:
+        return Value.Text(x.copy())
+    elif T == bool:
+        return Value.Bool(x)
+    elif is_float(T):
+        return Value.Float(f64(x))
+    elif is_int(T):
+        const fit: Optional[i64] = i64.checked(x)
+        if fit is None:
+            raise refused(f"{x} is larger than the integers of TOML")
+        return Value.Int(fit)
+    elif T == Optional:
+        const held: T = x.copy()
+        if held is None:
+            return None
+        return check to_value(&held)
+    elif T == vector:
+        mut items: vector[Value] = []
+        for i in range(len(x)):
+            const one: Optional[Value] = check to_value(&x[i])
+            if one is None:
+                raise refused("TOML has no `null` to put in a list")
+            items.push(one)
+        return Value.List(items)
+    elif T == dict:
+        mut entries: dict[str, Value] = dict()
+        const names: vector[str] = x.keys()
+        for name in &names:
+            const one: Optional[Value] = check to_value(&x[name])
+            if one is not None:
+                entries[name.copy()] = one
+        return Value.Table(entries)
+    elif is_enum(T):
+        comptime for v in variants(T):
+            if x == empty[T](v):
+                return Value.Text(v.name.kebab_case())
+        return None
+    elif is_struct(T):
+        mut entries: dict[str, Value] = dict()
+        comptime for f in fields(T):
+            const one: Optional[Value] = check to_value(&field(x, f))
+            if one is not None:
+                entries[f.name] = one
+        return Value.Table(entries)
+    else:
+        comptime assert(False, "toml writes texts, numbers, `bool`, structs, enums, `vector`, `dict`, `Optional` and `Value`")
+
+# JSON has one kind of number: a whole one is an integer.
+priv manual fn from_json(value: &json.Value) -> Optional[Value] raises TomlError:
+    match value:
+        case json.Value.Null:
+            return None
+        case json.Value.Text(text):
+            return Value.Text(text.copy())
+        case json.Value.Bool(flag):
+            return Value.Bool(flag)
+        case json.Value.Number(number):
+            if number < 9007199254740992.0 and number > -9007199254740992.0 and number == f64(i64(number)):
+                return Value.Int(i64(number))
+            return Value.Float(number)
+        case json.Value.List(items):
+            return check to_value(items)
+        case json.Value.Object(entries):
+            return check to_value(entries)
+
+# `value` as TOML text: a struct, a `dict` or a `Value.Table`, each table under its `[header]`. A
+# field that is `None` is left out. Anything else, and a list that holds `None`, raises.
+manual fn to_text[T](value: &T) -> str raises TomlError:
+    const made: Optional[Value] = check to_value(value)
+    if made is not None:
+        match &made:
+            case Value.Table(entries):
+                mut out: str = ""
+                write_table(&mut out, entries, "")
+                return out
+            case _:
+                pass
+    raise TomlError(line=0, column=0, reason="a TOML document is a table: a struct or a `dict`")
+
+# Writes `value` as TOML, as `to_text` gives it.
+manual fn dump[T](value: &T, to: &File = stdout) raises TomlError:
+    print(check to_text(value), end="", to=to)
+
+# Whether a value is written under headers of its own: a table, or a list of tables only.
+priv manual fn has_header(value: &Value) -> bool:
+    match value:
+        case Value.Table(_):
+            return True
+        case Value.List(items):
+            for i in range(len(items)):
+                match &items[i]:
+                    case Value.Table(_):
+                        pass
+                    case _:
+                        return False
+            return len(items) > 0
+        case _:
+            return False
+
+# The values of a table, then its tables: what follows a header belongs to it.
+priv manual fn write_table(out: &mut str, entries: &dict[str, Value], path: &str):
+    for key, item in entries.items():
+        if not has_header(&item):
+            out += f"{key_text(&key)} = "
+            write_inline(out, &item)
+            out += "\n"
+    for key, item in entries.items():
+        if not has_header(&item):
+            continue
+        const inner: str = key_text(&key) if path == "" else f"{path}.{key_text(&key)}"
+        match &item:
+            case Value.Table(fields):
+                # A table that holds only tables is told by their headers.
+                mut own: bool = len(fields) == 0
+                for _, one in fields.items():
+                    own = own or not has_header(&one)
+                if own:
+                    out += header_gap(out) + f"[{inner}]\n"
+                write_table(out, fields, &inner)
+            case Value.List(items):
+                for i in range(len(items)):
+                    out += header_gap(out) + f"[[{inner}]]\n"
+                    match &items[i]:
+                        case Value.Table(fields):
+                            write_table(out, fields, &inner)
+                        case _:
+                            pass
+            case _:
+                pass
+
+priv manual fn header_gap(out: &str) -> str:
+    return "" if out == "" else "\n"
+
+priv manual fn write_inline(out: &mut str, value: &Value):
+    match value:
+        case Value.Text(text):
+            out += quoted(text)
+        case Value.Int(number):
+            out += f"{number}"
+        case Value.Float(number):
+            if number != number:
+                out += "nan"
+            elif number - number != 0.0:
+                out += "inf" if number > 0.0 else "-inf"
+            else:
+                const digits: str = f"{number}"
+                out += digits
+                if not digits.contains(".") and not digits.contains("e"):
+                    out += ".0"
+        case Value.Bool(flag):
+            out += "true" if flag else "false"
+        case Value.Date(text):
+            out += text
+        case Value.List(items):
+            out += "["
+            for i in range(len(items)):
+                if i > 0:
+                    out += ", "
+                write_inline(out, &items[i])
+            out += "]"
+        case Value.Table(entries):
+            out += "{"
+            mut first: bool = True
+            for key, item in entries.items():
+                out += " " if first else ", "
+                first = False
+                out += f"{key_text(&key)} = "
+                write_inline(out, &item)
+            out += "}" if first else " }"
+
+# A text in quotes: as JSON writes it, but that TOML wants the character 127 escaped too.
+priv manual fn quoted(text: &str) -> str:
+    return json.to_text(text).replace("\x7f", "\\u007f")
+
+# A key as it is when it has only letters, digits, `-` and `_`, in quotes otherwise.
+priv manual fn key_text(key: &str) -> str:
+    for b in key.bytes():
+        if not (is_digit(b) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 45 or b == 95):
+            return quoted(key)
+    return quoted(key) if key == "" else key.copy()

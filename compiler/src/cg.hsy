@@ -189,12 +189,13 @@ manual fn emit_program(e: &mut Emitter) -> str:
     const handler: Optional[str] = e.types.panic_handler.copy()
     if handler is not None:
         roots.push(handler.copy())
+    const graph: dict[str, vector[str]] = call_graph(e)
     # Everything any of them may need: the externs and module constants to declare.
-    const used: set[str] = reachable(e, &roots)
+    const used: set[str] = reachable(&graph, &roots)
     mut from_roots: vector[str] = []
     if handler is not None:
         from_roots.push(handler.copy())
-    const from_main: set[str] = reachable(e, &from_roots)
+    const from_main: set[str] = reachable(&graph, &from_roots)
     mut deferred: vector[Body] = []
     mut bodies: vector[Body] = []
     const listed1: vector[Body] = functions(e, &used)
@@ -227,7 +228,7 @@ manual fn emit_program(e: &mut Emitter) -> str:
         mut names: vector[str] = []
         for body in &ready:
             names.push(body.c_name.copy())
-        const callees: set[str] = reachable_from(e, names)
+        const callees: set[str] = reachable_from(&graph, names)
         mut more: vector[Body] = []
         const listed2: vector[Body] = functions(e, &callees)
         for body in &listed2:
@@ -240,7 +241,22 @@ manual fn emit_program(e: &mut Emitter) -> str:
             bodies.push(body.copy())
         for body in &more:
             bodies.push(body.copy())
-    const declarations: str = emit_declarations(e, &bodies, &used)
+    # Not `used`: it holds what the `drop` of a struct that is never made would call, and with it a
+    # library to link for nothing.
+    mut kept: vector[str] = []
+    for body in &bodies:
+        kept.push(body.c_name.copy())
+    for index in range(len(e.modules)):
+        for item in &e.modules[index].items:
+            match item:
+                case LoweredItem.Global(g):
+                    const global: str = global_c_name(index, &g.name)
+                    if global in used:
+                        kept.push(global)
+                case _:
+                    pass
+    const needed: set[str] = reachable_from(&graph, kept)
+    const declarations: str = emit_declarations(e, &bodies, &needed)
     const panic_code: str = panic_definition(e)
     return embed("../../runtime/prelude.c") + render(&e.types) + render_helpers(&e.helpers) + declarations + globals + "\n" + render_functions(&e.types) + e.lambdas + e.out + entry + panic_code
 
@@ -333,6 +349,8 @@ manual fn emit_declarations(e: &mut Emitter, bodies: &vector[Body], used: &set[s
                             e.types.uses_alloc = True
                         if x.symbol.starts_with("hsy_tls_"):
                             e.types.uses_tls = True
+                        if x.symbol.starts_with("hsy_zip_"):
+                            e.types.uses_archive = True
                         if x.symbol.starts_with("hsy_crypto_"):
                             e.types.uses_crypto = True
                         if x.symbol.starts_with("hsy_access_"):
@@ -506,30 +524,38 @@ manual fn c_main(e: &mut Emitter) -> str:
 
 # --- what `main` reaches ---
 
-# The functions reachable from `main` and from `roots`, which the generated code may call on
-# its own (operator and `Drop` methods).
-manual fn reachable(e: &Emitter, roots: &vector[str]) -> set[str]:
-    mut all: vector[str] = roots.copy()
-    all.push(fn_c_name(0, "main"))
-    return reachable_from(e, all)
-
-# The functions reachable from `roots` alone, `roots` included.
-manual fn reachable_from(e: &Emitter, owned roots: vector[str]) -> set[str]:
-    # Each function and module constant by C name: its module and its place in its items.
-    mut bodies: dict[str, (size, FnDecl)] = dict[str, (size, FnDecl)]()
-    mut globals: dict[str, (size, ExprId)] = dict[str, (size, ExprId)]()
+# What each function and module constant calls or names, by C name. Made before any code is written,
+# which moves the calls of an expression out of it.
+manual fn call_graph(e: &Emitter) -> dict[str, vector[str]]:
+    mut graph: dict[str, vector[str]] = dict[str, vector[str]]()
     for index in range(len(e.modules)):
         for item in &e.modules[index].items:
             match item:
                 case LoweredItem.Fn(f):
-                    bodies[fn_c_name(index, &f.name)] = (index, f.copy())
+                    mut out: vector[str] = []
+                    calls_in_stmts(&e.modules[index].ast, &f.body, &mut out)
+                    graph[fn_c_name(index, &f.name)] = out
                 case LoweredItem.Methods(owner, decls):
                     for m in decls:
-                        bodies[method_c_name(index, &owner, &m.name)] = (index, m.copy())
+                        mut out: vector[str] = []
+                        calls_in_stmts(&e.modules[index].ast, &m.body, &mut out)
+                        graph[method_c_name(index, &owner, &m.name)] = out
                 case LoweredItem.Global(g):
-                    globals[global_c_name(index, &g.name)] = (index, g.value)
+                    mut out: vector[str] = []
+                    calls_in(&e.modules[index].ast, g.value, &mut out)
+                    graph[global_c_name(index, &g.name)] = out
                 case _:
                     pass
+    return graph
+
+# What is reachable from `roots` and `main`.
+manual fn reachable(graph: &dict[str, vector[str]], roots: &vector[str]) -> set[str]:
+    mut all: vector[str] = roots.copy()
+    all.push(fn_c_name(0, "main"))
+    return reachable_from(graph, all)
+
+# What is reachable from `roots` alone, `roots` included.
+manual fn reachable_from(graph: &dict[str, vector[str]], owned roots: vector[str]) -> set[str]:
     mut seen: set[str] = set[str]()
     mut pending: vector[str] = roots
     while len(pending) > 0:
@@ -539,12 +565,9 @@ manual fn reachable_from(e: &Emitter, owned roots: vector[str]) -> set[str]:
         if name in seen:
             continue
         seen.add(name.copy())
-        const body: Optional[(size, FnDecl)] = bodies.get(&name)
-        if body is not None:
-            calls_in_stmts(&e.modules[body[0]].ast, &body[1].body, &mut pending)
-        const value: Optional[(size, ExprId)] = globals.get(&name)
-        if value is not None:
-            calls_in(&e.modules[value[0]].ast, value[1], &mut pending)
+        if name in graph:
+            for each in &graph[name]:
+                pending.push(each.copy())
     return seen
 
 manual fn calls_in_stmts(ast: &Ast, stmts: &vector[StmtId], out: &mut vector[str]):

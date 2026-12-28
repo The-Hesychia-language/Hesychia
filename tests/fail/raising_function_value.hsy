@@ -1,0 +1,11 @@
+from io import IoError
+
+manual fn risky() -> i32 raises IoError:
+    raise IoError(path="", reason="no")
+
+manual fn twice(f: &fn() -> i32) -> i32:
+    return f() + f()
+
+manual fn main():
+    _ = twice(risky)
+# error: expected `fn() -> i32`, found `fn() -> i32 raises IoError`

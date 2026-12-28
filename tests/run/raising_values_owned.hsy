@@ -1,0 +1,78 @@
+import json
+from io import IoError, print
+
+manual struct Odd:
+    call: fn()
+
+manual enum Text:
+    Wrong(names: vector[str])
+
+# Values that own memory go through, given, returned and raised.
+manual fn each[T, U, E](items: &vector[T], work: &fn(&T) -> U raises E) -> vector[U] raises E:
+    mut out: vector[U] = []
+    for item in items:
+        out.push(check work(item))
+    return out
+
+manual fn keep[E](owned text: str, work: &fn(str) -> str raises E | IoError) -> str raises E | IoError:
+    return check work(text)
+
+manual fn read(text: &str) -> vector[str] raises Text:
+    if text == "bad":
+        raise Text.Wrong(["a".copy(), text.copy()])
+    return [text.copy(), text + "!"]
+
+manual fn owner(owned text: str) -> str raises Text:
+    if text == "bad":
+        raise Text.Wrong([text.copy()])
+    return text + "?"
+
+manual fn neither(owned text: str) -> str:
+    return text + "."
+
+manual fn odd() raises Odd:
+    raise Odd(call=main)
+
+manual fn say[E](f: &fn() raises E):
+    try:
+        check f()
+    except e:
+        comptime if is_writable(E):
+            print(f"{e}")
+        else:
+            print("no text")
+
+manual fn other() raises Text | IoError:
+    raise IoError(path="a".copy(), reason="b".copy())
+
+manual fn main():
+    try:
+        print(f"{check each(&["x".copy(), "y".copy()], read)}")
+        print(f"{check each(&["x".copy(), "bad".copy()], read)}")
+    except Text.Wrong(names):
+        print(f"{names}")
+    try:
+        print(check keep("one".copy(), owner))
+        print(check keep("bad".copy(), owner))
+    except e:
+        print(f"{e}")
+    try:
+        print(check keep("two".copy(), neither))
+    except IoError as e:
+        print(e.reason)
+    say(odd)
+    say(other)
+    say(lambda (): print("said"))
+    try:
+        print(f"{check each(&["1".copy(), "x".copy()], lambda (t: &str) -> i64: check json.parse[i64](t))}")
+    except e:
+        print(e.reason)
+# expect: [['x', 'x!'], ['y', 'y!']]
+# expect: ['a', 'bad']
+# expect: one?
+# expect: Text.Wrong(names=['bad'])
+# expect: two.
+# expect: no text
+# expect: IoError(path='a', reason='b')
+# expect: said
+# expect: expected a value

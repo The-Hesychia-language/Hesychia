@@ -333,6 +333,7 @@ Pass a function as a value, compatible with C function pointers.
 manual fn apply(f: fn(i32) -> i32, x: i32) -> i32:
     return f(x)
 ```
+One that can fail says so in its type, `fn(i32) -> i32 raises TooBig`: see [Functions that raise](#functions-that-raise).
 
 ### Lambdas
 A one-expression function written in place.
@@ -467,6 +468,57 @@ Common functions on numbers and lists.
 min(a, b)
 max(v)
 sum(v)
+```
+
+### Sort, group and count
+On a list of values, or of structs with `by=` and the name of a field.
+```python
+for user in sorted(users, by="age", reverse=True):      # a sorted copy
+    print(user.name)
+
+for word, times in tally(words):                        # the most frequent first
+    print(f"{word} {times}")
+
+cities = group(users, by="city")                        # {"Lyon": [...], "Paris": [...]}
+once = unique(users, by="email")                        # the first of each
+for part in batches(users, 100):                        # lists of 100
+    db.insert("users", part)
+```
+
+### Show anything
+```python
+show(users)      # a table, a column for each field
+show(config)     # one field to a line
+show(data)       # bytes, in hexadecimal and as text
+```
+
+### Ask a question
+```python
+name = ask("Your name? ")
+age = ask[i64]("Your age? ", default=18)     # again until it is a number
+if ask[bool]("Go on? "):                     # y or n
+    word = ask("Password? ", hidden=True)
+```
+When nobody can answer, as in a task that cron starts, the default is given; without one, `IoError` is raised.
+
+### Show progress
+```python
+for i in range(len(files)):
+    copy(files[i])
+    progress(i + 1, len(files), "Copying")   # Copying [############------------]  50%  3 s left
+```
+
+### Compare two texts
+Line by line; two lists too, item by item.
+```python
+d = diff(old, new)
+if not d.same():
+    print(f"{d}")                            # - the lines gone, + the lines added
+```
+
+### Take a part of a text
+```python
+title = between(page, "<title>", "</title>")  # None if it is not there
 ```
 
 ---
@@ -723,6 +775,21 @@ except e:
         case Denied:
             print("denied")
 ```
+
+### Functions that raise
+Take a function that can fail: `E` stands for whatever it raises.
+```python
+manual fn retry[T, E](work: &fn() -> T raises E, times: i64) -> T raises E:
+    for _ in range(times - 1):
+        try:
+            return check work()
+        except _:
+            pass
+    return check work()
+
+rows = retry(lambda () -> str: fs.load[str]("rows.txt"), 3)      # raises what `fs.load` raises
+```
+A function that never raises is taken too: calling `retry` with it raises nothing.
 
 ### Managed errors
 No `check` needed; `raises` is inferred.
@@ -1295,15 +1362,30 @@ line = read(stdin)
 ```
 
 ### `fs`
-Files and paths.
+Files and folders. Read and write a file in one line: its text, or your struct in the format its name says, `.json`, `.toml`, `.yaml` or `.csv`.
 ```python
 import fs
 
+notes = fs.load("notes.md")                       # its text
+config = fs.load[Config]("config.yaml")
+users = fs.load[vector[User]]("users.csv")
+fs.save("config.toml", config)
+```
+One step at a time:
+```python
 f = fs.open("out.txt", fs.Mode.Write)
 print("hi", to=f)
 data = fs.read_bytes("in.bin")
 path = fs.join("data", "sales.csv")
 ```
+
+Set permissions, and make links:
+```python
+fs.set_mode("deploy.sh", 0o755)
+fs.link("current", to="releases/42")
+print(fs.read_link("current"))         # releases/42
+```
+On Windows, `set_mode` takes `0o444` and `0o666`, and links need its developer mode; anything else raises `IoError`.
 
 ### `fs.map`
 A file's bytes in memory, read from the disk as they are used.
@@ -1311,6 +1393,28 @@ A file's bytes in memory, read from the disk as they are used.
 m = fs.map("model.gguf")
 print(f"{len(m)} {m[0]}")
 header = m.bytes(0, 16)
+```
+
+### `archive`
+Pack a folder, and unpack what you receive: the end of the name gives the format, `.tar`, `.tar.gz`, `.tgz` or `.zip`.
+```python
+import archive
+
+archive.create("backup.tar.gz", "site")          # the number of files
+archive.extract("backup.tar.gz", "restored")     # gives restored/site
+for entry in archive.list("release.zip"):
+    print(f"{entry.path} {entry.size}")
+```
+Keep dated backups, here the 7 newest:
+```python
+archive.backup("site", into="backups", keep=7)   # backups/site-2026-12-28-141500.tar.gz
+```
+Everything extracted stays inside the folder you name. A file already there is kept and raises `ArchiveError`, unless you say `overwrite=True`; past 1 GiB, say how much you accept with `limit=`.
+
+Bytes in memory:
+```python
+small = archive.compress(data)       # gzip
+data = archive.decompress(small)
 ```
 
 ### `math`
@@ -1322,6 +1426,20 @@ math.sqrt(2.0)
 math.sin(math.pi)
 math.log(8.0, base=2.0)
 ```
+
+### `stats`
+Sum up a list of numbers.
+```python
+import stats
+
+stats.mean(v)
+stats.median(v)
+stats.quantile(v, 0.9)                 # nine values in ten are under it
+stats.deviation(v)
+stats.correlation(a, b)                # from -1 to 1
+stats.winsorized_mean(v, cut=0.05)     # the extremes brought back to the 5% and 95% limits
+```
+An empty list raises `StatsError`.
 
 ### `time`
 Clocks, durations and dates.
@@ -1338,6 +1456,12 @@ t = time.parse("2026-12-23T09:53:00+02:00")
 u = time.parse("23/12/2026", format="dd/mm/yyyy")
 print(f"{time.date(t)} {(t - u) / 3600.0}")
 ```
+They are written in UTC, or where the computer is, in the format you choose:
+```python
+print(f"{time.date(t, zone=time.Zone.Local)}")
+print(time.format(t, "yyyy-mm-dd HH:MM:SS", zone=time.Zone.Local))
+```
+Small letters are the date, capitals the time: `mm` is the month, `MM` the minutes.
 
 ### `os`
 Command line, environment and processes.
@@ -1350,6 +1474,36 @@ os.set_env("MODE", "test")
 code = os.run(["git", "status"])
 o = os.output(["git", "status"], cwd="project")
 text = str.from_any_bytes(o.out)
+```
+Give a program 30 seconds: past them, it is stopped with those it started, and `IoError` is raised (`timed out`).
+```python
+o = os.output(["git", "fetch"], timeout=30.0)
+```
+Start a program and talk to it while it runs:
+```python
+p = os.start(["python3", "-i"])
+print("1 + 1", to=p.input)
+print(f"{io.read(p.out)}")     # '2'
+code = p.wait(timeout=10.0)    # closes its input and waits; `p.stop()` ends it now
+```
+Finish the work under way when Docker, systemd or Ctrl-C asks the program to stop:
+```python
+while not os.stopping():
+    work()
+```
+
+### `log`
+Tell what a program does, line by line, on its errors.
+```python
+import log
+
+log.info("import done", {"rows": "120"})     # 2026-12-27 15:40:12Z INFO import done rows=120
+log.error("no answer")
+```
+Write more, for a program that gathers logs, in a file:
+```python
+file = fs.open("run.log", fs.Mode.Append)
+log.setup(level=log.Level.Debug, form=log.Form.Json, to=file)
 ```
 
 ### `term`
@@ -1418,7 +1572,47 @@ manual struct Manifest:
 
 m = toml.parse[Manifest](text)
 value = toml.parse(text)          # a toml.Value, without a type
+text = toml.to_text(m)            # and back
 ```
+
+### `sqlite`
+Keep data in a database that is one file.
+```python
+import sqlite
+
+managed struct User:
+    name: str
+    age: i64
+
+db = sqlite.open("data.db")
+db.create[User]("users", if_missing=True)
+db.insert("users", User(name="ann", age=31))     # or a list of them
+```
+Ask for rows: `?` takes the items of a list, `:name` the field of that name of a struct.
+```python
+adults = db.query[User]("SELECT * FROM users WHERE age >= ?", [18])
+count = db.query[i64]("SELECT count(*) FROM users")[0]
+db.run("UPDATE users SET age = :age WHERE name = :name", user)
+```
+Keep several changes together, all or none:
+```python
+t = db.transaction()
+db.insert("users", team)
+db.run("DELETE FROM waiting")
+t.commit()     # an error before it undoes them all
+```
+
+### `yaml`
+Read the files of Compose, Kubernetes, Ansible or a continuous integration tool, and write them.
+```python
+import yaml
+
+config = yaml.parse[Config](text)
+manifests = yaml.parse_all[Manifest](text)     # documents separated by `---`
+text = yaml.to_text(config)
+print(json.to_text(yaml.parse(text)))          # YAML to JSON
+```
+`true` and `false` are booleans; `no`, `on` and `0644` are texts.
 
 ### `json`
 Read and write JSON as structs.
@@ -1498,17 +1692,57 @@ safe = html.escape(name.bytes())
 ```
 
 ### `http`
-Requests to `http://` and `https://` addresses.
+Ask an API, and get your struct:
 ```python
 import http
 
+user = http.call[User]("https://api.example.com/users/1")
+made = http.call[User]("https://api.example.com/users", send=new_user, key=key)
+```
+With `send=`, it is a POST; `verb=http.Verb.Put` asks for something else. An answer that is not a success raises `HttpError`. When the request may safely be sent twice, try again in a loop:
+```python
+for _ in range(3):
+    try:
+        user = http.call[User](address)
+        break
+    except http.HttpError as e:
+        print(e.reason)
+        time.sleep(1.0)
+```
+
+Every part of an answer, for requests to `http://` and `https://` addresses:
+```python
 r = http.get("https://example.com/")
 if r.status == http.Status.Ok and http.media_type(r) == "text/html":
     tags = html.tags(r.body)
 print(f"{http.code(r.status)} {r.final_url}")
 sent = http.post("https://example.com/search", "q=tea".bytes())
 ```
-Answer a browser on this machine, for a program whose window is a page:
+Read an answer line by line, as the server sends it:
+```python
+answer = http.post_stream("https://example.com/logs", "from=today".bytes())
+while True:
+    line = answer.line()
+    if line is None:
+        break
+    print(line)
+```
+Read a page of the web:
+```python
+page = http.page("https://example.com")
+print(f"{page.title} {len(page.links)} {len(page.images)}")
+print(page.text)
+```
+Answer requests, until Ctrl-C:
+```python
+managed fn answer(request: http.Request) -> Optional[User]:
+    return find_user(request.path)        # sent as JSON; None is "404 Not Found"
+
+http.serv(answer, port=8080)
+```
+A text is sent as a page, and an `http.Response` as it is, to choose the status. When your function raises, the client is told "500 Internal Server Error" alone, the reason goes to the logs, and the server goes on. Only your machine can ask, unless you say `host="0.0.0.0"`.
+
+The same step by step:
 ```python
 listener = net.listen("127.0.0.1", 8080, timeout=5.0)
 while True:
@@ -1567,6 +1801,38 @@ quick = net.certificate("localhost")                 # self-signed
 saved = net.load_certificate("server.pem", "server.key")
 ```
 
+### `crypto`
+Encrypt data with a key: `decrypt` raises `CryptoError` when it was changed, or for another key.
+```python
+import crypto
+
+key = crypto.random_key()
+sealed = crypto.encrypt(data, key)
+data = crypto.decrypt(sealed, key)
+```
+Keep a password as a text it cannot be read back from, and check one:
+```python
+stored = crypto.hash_password("correct horse")
+crypto.check_password("correct horse", stored)     # True
+```
+Make a key from a password; the salt stays beside the encrypted data:
+```python
+salt = random.sys_bytes(16)
+key = crypto.password_key("correct horse", salt)
+```
+Sign data, for others to check with your public key:
+```python
+key = crypto.new_key(crypto.Curve.Ed25519)
+public = crypto.public_key(key, crypto.Curve.Ed25519)
+signature = crypto.sign_data(data, key)
+crypto.verify_data(data, signature, public)        # True
+```
+Digests and tags:
+```python
+digest = crypto.hash(data, crypto.Algo.Sha256)
+tag = crypto.hmac(secret, data, crypto.Algo.Sha256)
+```
+
 ### `binary`
 Read and write numbers in byte buffers, with bounds checks.
 ```python
@@ -1574,6 +1840,13 @@ import binary
 
 n = binary.read_u32(data, 0, binary.Order.Little)
 binary.push_u16(out, 512, binary.Order.Big)
+```
+Bytes written as text, in hexadecimal or in base64, and read back:
+```python
+digest = binary.to_hex(data)
+login = binary.to_base64("ann:secret".bytes())
+part = binary.to_base64(data, alphabet=binary.Alphabet.Url)    # for addresses and JSON Web Tokens
+back = binary.from_base64(part)
 ```
 
 ### `elf`
@@ -1586,6 +1859,13 @@ print(f"{file.header.entry}")
 sym = elf.find_symbol(file, "main")
 ```
 
+Find where a program keeps the address of a function it imports (its entry of the GOT):
+```python
+address = elf.got(file, "puts")      # None if it is not imported
+for r in file.relocations:
+    print(f"{r.at:x} {r.symbol}")
+```
+
 ### `elf` editing
 Patch an ELF in place and emit the result.
 ```python
@@ -1593,6 +1873,38 @@ ed = elf.edit(data)
 ed.set_entry(0x401000)
 ed.patch(offset, &bytes)
 out = ed.build()
+```
+
+### `pe`
+Read a Windows program: its sections, and the functions it takes from Windows.
+```python
+import pe
+
+file = pe.parse(fs.read_bytes("sample.exe"))
+for dll in file.imports:
+    print(f"{dll.name}: {dll.functions}")       # KERNEL32.dll: ['VirtualAlloc', ...]
+pe.find_import(file, "VirtualAlloc")            # 'KERNEL32.dll', or None
+```
+
+### `defsec`
+See how a program, ELF or Windows, is protected, and whether it is packed.
+```python
+import defsec
+
+print(f"{defsec.inspect("app.exe")}")      # all of it, from the path
+```
+See what changed in a folder since a snapshot:
+```python
+changes = defsec.watch("/etc", "etc.snap", key=key)     # create=True the first time
+if not changes.clean():
+    print(f"{changes}")
+```
+A change is told at each run, until `accept=True` takes the folder as it is.
+
+One part at a time, from a program already read by `elf.parse` or `pe.parse`:
+```python
+print(f"{defsec.checksec(file)}")          # ASLR: yes | DEP: yes | CFG: no | canary: yes | ...
+print(f"{defsec.packing(file, data)}")     # packed: yes | UPX: yes | ...
 ```
 
 ---
@@ -1668,16 +1980,55 @@ child = quine.source().replace("COUNT: i64 = 5", "COUNT: i64 = 4")
 ```
 
 ### `offsec.tube`
-Bridge your terminal to a connection after a shell opens.
+Bridge your terminal to a target, once a shell has opened there.
 ```python
 from offsec.tube import interactive
 
 interactive(conn)     # until Ctrl-D
 ```
+The same for a program of this machine:
+```python
+p = os.start(["./vuln"], merge_errors=True)
+print("%7$p", to=p.input)
+interactive(p)
+```
 
 ---
 
 ## 20. AI
+
+### `ai`
+Ask a question. Name the model once, in the `.env` of your project: a file on your machine, or a server and the name of a model there.
+```
+AI_MODEL=models/qwen3-4b.gguf
+```
+```
+AI_MODEL=https://api.openai.com/v1 gpt-4o-mini
+AI_KEY=...
+```
+```python
+import ai
+
+print(f"{ai.ask("What is a linker?")}")
+```
+Have it answer from your documents: a file, a folder, or a pattern such as `"docs/**/*.md"`.
+```python
+answer = ai.ask("How do I deploy?", about="docs/")
+print(f"{answer.text} {answer.sources}")
+```
+Turn a file into your struct, or a text with `text=`:
+```python
+managed struct Invoice:
+    supplier: str
+    total: f64
+    # The day it is due, as 2026-12-31
+    due: Optional[str]
+
+invoice = ai.extract[Invoice]("invoice.txt")
+```
+The comment above a field tells the model what goes there. Make a field `Optional` when the text may not mention it.
+
+When your documents hold more than the model reads at once, a second model finds the parts that matter: name it in `AI_SEARCH`, a model of embeddings (see `ai.embed`).
 
 ### `ai.llm`
 Run a language model on this machine, from a GGUF file or a Hugging Face folder.
@@ -1777,6 +2128,14 @@ answer = llm.chat(model, messages)
 review = llm.chat[Review](model, messages)
 ```
 
+### An answer as it comes
+`chat_stream` writes the answer while the model produces it, then gives it whole, for a model on this machine or a distant one.
+```python
+from io import stdout
+
+answer = llm.chat_stream(model, messages, to=stdout)
+```
+
 ### Tools
 Let the model call your functions: the cases of an enum are the tools, their fields the arguments, the comment above each case its description.
 ```python
@@ -1814,6 +2173,14 @@ for hit in embed.search(model, index, "un animal qui dort", count=2):
 embed.save(index, "notes.idx")
 index = embed.load_index(model, "notes.idx")
 ```
+
+### A distant model of embeddings
+The same functions on a model served elsewhere: OpenAI, Mistral, or Ollama.
+```python
+model = embed.connect("https://api.openai.com/v1", "text-embedding-3-small", key=os.secret("OPENAI_API_KEY"))
+index = embed.index(model, notes)
+```
+`chunks` and `count_tokens` need a model loaded on your machine.
 
 ### Long documents
 Cut a document into parts that fit the model, overlapping a little, then index them.

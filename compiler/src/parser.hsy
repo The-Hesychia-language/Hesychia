@@ -585,9 +585,13 @@ manual struct Parser:
         return Param(is_owned=is_owned, name=name, ty=ty, default=default, span=span)
 
     method parse_return_type(&mut self) -> Optional[TypeId] raises Diagnostic:
-        if self.eat_sym(Sym.Arrow):
-            return check self.parse_type()
-        return None
+        if not self.eat_sym(Sym.Arrow):
+            return None
+        const span: Span = self.span()
+        # `fn make() -> fn(i32) -> i32 raises E`: `make` raises. In parentheses, what it returns does.
+        if self.eat_kw(Kw.Fn):
+            return check self.parse_fn_type(span, False)
+        return check self.parse_type()
 
     # `[T: A + B, U]` after a function's name.
     method parse_generics(&mut self) -> vector[GenericParam] raises Diagnostic:
@@ -638,9 +642,15 @@ manual struct Parser:
             while self.eat_sym(Sym.Comma):
                 items.push(check self.parse_type())
             check self.expect_sym(Sym.RParen)
+            if len(items) == 1:
+                match &self.ast.types[items[0].at].kind:
+                    case TypeKind.Fn(_, _, _):
+                        return items[0]
+                    case _:
+                        pass
             return self.ast.add_type(TypeKind.Tuple(items), span)
         if self.eat_kw(Kw.Fn):
-            return check self.parse_fn_type(span)
+            return check self.parse_fn_type(span, True)
         # The type of types, for the parameters of a `comptime fn`.
         if self.eat_kw(Kw.Type):
             return self.ast.add_type(TypeKind.Named("type", []), span)
@@ -667,7 +677,8 @@ manual struct Parser:
         return self.ast.add_type(TypeKind.Named(name, args), span)
 
     # `fn(A, B) -> R`, after `fn`.
-    method parse_fn_type(&mut self, span: Span) -> TypeId raises Diagnostic:
+    # `own_errors`: whether the errors after it, `fn(A) -> R raises E`, are its own.
+    method parse_fn_type(&mut self, span: Span, own_errors: bool) -> TypeId raises Diagnostic:
         check self.expect_sym(Sym.LParen)
         mut params: vector[TypeId] = []
         while not self.eat_sym(Sym.RParen):
@@ -677,7 +688,10 @@ manual struct Parser:
         mut ret: Optional[TypeId] = None
         if self.eat_sym(Sym.Arrow):
             ret = check self.parse_type()
-        return self.ast.add_type(TypeKind.Fn(params, ret), span)
+        mut errors: vector[TypeId] = []
+        if own_errors:
+            errors = check self.parse_raises()
+        return self.ast.add_type(TypeKind.Fn(params, ret, errors), span)
 
     # Parses `[T, U]`.
     method parse_type_args(&mut self) -> vector[TypeId] raises Diagnostic:

@@ -1,0 +1,9 @@
+from io import IoError
+from thread import spawn
+
+manual fn risky() -> i32 raises IoError:
+    raise IoError(path="", reason="no")
+
+manual fn main():
+    const t: thread[i32] = spawn(risky)
+# error: a thread cannot raise: its function catches what goes wrong

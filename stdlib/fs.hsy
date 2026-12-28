@@ -1,8 +1,12 @@
 # fs: files and folders, named by their path.
 
 from io import File, IoError, from_handle
+import csv
+import json
 import os
 import random
+import toml
+import yaml
 
 @symbol("hsy_open")
 priv extern fn c_fopen(path: ptr[u8], mode: ptr[u8]) -> Optional[ptr[u8]]
@@ -66,6 +70,13 @@ priv extern fn map_close(map: ptr[u8])
 priv extern fn map_share(map: ptr[u8]) -> ptr[u8]
 @symbol("hsy_map_self")
 priv extern fn map_self() -> Optional[ptr[u8]]
+
+@symbol("hsy_read_link")
+priv extern fn c_read_link(path: ptr[u8]) -> Optional[ptr[u8]]
+@symbol("hsy_make_link")
+priv extern fn c_make_link(goal: ptr[u8], path: ptr[u8], folder: i32) -> i32
+@symbol("hsy_set_mode")
+priv extern fn c_set_mode(path: ptr[u8], mode: u32) -> i32
 
 # What `kind` tests a path for.
 manual enum Kind:
@@ -774,6 +785,8 @@ manual struct Stat:
     changed: Optional[f64]
     # `None` where the file system does not record it, as on some Linux file systems.
     created: Optional[f64]
+    # The permissions, as `set_mode` takes them: `None` on Windows.
+    mode: Optional[u32]
 
 priv manual fn seconds(values: &vector[i64], at: size) -> f64:
     return f64(values[at]) + f64(values[at + 1]) / 1000000000.0
@@ -782,7 +795,7 @@ priv manual fn seconds(values: &vector[i64], at: size) -> f64:
 # instead of the file it points to, which is how a planted link is found.
 manual fn stat(path: &str, follow: bool = True) -> Stat raises IoError:
     mut values: vector[i64] = []
-    for _ in range(12):
+    for _ in range(13):
         values.push(0)
     mut follow_flag: i32 = 0
     if follow:
@@ -800,7 +813,56 @@ manual fn stat(path: &str, follow: bool = True) -> Stat raises IoError:
     mut created: Optional[f64] = None
     if values[11] == 1:
         created = seconds(&values, 8)
-    return Stat(size=u64(values[0]), kind=found, modified=seconds(&values, 2), accessed=seconds(&values, 4), changed=changed, created=created)
+    mut mode: Optional[u32] = None
+    if values[12] >= 0:
+        mode = u32(values[12])
+    return Stat(size=u64(values[0]), kind=found, modified=seconds(&values, 2), accessed=seconds(&values, 4), changed=changed, created=created, mode=mode)
+
+# Gives the file or the folder at `path` its permissions: `0o755`, `0o600`. A link gives them to
+# what it leads to. Windows knows only files that can be written, `0o666`, and those that cannot,
+# `0o444`: any other `mode` raises there, rather than leave a file open to more than was asked.
+manual fn set_mode(path: &str, mode: u32) raises IoError:
+    if mode > 0o7777:
+        raise IoError(path=f"{path}", reason=f"0o{mode:o} is not permissions, which go up to 0o7777")
+    const done: i32 = c_set_mode(c_path(&path), mode)
+    if done == 1:
+        raise IoError(path=f"{path}", reason="Windows has only the permissions 0o666 and 0o444, on files")
+    if done != 0:
+        raise failure(path)
+
+# --- links ------------------------------------------------------------------------
+
+# Makes at `path` a link to `to`, read from the folder of `path` unless it is absolute; nothing
+# need be there yet, but on Windows a folder must. Anything already at `path` raises. Windows
+# lets a program make links in its developer mode, or run by an administrator; otherwise this raises.
+manual fn link(path: &str, to: &str) raises IoError:
+    if to == "" or to.contains("\0"):
+        raise IoError(path=f"{path}", reason="a link leads to a path")
+    mut goal: str = to.copy()
+    mut folder: i32 = 0
+    comptime if target.os == "windows":
+        # Windows does not follow a link written with `/`, and marks one that leads to a folder.
+        goal = to.replace("/", "\\")
+        const place: str = to.copy() if root_len(to) > 0 else join(&parent(path), to)
+        if is_folder(&place):
+            folder = 1
+    const done: i32 = c_make_link(goal.to_c(), c_path(&path), folder)
+    if done == 1:
+        raise IoError(path=f"{path}", reason="Windows makes links in its developer mode only, or for an administrator")
+    if done != 0:
+        raise failure(path)
+
+# The path the link at `path` leads to, as it was written: from the folder of `path` unless it
+# is absolute. What is not a link raises.
+manual fn read_link(path: &str) -> str raises IoError:
+    const found: Optional[ptr[u8]] = c_read_link(c_path(&path))
+    if found is None:
+        if exists(path):
+            raise IoError(path=f"{path}", reason="not a link")
+        raise failure(path)
+    const text: str = str.from_c(found)
+    c_free(found)
+    return text
 
 # --- names and paths from outside -------------------------------------------------
 
@@ -970,3 +1032,64 @@ manual fn join_within(folder: &str, path: &str) -> str raises IoError:
     for part in kept:
         joined = join(&joined, &part)
     return joined
+
+# --- values in files ----------------------------------------------------------------------
+
+# What the file at `path` holds: its text, or with `fs.load[Config]("config.yaml")` a `Config`, read
+# in the format its name says: `.json`, `.toml`, `.yaml` or `.yml`, and `.csv` for a list,
+# `fs.load[vector[User]]("users.csv")`. `T` is anything `json.parse` reads. The text may be in UTF-8,
+# UTF-16 or Windows-1252, as `csv.decode` reads it. What does not fit raises an `IoError` that says
+# where: "line 3: expected a number", "users[2].age: missing".
+manual fn load[T = str](path: &str) -> T raises IoError:
+    const text: str = csv.decode(&check read_bytes(path))
+    comptime if T == str:
+        return text
+    else:
+        try:
+            if extension(path, "json"):
+                return check json.parse[T](&text)
+            if extension(path, "yaml") or extension(path, "yml"):
+                return check yaml.parse[T](&text)
+            if extension(path, "toml"):
+                return check toml.parse[T](&text)
+            if extension(path, "csv"):
+                return check csv.read_as[T](&text)
+        except json.JsonError as e:
+            raise misread(path, e.line, &e.reason)
+        except yaml.YamlError as e:
+            raise misread(path, e.line, &e.reason)
+        except toml.TomlError as e:
+            raise misread(path, e.line, &e.reason)
+        except csv.CsvError as e:
+            raise misread(path, e.line, &(e.reason.copy() if e.column == "" else f"{e.column}: {e.reason}"))
+        raise unknown_format(path)
+
+# Writes `value` as the whole content of the file at `path`, as `write_bytes` does: a text as it is,
+# anything else in the format the name says, as `load` reads it.
+manual fn save[T](path: &str, value: &T) raises IoError:
+    mut text: str = ""
+    comptime if T == str:
+        text = value.copy()
+    else:
+        try:
+            if extension(path, "json"):
+                text = json.to_text(value, indent=2) + "\n"
+            elif extension(path, "yaml") or extension(path, "yml"):
+                text = yaml.to_text(value)
+            elif extension(path, "toml"):
+                text = check toml.to_text(value)
+            elif extension(path, "csv"):
+                text = check csv.write_as(value)
+            else:
+                raise unknown_format(path)
+        except toml.TomlError as e:
+            raise misread(path, 0, &e.reason)
+        except csv.CsvError as e:
+            raise misread(path, 0, &(e.reason.copy() if e.column == "" else f"{e.column}: {e.reason}"))
+    check write_bytes(path, &text.bytes())
+
+priv manual fn misread(path: &str, line: size, reason: &str) -> IoError:
+    return IoError(path=path.copy(), reason=reason.copy() if line == 0 else f"line {line}: {reason}")
+
+priv manual fn unknown_format(path: &str) -> IoError:
+    return IoError(path=path.copy(), reason="the name says no format: `.json`, `.toml`, `.yaml` or `.csv`")

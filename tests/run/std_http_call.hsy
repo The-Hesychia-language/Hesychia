@@ -1,0 +1,108 @@
+import http
+import io
+import net
+import os
+from io import print, File, IoError
+from net import Listener
+from thread import spawn
+
+managed struct User:
+    name: str
+    age: i64
+
+manual fn answer(conn: &File, status: &str, body: &str) raises IoError:
+    const bytes: vector[u8] = f"HTTP/1.1 {status}\r\nContent-Length: {byte_len(body)}\r\nConnection: close\r\n\r\n{body}".bytes()
+    check io.sys_write(conn, &bytes)
+
+manual fn serve(owned listener: Listener, count: i64):
+    mut tries: i64 = 0
+    try:
+        for _ in range(count):
+            const conn: File = check net.accept(&listener)
+            const request: Optional[http.Request] = check http.receive(&conn)
+            if request is None:
+                return
+            const key: Optional[str] = request.headers.get(&"authorization")
+            const kind: Optional[str] = request.headers.get(&"content-type")
+            print(f"{request.verb} {request.path} [{"" if kind is None else kind}] [{"" if key is None else key}] {str.from_any_bytes(&request.body)}")
+            if request.path == "/user":
+                check answer(&conn, "200 OK", "{\"name\": \"Zoé\", \"age\": 31}")
+            elif request.path == "/new":
+                check answer(&conn, "201 Created", &str.from_any_bytes(&request.body))
+            elif request.path == "/gone":
+                check answer(&conn, "204 No Content", "")
+            elif request.path == "/busy":
+                tries += 1
+                if tries < 3:
+                    check answer(&conn, "503 Service Unavailable", "wait")
+                else:
+                    check answer(&conn, "200 OK", "\"at last\"")
+            elif request.path == "/odd":
+                check answer(&conn, "200 OK", "{\"name\": \"Al\"}")
+            else:
+                check answer(&conn, "404 Not Found", "{\"error\": \"no such user\"}")
+    except IoError as _:
+        pass
+
+managed fn refused(url: str):
+    try:
+        print(http.call[User](url).name)
+    except http.HttpError as e:
+        status = e.status
+        if status is not None:
+            print(f"{http.code(status)}")
+        print(e.reason)
+
+managed fn main():
+    listener = net.listen("127.0.0.1", 27296, timeout=2.0)
+    t = spawn(serve, listener, 12)
+    base = "http://127.0.0.1:27296"
+    user = http.call[User](base + "/user")
+    print(f"{user.name} {user.age}")
+    # What is sent makes it a POST; the same key serves twice.
+    os.set_env("API_KEY", "k1")
+    key = os.secret("API_KEY")
+    for _ in range(2):
+        made = http.call[User](base + "/new", send=user, key=key)
+        print(made.name)
+    print(http.call[str](base + "/new", send={"a": 1}, verb=http.Verb.Put))
+    print(f"{http.call(base + "/gone", verb=http.Verb.Delete)}")
+    refused(base + "/none")
+    refused(base + "/odd")
+    refused("ftp://127.0.0.1/")
+    # A second try is a loop, for a request that may be sent twice.
+    for _ in range(5):
+        try:
+            print(http.call[str](base + "/busy"))
+            break
+        except http.HttpError as e:
+            print(e.reason)
+    print(http.call[str](base + "/new", send=user, verb=http.Verb.Patch))
+    http.call(base + "/new", verb=http.Verb.Post)
+    t.join()
+# expect: GET /user [] [] 
+# expect: Zoé 31
+# expect: POST /new [application/json] [Bearer k1] {"name":"Zoé","age":31}
+# expect: Zoé
+# expect: POST /new [application/json] [Bearer k1] {"name":"Zoé","age":31}
+# expect: Zoé
+# expect: PUT /new [application/json] [] {"a":1}
+# expect: {"a":1}
+# expect: DELETE /gone [] [] 
+# expect: Value.Null
+# expect: GET /none [] [] 
+# expect: 404
+# expect: answered 404: {"error": "no such user"}
+# expect: GET /odd [] [] 
+# expect: 200
+# expect: the answer is not the one expected: age: missing
+# expect: only http:// and https:// addresses are taken
+# expect: GET /busy [] [] 
+# expect: answered 503: wait
+# expect: GET /busy [] [] 
+# expect: answered 503: wait
+# expect: GET /busy [] [] 
+# expect: "at last"
+# expect: PATCH /new [application/json] [] {"name":"Zoé","age":31}
+# expect: {"name":"Zoé","age":31}
+# expect: POST /new [application/json] [] 

@@ -1,0 +1,12 @@
+from io import IoError
+
+manual fn risky() -> i32 raises IoError:
+    raise IoError(path="", reason="no")
+
+manual fn sure() -> i32:
+    return 1
+
+manual fn main():
+    const f: fn() -> i32 = sure
+    const g: fn() -> i32 raises IoError = f
+# error: expected `fn() -> i32 raises IoError`, found `fn() -> i32`

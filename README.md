@@ -32,11 +32,12 @@ managed fn main():
 
 | Domain | Modules |
 | --- | --- |
-| Files and system | `io`, `fs`, `os`, `term`, `time`, `math`, `u256`, `random`, `mem`, `thread` |
-| Text and data | `json`, `csv`, `sql`, `toml`, `re`, `scan`, `html`, `args` |
+| Without an import | lists (`sorted`, `group`, `tally`, `unique`, `batches`), scripts (`show`, `ask`, `progress`, `diff`, `between`) |
+| Files and system | `io`, `fs`, `archive`, `os`, `term`, `time`, `math`, `stats`, `u256`, `log`, `random`, `mem`, `thread` |
+| Text and data | `json`, `csv`, `sql`, `sqlite`, `toml`, `yaml`, `re`, `scan`, `html`, `args` |
 | Network | `http`, `net`, `url` |
-| Security | `crypto`, `binary`, `elf`, `defsec` (hardening checks, integrity, sandbox, signatures), `offsec` (payloads, ROP, shellcode) |
-| AI | `ai.llm` (language models on your machine or behind an API), `ai.embed` (semantic search) |
+| Security | `crypto` (encryption, passwords, signatures), `binary`, `elf`, `pe`, `defsec` (hardening checks, integrity, sandbox, signatures), `offsec` (payloads, ROP, shellcode) |
+| AI | `ai` (a question in one line), `ai.llm` (language models on your machine or behind an API), `ai.embed` (semantic search) |
 
 Inspecting the protections of a binary takes a few lines:
 

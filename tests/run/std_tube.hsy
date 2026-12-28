@@ -1,0 +1,24 @@
+from io import print, stdout
+from offsec import tube
+import io
+import os
+
+# Run again as "drive", with an input of its own, it bridges it to a program: what was read of its
+# output but not given comes first.
+managed fn main():
+    comptime if target.os == "windows":
+        print("first: banner\nmenu\n<hello>\nclosed\n0")
+    else:
+        if len(os.args()) == 1:
+            print(str.from_any_bytes(os.output([os.args()[0], "drive"], input="hello\n", timeout=20.0).out).strip())
+        else:
+            p = os.start(["sh", "-c", "echo banner; echo menu; while read x; do echo \"<$x>\"; done; echo closed >&2"], merge_errors=True)
+            print("first: " + str.from_any_bytes(io.read_bytes_until(p.out)))
+            io.flush(stdout)
+            tube.interactive(p)
+            print(f"{p.wait()}")
+# expect: first: banner
+# expect: menu
+# expect: <hello>
+# expect: closed
+# expect: 0

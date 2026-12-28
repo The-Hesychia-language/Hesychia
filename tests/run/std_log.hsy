@@ -1,0 +1,58 @@
+from io import print, stdout
+from thread import spawn
+import fs
+import io
+import json
+import log
+import re
+
+# Without the time, which changes.
+managed fn show(path: str):
+    for line in str.from_any_bytes(fs.read_bytes(path)).split("\n"):
+        if line != "":
+            print(re.replace("[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}Z", line, "TIME"))
+
+managed fn many(name: str):
+    for i in range(200):
+        log.info(name, {"i": f"{i}"})
+
+managed fn main():
+    folder = fs.temp_dir()
+    path = fs.join(folder.path(), "run.log")
+    if True:
+        file = fs.open(path, fs.Mode.Append)
+        log.setup(to=file)
+    # The file is closed: `log` holds it still.
+    log.debug("not written")
+    log.info("import done", {"rows": "120", "from": "a b.csv", "none": "", "q": "say \"hi\""})
+    log.warning("a line\nand 2026-01-01 00:00:00Z ERROR a false one \x1b[2J")
+    log.setup(level=log.Level.Error, to=fs.open(path, fs.Mode.Append))
+    log.warning("not written")
+    log.error("no answer")
+    log.setup(level=log.Level.Debug, form=log.Form.Json, to=fs.open(path, fs.Mode.Append))
+    log.debug("é \"q\"\n", {"rows": "1", "level": "mine"})
+    show(path)
+    # Lines of several threads do not mix.
+    log.setup(to=fs.open(path, fs.Mode.Write))
+    a = spawn(many, "one")
+    b = spawn(many, "two")
+    a.join()
+    b.join()
+    whole = 0
+    for line in str.from_any_bytes(fs.read_bytes(path)).split("\n"):
+        if re.search("^[^ ]+ [^ ]+Z INFO (one|two) i=[0-9]+$", line) is not None:
+            whole += 1
+    print(f"{whole}")
+    comptime if target.os != "windows":
+        try:
+            log.setup(to=fs.open(path))
+        except io.IoError as e:
+            print(e.reason)
+    else:
+        print("this file cannot be written to")
+# expect: TIME INFO import done rows=120 from="a b.csv" none="" q="say \"hi\""
+# expect: TIME WARNING a line\nand TIME ERROR a false one \x1b[2J
+# expect: TIME ERROR no answer
+# expect: {"time": "TIME", "level": "debug", "message": "é \"q\"\n", "rows": "1", "level_": "mine"}
+# expect: 400
+# expect: this file cannot be written to

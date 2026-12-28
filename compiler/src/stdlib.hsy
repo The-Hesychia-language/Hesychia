@@ -4,7 +4,7 @@
 comptime PRELUDE: str = "prelude"
 
 # The modules `stdlib_source` gives, but the prelude: what a mistyped `import` is compared to.
-comptime MODULES: str = "io fs math u256 time os mem defsec defsec.integrity defsec.sandbox defsec.signature crypto random scan csv sql json thread testing net re url html http args binary elf term toml ai.llm ai.weights ai.classes ai.tokenizer ai.schema ai.matrix ai.kernels ai.transformer ai.shaders ai.gpu ai.embed offsec.cyclic offsec.encode offsec.fmt offsec.payload offsec.quine offsec.rop offsec.shellcode offsec.tube"
+comptime MODULES: str = "io fs math u256 time os mem defsec defsec.integrity defsec.sandbox defsec.signature crypto crypto.argon2 random scan csv sql archive sqlite json yaml log stats thread testing net re url html http args binary elf pe term toml ai ai.llm ai.remote ai.weights ai.classes ai.tokenizer ai.schema ai.matrix ai.kernels ai.transformer ai.shaders ai.gpu ai.embed offsec.cyclic offsec.encode offsec.fmt offsec.payload offsec.quine offsec.rop offsec.shellcode offsec.tube"
 
 # The source of a standard module, or None when there is none of that name.
 manual fn stdlib_source(name: &str) -> Optional[str]:
@@ -34,6 +34,8 @@ manual fn stdlib_source(name: &str) -> Optional[str]:
         return embed("../../stdlib/defsec/signature.hsy")
     if name == "crypto":
         return embed("../../stdlib/crypto.hsy")
+    if name == "crypto.argon2":
+        return embed("../../stdlib/crypto/argon2.hsy")
     if name == "random":
         return embed("../../stdlib/random.hsy")
     if name == "scan":
@@ -44,6 +46,18 @@ manual fn stdlib_source(name: &str) -> Optional[str]:
         return embed("../../stdlib/sql.hsy")
     if name == "json":
         return embed("../../stdlib/json.hsy")
+    if name == "archive":
+        return embed("../../stdlib/archive.hsy")
+    if name == "sqlite":
+        return embed("../../stdlib/sqlite.hsy")
+    if name == "pe":
+        return embed("../../stdlib/pe.hsy")
+    if name == "yaml":
+        return embed("../../stdlib/yaml.hsy")
+    if name == "log":
+        return embed("../../stdlib/log.hsy")
+    if name == "stats":
+        return embed("../../stdlib/stats.hsy")
     if name == "thread":
         return embed("../../stdlib/thread.hsy")
     if name == "testing":
@@ -68,8 +82,12 @@ manual fn stdlib_source(name: &str) -> Optional[str]:
         return embed("../../stdlib/term.hsy")
     if name == "toml":
         return embed("../../stdlib/toml.hsy")
+    if name == "ai":
+        return embed("../../stdlib/ai.hsy")
     if name == "ai.llm":
         return embed("../../stdlib/ai/llm.hsy")
+    if name == "ai.remote":
+        return embed("../../stdlib/ai/remote.hsy")
     if name == "ai.weights":
         return embed("../../stdlib/ai/weights.hsy")
     if name == "ai.classes":

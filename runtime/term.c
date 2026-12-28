@@ -87,6 +87,7 @@ void hsy_term_prepare(void) {
 }
 #else
 #include <poll.h>
+#include <signal.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -132,3 +133,107 @@ int32_t hsy_term_key(double timeout) {
 void hsy_term_prepare(void);
 void hsy_term_prepare(void) {}
 #endif
+
+/* `ask(..., hidden=True)`: a line that is not shown as it is typed, to free; NULL when the input
+   has ended. When it is not a terminal, its next line. */
+uint8_t* hsy_term_hidden(void);
+uint8_t* hsy_term_hidden(void) {
+    size_t count = 0, room = 64;
+    char* line = (char*)malloc(room);
+    int c = 0, asked = 0;
+    fflush(stdout);
+#ifdef _WIN32
+    DWORD mode;
+    int terminal = GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) != 0;
+#else
+    struct termios was;
+    int terminal = isatty(0) && tcgetattr(0, &was) == 0;
+    if (terminal) {
+        /* Ctrl-C ends the line instead of the program, which first shows what is typed again. */
+        struct termios quiet = was;
+        quiet.c_lflag &= ~(tcflag_t)(ECHO | ISIG);
+        quiet.c_cc[VEOL] = 3;
+        tcsetattr(0, TCSAFLUSH, &quiet);
+    }
+#endif
+    while (line) {
+#ifdef _WIN32
+        /* A key at a time, encoded in UTF-8. */
+        if (terminal) {
+            int32_t key = hsy_term_key(0);
+            char bytes[4];
+            int n = 0;
+            if (key < 0) { c = EOF; break; }
+            if (key == '\n') { c = '\n'; break; }
+            if (key == 3) { asked = 1; break; }
+            if (key == 8) {
+                while (count > 0 && ((uint8_t)line[--count] & 0xC0) == 0x80) { }
+                continue;
+            }
+            if (key < 0x80) bytes[n++] = (char)key;
+            else if (key < 0x800) { bytes[n++] = (char)(0xC0 | key >> 6); bytes[n++] = (char)(0x80 | (key & 63)); }
+            else if (key < 0x10000) { bytes[n++] = (char)(0xE0 | key >> 12); bytes[n++] = (char)(0x80 | (key >> 6 & 63)); bytes[n++] = (char)(0x80 | (key & 63)); }
+            else { bytes[n++] = (char)(0xF0 | key >> 18); bytes[n++] = (char)(0x80 | (key >> 12 & 63)); bytes[n++] = (char)(0x80 | (key >> 6 & 63)); bytes[n++] = (char)(0x80 | (key & 63)); }
+            if (count + 5 > room) line = (char*)realloc(line, room *= 2);
+            for (int i = 0; line && i < n; i++) line[count++] = bytes[i];
+            continue;
+        }
+#endif
+        c = getc(stdin);
+        if (c == EOF || c == '\n') break;
+        if (terminal && c == 3) { asked = 1; break; }
+        if (count + 1 == room) line = (char*)realloc(line, room *= 2);
+        if (line) line[count++] = (char)c;
+    }
+    if (terminal) {
+#ifndef _WIN32
+        tcsetattr(0, TCSANOW, &was);
+#endif
+        fputc('\n', stdout);
+        fflush(stdout);
+    }
+    if (!line) hsy_panic("out of memory");
+    if (asked) {
+#ifdef _WIN32
+        exit(130);
+#else
+        raise(SIGINT);
+#endif
+    }
+    if (c == EOF && count == 0) { free(line); return NULL; }
+    line[count] = 0;
+    return (uint8_t*)line;
+}
+
+/* `progress`: 0 when the bar need not be drawn, 1 to draw it, 2 for the last time; then `times`
+   has the seconds since the first call of this bar, and those left, -1 when they cannot be told. A bar is
+   another one when it has another total, or goes back. */
+int32_t hsy_term_progress(uint64_t done, uint64_t total, double* times);
+int32_t hsy_term_progress(uint64_t done, uint64_t total, double* times) {
+    static uint64_t first, last, whole;
+    static double start, drawn;
+    static int32_t ended = 1;
+#ifdef _WIN32
+    double now = (double)GetTickCount64() / 1000.0;
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    double now = (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+#endif
+    if (total != whole || done < last || (ended && done != last)) {
+        first = done;
+        whole = total;
+        start = now;
+        drawn = 0;
+        ended = 0;
+    }
+    last = done;
+    times[0] = now - start;
+    times[1] = done > first && done < total ? (now - start) / (double)(done - first) * (double)(total - done) : -1.0;
+    if (ended) return 0;
+    if (done >= total) { ended = 1; return 2; }
+    /* Ten times a second at most: drawing would take longer than the work. */
+    if (drawn != 0 && now - drawn < 0.1) return 0;
+    drawn = now;
+    return 1;
+}

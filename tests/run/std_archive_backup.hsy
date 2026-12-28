@@ -1,0 +1,62 @@
+import archive
+import fs
+from io import print
+
+managed fn names(folder: str) -> vector[str]:
+    out = vector[str]()
+    for path in fs.list_dir(folder):
+        out.push(fs.name(path))
+    out.sort()
+    return out
+
+managed fn main():
+    scratch = fs.temp_dir()
+    site = fs.join(scratch.path(), "site")
+    into = fs.join(scratch.path(), "deep/backups")
+    fs.make_dir(site)
+    fs.save(fs.join(site, "index.html"), "hi")
+    first = archive.backup(site + "/", into=into)
+    print(f"{fs.name(first).starts_with("site-20")} {fs.name(first).ends_with(".tar.gz")} {byte_len(fs.name(first))}")
+    for entry in archive.list(first):
+        print(entry.path)
+    # Two in the same second have two names.
+    second = archive.backup(site, into=into)
+    print(f"{first != second} {len(names(into))}")
+    # Only the backups of this folder are removed, the oldest first.
+    others = ["site-2001-01-01-000000.zip", "site-2001-01-01.tar.gz", "site-2001-01-01-000000.tar.gz.old", "site-old-2001-01-01-000000.tar.gz", "site-2001-01-01-00000x.tar.gz", "other-2001-01-01-000000.tar.gz"]
+    for name in others:
+        fs.save(fs.join(into, name), "mine")
+    fs.save(fs.join(into, "site-2001-01-01-000000.tar.gz"), "old")
+    third = archive.backup(site, into=into, keep=2)
+    kept = names(into)
+    print(f"{len(kept) == len(others) + 2} {fs.exists(first)} {fs.exists(second)} {fs.exists(third)}")
+    for name in others:
+        print(f"{name in kept}")
+    # A clock set back: the new one stays, whatever its name.
+    fs.save(fs.join(into, "site-2999-01-01-000000.tar.gz"), "future")
+    last = archive.backup(site, into=into, keep=1)
+    print(f"{fs.exists(last)} {fs.exists(third)}")
+    # Backups kept in the folder itself are not in the next ones.
+    inside = fs.join(site, "backups")
+    archive.backup(site, into=inside)
+    for entry in archive.list(archive.backup(site, into=inside)):
+        print(entry.path)
+    try:
+        archive.backup(".", into=into)
+    except archive.ArchiveError as e:
+        print(e.reason)
+# expect: True True 29
+# expect: site
+# expect: site/index.html
+# expect: True 2
+# expect: True False True True
+# expect: True
+# expect: True
+# expect: True
+# expect: True
+# expect: True
+# expect: True
+# expect: True False
+# expect: site
+# expect: site/index.html
+# expect: name the folder itself: a backup is called by its name

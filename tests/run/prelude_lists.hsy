@@ -1,0 +1,104 @@
+import json
+from io import print
+
+managed enum Mode:
+    Slow
+    Fast
+
+managed struct User:
+    name: str
+    age: i64
+    city: str
+    mode: Mode
+    score: f64
+    admin: bool
+    nick: Optional[str]
+
+managed struct Pair:
+    key: i64
+    place: i64
+
+managed fn names(users: vector[User]) -> str:
+    out = ""
+    for u in users:
+        out += u.name + " "
+    return out
+
+managed fn main():
+    users = [User(name="Zoé", age=31, city="Lyon", mode=Mode.Fast, score=2.5, admin=True, nick=None),
+             User(name="Al", age=4, city="Paris", mode=Mode.Slow, score=-1.0, admin=False, nick="b"),
+             User(name="Bo", age=31, city="Lyon", mode=Mode.Fast, score=0.5, admin=True, nick="a"),
+             User(name="Cy", age=17, city="Nice", mode=Mode.Slow, score=2.5, admin=False, nick=None)]
+    for field in ["name", "age", "city", "mode", "score", "admin", "nick"]:
+        print(f"{field}: {names(sorted(users, by=field))}/ {names(sorted(users, by=field, reverse=True))}")
+    print(names(users))
+    print(f"{sorted([3, 1, 2])} {sorted(["b", "a"], reverse=True)} {sorted([2.5, -1.0])} {sorted([True, False])}")
+    mut empty: vector[User] = []
+    print(f"{len(sorted(empty, by="age"))} {len(unique(empty, by="age"))} {len(group(empty, by="age"))} {len(batches(empty, 2))}")
+
+    for city, people in group(users, by="city").items():
+        print(f"{city}: {names(people)}")
+    print(f"{group(users, by="mode").keys()} {group(users, by="nick").keys()}")
+
+    for word, times in tally("the cat and the dog and the end".split()):
+        print(f"{word} {times}")
+    for user, times in tally(users, by="age"):
+        print(f"{user.age} {times}")
+
+    print(f"{unique([3, 1, 3, 2, 1])} {unique(["b", "a", "b"])}")
+    print(f"{names(unique(users, by="city"))}/ {names(unique(users, by="nick"))}")
+    print(f"{batches([1, 2, 3, 4, 5], 2)} {batches([1, 2], 2)} {batches("abc".split(""), 9)}")
+
+    # Rows as `csv` and `fs.load` give them, a column missing from one.
+    mut rows: vector[dict[str, str]] = [{"id": "2", "k": "x"}, {"id": "1"}, {"id": "3", "k": "x"}]
+    for row in sorted(rows, by="id"):
+        print(row["id"])
+    print(f"{len(unique(rows, by="k"))} {group(rows, by="k").keys()}")
+
+    # Many items, whose equal keys stay in order.
+    many = [(i * 7919) % 1000 for i in range(5000)]
+    s = sorted(many)
+    good = True
+    for i in range(1, len(s)):
+        good = good and s[i - 1] <= s[i]
+    print(f"{good} {len(unique(many))} {tally(many)[0][1]} {len(s)}")
+    # Equal keys stay in order, the other way round too.
+    pairs = [Pair(key=(i * 7919) % 10, place=i) for i in range(3000)]
+    for turn in [False, True]:
+        good = True
+        p = sorted(pairs, by="key", reverse=turn)
+        for i in range(1, len(p)):
+            good = good and ((p[i - 1].key > p[i].key) == turn or p[i - 1].key == p[i].key) and (p[i - 1].key != p[i].key or p[i - 1].place < p[i].place)
+        print(f"{good}")
+# expect: name: Al Bo Cy Zoé / Zoé Cy Bo Al 
+# expect: age: Al Cy Zoé Bo / Zoé Bo Cy Al 
+# expect: city: Zoé Bo Cy Al / Al Cy Zoé Bo 
+# expect: mode: Al Cy Zoé Bo / Zoé Bo Al Cy 
+# expect: score: Al Bo Zoé Cy / Zoé Cy Bo Al 
+# expect: admin: Al Cy Zoé Bo / Zoé Bo Al Cy 
+# expect: nick: Zoé Cy Bo Al / Al Bo Zoé Cy 
+# expect: Zoé Al Bo Cy 
+# expect: [1, 2, 3] ['b', 'a'] [-1.0, 2.5] [False, True]
+# expect: 0 0 0 0
+# expect: Lyon: Zoé Bo 
+# expect: Paris: Al 
+# expect: Nice: Cy 
+# expect: ['Mode.Fast', 'Mode.Slow'] ['None', 'b', 'a']
+# expect: the 3
+# expect: and 2
+# expect: cat 1
+# expect: dog 1
+# expect: end 1
+# expect: 31 2
+# expect: 4 1
+# expect: 17 1
+# expect: [3, 1, 2] ['b', 'a']
+# expect: Zoé Al Cy / Zoé Al Bo 
+# expect: [[1, 2], [3, 4], [5]] [[1, 2]] [['abc']]
+# expect: 1
+# expect: 2
+# expect: 3
+# expect: 2 ['x', 'None']
+# expect: True 1000 5 5000
+# expect: True
+# expect: True

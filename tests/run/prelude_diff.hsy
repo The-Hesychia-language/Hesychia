@@ -1,0 +1,32 @@
+from io import print
+
+managed fn main():
+    d = diff("a\nb\nc\nd", "a\nB\nc\nd\ne")
+    print(f"{d}")
+    for line in d.lines:
+        print(f"{line.added} {line.number}")
+    print(f"{d.same()} {diff("a\nb", "a\nb").same()} {diff("a", "a\n").same()} {diff("", "").same()}")
+    print(f"{diff([1, 2, 3], [2, 3, 4])}")
+    print(f"{diff("x\ny", "z")}")
+    page = "<title>Hi</title> token=\"été\" end"
+    for got in [between(page, "<title>", "</title>"), between(page, "token=\"", "\""), between(page, "", " "), between(page, "\" ", ""), between(page, "none", ""), between(page, "<title>", "none"), between("a||b", "|", "|")]:
+        print("None" if got is None else f"[{got}]")
+# expect: - b
+# expect: + B
+# expect: + e
+# expect: False 2
+# expect: True 2
+# expect: True 5
+# expect: False True False True
+# expect: - 1
+# expect: + 4
+# expect: - x
+# expect: - y
+# expect: + z
+# expect: [Hi]
+# expect: [été]
+# expect: [<title>Hi</title>]
+# expect: [end]
+# expect: None
+# expect: None
+# expect: []

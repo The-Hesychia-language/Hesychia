@@ -1,0 +1,57 @@
+from io import print
+import math
+import stats
+from stats import StatsError
+
+manual fn refused[T](values: &vector[T]) -> str:
+    try:
+        return f"{check stats.mean(values)}"
+    except StatsError as e:
+        return e.reason.copy()
+
+managed fn main():
+    grades = [12.0, 15.5, 9.0, 14.0, 3.25, 18.0, 11.0]
+    counts = [3, 1, 4, 1, 5, 9, 2, 6]
+    print(f"{stats.mean(grades):.6f} {stats.median(grades)} {stats.mean(counts)} {stats.median(counts)}")
+    # As numpy gives them.
+    print(f"{stats.quantile(grades, 0.9):.6f} {stats.quantile(grades, 0.25)} {stats.quantile(grades, 0.0)} {stats.quantile(grades, 1.0)}")
+    print(f"{stats.deviation(grades):.6f} {stats.deviation(grades, whole=True):.6f}")
+    print(f"{stats.winsorized_mean(grades):.6f} {stats.winsorized_mean(grades, cut=0.2):.6f} {stats.winsorized_mean(grades, cut=0.0) == stats.mean(grades)}")
+    print(f"{stats.correlation([1, 2, 3, 4], [2.0, 4.0, 6.0, 8.0])} {stats.correlation([1, 2, 3], [3, 2, 1])} {stats.correlation(grades, [1, 2, 3, 4, 5, 6, 7]):.6f}")
+    print(f"{grades[0]} {counts}")
+    mut tenths = vector[f64]()
+    for _ in range(1000000):
+        tenths.push(0.1)
+    print(f"{stats.mean(tenths)} {stats.deviation(tenths)}")
+    print(f"{stats.median([7])} {stats.deviation([7], whole=True)} {stats.mean([math.inf, 1.0])}")
+    print(refused(vector[f64]()))
+    print(refused([1.0, math.nan]))
+    for attempt in range(5):
+        try:
+            if attempt == 0:
+                stats.quantile(grades, 1.5)
+            elif attempt == 1:
+                stats.deviation([7])
+            elif attempt == 2:
+                stats.correlation([1, 2], [1])
+            elif attempt == 3:
+                stats.correlation([1, 2], [5, 5])
+            else:
+                stats.winsorized_mean(grades, cut=0.5)
+        except StatsError as e:
+            print(e.reason)
+# expect: 11.821429 12.0 3.875 3.5
+# expect: 16.500000 10.0 3.25 18.0
+# expect: 4.806060 4.449547
+# expect: 11.960714 12.314286 True
+# expect: 1.0 -1.0 -0.060199
+# expect: 12.0 [3, 1, 4, 1, 5, 9, 2, 6]
+# expect: 0.1 0.0
+# expect: 7.0 0.0 inf
+# expect: no values
+# expect: not a number, at 1
+# expect: a quantile is from 0 to 1, not 1.5
+# expect: the deviation of a sample needs two values
+# expect: 2 values and 1: a correlation needs as many
+# expect: a series whose values are all the same has no correlation
+# expect: `cut` is from 0 to under 0.5, not 0.5

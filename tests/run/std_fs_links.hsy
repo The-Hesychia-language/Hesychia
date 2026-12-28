@@ -1,0 +1,70 @@
+from io import print, IoError
+import fs
+
+managed fn refused(action: str, path: str, to: str, mode: u32):
+    try:
+        if action == "link":
+            fs.link(path, to=to)
+        elif action == "read":
+            fs.read_link(path)
+        else:
+            fs.set_mode(path, mode)
+        print(f"{action}: done")
+    except IoError as _:
+        print(f"{action}: refused")
+
+managed fn main():
+    scratch = fs.temp_dir()
+    folder = scratch.path()
+    fs.make_dir(fs.join(folder, "releases/42"), parents=True)
+    file = fs.join(folder, "releases/42/app")
+    fs.write_bytes(file, "v42".bytes())
+
+    current = fs.join(folder, "current")
+    fs.link(current, to="releases/42")
+    print(fs.read_link(current).replace("\\", "/"))
+    print(str.from_any_bytes(fs.read_bytes(fs.join(current, "app"))))
+    print(f"{fs.kind(current, fs.Kind.Link)} {fs.stat(current).kind} {fs.stat(current, follow=False).kind}")
+    refused("link", current, "releases", 0)
+    refused("link", fs.join(folder, "x"), "", 0)
+    refused("read", file, "", 0)
+    refused("read", fs.join(folder, "none"), "", 0)
+    fs.link(fs.join(folder, "app"), to=file)
+    print(f"{fs.read_link(fs.join(folder, "app")).replace("\\", "/") == file.replace("\\", "/")}")
+    # A link is removed, never what it leads to.
+    fs.remove(fs.join(folder, "app"))
+    fs.remove(current, recursive=True)
+    print(f"{fs.exists(current)} {fs.exists(file)}")
+
+    fs.set_mode(file, 0o444)
+    comptime if target.os == "windows":
+        # Windows has these two only.
+        print("292")
+        refused("mode", file, "", 0o600)
+        refused("mode", folder, "", 0o666)
+    else:
+        mode = fs.stat(file).mode
+        print(f"{mode}")
+        refused("mode", file, "", 0o10000)
+        refused("mode", fs.join(folder, "none"), "", 0o600)
+    fs.set_mode(file, 0o666)
+    fs.write_bytes(file, "v43".bytes(), atomic=False)
+    print(str.from_any_bytes(fs.read_bytes(file)))
+    # A file marked read-only is removed all the same.
+    fs.set_mode(file, 0o444)
+    fs.remove(file)
+    print(f"{fs.exists(file)}")
+# expect: releases/42
+# expect: v42
+# expect: True Kind.Dir Kind.Link
+# expect: link: refused
+# expect: link: refused
+# expect: read: refused
+# expect: read: refused
+# expect: True
+# expect: False True
+# expect: 292
+# expect: mode: refused
+# expect: mode: refused
+# expect: v43
+# expect: False

@@ -1,0 +1,582 @@
+# sqlite: a database in one file, through SQLite's library. No server runs.
+#
+#     import sqlite
+#
+#     managed struct User:
+#         name: str
+#         age: i64
+#
+#     managed fn main():
+#         db = sqlite.open("data.db")
+#         db.create[User]("users", if_missing=True)
+#         db.insert("users", User(name="ann", age=31))
+#         adults = db.query[User]("SELECT * FROM users WHERE age >= ?", [18])
+#
+# A value never goes into the text of a statement, where it could be taken for SQL: a mark holds
+# its place, `?` for each item of a list, or `:name` for the field of that name of a struct.
+#
+# A field, or a value, is a text (`TEXT`), a whole number or a `bool` (`INTEGER`), a float (`REAL`),
+# bytes, `vector[u8]` (`BLOB`), an enum whose cases carry no data, kept as a text (`Mode.DryRun` is
+# `dry-run`), or an `Optional` of these, `None` being NULL.
+#
+# A program that uses this module is linked with SQLite (`-lsqlite3`), the system's.
+
+# A statement SQLite refuses, or a value that does not fit. `code` is SQLite's number for what it
+# refuses (5 when another program holds the database, 19 for a rule of the table that is broken),
+# and 0 for what this module does.
+manual struct SqliteError:
+    code: i32
+    reason: str
+
+@symbol("sqlite3_open_v2")
+priv extern fn c_open(path: ptr[u8], db: ptr[Optional[ptr[u8]]], flags: i32, vfs: Optional[ptr[u8]]) -> i32
+@symbol("sqlite3_close_v2")
+priv extern fn c_close(db: ptr[u8]) -> i32
+@symbol("sqlite3_busy_timeout")
+priv extern fn c_busy_timeout(db: ptr[u8], ms: i32) -> i32
+@symbol("sqlite3_errmsg")
+priv extern fn c_errmsg(db: ptr[u8]) -> ptr[u8]
+@symbol("sqlite3_errstr")
+priv extern fn c_errstr(code: i32) -> ptr[u8]
+@symbol("sqlite3_changes")
+priv extern fn c_changes(db: ptr[u8]) -> i32
+@symbol("sqlite3_total_changes")
+priv extern fn c_total_changes(db: ptr[u8]) -> i32
+@symbol("sqlite3_prepare_v2")
+priv extern fn c_prepare(db: ptr[u8], text: ptr[u8], count: i32, statement: ptr[Optional[ptr[u8]]], rest: ptr[Optional[ptr[u8]]]) -> i32
+@symbol("sqlite3_finalize")
+priv extern fn c_finalize(statement: ptr[u8]) -> i32
+@symbol("sqlite3_step")
+priv extern fn c_step(statement: ptr[u8]) -> i32
+@symbol("sqlite3_reset")
+priv extern fn c_reset(statement: ptr[u8]) -> i32
+@symbol("sqlite3_bind_parameter_count")
+priv extern fn c_mark_count(statement: ptr[u8]) -> i32
+@symbol("sqlite3_bind_parameter_name")
+priv extern fn c_mark_name(statement: ptr[u8], i: i32) -> Optional[ptr[u8]]
+@symbol("sqlite3_bind_null")
+priv extern fn c_bind_null(statement: ptr[u8], i: i32) -> i32
+@symbol("sqlite3_bind_int64")
+priv extern fn c_bind_int(statement: ptr[u8], i: i32, value: i64) -> i32
+@symbol("sqlite3_bind_double")
+priv extern fn c_bind_float(statement: ptr[u8], i: i32, value: f64) -> i32
+# The last argument, -1, tells SQLite to take a copy of the bytes (`SQLITE_TRANSIENT`, an address
+# that is none).
+@symbol("sqlite3_bind_text")
+priv extern fn c_bind_text(statement: ptr[u8], i: i32, value: ptr[u8], count: i32, kept: i64) -> i32
+@symbol("sqlite3_bind_blob")
+priv extern fn c_bind_blob(statement: ptr[u8], i: i32, value: ptr[u8], count: i32, kept: i64) -> i32
+@symbol("sqlite3_column_count")
+priv extern fn c_column_count(statement: ptr[u8]) -> i32
+@symbol("sqlite3_column_name")
+priv extern fn c_column_name(statement: ptr[u8], i: i32) -> Optional[ptr[u8]]
+@symbol("sqlite3_column_type")
+priv extern fn c_column_type(statement: ptr[u8], i: i32) -> i32
+@symbol("sqlite3_column_int64")
+priv extern fn c_column_int(statement: ptr[u8], i: i32) -> i64
+@symbol("sqlite3_column_double")
+priv extern fn c_column_float(statement: ptr[u8], i: i32) -> f64
+@symbol("sqlite3_column_blob")
+priv extern fn c_column_bytes(statement: ptr[u8], i: i32) -> Optional[ptr[u8]]
+@symbol("sqlite3_column_bytes")
+priv extern fn c_column_length(statement: ptr[u8], i: i32) -> i32
+
+# What SQLite answers, and the kinds of its values.
+priv comptime OK: i32 = 0
+priv comptime ROW: i32 = 100
+priv comptime DONE: i32 = 101
+priv comptime INTEGER: i32 = 1
+priv comptime FLOAT: i32 = 2
+priv comptime TEXT: i32 = 3
+priv comptime BLOB: i32 = 4
+priv comptime NULL: i32 = 5
+
+# The most bytes SQLite takes in a value or a statement by default.
+priv comptime MOST_BYTES: size = 1000000000
+
+priv manual fn refused(reason: &str) -> SqliteError:
+    return SqliteError(code=0, reason=f"{reason}")
+
+# --- statements -----------------------------------------------------------------------------
+
+# A statement ready to run.
+priv manual struct Statement(Drop):
+    db: ptr[u8]
+    at: ptr[u8]
+
+    method failed(&self, code: i32) -> SqliteError:
+        return SqliteError(code=code, reason=str.from_c(c_errmsg(self.db)))
+
+    # Goes to the next row; False after the last.
+    method next(&self) -> bool raises SqliteError:
+        const code: i32 = c_step(self.at)
+        if code == ROW:
+            return True
+        if code == DONE:
+            return False
+        raise self.failed(code)
+
+    method drop(&mut self):
+        c_finalize(self.at)
+
+# The first statement of `text` from the byte `from_byte`, and where the next one starts; `None`
+# when only blanks and comments are left.
+priv manual fn prepare(db: ptr[u8], text: &str, from_byte: size) -> (Optional[Statement], size) raises SqliteError:
+    if text.contains("\0"):
+        raise refused("a zero byte in a statement")
+    const count: size = byte_len(text)
+    if count > MOST_BYTES:
+        raise refused("this statement is too long")
+    const start: ptr[u8] = text.to_c() + from_byte
+    mut found: Optional[ptr[u8]] = None
+    mut rest: Optional[ptr[u8]] = None
+    const code: i32 = c_prepare(db, start, i32(count - from_byte), ptr(&mut found), ptr(&mut rest))
+    if code != OK:
+        raise SqliteError(code=code, reason=str.from_c(c_errmsg(db)))
+    mut next: size = count
+    if rest is not None:
+        next = from_byte
+        while next < count and text.to_c() + next != rest:
+            next += 1
+    if found is None:
+        return (None, next)
+    const made: Optional[Statement] = Statement(db=db, at=found)
+    return (made, next)
+
+# The one statement of `text`.
+priv manual fn only(db: ptr[u8], text: &str) -> Statement raises SqliteError:
+    const (first, next): (Optional[Statement], size) = check prepare(db, text, 0)
+    if first is None:
+        raise refused("no statement")
+    const (second, _end): (Optional[Statement], size) = check prepare(db, text, next)
+    if second is not None:
+        raise refused("several statements: only `run`, without values, takes them")
+    return first
+
+# --- values to SQLite -------------------------------------------------------------------------
+
+# Gives `v` to the mark `i`, from 1.
+priv manual fn bind[T](s: &Statement, i: i32, v: &T) raises SqliteError:
+    mut code: i32 = OK
+    comptime if T == str:
+        if byte_len(v) > MOST_BYTES:
+            raise refused("this text is too long")
+        code = c_bind_text(s.at, i, v.to_c(), i32(byte_len(v)), -1)
+    elif T == bool:
+        code = c_bind_int(s.at, i, 1 if v else 0)
+    elif is_int(T):
+        const fit: Optional[i64] = i64.checked(i128(v))
+        if fit is None:
+            raise refused(f"{v} is past the whole numbers of SQLite, those of an `i64`")
+        code = c_bind_int(s.at, i, fit)
+    elif is_float(T):
+        # SQLite would make a NULL of it.
+        if v != v:
+            raise refused("SQLite holds no NaN: use an `Optional`, and `None`")
+        code = c_bind_float(s.at, i, f64(v))
+    elif T == vector[u8]:
+        if len(v) > MOST_BYTES:
+            raise refused("these bytes are too many")
+        # No byte is not NULL: SQLite is given an address all the same.
+        if len(v) == 0:
+            code = c_bind_blob(s.at, i, "".to_c(), 0, -1)
+        else:
+            code = c_bind_blob(s.at, i, ptr(&v[0]), i32(len(v)), -1)
+    elif is_enum(T):
+        comptime for c in variants(T):
+            comptime for _f in fields(c):
+                comptime assert(False, "sqlite keeps an enum whose cases carry no data")
+            if v == empty[T](c):
+                const name: str = c.name.kebab_case()
+                code = c_bind_text(s.at, i, name.to_c(), i32(byte_len(name)), -1)
+    elif is_optional(T):
+        const held: T = v.copy()
+        if held is None:
+            code = c_bind_null(s.at, i)
+        else:
+            check bind(s, i, &held)
+    else:
+        comptime assert(False, "sqlite takes texts, numbers, `bool`, bytes, enums and `Optional`")
+    if code != OK:
+        raise s.failed(code)
+
+# Gives `values` to the marks of `s`: the items of a list to its `?`, in order, or the fields of a
+# struct to its `:name`.
+priv manual fn bind_all[P](s: &Statement, values: &P) raises SqliteError:
+    const marks: i32 = c_mark_count(s.at)
+    comptime if is_struct(P):
+        if marks == 0:
+            raise refused("this statement has no `:name` to give the fields of a struct to")
+        for i in range(1, marks + 1):
+            const written: Optional[ptr[u8]] = c_mark_name(s.at, i)
+            if written is None:
+                raise refused("a struct fills `:name`, not `?`, which takes a list")
+            const mark: str = str.from_c(written)
+            const name: str = mark.byte_slice(1, byte_len(mark))
+            mut found: bool = False
+            comptime for f in fields(P):
+                if f.name == name:
+                    found = True
+                    check bind(s, i, &field(values, f))
+            if not found:
+                raise refused(f"no field for `{mark}`")
+    elif P == vector:
+        if size(marks) != len(values):
+            raise refused(f"this statement has {marks} `?`, and the list {len(values)}")
+        for i in range(marks):
+            const written: Optional[ptr[u8]] = c_mark_name(s.at, i + 1)
+            if written is not None:
+                raise refused(f"a list fills `?`, not `{str.from_c(written)}`, which takes a struct")
+            check bind(s, i + 1, &values[size(i)])
+    else:
+        comptime assert(False, "sqlite takes its values from a list or a struct")
+
+# --- values from SQLite -----------------------------------------------------------------------
+
+priv manual fn kind_name(kind: i32) -> str:
+    if kind == INTEGER:
+        return "a whole number"
+    if kind == FLOAT:
+        return "a float"
+    if kind == TEXT:
+        return "a text"
+    if kind == BLOB:
+        return "bytes"
+    return "NULL"
+
+# The bytes of the column `i` of the row `s` is at.
+priv manual fn bytes_of(s: &Statement, i: i32) -> vector[u8]:
+    mut out: vector[u8] = []
+    const at: Optional[ptr[u8]] = c_column_bytes(s.at, i)
+    if at is not None:
+        for j in range(size(c_column_length(s.at, i))):
+            out.push(at[j])
+    return out
+
+priv manual fn text_of(s: &Statement, i: i32) -> str raises SqliteError:
+    if c_column_type(s.at, i) != TEXT:
+        raise refused(f"expected a text, found {kind_name(c_column_type(s.at, i))}")
+    const text: Optional[str] = str.from_bytes(&bytes_of(s, i))
+    if text is None:
+        raise refused("a text that is not UTF-8")
+    return text
+
+# Sets `out` from the column `i` of the row `s` is at.
+priv manual fn fill[T](out: &mut T, s: &Statement, i: i32) raises SqliteError:
+    const kind: i32 = c_column_type(s.at, i)
+    comptime if T == str:
+        out = check text_of(s, i)
+    elif T == bool:
+        const n: i64 = c_column_int(s.at, i)
+        if kind != INTEGER or (n != 0 and n != 1):
+            raise refused(f"expected 0 or 1, found {f"{n}" if kind == INTEGER else kind_name(kind)}")
+        out = n == 1
+    elif is_int(T):
+        if kind != INTEGER:
+            raise refused(f"expected a whole number, found {kind_name(kind)}")
+        const n: i64 = c_column_int(s.at, i)
+        const fit: Optional[T] = T.checked(i128(n))
+        if fit is None:
+            raise refused(f"{n} does not fit the field's type")
+        out = fit
+    elif is_float(T):
+        if kind != INTEGER and kind != FLOAT:
+            raise refused(f"expected a number, found {kind_name(kind)}")
+        comptime if T == f32:
+            out = f32(c_column_float(s.at, i))
+        else:
+            out = c_column_float(s.at, i)
+    elif T == vector[u8]:
+        if kind != BLOB:
+            raise refused(f"expected bytes, found {kind_name(kind)}")
+        out = bytes_of(s, i)
+    elif is_enum(T):
+        const text: str = check text_of(s, i)
+        mut names: vector[str] = []
+        comptime for v in variants(T):
+            comptime for _f in fields(v):
+                comptime assert(False, "sqlite keeps an enum whose cases carry no data")
+            if text == v.name.kebab_case():
+                out = empty[T](v)
+                return
+            names.push(v.name.kebab_case())
+        raise refused(f"`{text}` is not one of {", ".join(&names)}")
+    elif is_optional(T):
+        if kind == NULL:
+            out = None
+        else:
+            mut one: item(T) = empty[item(T)]()
+            check fill(&mut one, s, i)
+            out = one
+    else:
+        comptime assert(False, "sqlite gives texts, numbers, `bool`, bytes, enums and `Optional`")
+
+# Whether `slot` is an `Optional`, for a field whose type has no name here.
+priv manual fn holds_optional[T](_slot: &T) -> bool:
+    comptime if is_optional(T):
+        return True
+    else:
+        return False
+
+# The column named `name`, `None` if there is none; a name two columns have raises.
+priv manual fn column_of(names: &vector[str], name: &str) -> Optional[i32] raises SqliteError:
+    mut found: Optional[i32] = None
+    for i in range(len(names)):
+        if names[i] == name:
+            if found is not None:
+                raise refused(f"two columns are named `{name}`: name one with `AS`")
+            found = i32(i)
+    return found
+
+# --- tables ---------------------------------------------------------------------------------
+
+# A name between quotes, whatever it holds.
+priv manual fn quoted(name: &str) -> str:
+    return "\"" + name.replace("\"", "\"\"") + "\""
+
+# The type of a column that holds what `slot` does.
+priv manual fn column_type[T](_slot: &T) -> str:
+    comptime if T == str or is_enum(T):
+        return "TEXT"
+    elif T == bool or is_int(T):
+        return "INTEGER"
+    elif is_float(T):
+        return "REAL"
+    elif T == vector[u8]:
+        return "BLOB"
+    elif is_optional(T):
+        return column_type(&empty[item(T)]())
+    else:
+        comptime assert(False, "sqlite keeps texts, numbers, `bool`, bytes, enums and `Optional` from the fields of a struct")
+
+# --- databases --------------------------------------------------------------------------------
+
+# An open database, closed at the end of its scope.
+manual struct Database(Drop):
+    priv at: ptr[u8]
+
+    # Runs `sql`, and gives how many rows it inserted, changed or deleted. `values` fills its marks,
+    # as in `query`. Without values, it may hold several statements, run in order, up to the first
+    # that fails.
+    method run[P = vector[i64]](&self, sql: &str, values: &P = []) -> i64 raises SqliteError:
+        mut given: bool = True
+        comptime if P == vector:
+            given = len(values) > 0
+        if given:
+            const one: Statement = check only(self.at, sql)
+            check bind_all(&one, values)
+            return check finish(self.at, &one)
+        mut changed: i64 = 0
+        mut at: size = 0
+        mut some: bool = False
+        while at < byte_len(sql):
+            const (found, next): (Optional[Statement], size) = check prepare(self.at, sql, at)
+            at = next
+            if found is not None:
+                some = True
+                check bind_all(&found, values)
+                changed += check finish(self.at, &found)
+        if not some:
+            raise refused("no statement")
+        return changed
+
+    # The rows that `sql` gives, each as an `R`: a struct, each field from the column of its name,
+    # or one value for a statement with one column, `db.query[i64]("SELECT count(*) FROM users")[0]`.
+    # `values` fills its marks: a list for `?`, one item for each, or a struct for `:name`, the
+    # field of that name.
+    #
+    # Columns that name no field are passed over; a field with a default or an `Optional` may have
+    # no column.
+    method query[R, P = vector[i64]](&self, sql: &str, values: &P = []) -> vector[R] raises SqliteError:
+        const s: Statement = check only(self.at, sql)
+        const count: i32 = c_column_count(s.at)
+        if count == 0:
+            raise refused("this statement gives no rows: `run` runs it")
+        check bind_all(&s, values)
+        mut out: vector[R] = []
+        comptime if is_struct(R):
+            mut names: vector[str] = []
+            for i in range(count):
+                const name: Optional[ptr[u8]] = c_column_name(s.at, i)
+                names.push(str.from_c(name) if name is not None else "")
+            mut places: vector[Optional[i32]] = []
+            const sample: R = empty[R]()
+            comptime for f in fields(R):
+                const place: Optional[i32] = check column_of(&names, &f.name)
+                if place is None and not f.has_default and not holds_optional(&field(sample, f)):
+                    raise refused(f"no column for the field `{f.name}`")
+                places.push(place)
+            while check s.next():
+                mut made: R = empty[R]()
+                mut n: size = 0
+                comptime for f in fields(R):
+                    const place: Optional[i32] = places[n]
+                    n += 1
+                    if place is not None:
+                        try:
+                            check fill(&mut field(made, f), &s, place)
+                        except SqliteError as e:
+                            raise refused(f"row {len(out) + 1}, `{f.name}`: {e.reason}")
+                out.push(made)
+        else:
+            if count != 1:
+                raise refused(f"{count} columns: a struct reads them")
+            while check s.next():
+                mut one: R = empty[R]()
+                try:
+                    check fill(&mut one, &s, 0)
+                except SqliteError as e:
+                    raise refused(f"row {len(out) + 1}: {e.reason}")
+                out.push(one)
+        return out
+
+    # Makes the table `table`, with a column for each field of `T`, which holds NULL only for an
+    # `Optional`. A table of that name raises, unless `if_missing=True`, which leaves it as it is,
+    # whatever its columns. `key` names the field that no two rows share; a whole number that is an
+    # `Optional`, `id: Optional[i64]`, is then numbered by SQLite when it is inserted as `None`.
+    method create[T](&self, table: &str, if_missing: bool = False, key: &str = "") raises SqliteError:
+        mut columns: vector[str] = []
+        mut keyed: bool = False
+        const sample: T = empty[T]()
+        comptime for f in fields(T):
+            mut column: str = f"{quoted(&f.name)} {column_type(&field(sample, f))}"
+            if not holds_optional(&field(sample, f)):
+                column += " NOT NULL"
+            if f.name == key:
+                keyed = True
+                column += " PRIMARY KEY"
+            columns.push(column)
+        if key != "" and not keyed:
+            raise refused(f"no field `{key}` to be the key")
+        const missing: str = "IF NOT EXISTS " if if_missing else ""
+        check self.run(f"CREATE TABLE {missing}{quoted(table)} ({", ".join(&columns)})")
+
+    # Adds `rows`, a struct or a list of them, to the table `table`, each field in the column of
+    # its name, and gives how many were added: all of a list, or none when one is refused.
+    method insert[T](&self, table: &str, rows: &T) -> i64 raises SqliteError:
+        comptime if is_struct(T):
+            const s: Statement = check inserting[T](self.at, table)
+            check bind_row(&s, rows)
+            return check finish(self.at, &s)
+        elif T == vector:
+            if len(rows) == 0:
+                return 0
+            const s: Statement = check inserting[item(T)](self.at, table)
+            # A transaction of its own, or a part of the one under way.
+            check self.run("SAVEPOINT hsy_insert")
+            try:
+                for i in range(len(rows)):
+                    check bind_row(&s, &rows[i])
+                    check finish(self.at, &s)
+                    c_reset(s.at)
+                check self.run("RELEASE hsy_insert")
+            except SqliteError as e:
+                c_reset(s.at)
+                undo(self.at, "ROLLBACK TO hsy_insert")
+                undo(self.at, "RELEASE hsy_insert")
+                raise SqliteError(code=e.code, reason=e.reason.copy())
+            return i64(len(rows))
+        else:
+            comptime assert(False, "sqlite inserts a struct, or a list of them")
+
+    # Starts a transaction: what is changed from here on is kept all together by its `commit`, or
+    # not at all when it goes away without one, as when an error is raised in between.
+    #
+    #     t = db.transaction()
+    #     db.insert("users", team)
+    #     db.run("DELETE FROM waiting")
+    #     t.commit()
+    #
+    # Another program that writes to the database waits meanwhile. One at a time.
+    method transaction(&self) -> Transaction raises SqliteError:
+        const ending: Statement = check only(self.at, "COMMIT")
+        const undoing: Statement = check only(self.at, "ROLLBACK")
+        check self.run("BEGIN IMMEDIATE")
+        return Transaction(ending=ending, undoing=undoing, over=False)
+
+    method drop(&mut self):
+        # With a transaction still there, SQLite closes once it has gone.
+        c_close(self.at)
+
+# Changes kept together, see `Database.transaction`.
+manual struct Transaction(Drop):
+    priv ending: Statement
+    priv undoing: Statement
+    priv over: bool
+
+    # Keeps what was changed. When it raises, as for a disk that is full or a database that another
+    # program holds, nothing is kept yet: it can be tried again.
+    method commit(&mut self) raises SqliteError:
+        if self.over:
+            raise refused("this transaction is over")
+        try:
+            check self.ending.next()
+        except SqliteError as e:
+            c_reset(self.ending.at)
+            raise SqliteError(code=e.code, reason=e.reason.copy())
+        self.over = True
+
+    method drop(&mut self):
+        if not self.over:
+            c_step(self.undoing.at)
+
+# Runs `s` to its end; how many rows it changed.
+priv manual fn finish(db: ptr[u8], s: &Statement) -> i64 raises SqliteError:
+    # Read before: SQLite keeps the count of the last statement that changed rows.
+    const before: i32 = c_total_changes(db)
+    while check s.next():
+        pass
+    if c_total_changes(db) == before:
+        return 0
+    return i64(c_changes(db))
+
+# Runs `sql` whatever comes of it: it undoes, after a failure that is raised already.
+priv manual fn undo(db: ptr[u8], sql: &str):
+    try:
+        const s: Statement = check only(db, sql)
+        check s.next()
+    except SqliteError as _:
+        pass
+
+# The statement that adds a `T` to `table`.
+priv manual fn inserting[T](db: ptr[u8], table: &str) -> Statement raises SqliteError:
+    mut names: vector[str] = []
+    mut marks: vector[str] = []
+    comptime for f in fields(T):
+        names.push(quoted(&f.name))
+        marks.push("?")
+    return check only(db, f"INSERT INTO {quoted(table)} ({", ".join(&names)}) VALUES ({", ".join(&marks)})")
+
+priv manual fn bind_row[T](s: &Statement, row: &T) raises SqliteError:
+    mut i: i32 = 0
+    comptime for f in fields(T):
+        i += 1
+        try:
+            check bind(s, i, &field(row, f))
+        except SqliteError as e:
+            raise SqliteError(code=e.code, reason=f"`{f.name}`: {e.reason}")
+
+# Opens the database in the file `path`, made empty if there is none; `":memory:"` is a database
+# without a file, gone when it is closed. `read_only=True` changes nothing, and raises for a missing
+# file. `timeout` is how long, in seconds, a statement waits for another program that holds the
+# database.
+#
+# Links between tables (`REFERENCES`) are checked, which SQLite does only when asked.
+manual fn open(path: &str, read_only: bool = False, timeout: f64 = 5.0) -> Database raises SqliteError:
+    if path.contains("\0") or path == "":
+        raise refused("a database needs a path")
+    mut at: Optional[ptr[u8]] = None
+    # SQLITE_OPEN_READONLY, or READWRITE and CREATE.
+    const code: i32 = c_open(path.to_c(), ptr(&mut at), 1 if read_only else 6, None)
+    if at is None:
+        panic("out of memory")
+    # Closed from here on, whatever happens.
+    const db: Database = Database(at=at)
+    if code != OK:
+        raise SqliteError(code=code, reason=f"{path}: {str.from_c(c_errstr(code))}")
+    mut wait: f64 = timeout * 1000.0
+    if not (wait > 0.0):
+        wait = 0.0
+    c_busy_timeout(at, 2147483647 if wait > 2147483647.0 else i32(wait))
+    check db.run("PRAGMA foreign_keys = ON")
+    return db

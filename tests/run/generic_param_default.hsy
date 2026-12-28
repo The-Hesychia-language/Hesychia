@@ -1,0 +1,27 @@
+from io import print
+
+# A type parameter with a default may be left out after the others: the arguments give it, or its
+# default does. `[]` is the default of a parameter whose type is one.
+manual struct Rows:
+    n: size
+
+    method read[R, P = vector[i64]](&self, _text: &str, values: &P = []) -> (R, str):
+        comptime if P == vector[i64]:
+            return (empty[R](), f"numbers {len(values)}")
+        elif P == vector[str]:
+            return (empty[R](), f"texts {len(values)}")
+        else:
+            return (empty[R](), f"one {values}")
+
+manual fn first[A, B = str]() -> (A, B):
+    return (empty[A](), empty[B]())
+
+manual fn take[P = vector[u8]](owned items: P = []) -> P:
+    return items
+
+managed fn main():
+    r = Rows(n=1)
+    print(f"{r.read[i64]("a")} {r.read[str]("a", ["x", "y"])} {r.read[bool]("a", 2.5)} {r.read[bool, i32]("a", 3)}")
+    print(f"{first[i64]()} {take()} {take([1, 2])}")
+# expect: (0, 'numbers 0') ('', 'texts 2') (False, 'one 2.5') (False, 'one 3')
+# expect: (0, '') [] [1, 2]
