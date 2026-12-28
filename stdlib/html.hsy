@@ -246,6 +246,30 @@ manual fn tags(page: &vector[u8]) -> vector[Tag]:
             i += 1
     return found
 
+# What the page calls itself: the text of its first `<title>`, on one line; "" when it has none.
+manual fn title(page: &vector[u8]) -> str:
+    mut i: size = 0
+    while i < len(page):
+        if page[i] != 60:
+            i += 1
+            continue
+        const after: size = skip_markup(page, i)
+        if after != i:
+            i = after
+        elif starts_tag(page, i):
+            i += 1
+            const tag: Tag = read_tag(page, &mut i)
+            if holds_text(&tag.name):
+                const end: size = find_word(page, i, f"</{tag.name}")
+                if tag.name == "title":
+                    mut w: Writer = Writer(out=[], space=False, line_start=True)
+                    write_text(&mut w, &unescaped(page, i, end))
+                    return str.from_any_bytes(&w.out)
+                i = end
+        else:
+            i += 1
+    return ""
+
 # The value of the attribute `name` of `tag`, in any case; `None` if the tag does not have it.
 manual fn attribute(tag: &Tag, name: &str) -> Optional[str]:
     const key: str = name.lower()

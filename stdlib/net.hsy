@@ -5,6 +5,7 @@
 # "timed out". 0, the default, waits without limit.
 
 import fs
+import time
 from io import File, IoError, from_connection
 
 @symbol("hsy_net_connect")
@@ -13,6 +14,8 @@ priv extern fn c_connect(host: ptr[u8], port: i32, timeout: f64) -> i64
 priv extern fn c_listen(host: ptr[u8], port: i32) -> i64
 @symbol("hsy_net_accept")
 priv extern fn c_accept(listener: i64, timeout: f64) -> i64
+@symbol("hsy_net_first")
+priv extern fn c_first(sockets: ptr[i64], count: size, seconds: f64) -> i64
 @symbol("hsy_net_udp")
 priv extern fn c_udp(host: ptr[u8], port: i32, timeout: f64) -> i64
 @symbol("hsy_net_send")
@@ -141,6 +144,44 @@ manual fn accept(listener: &Listener) -> File raises IoError:
     const socket: i64 = c_accept(listener.socket, listener.timeout)
     if socket < 0:
         raise failure(&listener.address)
+    const peer: str = str.from_c(c_peer(socket))
+    const conn: Optional[ptr[u8]] = c_accepted(socket, listener.tls)
+    if conn is None:
+        raise failure(&peer)
+    return from_connection(conn, &peer)
+
+# The clients that have come to a listener and said nothing yet: a browser opens connections in
+# advance, and `accept` then `io.read` would wait for one while others ask. Closed with it.
+manual struct Waiting(Drop):
+    priv sockets: vector[i64] = []
+    priv since: vector[time.Instant] = []
+
+    method drop(&mut self):
+        for s in &self.sockets:
+            c_close(s)
+
+    priv method remove(&mut self, i: size) -> i64:
+        _ = self.since.remove(i)
+        return self.sockets.remove(i)
+
+# The connection of the next client to speak, `seconds` being waited; `None` if none did. Those that
+# have come and are silent are kept in `waiting`, 50 at most, until the `timeout` of the listener.
+manual fn accept_speaking(listener: &Listener, waiting: &mut Waiting, seconds: f64) -> Optional[File] raises IoError:
+    while len(waiting.sockets) > 0 and (len(waiting.sockets) > 50 or (listener.timeout > 0.0 and time.elapsed(&waiting.since[0]) > listener.timeout)):
+        c_close(waiting.remove(0))
+    mut all: vector[i64] = waiting.sockets.copy()
+    all.push(listener.socket)
+    const first: i64 = c_first(ptr(&all[0]), len(all), seconds)
+    if first < 0:
+        return None
+    if size(first) == len(waiting.sockets):
+        const came: i64 = c_accept(listener.socket, listener.timeout)
+        if came < 0:
+            raise failure(&listener.address)
+        waiting.sockets.push(came)
+        waiting.since.push(time.now())
+        return None
+    const socket: i64 = waiting.remove(size(first))
     const peer: str = str.from_c(c_peer(socket))
     const conn: Optional[ptr[u8]] = c_accepted(socket, listener.tls)
     if conn is None:

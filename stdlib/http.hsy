@@ -17,8 +17,11 @@
 # window is a page does (see "answering requests" below).
 
 import archive
+import csv
+import html
 import io
 import json
+import os
 import time
 import net
 import url
@@ -58,11 +61,13 @@ manual enum Status:
 
 # What the server answered. Header names are in lowercase; a header sent twice has its values
 # joined with ", ". `final_url` is the address the answer came from, after redirects.
+#
+# A function given to `serv` can make one, to choose the status: `http.Response(status=http.Status.NotFound)`.
 manual struct Response:
     status: Status
-    headers: dict[str, str]
-    final_url: str
-    body: vector[u8]
+    headers: dict[str, str] = {}
+    final_url: str = ""
+    body: vector[u8] = []
 
 # The number of a status: 200 for `Status.Ok`.
 manual fn code(status: &Status) -> i64:
@@ -996,6 +1001,75 @@ priv manual fn names(headers: &dict[str, str], lower: &str) -> bool:
             return True
     return False
 
+# --- a page in one call ----------------------------------------------------------------------
+
+# A page of the web. `url` is where it was in the end, after redirects, `text` what a reader sees.
+# `links` are the addresses it leads to and `images` those it shows, each once, whole and in the
+# order of the page; those that are not `http://` or `https://`, such as `mailto:`, are left out.
+manual struct Page:
+    url: str
+    title: str
+    text: str
+    links: vector[str]
+    images: vector[str]
+
+# The page at `address`, read: `http.page("https://example.com").title`. The options are those of
+# `get`. An answer that is not a success, or is no page of HTML, raises `HttpError` with its `status`.
+manual fn page(address: &str, headers: &dict[str, str] = {}, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Page raises HttpError:
+    const answer: Response = check get(address, headers, timeout, redirects, limit, verify)
+    const n: i64 = code(&answer.status)
+    if n < 200 or n > 299:
+        raise HttpError(url=answer.final_url.copy(), reason=f"answered {n}", status=answer.status.copy())
+    const kind: str = media_type(&answer)
+    if kind != "" and kind != "text/html" and kind != "application/xhtml+xml":
+        raise HttpError(url=answer.final_url.copy(), reason=f"not a page: `{kind}`", status=answer.status.copy())
+    # Old pages are not in UTF-8.
+    const bytes: vector[u8] = csv.decode(&answer.body).bytes()
+    mut out: Page = Page(url=answer.final_url.copy(), title=html.title(&bytes), text=html.text(&bytes), links=[], images=[])
+    mut seen: set[str] = set[str]()
+    mut shown: set[str] = set[str]()
+    try:
+        mut base: Url = check url.parse(&answer.final_url)
+        mut moved: bool = False
+        for tag in html.tags(&bytes):
+            const href: Optional[str] = html.attribute(&tag, "href")
+            if tag.name == "base" and href is not None and not moved:
+                # What the links of the page start from, when it is not its own address.
+                try:
+                    base = check url.join(&base, &href.strip())
+                    moved = True
+                except UrlError as _:
+                    pass
+            elif (tag.name == "a" or tag.name == "area") and href is not None:
+                add_address(&base, &href, &mut out.links, &mut seen)
+            elif tag.name == "img" or tag.name == "source":
+                const source: Optional[str] = html.attribute(&tag, "src")
+                # The `src` of a `source` is a film or a sound: only its `srcset` holds pictures.
+                if source is not None and tag.name == "img":
+                    add_address(&base, &source, &mut out.images, &mut shown)
+                for each in html.srcset(&tag):
+                    add_address(&base, &each, &mut out.images, &mut shown)
+    except UrlError as e:
+        raise HttpError(url=answer.final_url.copy(), reason=e.reason.copy(), status=answer.status.copy())
+    return out
+
+# Adds the address `link` stands for on a page at `base`, without its `#part`, unless it is `seen`.
+priv manual fn add_address(base: &Url, link: &str, out: &mut vector[str], seen: &mut set[str]):
+    if link.strip() == "":
+        return
+    try:
+        mut whole: Url = check url.join(base, &link.strip())
+        if whole.scheme != Scheme.Http and whole.scheme != Scheme.Https:
+            return
+        whole.fragment = ""
+        const text: str = url.to_text(&whole)
+        if text not in seen:
+            seen.add(text.copy())
+            out.push(text)
+    except UrlError as _:
+        # An address that is none leads nowhere.
+        pass
+
 # --- an answer read as it comes ----------------------------------------------------------------
 
 # An answer whose body is read line by line, as the server sends it: what `post_stream` gives.
@@ -1286,3 +1360,69 @@ manual fn is_local(request: &Request) -> bool:
         known = known or lower == name or lower.starts_with(&(name + ":"))
     const origin: Optional[str] = request.headers.get("origin")
     return known and (origin is None or origin.lower() == "http://" + lower)
+
+# --- a server in one call --------------------------------------------------------------------
+
+# Answers the requests that come to `port` with what `answer` gives for each, until the program is
+# asked to stop, by Ctrl-C or by the system:
+#
+#     managed fn answer(request: http.Request) -> User:
+#         return find_user(request.path)
+#
+#     http.serv(answer, port=8080)
+#
+# A `str` is sent as a page of HTML: what comes from outside goes through `html.escape` first. A
+# `Response` is sent as it is, to choose the status and the headers. An `Optional` that is `None` is
+# "404 Not Found". Anything else that `json.to_text` writes is sent as JSON.
+#
+# Requests are answered one at a time, each in its turn: `answer` never runs twice at once, and a slow
+# one makes the others wait. `answer` cannot raise: it catches what goes wrong, and says so with a
+# `Response`. A client is waited for `timeout` seconds at each step, and a body over `limit` bytes is
+# refused.
+#
+# Only programs of this machine can ask, unless `host` is the address of a network, `"0.0.0.0"` for
+# all; and requests that the page of another site makes a browser send are refused, as `is_local`
+# tells them. On a network, anyone who reaches the port can ask, and what goes through is not
+# encrypted: put it behind a server made for that.
+manual fn serv[T](answer: &fn(&Request) -> T, port: i32, host: &str = "127.0.0.1", timeout: f64 = 5.0, limit: size = 52428800) raises IoError:
+    const listener: net.Listener = check net.listen(host, port, timeout=timeout)
+    const local: bool = host == "127.0.0.1" or host == "localhost" or host == "::1"
+    mut waiting: net.Waiting = net.Waiting()
+    while not os.stopping():
+        # A client that leaves or breaks the rules ends its own request only.
+        try:
+            const conn: Optional[File] = check net.accept_speaking(&listener, &mut waiting, 0.5)
+            if conn is None:
+                continue
+            const request: Optional[Request] = check receive(&conn, limit)
+            if request is None:
+                continue
+            if local and not is_local(&request):
+                check respond(&conn, &"this server answers its own machine only".bytes(), content_type="text/plain; charset=utf-8", status=Status.Forbidden)
+                continue
+            check send_value(&conn, &answer(&request))
+        except IoError as _:
+            pass
+
+# Answers with `value`, as `serv` says.
+priv manual fn send_value[T](conn: &File, value: &T) raises IoError:
+    comptime if T == str:
+        check respond(conn, &value.bytes())
+    elif T == Response:
+        mut kind: str = "text/html; charset=utf-8"
+        mut others: dict[str, str] = dict()
+        for name in &value.headers:
+            const lower: str = name.lower()
+            if lower == "content-type":
+                kind = value.headers[name].copy()
+            elif lower != "content-length" and lower != "connection" and lower != "transfer-encoding":
+                others[name.copy()] = value.headers[name].copy()
+        check respond(conn, &value.body, content_type=&kind, status=value.status.copy(), headers=&others)
+    elif T == Optional:
+        const held: T = value.copy()
+        if held is None:
+            check respond(conn, &"not found".bytes(), content_type="text/plain; charset=utf-8", status=Status.NotFound)
+        else:
+            check send_value(conn, &held)
+    else:
+        check respond(conn, &json.to_text(value).bytes(), content_type="application/json")

@@ -1,0 +1,69 @@
+import http
+from io import print, IoError
+from thread import spawn
+import os
+import time
+
+managed fn answer(request: http.Request) -> http.Response:
+    if request.path == "/pdf":
+        return http.Response(status=http.Status.Ok, headers={"Content-Type": "application/pdf"}, body="%PDF".bytes())
+    if request.path == "/old":
+        # In Windows-1252: `é` is one byte.
+        body = "<title>Caf#</title>".bytes()
+        body[10] = 0xe9
+        return http.Response(status=http.Status.Ok, body=body)
+    if request.path == "/based":
+        return http.Response(status=http.Status.Ok, body="<base href='/deep/er/'><a href=x>x</a>".bytes())
+    if request.path == "/moved":
+        return http.Response(status=http.Status.Found, headers={"Location": "/dir/page"})
+    if request.path != "/dir/page":
+        return http.Response(status=http.Status.NotFound)
+    html = "<!-- <title>no</title> --><html><head><title>\n A &amp;  B </title></head><body><h1>Hi</h1>"
+    html += "<a href='one.html'>1</a><a href=\"/two?x=1&amp;y=2#part\">2</a><a href='one.html#top'>again</a>"
+    html += "<a href='mailto:a@b.c'>m</a><a href='javascript:void(0)'>j</a><a href=''>e</a><a>none</a><a href='https://other.example/'>o</a>"
+    html += "<img src='a.png' srcset='a.png 1x, b.png 2x'><img src='data:image/png;base64,AA'><video><source src='film.mp4'></video><picture><source srcset='c.webp'></picture>"
+    html += "<svg><title>drawing</title></svg><script>var a = \"<a href='no'>\"</script></body></html>"
+    return http.Response(status=http.Status.Ok, body=html.bytes())
+
+managed fn serve():
+    try:
+        http.serv(answer, port=27304)
+    except IoError as e:
+        print(e.reason)
+
+managed fn show(path: str):
+    try:
+        page = http.page("http://127.0.0.1:27304" + path)
+        print(f"{page.url} `{page.title}`")
+        print(page.text)
+        for link in page.links:
+            print(f"  {link}")
+        for image in page.images:
+            print(f"  image {image}")
+    except http.HttpError as e:
+        print(e.reason)
+
+managed fn main():
+    _server = spawn(serve)
+    time.sleep(0.5)
+    for path in ["/moved", "/based", "/old", "/pdf", "/none"]:
+        show(path)
+    os.exit(0)
+# expect: http://127.0.0.1:27304/dir/page `A & B`
+# expect: A & B
+# expect: Hi
+# expect: 12againmjenoneo
+# expect: drawing
+# expect:   http://127.0.0.1:27304/dir/one.html
+# expect:   http://127.0.0.1:27304/two?x=1&y=2
+# expect:   https://other.example/
+# expect:   image http://127.0.0.1:27304/dir/a.png
+# expect:   image http://127.0.0.1:27304/dir/b.png
+# expect:   image http://127.0.0.1:27304/dir/c.webp
+# expect: http://127.0.0.1:27304/based ``
+# expect: x
+# expect:   http://127.0.0.1:27304/deep/er/x
+# expect: http://127.0.0.1:27304/old `Café`
+# expect: Café
+# expect: not a page: `application/pdf`
+# expect: answered 404
