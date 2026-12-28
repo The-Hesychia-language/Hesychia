@@ -125,6 +125,8 @@ manual fn run_reads_the_env_file(c: &mut Check):
     c.expect(printed(c, &kept).ends_with("C=shell\n"), "a variable of the environment does not win over .env")
     write(&fs.join(&dir, ".env"), "A=1\nnot a variable\n")
     refused(c, &dir, &["run"], ".env:2: expected `NAME=value`")
+    write(&fs.join(&dir, ".env"), "né=1\n")
+    refused(c, &dir, &["run"], "cannot name a variable")
 
 manual fn a_dependency_reached_by_two_paths_is_one_package(c: &mut Check):
     const dir: str = workspace(c, "projects/diamond")

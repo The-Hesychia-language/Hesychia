@@ -45,10 +45,10 @@ manual fn variable(line: &str, place: &str) -> Optional[(str, str)] raises Failu
     const at: Optional[size] = text.find("=")
     if at is None:
         raise Failure(message=f"{place}: expected `NAME=value`")
-    const name: str = text.byte_slice(0, at).strip()
+    const name: str = text[:at].strip()
     if not is_name(&name):
         raise Failure(message=f"{place}: `{name}` cannot name a variable: letters, digits and `_`, not starting with a digit")
-    mut value: str = text.byte_slice(at + 1, byte_len(text)).strip()
+    mut value: str = text[at + 1:].strip()
     const end: size = byte_len(value)
     if end >= 2:
         const first: u8 = value.byte(0)
