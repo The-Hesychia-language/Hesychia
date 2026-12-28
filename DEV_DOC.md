@@ -120,6 +120,8 @@ managed fn main():
     bob.name = "robert"       # alice.friends[0].name is "robert"
 ```
 
+When a cycle is collected, the `drop`s that can reach its values all run first, then the values are released; a `drop` that keeps one of them, by a copy put elsewhere, stops the program with a message.
+
 What a loop, a call or a `match` is using of a `shared` value stays in place while it does: a change that would release it, made through any owner, stops the program with a message. Each thread has `shared` values of its own, and collects their cycles. An f-string writes `...` for a value met again inside itself.
 
 ### Threads
@@ -616,7 +618,7 @@ In an ELF, the canary and FORTIFY are found through the symbols their checks cal
 
 ### `defsec.integrity`
 
-A snapshot of a folder, to find later what was added, removed or changed in it. `snapshot(root)` gives a `Snapshot` of every file, folder and link under `root`, at any depth, sorted by path (a folder that cannot be read raises `IoError`): each `Entry` holds its `path` from the root with `/`, `kind` (`Kind.File`, `Dir`, `Link`), `size`, `digest` (SHA-256 of a file in hexadecimal), `target` (where a link points; links are never followed, so none leads the snapshot out of the folder), `owner` and `permissions` (on Unix the uid and the mode in octal, setuid bit included; on Windows the SID and the access list in SDDL, where a link's target is not read).
+A snapshot of a folder, to find later what was added, removed or changed in it. `snapshot(root)` gives a `Snapshot` of every file, folder and link under `root`, at any depth, sorted by path (a folder that cannot be read raises `IoError`): each `Entry` holds its `path` from the root with `/`, `kind` (`Kind.File`, `Dir`, `Link`, or `Special` for a pipe, a socket or a device, whose content is not read), `size`, `digest` (SHA-256 of a file in hexadecimal), `target` (where a link points; links are never followed, so none leads the snapshot out of the folder), `owner` and `permissions` (on Unix the uid and the mode in octal, setuid bit included; on Windows the SID and the access list in SDDL, where a link's target is not read).
 
 `compare(before, after)` gives the `Changes`: `added` and `removed` paths, and `changed`, each a `Change` with its `path` and `fields` (`Field.Kind`, `Content`, `Target`, `Owner`, `Permissions`); `clean()`, and `f"{changes}"` writes `+ new`, `- gone`, `~ path (content, permissions)`.
 
