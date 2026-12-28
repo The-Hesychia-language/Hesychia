@@ -1,0 +1,161 @@
+# Functions that raise, given as values.
+from io import IoError, print
+
+manual enum Late:
+    Never
+    Soon(n: i32)
+
+manual fn retry[T, E](work: &fn() -> T raises E, times: i64) -> T raises E:
+    for _ in range(times - 1):
+        try:
+            return check work()
+        except _:
+            print("again")
+    return check work()
+
+manual fn both[E](a: &fn() raises E, b: &fn() raises E) raises E:
+    check a()
+    check b()
+
+manual fn risky() -> i32 raises IoError:
+    raise IoError(path="p", reason="no")
+
+manual fn sure() -> i32:
+    return 7
+
+manual fn late(n: i32) -> str raises Late:
+    if n > 2:
+        raise Late.Soon(n)
+    return f"late {n}"
+
+manual fn a() raises IoError:
+    raise IoError(path="a", reason="a")
+
+manual fn b() raises Late:
+    raise Late.Never
+
+manual fn quiet():
+    print("quiet")
+
+manual fn three(f: &fn(i32) -> str raises IoError | Late) -> str:
+    try:
+        return check f(3)
+    except IoError as e:
+        return f"io {e.reason}"
+    except Late.Soon(n):
+        return f"soon {n}"
+    except Late.Never:
+        return "never"
+
+manual fn plain(n: i32) -> str:
+    return f"plain {n}"
+
+manual fn pass_on(f: &fn(i32) -> str raises Late) -> str:
+    return three(f)
+
+manual fn stored(f: fn(i32) -> str raises Late | IoError) -> str:
+    return three(f)
+
+manual fn choose(good: bool) -> (fn(i32) -> str raises Late) raises IoError:
+    if good:
+        return late
+    raise IoError(path="", reason="chose")
+
+manual struct Job[E]:
+    work: fn() -> i32 raises E
+
+manual fn run[E](job: &Job[E]) -> i32 raises E:
+    const work: fn() -> i32 raises E = job.work
+    return check work()
+
+manual fn main():
+    try:
+        print(f"{check retry(risky, 3)}")
+    except IoError as e:
+        print(f"{e.path} {e.reason}")
+    print(f"{retry(sure, 3)}")
+    mut tries: i32 = 0
+    try:
+        print(f"{check retry(lambda [&mut tries]() -> str: check count(&mut tries), 5)}")
+    except Late.Soon(n):
+        print(f"{n}")
+    except Late.Never:
+        print("never")
+    print(f"{tries}")
+    for f in range(3):
+        try:
+            if f == 0:
+                check both(a, b)
+            elif f == 1:
+                check both(b, a)
+            else:
+                check both(quiet, b)
+        except IoError as _:
+            print("io")
+        except Late as _:
+            print("late")
+    both(quiet, quiet)
+    print(three(late))
+    print(three(plain))
+    print(three(lambda (n: i32) -> str: check late(n - 1)))
+    print(pass_on(late))
+    print(stored(late))
+    print(stored(plain))
+    const kept: fn(i32) -> str raises Late = late
+    print(three(kept))
+    try:
+        const chosen: fn(i32) -> str raises Late = check choose(True)
+        print(three(chosen))
+        _ = check choose(False)
+    except IoError as e:
+        print(e.reason)
+    manual fn inner(n: i32) -> str raises Late:
+        if n == 3:
+            raise Late.Soon(33)
+        return "in"
+    print(three(inner))
+    const base: i32 = 5
+    manual fn catching[&base](n: i32) -> str raises Late:
+        if n < base:
+            raise Late.Soon(n + base)
+        return "in"
+    print(three(catching))
+    try:
+        print(f"{check run(&Job(work=risky))}")
+    except IoError as e:
+        print(e.reason)
+    print(f"{run(&Job(work=sure))}")
+
+manual fn count(tries: &mut i32) -> str raises Late:
+    tries += 1
+    if tries < 4:
+        raise Late.Soon(tries)
+    return f"done {tries}"
+# expect: again
+# expect: again
+# expect: p no
+# expect: 7
+# expect: again
+# expect: again
+# expect: again
+# expect: done 4
+# expect: 4
+# expect: io
+# expect: late
+# expect: quiet
+# expect: late
+# expect: quiet
+# expect: quiet
+# expect: soon 3
+# expect: plain 3
+# expect: late 2
+# expect: soon 3
+# expect: soon 3
+# expect: plain 3
+# expect: soon 3
+# expect: soon 3
+# expect: chose
+# expect: soon 33
+# expect: soon 8
+# expect: no
+# expect: 7

@@ -3,9 +3,9 @@
 from ast import ExprId, StmtId, ExprKind, UnOp, BinOp, CastKind, Level, Capture, Param, binop_text
 from types import Type, Kind, typed, simple, int_type, bits, signed
 from cg import Emitter, Signature, line, temp, ex, ety, global_c_name
-from cg_types import drop_of, c_type, drop_fn, copy_fn, eq_fn, closure, own_method, variant_name, is_pointer, is_aggregate, c_ident, int_c_name, unsigned_of, int_contains
+from cg_types import drop_of, c_type, drop_fn, copy_fn, eq_fn, closure, own_method, variant_name, is_pointer, is_aggregate, c_ident, int_c_name, unsigned_of, int_contains, fn_ret
 from cg_helpers import call, scalar_value, debug_float, ADD, SUB, MUL, DIV, MOD, NEG, POW, SHL, SHL_WRAP, SHR, INT_TO_INT, FLOAT_TO_INT, INT_TO_CHAR, checked_index
-from cg_parts import emit_format, emit_bytes, emit_check, emit_move, emit_builtin, emit_copy, emit_str_binary, read_operand, emit_closure, emit_lambda, emit_vector_literal, emit_vector_index
+from cg_parts import emit_format, emit_bytes, emit_check, emit_move, emit_builtin, emit_copy, emit_str_binary, read_operand, emit_closure, emit_lambda, emit_vector_literal, emit_vector_index, emit_raising
 from cg_stmt import emit_comprehension, emit_hoisted_logic, emit_ternary
 from cg_facts import sum_fits
 from cg_lend import Passed, pass_args, around_call, settle, put_back, emit_unwrap, needs_order, in_order
@@ -168,7 +168,7 @@ manual fn emit_expr(e: &mut Emitter, id: ExprId) -> str:
                     code = f"{function}.code({", ".join(&all)})"
                 case _:
                     code = f"{emit_expr(e, callee)}({", ".join(&passed.values)})"
-            const result: str = c_type(&mut e.types, &ty)
+            const result: str = c_type(&mut e.types, &fn_ret(&ety(e, callee)))
             return around_call(e, &passed, &code, &result)
         case ExprKind.CheckOf(called, errors):
             return emit_check(e, called, &errors)
@@ -504,6 +504,8 @@ manual fn emit_conversion(e: &mut Emitter, value: ExprId, target: &Type) -> str:
     const source: Type = ety(e, value)
     if source == target:
         return code
+    if source.kind == Kind.Fn or source.kind == Kind.Ref and source.args[0].kind == Kind.Fn:
+        return emit_raising(e, value, target)
     mut helper: str = ""
     if source.kind == Kind.Int and target.kind == Kind.Int:
         if int_contains(&target.name, &source.name):

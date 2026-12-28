@@ -1,9 +1,8 @@
-manual fn risky() -> i32 raises E:
-    raise E.Bad
+from io import IoError
 
-manual enum E:
-    Bad
+manual fn risky() -> i32 raises IoError:
+    raise IoError(path="", reason="no")
 
 manual fn main():
     const f: fn() -> i32 = risky
-# error: `risky` cannot be used as a value yet
+# error: expected `fn() -> i32`, found `fn() -> i32 raises IoError`

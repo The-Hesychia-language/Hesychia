@@ -1,0 +1,9 @@
+from io import IoError
+
+manual fn risky() -> i32 raises IoError:
+    raise IoError(path="", reason="no")
+
+manual fn main():
+    const f: fn() -> i32 raises IoError = risky
+    _ = f()
+# error: `f` can raise; mark the call with `check`

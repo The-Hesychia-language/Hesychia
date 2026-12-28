@@ -7,7 +7,7 @@
 
 from diag import Span
 from ast import Ast, Item, FnDecl, Stmt, Capture, SelectCase, AsmKind, AsmOperand, TypeKind, GlobalDecl, FormatSpec, ComptimeConst, Param, ExprId, StmtId, TypeId, Expr, ExprKind, StmtKind, Branch, Case, Pattern, Handler, Catch, GenericParam, StructDecl, UnOp, BinOp, Level, Receiver, Builtin, CastKind, MatchBy, binop_text
-from types import named_type, article, counted, SCALARS, Value, Type, Kind, FieldDef, VariantDef, typed, substitute, simple, wrapping, shown, fits, int_type, scalar, bits, signed
+from types import named_type, article, counted, SCALARS, Value, Type, Kind, FieldDef, VariantDef, typed, substitute, simple, wrapping, shown, fits, int_type, scalar, bits, signed, raising, result_of, errors_of, each_error, contains_type
 from paths import parent, join
 from stdlib import stdlib_source
 from suggest import Closest, closest
@@ -1415,6 +1415,8 @@ manual fn int_contains(x: &str, y: &str) -> bool:
 # In `managed`, a number of another type where `ty` is expected is converted, with a check when
 # the conversion can fail, and a warning saying so. Returns whether it was.
 manual fn coerce(tables: &mut Tables, c: &mut Checker, value: ExprId, found: &Type, ty: &Type, span: Span) -> bool:
+    if raises_less(found, ty):
+        return widen_errors(tables, c, value, ty)
     if not c.is_managed or found == ty or not is_numeric(found) or not is_numeric(ty):
         return False
     const wide: Optional[Type] = widen(found, ty)
@@ -2529,6 +2531,17 @@ manual fn expect_type(c: &Checker, found: &Type, expected: &Type, span: Span) ra
         hint = f"convert explicitly with `{shown(expected)}(...)`"
     elif is_numeric(expected) and (found.kind == Kind.Str or (found.kind == Kind.Ref and found.args[0].kind == Kind.Str)):
         hint = f"convert it with `{shown(expected)}(...)`"
+    else:
+        mut given: Type = found.copy()
+        mut wanted: Type = expected.copy()
+        if found.kind == Kind.Ref and expected.kind == Kind.Ref:
+            given = found.args[0].copy()
+            wanted = expected.args[0].copy()
+        if same_but_errors(&given, &wanted):
+            if raises_less(&given, &wanted):
+                hint = "write a function that calls it, and give that one"
+            else:
+                hint = "catch what it raises inside it"
     raise error(c.file, span, f"expected `{shown(expected)}`, found `{shown(found)}`", hint)
 
 manual fn is_numeric(ty: &Type) -> bool:
@@ -2868,8 +2881,8 @@ manual fn check_name(tables: &mut Tables, c: &mut Checker, id: ExprId, name: &st
             # A function named without being called: typed `fn(A) -> R`.
             note_callee(tables, c, index, True)
             const sig: FnSig = tables.fns[index].copy()
-            if len(sig.generics) > 0 or len(sig.errors) > 0 or sig.variadic:
-                raise error(c.file, span, f"`{name}` cannot be used as a value yet", "only functions without type parameters, `raises` or `...` can")
+            if len(sig.generics) > 0 or sig.variadic:
+                raise error(c.file, span, f"`{name}` cannot be used as a value yet", "only functions without type parameters or `...` can")
             set_mark(c, id.at, Mark.Constant)
             rewrite(c, id, ExprKind.FnRef(sig.c_name.copy()))
             return fn_type(&sig)
@@ -5850,7 +5863,7 @@ manual fn note_call(c: &mut Checker, call: ExprId, callee: &str, errors: &vector
             c.unchecked.push((call.at, errors.copy()))
             return
         raise error(c.file, span, f"`{callee}` can raise; mark the call with `check`", f"write `check {callee}(...)`")
-    if checked and len(errors) == 0:
+    if checked and len(errors) == 0 and not raises_nothing(c):
         raise error(c.file, span, f"`{callee}` cannot raise; remove `check`")
     if checked:
         c.checked_raises = errors.copy()
@@ -5921,7 +5934,7 @@ manual fn reach(c: &mut Checker, errors: &vector[Type], span: Span) raises Locat
 manual fn check_raise(tables: &mut Tables, c: &mut Checker, value: ExprId, span: Span) raises Located | Unsupported:
     const ty: Type = check check_expr(tables, c, value, None)
     mut raised: vector[Type] = []
-    if ty.kind == Kind.Struct or ty.kind == Kind.Enum:
+    if ty.kind == Kind.Struct or ty.kind == Kind.Enum or ty.kind == Kind.Param:
         raised.push(ty.copy())
     elif ty.kind == Kind.Errors:
         # `raise e` after `except e:` sends each error on with its own type.
@@ -5960,6 +5973,9 @@ manual fn check_try(tables: &mut Tables, c: &mut Checker, stmt: StmtId, body: &v
     mut reached: vector[Type] = []
     if popped is not None:
         reached = popped
+    if len(reached) == 0 and raises_nothing(c):
+        set_stmt_rewrite(c, stmt.at, StmtKind.TryOf(body.copy(), [], []))
+        return
     if len(reached) == 0:
         raise error(c.file, span, "nothing in this `try` can raise")
     mut ways: Optional[vector[(size, str)]] = None
@@ -6224,8 +6240,11 @@ manual fn type_names(tables: &Tables, file: size, id: TypeId, name: &str) -> boo
                 if type_names(tables, file, a, name):
                     return True
             return False
-        case TypeKind.Fn(params, ret):
+        case TypeKind.Fn(params, ret, errors):
             for a in &params:
+                if type_names(tables, file, a, name):
+                    return True
+            for a in &errors:
                 if type_names(tables, file, a, name):
                     return True
             const result: Optional[TypeId] = ret
@@ -6254,8 +6273,11 @@ manual fn type_call(tables: &Tables, file: size, id: TypeId) -> bool:
                 if type_call(tables, file, a):
                     return True
             return False
-        case TypeKind.Fn(params, ret):
+        case TypeKind.Fn(params, ret, errors):
             for a in &params:
+                if type_call(tables, file, a):
+                    return True
+            for a in &errors:
                 if type_call(tables, file, a):
                     return True
             const result: Optional[TypeId] = ret
@@ -6374,7 +6396,11 @@ manual fn check_instances(tables: &mut Tables, c: &mut Checker) raises Located |
 manual fn check_copy(tables: &mut Tables, c: &mut Checker, decl: &FnDecl, sig: size) raises Located | Unsupported:
     read_body(tables, c, decl)
     const saved: Snapshot = snapshot(tables, c)
+    const warnings: size = len(c.warnings)
     check check_body(tables, c, decl, sig)
+    # What the `except` clauses left out here use is no less used.
+    while raises_nothing(c) and len(c.warnings) > warnings:
+        _ = c.warnings.pop()
     read_body(tables, c, decl)
     export_fn(tables, c, decl)
     restore(tables, c, &saved)
@@ -6485,13 +6511,18 @@ manual fn substitute_in(tables: &mut Tables, c: &Checker, ty: &Type, bindings: &
             return tables.enum_type(origin[0], id, &args)
         case Kind.Computed:
             return check computed_now(tables, c, ty, bindings, span)
-        case Kind.Ref | Kind.Ptr | Kind.Optional | Kind.Vector | Kind.Heap | Kind.Shared | Kind.Simd | Kind.Thread | Kind.Sender | Kind.Receiver | Kind.Atomic | Kind.Array | Kind.Tuple | Kind.Fn:
+        case Kind.Ref | Kind.Ptr | Kind.Optional | Kind.Vector | Kind.Heap | Kind.Shared | Kind.Simd | Kind.Thread | Kind.Sender | Kind.Receiver | Kind.Atomic | Kind.Array | Kind.Tuple | Kind.Fn | Kind.Errors:
             mut out: Type = ty.copy()
             mut args: vector[Type] = []
             for a in &ty.args:
                 args.push(check substitute_in(tables, c, a, bindings, span))
             out.args = args
             return out
+        case Kind.Raises:
+            mut errors: vector[Type] = []
+            for i in range(1, len(ty.args)):
+                errors.push(check substitute_in(tables, c, &ty.args[i], bindings, span))
+            return raising(&check substitute_in(tables, c, &ty.args[0], bindings, span), &errors)
         case _:
             return substitute(ty, bindings)
 
@@ -6503,6 +6534,12 @@ manual fn unify(tables: &Tables, pattern: &Type, found: &Type, names: &vector[st
                 if bound[i] is None:
                     bound[i] = found.copy()
                 return
+        return
+    if pattern.kind == Kind.Raises:
+        unify_errors(tables, pattern, found, names, bound)
+        return
+    if found.kind == Kind.Raises:
+        unify(tables, pattern, &found.args[0], names, bound)
         return
     if (pattern.kind == Kind.Struct and found.kind == Kind.Struct) or (pattern.kind == Kind.Enum and found.kind == Kind.Enum):
         # `Pair[T]` against `Pair[i32]`: the same template, so the arguments match.
@@ -6542,21 +6579,35 @@ manual fn unify(tables: &Tables, pattern: &Type, found: &Type, names: &vector[st
             if names[i] == pattern.name and bound[i] is None:
                 bound[i] = typed(Kind.Const, [], "", 0, found.n)
 
-# A function given as an argument that is not a value, as one that raises, tells nothing of the type
-# parameters: its own error is the one to show.
-manual fn explain_functions(tables: &mut Tables, c: &mut Checker, args: &vector[ExprId]) raises Located | Unsupported:
-    for arg in args:
-        match expr_kind(tables, c, arg):
-            case ExprKind.Name(name):
-                if local(c, &name) is None:
-                    match tables.symbol(c.module, &name):
-                        case Symbol.Fn(index):
-                            if len(tables.fns[index].errors) > 0:
-                                raise error(c.file, expr_span(tables, c, arg), f"`{name}` raises: it cannot be given as a value yet", "catch what it raises inside it")
-                        case _:
-                            pass
-            case _:
-                pass
+# `T raises E` against what a function gives: `E` stands for all it raises, or for nothing. The
+# errors written by name beside `E` are not its own. With more functions, `E` stands for the
+# errors of all of them.
+manual fn unify_errors(tables: &Tables, pattern: &Type, found: &Type, names: &vector[str], bound: &mut vector[Optional[Type]]):
+    mut raised: vector[Type] = []
+    if found.kind == Kind.Raises:
+        unify(tables, &pattern.args[0], &found.args[0], names, bound)
+        for i in range(1, len(found.args)):
+            # Read in a generic function, an error may be a type parameter named as this one.
+            if found.args[i].kind == Kind.Param or not contains_type(&pattern.args, &found.args[i]):
+                raised.push(found.args[i].copy())
+    else:
+        unify(tables, &pattern.args[0], found, names, bound)
+    for p in range(1, len(pattern.args)):
+        if pattern.args[p].kind != Kind.Param:
+            continue
+        for i in range(len(names)):
+            if names[i] == pattern.args[p].name:
+                mut all: vector[Type] = []
+                const before: Optional[Type] = bound[i].copy()
+                if before is not None:
+                    all.push(before)
+                all.extend(raised.copy())
+                all = each_error(&all)
+                if len(all) == 1:
+                    bound[i] = all[0].copy()
+                else:
+                    bound[i] = typed(Kind.Errors, all)
+        return
 
 # The type an argument would have, found on a copy so the real one is checked once. None when
 # it cannot be typed alone, such as `None`.
@@ -6584,6 +6635,15 @@ manual fn probe_type(tables: &mut Tables, c: &mut Checker, arg: ExprId, param: &
                 if found.kind == Kind.Heap and param.args[0].kind != Kind.Heap:
                     found = found.args[0].copy()
                 return typed(Kind.Ref, [found], "", 0, 0, m)
+        case ExprKind.Lambda(_, _, _, _):
+            # One that captures, for a borrowed function.
+            if param.kind == Kind.Ref:
+                return check check_lambda(tables, c, arg, True)
+        # A borrowed function passed on, which is no value of its own.
+        case ExprKind.Name(name):
+            const var: Optional[Var] = local(c, &name)
+            if var is not None and var.ty.kind == Kind.Ref and var.ty.args[0].kind == Kind.Fn:
+                return typed(Kind.Ref, [check function_value(tables, c, &name, expr_span(tables, c, arg))])
         case _:
             pass
     return check check_expr(tables, c, arg, None)
@@ -6661,6 +6721,7 @@ manual fn check_generic_call(tables: &mut Tables, c: &mut Checker, call: ExprId,
                 bound[i] = check compile_time_arg(tables, c, type_args[i], &wanted)
             else:
                 bound[i] = check resolve_arg(tables, c, type_args[i])
+    const chosen: vector[Optional[Type]] = bound.copy()
     # A receiver the checker already took comes first, as it does in the call.
     const receiver: Optional[Pre] = pre.copy()
     mut given: vector[ExprId] = []
@@ -6680,6 +6741,8 @@ manual fn check_generic_call(tables: &mut Tables, c: &mut Checker, call: ExprId,
             const typed_arg: Optional[Type] = found
             if typed_arg is not None:
                 unify(tables, &sig.params[i].ty, &typed_arg, &names, &mut bound)
+    for i in range(len(type_args)):
+        bound[i] = chosen[i].copy()
     mut bindings: vector[(str, Type)] = []
     for position in range(len(sig.generics)):
         const name: str = names[position].copy()
@@ -6688,7 +6751,16 @@ manual fn check_generic_call(tables: &mut Tables, c: &mut Checker, call: ExprId,
             ty = check generic_default(tables, c, index, position)
         const given: Optional[Type] = ty
         if given is None:
-            check explain_functions(tables, c, args)
+            # A lambda or a name that does not check tells nothing of the type parameters: its error is
+            # the one to show.
+            for i in range(len(probes)):
+                const arg: Optional[ExprId] = probes[i]
+                if arg is not None:
+                    match expr_kind(tables, c, arg):
+                        case ExprKind.Lambda(_, _, _, _) | ExprKind.Name(_):
+                            _ = check probe_type(tables, c, arg, &sig.params[i].ty)
+                        case _:
+                            pass
             raise error(c.file, span, f"cannot infer `{name}` in this call to `{callee}`", f"write it: `{callee}[i32](...)`")
         for t in &sig.generics[position][1]:
             if not meets(tables, c, &given, t):
@@ -6734,6 +6806,7 @@ manual fn instance(tables: &mut Tables, c: &mut Checker, index: size, bindings: 
     mut errors: vector[Type] = []
     for e in &generic.errors:
         errors.push(check substitute_in(tables, c, e, bindings, span))
+    errors = each_error(&errors)
     mut c_name: str = ""
     if concrete:
         c_name = fn_c_name(module, &name)
@@ -7032,8 +7105,56 @@ manual fn fn_type(sig: &FnSig) -> Type:
     mut args: vector[Type] = []
     for p in &sig.params:
         args.push(p.ty.copy())
-    args.push(sig.ret.copy())
+    args.push(raising(&sig.ret, &sig.errors))
     return typed(Kind.Fn, args)
+
+# Whether `found` is `expected` but for the errors it raises, all among those of `expected`: it can
+# be given in its place.
+manual fn raises_less(found: &Type, expected: &Type) -> bool:
+    if found.kind != Kind.Fn or expected.kind != Kind.Fn or found == expected:
+        return False
+    const wanted: vector[Type] = errors_of(expected)
+    for e in errors_of(found):
+        if not contains_type(&wanted, &e):
+            return False
+    return same_but_errors(found, expected)
+
+manual fn same_but_errors(a: &Type, b: &Type) -> bool:
+    if a.kind != Kind.Fn or b.kind != Kind.Fn or len(a.args) != len(b.args):
+        return False
+    for i in range(len(a.args) - 1):
+        if a.args[i] != b.args[i]:
+            return False
+    return result_of(a) == result_of(b)
+
+# The function `value`, which raises less than `ty` says, given as a `ty`. False when it is only
+# known when the program runs: a variable has no place to keep the function that stands for it.
+manual fn widen_errors(tables: &mut Tables, c: &mut Checker, value: ExprId, ty: &Type) -> bool:
+    const written_as: Optional[ExprKind] = c.rewrites[c.file].exprs.get(&value.at)
+    if written_as is None:
+        return False
+    match written_as:
+        case ExprKind.LambdaOf(_, _, _, _, _):
+            set_type(c, value, ty)
+            return True
+        case ExprKind.FnRef(_):
+            stand_for(tables, c, value, ty)
+            return True
+        case _:
+            return False
+
+# `value` read as a `ty`: another function calls it.
+manual fn stand_for(tables: &mut Tables, c: &mut Checker, value: ExprId, ty: &Type):
+    rewrite(c, value, ExprKind.Convert(hold(tables, c, value, &type_of(c, value))))
+    set_type(c, value, ty)
+
+# Whether this is a generic function made for functions that raise nothing: a call to one needs no
+# `check`, and a `try` around it nothing to catch.
+manual fn raises_nothing(c: &Checker) -> bool:
+    for each in &c.type_params:
+        if each[1].kind == Kind.Errors and len(each[1].args) == 0:
+            return True
+    return False
 
 # Whether `name` is a variable from outside the lambda or nested function being checked.
 manual fn captured_outside(c: &Checker, name: &str) -> bool:
@@ -7068,6 +7189,8 @@ manual fn check_value_call(tables: &mut Tables, c: &mut Checker, call: ExprId, c
     const before: size = len(c.changes)
     const function: Type = check function_value(tables, c, callee, span)
     const count: size = len(function.args) - 1
+    # Said first: a `check` among the arguments is theirs.
+    check note_call(c, call, callee, &errors_of(&function), span)
     if len(args) != count:
         raise error(c.file, span, f"`{callee}` takes {counted(count, "argument")}, you gave {len(args)}")
     mut ordered: vector[Optional[ExprId]] = []
@@ -7083,7 +7206,7 @@ manual fn check_value_call(tables: &mut Tables, c: &mut Checker, call: ExprId, c
     check check_lent_held(tables, c, &None, &ordered)
     note_run(c, callee, span)
     rewrite(c, call, ExprKind.CallValue(function_node(tables, c, callee, span), args.copy()))
-    return function.args[count].copy()
+    return result_of(&function)
 
 # The variable holding a function, read to call it: through `Deref` when borrowed.
 manual fn function_node(tables: &mut Tables, c: &mut Checker, name: &str, span: Span) -> ExprId:
@@ -7102,6 +7225,9 @@ manual fn check_fn_arg(tables: &mut Tables, c: &mut Checker, arg: ExprId, ty: &T
         case ExprKind.Lambda(_, _, _, _):
             const found: Type = check check_lambda(tables, c, arg, True)
             set_type(c, arg, &found)
+            if raises_less(&found.args[0], &target):
+                set_type(c, arg, ty)
+                return
             check expect_type(c, &found, ty, expr_span(tables, c, arg))
             return
         case ExprKind.Name(name):
@@ -7111,9 +7237,26 @@ manual fn check_fn_arg(tables: &mut Tables, c: &mut Checker, arg: ExprId, ty: &T
                 set_type(c, arg, ty)
                 note_run(c, &name, expr_span(tables, c, arg))
                 return
+            if var is not None and var.ty.kind == Kind.Ref and raises_less(&var.ty.args[0], &target):
+                _ = check function_value(tables, c, &name, expr_span(tables, c, arg))
+                note_run(c, &name, expr_span(tables, c, arg))
+                _ = remove_rewrite(c, arg.at)
+                set_type(c, arg, &var.ty)
+                stand_for(tables, c, arg, ty)
+                _ = c.lent.remove(&f"{c.file}:{arg.at}")
+                return
         case _:
             pass
     const found: Type = check check_expr(tables, c, arg, target.copy())
+    if raises_less(&found, &target):
+        if widen_errors(tables, c, arg, &target):
+            c.lent[f"{c.file}:{arg.at}"] = False
+            return
+        # A variable is lent, then read through the function that stands for it.
+        borrow_in_place(tables, c, arg, False)
+        stand_for(tables, c, arg, ty)
+        _ = c.lent.remove(&f"{c.file}:{arg.at}")
+        return
     check expect_type(c, &found, &target, expr_span(tables, c, arg))
     c.lent[f"{c.file}:{arg.at}"] = False
 
@@ -7125,11 +7268,13 @@ manual struct Outer:
     tries: vector[vector[Type]]
     loop_depth: size
     narrowed: vector[(size, str)]
+    infer_raises: bool
 
 manual fn enter(c: &mut Checker, owned ret: Type, owned name: str, narrowed: bool) -> Outer:
-    const outer: Outer = Outer(ret=c.ret.copy(), errors=c.errors.copy(), fn_name=c.fn_name.copy(), tries=c.tries.copy(), loop_depth=c.loop_depth, narrowed=c.narrowed.copy())
+    const outer: Outer = Outer(ret=c.ret.copy(), errors=c.errors.copy(), fn_name=c.fn_name.copy(), tries=c.tries.copy(), loop_depth=c.loop_depth, narrowed=c.narrowed.copy(), infer_raises=c.infer_raises)
     c.ret = ret
     c.errors = []
+    c.infer_raises = False
     c.fn_name = name
     c.tries = []
     c.loop_depth = 0
@@ -7152,6 +7297,7 @@ manual fn leave(c: &mut Checker, outer: &Outer, depth: size, ended: bool):
     c.tries = outer.tries.copy()
     c.loop_depth = outer.loop_depth
     c.narrowed = outer.narrowed.copy()
+    c.infer_raises = outer.infer_raises
 
 # `borrowed`: the lambda is an argument for a `&fn(...)` parameter, where it may capture.
 manual fn check_lambda(tables: &mut Tables, c: &mut Checker, id: ExprId, borrowed: bool) -> Type raises Located | Unsupported:
@@ -7187,6 +7333,9 @@ manual fn check_lambda(tables: &mut Tables, c: &mut Checker, id: ExprId, borrowe
     const lowered: vector[Capture] = lowered_captures(c, &captures)
     const depth: size = len(c.scopes)
     const outer: Outer = enter(c, ret.copy(), "lambda", False)
+    # What a lambda raises is known from its body, in both levels.
+    c.infer_raises = True
+    mut raised: vector[Type] = []
     try:
         for each in &captured:
             const var: Var = new_var(c, each[1].copy(), False, captured_span(c, &each[0], span))
@@ -7200,6 +7349,7 @@ manual fn check_lambda(tables: &mut Tables, c: &mut Checker, id: ExprId, borrowe
             c.returning = True
             check check_value(tables, c, body, &ret)
             c.returning = False
+        raised = c.errors.copy()
     except Located as e:
         c.returning = False
         leave(c, &outer, depth, False)
@@ -7211,7 +7361,7 @@ manual fn check_lambda(tables: &mut Tables, c: &mut Checker, id: ExprId, borrowe
     leave(c, &outer, depth, True)
     c.lambdas += 1
     rewrite(c, id, ExprKind.LambdaOf(lowered, params.copy(), written_ret, body, f"hsy_m{c.module}_lambda_{c.lambdas}"))
-    types.push(ret)
+    types.push(raising(&ret, &raised))
     const function: Type = typed(Kind.Fn, types)
     if borrowed:
         return typed(Kind.Ref, [function], "", 0, 0, False)
@@ -7273,8 +7423,8 @@ manual fn lowered_captures(c: &Checker, captures: &vector[Capture]) -> vector[Ca
 manual fn check_nested_fn(tables: &mut Tables, c: &mut Checker, stmt: StmtId, decl: &FnDecl, span: Span) raises Located | Unsupported:
     if decl.level == Level.Managed:
         raise error(c.file, span, "`managed` functions are not supported yet")
-    if len(decl.generics) > 0 or len(decl.errors) > 0:
-        raise error(c.file, span, "a nested function cannot be generic or raise yet")
+    if len(decl.generics) > 0:
+        raise error(c.file, span, "a nested function cannot be generic yet")
     mut params: vector[ParamSig] = []
     for p in &decl.params:
         const ty: Type = check resolve(tables, c, p.ty)
@@ -7286,18 +7436,24 @@ manual fn check_nested_fn(tables: &mut Tables, c: &mut Checker, stmt: StmtId, de
     const given: Optional[TypeId] = decl.ret
     if given is not None:
         ret = check resolve(tables, c, given)
-    const made: (str, vector[Capture]) = check check_nested_with(tables, c, &decl.name, &decl.captures, params, ret, &decl.body, span)
+    mut raised: vector[Type] = []
+    for e in &decl.errors:
+        const ty: Type = check resolve(tables, c, e)
+        if ty.kind != Kind.Struct and ty.kind != Kind.Enum and ty.kind != Kind.Errors:
+            raise error(c.file, tables.asts[c.file].types[e.at].span, f"`{shown(&ty)}` cannot be raised; errors are structs or enums")
+        raised.push(ty)
+    const made: (str, vector[Capture]) = check check_nested_with(tables, c, &decl.name, &decl.captures, params, ret, each_error(&raised), &decl.body, span)
     mut lowered: FnDecl = decl.copy()
     lowered.captures = made[1].copy()
     set_stmt_rewrite(c, stmt.at, StmtKind.NestedFn(lowered, made[0].copy()))
 
 # A nested function whose parameter and return types are known, such as the worker of a
 # `parallel for`.
-manual fn check_nested_with(tables: &mut Tables, c: &mut Checker, name: &str, captures: &vector[Capture], owned params: vector[ParamSig], owned ret: Type, body: &vector[StmtId], span: Span) -> (str, vector[Capture]) raises Located | Unsupported:
+manual fn check_nested_with(tables: &mut Tables, c: &mut Checker, name: &str, captures: &vector[Capture], owned params: vector[ParamSig], owned ret: Type, owned raised: vector[Type], body: &vector[StmtId], span: Span) -> (str, vector[Capture]) raises Located | Unsupported:
     mut types: vector[Type] = []
     for p in &params:
         types.push(p.ty.copy())
-    types.push(ret.copy())
+    types.push(raising(&ret, &raised))
     mut value_ty: Type = typed(Kind.Fn, types)
     if len(captures) > 0:
         value_ty = typed(Kind.Ref, [value_ty], "", 0, 0, False)
@@ -7314,6 +7470,7 @@ manual fn check_nested_with(tables: &mut Tables, c: &mut Checker, name: &str, ca
     const c_name: str = f"hsy_m{c.module}_{name}_nested_{c.lambdas}"
     const depth: size = len(c.scopes)
     const outer: Outer = enter(c, ret.copy(), name.copy(), True)
+    c.errors = raised.copy()
     try:
         for each in &captured:
             const var: Var = new_var(c, each[1].copy(), False, captured_span(c, &each[0], span))
@@ -7340,7 +7497,7 @@ manual fn check_nested_with(tables: &mut Tables, c: &mut Checker, name: &str, ca
     leave(c, &outer, depth, True)
     if ret.kind != Kind.Void and not always_returns(tables, c, body):
         raise error(c.file, span, f"function `{name}` can end without returning a value", return_hint(tables, c, name, &ret, body))
-    tables.fns.push(FnSig(params=params, ret=ret, errors=[], generics=[], values=[], variadic=False, c_name=c_name.copy(), receiver=None))
+    tables.fns.push(FnSig(params=params, ret=ret, errors=raised, generics=[], values=[], variadic=False, c_name=c_name.copy(), receiver=None))
     mut var: Var = new_var(c, value_ty, False, span)
     var.captures = outside
     check declare(tables, c, name, var)
@@ -8030,9 +8187,15 @@ manual fn check_spawn(tables: &mut Tables, c: &mut Checker, args: &vector[ExprId
     for i in range(count):
         check check_sendable(tables, c, &found.args[i], expr_span(tables, c, args[i + 1]))
         check check_value(tables, c, args[i + 1], &found.args[i])
+    check check_thread_raises(c, &found, expr_span(tables, c, function))
     const ret: Type = found.args[count].copy()
     check check_sendable(tables, c, &ret, span)
     return typed(Kind.Thread, [ret])
+
+# What a thread's function raises would have nowhere to go.
+manual fn check_thread_raises(c: &Checker, function: &Type, span: Span) raises Located:
+    if len(errors_of(function)) > 0:
+        raise error(c.file, span, "a thread cannot raise: its function catches what goes wrong", "return an `Optional`, or a value that says what failed")
 
 # A `managed` function run by `spawn` keeps its parameters: their inferred modes become
 # `owned`. Gives the function's type, changed or not.
@@ -8212,6 +8375,13 @@ manual fn check_scoped_spawn(tables: &mut Tables, c: &mut Checker, name: &str, a
             check check_sendable(tables, c, &param.args[0], expr_span(tables, c, arg))
             check check_arg(tables, c, arg, &param)
             const at: Span = expr_span(tables, c, arg)
+            # A variable read through the function that stands for it, in the frame of this call.
+            if param.args[0].kind == Kind.Fn and f"{c.file}:{arg.at}" not in c.lent:
+                match c.rewrites[c.file].exprs.get(&arg.at):
+                    case ExprKind.Convert(_):
+                        raise error(c.file, at, f"the thread needs a `{shown(&param.args[0])}` as it is", "give it the function by its name")
+                    case _:
+                        pass
             match expr_kind(tables, c, arg):
                 case ExprKind.Lambda(captures, _, _, _):
                     check lend_captures(tables, c, &captures, &mut lends)
@@ -8223,6 +8393,7 @@ manual fn check_scoped_spawn(tables: &mut Tables, c: &mut Checker, name: &str, a
         else:
             check check_sendable(tables, c, &param, expr_span(tables, c, arg))
             check check_value(tables, c, arg, &param)
+    check check_thread_raises(c, &function_ty, expr_span(tables, c, function))
     const ret: Type = function_ty.args[count].copy()
     check check_sendable(tables, c, &ret, span)
     for each in &lends:
@@ -8534,7 +8705,7 @@ manual fn check_parallel_for(tables: &mut Tables, c: &mut Checker, stmt: StmtId,
     c.parallel_reads.push(reads)
     mut made: (str, vector[Capture]) = ("", [])
     try:
-        made = check check_nested_with(tables, c, &worker, &captures, [ParamSig(name=var.copy(), ty=taken[0].copy(), default=None)], simple(Kind.Void), body, span)
+        made = check check_nested_with(tables, c, &worker, &captures, [ParamSig(name=var.copy(), ty=taken[0].copy(), default=None)], simple(Kind.Void), [], body, span)
     except Located as e:
         _ = c.parallel_reads.pop()
         raise e

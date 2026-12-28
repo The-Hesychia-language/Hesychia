@@ -1,0 +1,10 @@
+from io import IoError
+
+manual fn risky() -> i32 raises IoError:
+    raise IoError(path="", reason="no")
+
+extern fn atexit(f: fn() raises IoError) -> i32
+
+manual fn main():
+    _ = risky
+# error: `atexit` cannot take a `fn() raises IoError`: C knows nothing of errors

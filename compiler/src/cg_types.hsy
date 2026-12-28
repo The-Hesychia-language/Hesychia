@@ -124,6 +124,7 @@ manual fn is_aggregate(ty: &Type) -> bool:
         case _:
             return False
 
+# `ret`: what it returns, a `Raises` when it can raise.
 manual fn fn_type_of(params: &vector[Type], ret: &Type) -> Type:
     mut args: vector[Type] = params.copy()
     args.push(ret.copy())
@@ -261,6 +262,11 @@ manual fn name_of(r: &mut TypeRegistry, ty: &Type) -> str:
             return fn_pointer(r, &fn_params(ty), &fn_ret(ty))
         case Kind.Errors:
             return result_type(r, &simple(Kind.Void), &ty.args)
+        case Kind.Raises:
+            mut errors: vector[Type] = []
+            for i in range(1, len(ty.args)):
+                errors.push(ty.args[i].copy())
+            return result_type(r, &ty.args[0], &errors)
         case Kind.Optional:
             if is_pointer(&ty.args[0]):
                 return name_of(r, &ty.args[0])
@@ -1178,6 +1184,12 @@ manual fn show_body(r: &mut TypeRegistry, ty: &Type) -> str:
                 out += append_text(",")
             out += append_text(")")
             return out
+        # A caught error is written as the one it is.
+        case Kind.Errors:
+            out += "    switch (v->err) {\n"
+            for i in range(len(ty.args)):
+                out += f"    case {i + 1}: {show_fn(r, &ty.args[i])}(out, &v->as.e{i}); break;\n"
+            return out + "    default: break;\n    }\n"
         case Kind.Struct:
             const name: str = r.table.structs[ty.id].name.split("[")[0].copy()
             const fields: vector[FieldDef] = r.table.structs[ty.id].fields.copy()

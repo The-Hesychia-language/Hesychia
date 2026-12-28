@@ -4,7 +4,7 @@
 
 from diag import Span, Diagnostic
 from ast import Ast, ExprId, TypeId, StmtId, ExprKind, TypeKind, StmtKind, UnOp, BinOp, FnDecl, StructDecl, EnumDecl, Receiver, binop_text
-from types import counted, Value, Type, Kind, typed, TypeTable, StructDef, EnumDef, simple, wrapping, named_type, scalar, shown, fits, wrapper_kind, item_of, has_param, SCALARS, WRAPPERS
+from types import counted, Value, Type, Kind, typed, TypeTable, StructDef, EnumDef, simple, wrapping, named_type, scalar, shown, fits, wrapper_kind, item_of, has_param, raising, SCALARS, WRAPPERS
 from text import decode, char_text
 from suggest import Closest, closest
 from signer import satisfies
@@ -444,7 +444,7 @@ manual struct Tables:
                 return False
             case Kind.Param | Kind.Computed | Kind.ArrayParam:
                 return True
-            case Kind.Ref | Kind.Ptr | Kind.Optional | Kind.Vector | Kind.Heap | Kind.Shared | Kind.Simd | Kind.Thread | Kind.Sender | Kind.Receiver | Kind.Atomic | Kind.Array | Kind.Tuple | Kind.Fn:
+            case Kind.Ref | Kind.Ptr | Kind.Optional | Kind.Vector | Kind.Heap | Kind.Shared | Kind.Simd | Kind.Thread | Kind.Sender | Kind.Receiver | Kind.Atomic | Kind.Array | Kind.Tuple | Kind.Fn | Kind.Raises | Kind.Errors:
                 for a in &ty.args:
                     if self.has_param(a):
                         return True
@@ -474,12 +474,13 @@ manual fn tree(ast: &Ast, file: size, id: TypeId) -> TExpr:
             return TExpr(file=file, form=TypeForm.Tuple, name="", args=trees(ast, file, items), n=0, flag=False, span=span)
         case TypeKind.Size(value):
             return TExpr(file=file, form=TypeForm.Size, name="", args=[], n=value, flag=False, span=span)
-        case TypeKind.Fn(params, ret):
+        case TypeKind.Fn(params, ret, errors):
             mut args: vector[TExpr] = trees(ast, file, params)
             const given: Optional[TypeId] = ret
             if given is not None:
                 args.push(tree(ast, file, given))
-            return TExpr(file=file, form=TypeForm.Fn, name="", args=args, n=0, flag=given is not None, span=span)
+            args.extend(trees(ast, file, errors))
+            return TExpr(file=file, form=TypeForm.Fn, name="", args=args, n=u64(len(errors)), flag=given is not None, span=span)
         case TypeKind.Call(name, args):
             return TExpr(file=file, form=TypeForm.Call, name=name.copy(), args=trees(ast, file, args), n=0, flag=False, span=span)
 
@@ -1144,9 +1145,9 @@ manual fn check_fits(value: &Value, ty: &Type, span: Span) raises Diagnostic:
         raise Diagnostic(span=span, message=f"this value does not fit in `{shown(ty)}`")
 
 # The `comptime fn`s every module has: `item(T)`, the tests `is_struct`, `is_enum`, `is_int`,
-# `is_float`, `is_optional`, `is_ordered` (`<` compares two of them) and `is_shown` (it has a `show`
-# of its own), and `panic`. A `dict[K, V]` or a `set[T]` holds what its last
-# type argument names.
+# `is_float`, `is_optional`, `is_ordered` (`<` compares two of them), `is_shown` (it has a `show` of
+# its own) and `is_writable` (an f-string can write it), and `panic`. A `dict[K, V]` or a `set[T]`
+# holds what its last type argument names.
 manual fn builtin_call(tables: &Tables, file: size, callee: &str, args: &vector[Value], span: Span) -> Value raises Located:
     if len(args) == 1:
         match &args[0]:
@@ -1176,6 +1177,8 @@ manual fn builtin_call(tables: &Tables, file: size, callee: &str, args: &vector[
                     return Value.Bool(implements(tables, ty, "Order"))
                 if callee == "is_shown":
                     return Value.Bool(implements(tables, ty, "Show"))
+                if callee == "is_writable":
+                    return Value.Bool(tables.types.writable(ty))
             case Value.Str(message):
                 if callee == "panic":
                     raise error(file, span, message.copy())
@@ -1458,15 +1461,22 @@ manual fn resolve_in(tables: &Tables, module: size, texpr: &TExpr, extra: &vecto
             return typed(Kind.Tuple, check resolve_all(tables, module, &texpr.args, extra, run))
         case TypeForm.Fn:
             mut args: vector[Type] = []
-            mut count: size = len(texpr.args)
+            const raised: size = len(texpr.args) - size(texpr.n)
+            mut count: size = raised
             if texpr.flag:
                 count -= 1
             for i in range(count):
                 args.push(check resolve_in(tables, module, &texpr.args[i], extra, run))
+            mut ret: Type = simple(Kind.Void)
             if texpr.flag:
-                args.push(check resolve_in(tables, module, &texpr.args[count], extra, run))
-            else:
-                args.push(simple(Kind.Void))
+                ret = check resolve_in(tables, module, &texpr.args[count], extra, run)
+            mut errors: vector[Type] = []
+            for i in range(raised, len(texpr.args)):
+                const ty: Type = check resolve_in(tables, module, &texpr.args[i], extra, run)
+                if ty.kind != Kind.Struct and ty.kind != Kind.Enum and ty.kind != Kind.Param and ty.kind != Kind.Errors:
+                    raise error(file, texpr.args[i].span, f"`{shown(&ty)}` cannot be raised; errors are structs or enums")
+                errors.push(ty)
+            args.push(raising(&ret, &errors))
             return typed(Kind.Fn, args)
         case TypeForm.Size:
             raise error(file, span, "expected a type, found a number")

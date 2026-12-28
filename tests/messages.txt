@@ -432,12 +432,12 @@ error: expected `fn(i32) -> i32`, found `fn() -> i32`
 5 |     const f: fn(i32) -> i32 = one
   |                               ^^^
 == tests/fail/fn_value_raises.hsy
-error: `risky` cannot be used as a value yet
- --> tests/fail/fn_value_raises.hsy:8:28
+error: expected `fn() -> i32`, found `fn() -> i32 raises IoError`
+ --> tests/fail/fn_value_raises.hsy:7:28
   |
-8 |     const f: fn() -> i32 = risky
+7 |     const f: fn() -> i32 = risky
   |                            ^^^^^
-  = hint: only functions without type parameters, `raises` or `...` can
+  = hint: catch what it raises inside it
 == tests/fail/for_changes_vector.hsy
 error: this loop changes the vector it iterates
  --> tests/fail/for_changes_vector.hsy:3:14
@@ -1395,12 +1395,40 @@ error: `i32` cannot be raised; errors are structs or enums
 12 |     raise 3
    |           ^
 == tests/fail/raising_function_value.hsy
-error: `risky` raises: it cannot be given as a value yet
-  --> tests/fail/raising_function_value.hsy:13:15
+error: expected `fn() -> i32`, found `fn() -> i32 raises IoError`
+  --> tests/fail/raising_function_value.hsy:10:15
    |
-13 |     _ = twice(risky)
+10 |     _ = twice(risky)
    |               ^^^^^
    = hint: catch what it raises inside it
+== tests/fail/raising_value_extern.hsy
+error: `atexit` cannot take a `fn() raises IoError`: C knows nothing of errors
+ --> tests/fail/raising_value_extern.hsy:6:11
+  |
+6 | extern fn atexit(f: fn() raises IoError) -> i32
+  |           ^^^^^^
+  = hint: take a function that catches its own
+== tests/fail/raising_value_spawn.hsy
+error: a thread cannot raise: its function catches what goes wrong
+ --> tests/fail/raising_value_spawn.hsy:8:34
+  |
+8 |     const t: thread[i32] = spawn(risky)
+  |                                  ^^^^^
+  = hint: return an `Optional`, or a value that says what failed
+== tests/fail/raising_value_unchecked.hsy
+error: `f` can raise; mark the call with `check`
+ --> tests/fail/raising_value_unchecked.hsy:8:9
+  |
+8 |     _ = f()
+  |         ^
+  = hint: write `check f(...)`
+== tests/fail/raising_value_variable.hsy
+error: expected `fn() -> i32 raises IoError`, found `fn() -> i32`
+  --> tests/fail/raising_value_variable.hsy:11:43
+   |
+11 |     const g: fn() -> i32 raises IoError = f
+   |                                           ^
+   = hint: write a function that calls it, and give that one
 == tests/fail/range_zero_step.hsy
 error: the step of a `range` cannot be zero
  --> tests/fail/range_zero_step.hsy:2:27
@@ -1781,6 +1809,12 @@ error: `E` can be raised here, but `caller` does not declare it
 12 |     return check risky()
    |            ^^^^^
    = hint: add `raises E` to the signature, or catch it with `try` / `except`
+== tests/fail/unknown_function_value.hsy
+error: unknown variable `missing`
+ --> tests/fail/unknown_function_value.hsy:5:14
+  |
+5 |     _ = call(missing)
+  |              ^^^^^^^
 == tests/fail/unknown_trait.hsy
 error: unknown trait `Printable`
  --> tests/fail/unknown_trait.hsy:1:17

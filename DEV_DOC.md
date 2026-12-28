@@ -48,7 +48,7 @@ bootstrap/hsy run examples/milestone.hsy
 - Errors: `raises A | B`, `raise`, `check f(...)`, `try` / `except` with patterns, `panic(message)`
 - Traits with default methods; `Equal`, `Add`/`Sub`/`Mul`/`Div`/`Mod`, `Drop`; generated `==`
 - Generic functions `fn f[T: A + B]`, structs `struct Pair[T]` and enums `enum Result[T, E]`, type arguments inferred or written, specialized per use
-- `fn(A) -> R` values, lambdas, nested functions; captures by `&` / `&mut` only, by design: a lambda never owns what it captures; passed as `&fn(...)`
+- `fn(A) -> R` values, `fn(A) -> R raises E` for those that can fail, lambdas, nested functions; captures by `&` / `&mut` only, by design: a lambda never owns what it captures; passed as `&fn(...)`
 - `extern fn`, including variadic C functions, from C libraries named by `[settings] links`, and `@symbol("sqrt")` above one to give it a name of its own; `Optional[ptr[T]]` maps to `NULL`; a `manual` function passes as a C callback (`qsort(..., compare)`), to a variadic C function too (`curl_easy_setopt(h, option, write)`), where `None` is `NULL`; pointers in `manual`, unchecked: `ptr(&x)`, `p[i]`, `p + n`, `p2 - p1`, `ptr[U](p)`, `p.volatile_read()`, `p.volatile_write(x)`
 - `@packed` and `@align(N)` on `manual` structs; `@derive(Equal, Order, Hash, Show)` on a `manual` struct or enum writes those trait methods from its fields (or variants); `@panic_handler` on one `manual fn name(message: &str)`, called before the program stops on a fault or a `panic`
 - `asm(in("reg") x, out("reg") y, inout("reg") z, clobber("reg")):` with lines of Intel assembly, in `manual`; each operand is bound to its register (`-masm=intel` is passed to the C compiler)
@@ -222,6 +222,20 @@ manual fn main():
 
 `fn(A) -> R` is a plain function pointer, compatible with C. A lambda (one expression) or a nested function that captures, by reference only, is a borrowed function: it is called in its block or passed to a `&fn(...)` parameter, and lives only as long as its block. Calling a nested function, or passing it on, counts as using what it captures, and as changing it when it captures with `&mut`; it cannot be captured itself.
 
+A function that can fail says so in its type, `fn(A) -> R raises E | F`, and a call to it is marked with `check` as any other. A type parameter after `raises` stands for all that the function given raises, nothing included:
+
+```python
+manual fn retry[T, E](work: &fn() -> T raises E, times: i64) -> T raises E:
+    for _ in range(times - 1):
+        try:
+            return check work()
+        except _:
+            pass
+    return check work()
+```
+
+`retry(f, 3)` raises what `f` raises, and needs no `check` when `f` raises nothing. `raises IoError | E` names the errors that are not `E`'s; two functions with the same `E` give it the errors of both. What a lambda raises is read from its body; a nested function declares it. A function that raises less than its place says, or nothing, fits there by its name, as a lambda, or through a `&fn(...)` parameter: a small function that calls it gives its result in the expected shape. A thread and a C function take only functions that raise nothing. After `fn make() -> fn(A) -> R raises E`, `raises` belongs to `make`; `fn make() -> (fn(A) -> R raises E)` returns a function that raises.
+
 ### Errors
 
 A function that can fail declares its error types, which are structs or enums. Every call to it is marked with `check`; the error goes to the enclosing `try`, or back to the caller, which must declare it too. Errors are ordinary return values in the generated C: there is no unwinding.
@@ -338,7 +352,7 @@ manual fn load[R](f: &File) -> vector[row(R)]:
 
 A field can have a default, known when compiling: with `retries: i64 = 3`, `Options(source="a")` leaves it at 3; so can a field of an enum's case, `Build(jobs: i64 = 4)`.
 
-`comptime for f in fields(T):` runs its body once for each field of the struct `T`: there `f.name` is the field's name, `f.doc` the comment lines right above it, `f.has_default` whether it has a default, `f.decorator("short")` the text of `@short("v")` above it (`""` without one; `@short` is the one decorator a field takes), and `field(x, f)` that field of `x`, which is how `json` and `args` read any struct. `comptime for v in variants(T):` goes over the cases of an enum, with `v.name` and `v.doc`; there `fields(v)` are the fields of the case, `empty[T](v)` a value of that case, `is_case(x, v)` whether `x` is that case, and `field(x, f)` a field of `x`, which must be of that case (test it with `is_case` first). `doc(T)` is the comment above `T`. `empty[T]()` is the value a `T` starts with (`0`, `False`, `""`, `[]`, `None`, a struct of them, a field with a default starting with it), and `is_struct(T)`, `is_enum(T)`, `is_int(T)` (any integer type, `size` included), `is_float(T)`, `is_optional(T)`, `is_ordered(T)` (it has `Order`) and `is_shown(T)` (it has a `show` of its own) test a type in a `comptime if`. A type parameter can have a default, `fn load[T = Value](...)`, used when a call neither gives the type nor shows it by its arguments. `T.checked(x)` converts to the number type `T` stands for. In `manual`, a value with nothing to release can be lent where it is computed, `min(&(a + b), c)`.
+`comptime for f in fields(T):` runs its body once for each field of the struct `T`: there `f.name` is the field's name, `f.doc` the comment lines right above it, `f.has_default` whether it has a default, `f.decorator("short")` the text of `@short("v")` above it (`""` without one; `@short` is the one decorator a field takes), and `field(x, f)` that field of `x`, which is how `json` and `args` read any struct. `comptime for v in variants(T):` goes over the cases of an enum, with `v.name` and `v.doc`; there `fields(v)` are the fields of the case, `empty[T](v)` a value of that case, `is_case(x, v)` whether `x` is that case, and `field(x, f)` a field of `x`, which must be of that case (test it with `is_case` first). `doc(T)` is the comment above `T`. `empty[T]()` is the value a `T` starts with (`0`, `False`, `""`, `[]`, `None`, a struct of them, a field with a default starting with it), and `is_struct(T)`, `is_enum(T)`, `is_int(T)` (any integer type, `size` included), `is_float(T)`, `is_optional(T)`, `is_ordered(T)` (it has `Order`) `is_shown(T)` (it has a `show` of its own) and `is_writable(T)` (an f-string can write it) test a type in a `comptime if`. A type parameter can have a default, `fn load[T = Value](...)`, used when a call neither gives the type nor shows it by its arguments. `T.checked(x)` converts to the number type `T` stands for. In `manual`, a value with nothing to release can be lent where it is computed, `min(&(a + b), c)`.
 
 `embed("data/help.txt")` places a file's text in the program when compiling, and `embed_bytes("logo.png")` its bytes as a `vector[u8]`; the path is written as a text, from the folder of the file the call is in. `source()` is that file's own text, as it was compiled; `file_name()` its path in the project (`src/main.hsy`, or `tool.hsy` for a lone file) and `line()` the line of the call, as an `i64`.
 
@@ -562,7 +576,7 @@ The other side, for a program whose window is a page in the browser: `receive(co
 
 `page(address, ...)` takes the options of `get` and gives a `Page`: `url` after redirects, `title`, `text`, and `links` (of `a` and `area`) and `images` (of `img`, and every `srcset`) as whole `http://` and `https://` addresses, without their `#part`, each once, from the `<base>` of the page when it has one. A page that is not UTF-8 is read as Windows-1252. What is not a success, or not HTML, raises `HttpError` with its `status`.
 
-`serv(answer, port, host="127.0.0.1", timeout=5.0, limit=52428800)` answers with what `answer(request)` gives: a `str` as HTML (escape what comes from outside), a `Response` as it is, `None` from an `Optional` as a 404, anything else as JSON. It answers one request at a time, on one connection each, and returns once `os.stopping()`. Connections that say nothing, as browsers open in advance, are set aside (`net.accept_speaking`, `net.Waiting`) and closed after `timeout`; a client that sends its request slowly does make the others wait. On this machine alone, requests that `is_local` does not know get a 403. `answer` cannot raise, as no function given as a value can; a client that leaves or breaks the rules ends its own request only. No TLS: it is made for one machine or a trusted network.
+`serv(answer, port, host="127.0.0.1", timeout=5.0, limit=52428800)` answers with what `answer(request)` gives: a `str` as HTML (escape what comes from outside), a `Response` as it is, `None` from an `Optional` as a 404, anything else as JSON. It answers one request at a time, on one connection each, and returns once `os.stopping()`. Connections that say nothing, as browsers open in advance, are set aside (`net.accept_speaking`, `net.Waiting`) and closed after `timeout`; a client that sends its request slowly does make the others wait. On this machine alone, requests that `is_local` does not know get a 403. When `answer` raises, the client gets a 500 with "Internal Server Error" and nothing more, and `log.error` writes the verb, the path and what was raised; a client that leaves or breaks the rules ends its own request only. No TLS: it is made for one machine or a trusted network.
 
 ### `args`
 

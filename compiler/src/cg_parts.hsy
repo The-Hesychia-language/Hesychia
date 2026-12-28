@@ -3,7 +3,7 @@
 
 from diag import Span
 from ast import ExprId, StmtId, ExprKind, StmtKind, FnDecl, Param, Capture, Handler, Catch, Pattern, SelectCase, Builtin, Level
-from types import Type, Kind, typed, simple, int_type, signed, is_numeric
+from types import Type, Kind, typed, simple, int_type, signed, is_numeric, raising, result_of, errors_of
 from cg import Emitter, Scope, TryFrame, Signature, line, temp, ex, ety, espan, st, c_params, put_keepers
 from cg_types import drop_of, type_key, int_c_name, c_type, drop_fn, copy_fn, show_fn, result_type, release_fn, closure, thread_block, shared_block, shared_hooks, is_pointer, c_ident, fn_params, fn_ret, fn_type_of, int_contains
 from cg_expr import emit_expr, emit_none, is_place, c_string, bounds_of, IntBounds
@@ -625,6 +625,9 @@ manual fn propagate(e: &mut Emitter, source: &str, errors: &vector[Type]) -> str
 
 # `check f(...)`: the call's value, or a jump with its error.
 manual fn emit_check(e: &mut Emitter, called: ExprId, errors: &vector[Type]) -> str:
+    # In a generic function whose `E` is no error at all.
+    if len(errors) == 0:
+        return emit_expr(e, called)
     const ty: Type = ety(e, called)
     const result: str = result_type(&mut e.types, &ty, errors)
     const code: str = emit_expr(e, called)
@@ -661,6 +664,11 @@ manual fn wrap_return(e: &mut Emitter, owned value: Optional[str]) -> str:
     return f"(({result}){{.err = 0, .value = {value}}})"
 
 manual fn emit_try(e: &mut Emitter, body: &vector[StmtId], handlers: &vector[Handler], errors: &vector[Type]):
+    if len(errors) == 0:
+        line(e, "{")
+        emit_body(e, body)
+        line(e, "}")
+        return
     const result: str = result_type(&mut e.types, &simple(Kind.Void), errors)
     const slot: str = temp(e, "caught")
     const label: str = temp(e, "catch")
@@ -836,7 +844,8 @@ manual struct Outer:
 # as a function pointer or, when it captures, as a borrowed function.
 manual fn emit_nested_fn(e: &mut Emitter, decl: &FnDecl, c_name: &str):
     const sig: Signature = e.signatures[c_name].copy()
-    const function: Type = fn_type_of(&sig.params, &sig.ret)
+    const result: Type = raising(&sig.ret, &sig.errors)
+    const function: Type = fn_type_of(&sig.params, &result)
     const captures: bool = len(decl.captures) > 0
     mut value_ty: Type = function.copy()
     if captures:
@@ -849,6 +858,7 @@ manual fn emit_nested_fn(e: &mut Emitter, decl: &FnDecl, c_name: &str):
     const outer: Outer = Outer(out=e.out.take(), indent=e.indent, scopes=e.scopes.take(), fn_ret=e.fn_ret.copy(), fn_raises=e.fn_raises.take(), tries=e.tries.take(), keepers=e.keepers.take())
     e.indent = 0
     e.fn_ret = sig.ret.copy()
+    e.fn_raises = sig.errors.copy()
     mut names: vector[str] = []
     for p in &decl.params:
         names.push(p.name.copy())
@@ -861,7 +871,7 @@ manual fn emit_nested_fn(e: &mut Emitter, decl: &FnDecl, c_name: &str):
             params_c = "void* hsy_env"
         else:
             params_c = "void* hsy_env, " + params_c
-    const ret_c: str = c_type(&mut e.types, &sig.ret)
+    const ret_c: str = c_type(&mut e.types, &result)
     line(e, &f"HSY_UNUSED static {ret_c} {c_name}({params_c}) {{")
     const start: size = byte_len(e.out)
     e.indent += 1
@@ -885,6 +895,9 @@ manual fn emit_nested_fn(e: &mut Emitter, decl: &FnDecl, c_name: &str):
     close_scope(e, jumped)
     if not jumped and sig.ret.kind != Kind.Void:
         line(e, "__builtin_unreachable();")
+    elif not jumped and len(sig.errors) > 0:
+        const ok: str = wrap_return(e, None)
+        line(e, &f"return {ok};")
     e.indent -= 1
     line(e, "}\n")
     put_keepers(e, start)
@@ -910,20 +923,22 @@ manual fn emit_lambda(e: &mut Emitter, params: &vector[Param], body: ExprId, c_n
 # The C function of a lambda; with `env`, it first takes its environment and runs `env`.
 manual fn emit_lambda_with(e: &mut Emitter, params: &vector[Param], body: ExprId, c_name: &str, ty: &Type, owned env: Optional[str]):
     const types: vector[Type] = fn_params(ty)
-    const ret: Type = fn_ret(ty)
+    const ret: Type = result_of(ty)
     const saved_scopes: vector[Scope] = e.scopes.take()
     const saved_ret: Type = e.fn_ret.copy()
     const saved_raises: vector[Type] = e.fn_raises.take()
     const saved_tries: vector[TryFrame] = e.tries.take()
     const saved_keepers: str = e.keepers.take()
     e.fn_ret = ret.copy()
+    e.fn_raises = errors_of(ty)
     open_scope(e, False)
     for i in range(len(params)):
         if i < len(types):
             own(e, &c_ident(&params[i].name), &types[i])
     const code: str = emit_expr(e, body)
     const drops: str = drops_from(e, 0)
-    const ret_c: str = c_type(&mut e.types, &ret)
+    const value_c: str = c_type(&mut e.types, &ret)
+    const ret_c: str = c_type(&mut e.types, &fn_ret(ty))
     mut inner: str = ""
     if ret.kind == Kind.Void:
         mut statement: str = code + ";"
@@ -935,8 +950,10 @@ manual fn emit_lambda_with(e: &mut Emitter, params: &vector[Param], body: ExprId
             if dropped is not None:
                 statement = dropped
         inner = f"{statement} {drops}"
+        if len(e.fn_raises) > 0:
+            inner += f"return {wrap_return(e, None)};"
     else:
-        inner = f"{ret_c} hsy_result = {code}; {drops}return hsy_result;"
+        inner = f"{value_c} hsy_result = {code}; {drops}return {wrap_return(e, "hsy_result")};"
     inner = e.keepers + inner
     e.keepers = saved_keepers
     mut names: vector[str] = []
@@ -955,6 +972,57 @@ manual fn emit_lambda_with(e: &mut Emitter, params: &vector[Param], body: ExprId
     e.fn_ret = saved_ret.copy()
     e.fn_raises = saved_raises.copy()
     e.tries = saved_tries.copy()
+
+# A function given where one that raises more is expected: another one, which calls it and gives its
+# result in the other's shape.
+manual fn emit_raising(e: &mut Emitter, value: ExprId, target: &Type) -> str:
+    const source: Type = ety(e, value)
+    const code: str = emit_expr(e, value)
+    const borrowed: bool = source.kind == Kind.Ref
+    mut from_fn: Type = source.copy()
+    mut to_fn: Type = target.copy()
+    if borrowed:
+        from_fn = source.args[0].copy()
+        to_fn = target.args[0].copy()
+    const name: str = temp(e, "raising")
+    const params: vector[Type] = fn_params(&from_fn)
+    mut names: vector[str] = []
+    for i in range(len(params)):
+        names.push(f"a{i}")
+    mut params_c: str = c_params(e, &params, &names, False)
+    mut called: str = f"{code}({", ".join(&names)})"
+    const source_c: str = c_type(&mut e.types, &source)
+    if borrowed:
+        if params_c == "void":
+            params_c = "void* hsy_env"
+        else:
+            params_c = "void* hsy_env, " + params_c
+        mut all: vector[str] = [f"(({source_c}*)hsy_env)->env"]
+        all.extend(names)
+        called = f"(({source_c}*)hsy_env)->code({", ".join(&all)})"
+    const result: str = c_type(&mut e.types, &fn_ret(&to_fn))
+    const raised: vector[Type] = errors_of(&from_fn)
+    const targets: vector[Type] = errors_of(&to_fn)
+    const gives: bool = result_of(&from_fn).kind != Kind.Void
+    mut body: str = ""
+    if len(raised) == 0 and gives:
+        body = f"return ({result}){{.err = 0, .value = {called}}};"
+    elif len(raised) == 0:
+        body = f"{called}; return ({result}){{0}};"
+    else:
+        mut cases: str = ""
+        for i in range(len(raised)):
+            for j in range(len(targets)):
+                if raised[i] == targets[j]:
+                    cases += f"case {i + 1}: hsy_out.err = {j + 1}; hsy_out.as.e{j} = hsy_in.as.e{i}; break; "
+        mut value_of: str = ""
+        if gives:
+            value_of = "hsy_out.value = hsy_in.value; "
+        body = f"{c_type(&mut e.types, &fn_ret(&from_fn))} hsy_in = {called}; {result} hsy_out = {{0}}; switch (hsy_in.err) {{ {cases}default: {value_of}break; }} return hsy_out;"
+    e.lambdas += f"HSY_UNUSED static {result} {name}({params_c}) {{ {body} }}\n\n"
+    if not borrowed:
+        return name
+    return f"(({c_type(&mut e.types, target)}){{{name}, &({source_c}[1]){{{code}}}}})"
 
 # --- threads, channels, atomics, scopes ---
 

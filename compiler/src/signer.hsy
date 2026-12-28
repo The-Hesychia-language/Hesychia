@@ -5,7 +5,7 @@
 from diag import Span, Diagnostic
 from ast import ExprKind
 from ast import Ast, Item, FnDecl, StructDecl, EnumDecl, TraitDecl, TraitMethod, FieldDecl, Param, GenericParam, TypeId, ExprId, Level, Receiver, ExternFn
-from types import Value, Type, Kind, FieldDef, StructDef, EnumDef, VariantDef, TypeTable, typed, simple, wrapping, named_type, scalar, shown, substitute, int_type
+from types import Value, Type, Kind, FieldDef, StructDef, EnumDef, VariantDef, TypeTable, typed, simple, wrapping, named_type, scalar, shown, substitute, int_type, errors_of
 from tables import Where, decl_where, source_of, Tables, Symbol, Export, Located, FnSig, ParamSig, TraitDef, TraitMethodSig, Made, Missing, MethodInstance, GenericMethod, TExpr, Run, error, located, tree, resolve_in, start, finish, reading, evaluate_in, check_fits, placeholder, display
 
 # The module whose syntax tree holds `decl`: its own, or the one it was copied from.
@@ -849,7 +849,8 @@ manual fn error_types(tables: &mut Tables, signer: &Signer, texprs: &vector[Type
     for id in texprs:
         const ty: Type = check signer_type(tables, signer, id, file)
         const span: Span = tables.asts[file].types[id.at].span
-        if ty.kind != Kind.Struct and ty.kind != Kind.Enum:
+        # A type parameter stands for the errors of the function given for it.
+        if ty.kind != Kind.Struct and ty.kind != Kind.Enum and ty.kind != Kind.Param and ty.kind != Kind.Errors:
             raise error(file, span, f"`{shown(&ty)}` cannot be raised; errors are structs or enums")
         for t in &types:
             if t == ty:
@@ -962,6 +963,9 @@ manual fn return_type(tables: &mut Tables, signer: &Signer, texpr: Optional[Type
     return ty
 
 manual fn check_extern(tables: &Tables, externs: &mut dict[str, size], module: size, name: &str, index: size, sig: &FnSig, span: Span) raises Located:
+    for p in &sig.params:
+        if p.ty.kind == Kind.Fn and len(errors_of(&p.ty)) > 0:
+            raise error(module, span, f"`{name}` cannot take a `{shown(&p.ty)}`: C knows nothing of errors", "take a function that catches its own")
     const previous: Optional[size] = externs.get(name)
     if previous is not None:
         const other: FnSig = tables.fns[previous].copy()

@@ -333,6 +333,7 @@ Pass a function as a value, compatible with C function pointers.
 manual fn apply(f: fn(i32) -> i32, x: i32) -> i32:
     return f(x)
 ```
+One that can fail says so in its type, `fn(i32) -> i32 raises TooBig`: see [Functions that raise](#functions-that-raise).
 
 ### Lambdas
 A one-expression function written in place.
@@ -774,6 +775,21 @@ except e:
         case Denied:
             print("denied")
 ```
+
+### Functions that raise
+Take a function that can fail: `E` stands for whatever it raises.
+```python
+manual fn retry[T, E](work: &fn() -> T raises E, times: i64) -> T raises E:
+    for _ in range(times - 1):
+        try:
+            return check work()
+        except _:
+            pass
+    return check work()
+
+rows = retry(lambda () -> str: fs.load[str]("rows.txt"), 3)      # raises what `fs.load` raises
+```
+A function that never raises is taken too: calling `retry` with it raises nothing.
 
 ### Managed errors
 No `check` needed; `raises` is inferred.
@@ -1724,7 +1740,7 @@ managed fn answer(request: http.Request) -> Optional[User]:
 
 http.serv(answer, port=8080)
 ```
-A text is sent as a page, and an `http.Response` as it is, to choose the status. Your function catches its own errors. Only your machine can ask, unless you say `host="0.0.0.0"`.
+A text is sent as a page, and an `http.Response` as it is, to choose the status. When your function raises, the client is told "500 Internal Server Error" alone, the reason goes to the logs, and the server goes on. Only your machine can ask, unless you say `host="0.0.0.0"`.
 
 The same step by step:
 ```python

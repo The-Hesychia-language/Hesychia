@@ -1,0 +1,32 @@
+from io import IoError, print
+manual enum Bad:
+    Row(n: i32)
+manual fn logged[T, E](name: &str, f: &fn() -> T raises E) -> T raises E:
+    try:
+        return check f()
+    except e:
+        print(f"{name} failed")
+        raise e
+manual fn f() -> str raises Bad | IoError:
+    raise IoError(path="", reason="io")
+manual fn g() -> str raises IoError:
+    raise IoError(path="", reason="g")
+manual fn h() -> str:
+    return "h"
+manual fn main():
+    try:
+        print(check logged("f", f))
+    except IoError as e:
+        print(e.reason)
+    except Bad.Row(n):
+        print(f"{n}")
+    try:
+        print(check logged("g", g))
+    except IoError as e:
+        print(e.reason)
+    print(logged("h", h))
+# expect: f failed
+# expect: io
+# expect: g failed
+# expect: g
+# expect: h

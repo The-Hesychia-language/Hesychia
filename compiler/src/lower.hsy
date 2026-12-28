@@ -59,8 +59,8 @@ manual fn copy_type(ast: &Ast, d: &mut Lowered, t: TypeId) -> TypeId:
             return d.ast.add_type(TypeKind.Tuple(copy_types(ast, d, items)), span)
         case TypeKind.Size(value):
             return d.ast.add_type(TypeKind.Size(value), span)
-        case TypeKind.Fn(params, ret):
-            return d.ast.add_type(TypeKind.Fn(copy_types(ast, d, params), copy_optional_type(ast, d, ret)), span)
+        case TypeKind.Fn(params, ret, errors):
+            return d.ast.add_type(TypeKind.Fn(copy_types(ast, d, params), copy_optional_type(ast, d, ret), copy_types(ast, d, errors)), span)
         case TypeKind.Call(name, args):
             return d.ast.add_type(TypeKind.Call(name.copy(), copy_types(ast, d, args)), span)
 
