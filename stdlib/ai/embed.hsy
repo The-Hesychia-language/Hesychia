@@ -344,7 +344,7 @@ manual fn search(model: &Model, index: &Index, query: &str, count: size = 5, tas
     return hits
 
 # A number that tells models apart: a distant one by its name, wherever it is served.
-priv manual fn identity(model: &Model) -> u64:
+manual fn identity(model: &Model) -> u64:
     if len(model.remote) == 0:
         return fingerprint(&model.inner[0])
     mut h: u64 = 14695981039346656037

@@ -1,0 +1,190 @@
+import ai
+import ai.embed
+import ai.llm
+import fs
+import http
+import io
+import json
+import net
+import os
+from io import print, File, IoError
+from net import Listener
+from thread import spawn
+
+managed struct Said:
+    role: str
+    content: str
+
+managed struct Chat:
+    model: str
+    messages: vector[Said]
+
+managed struct Texts:
+    input: vector[str]
+
+# The vector of the test server for a text: how many `a`, `b` and `c` it holds.
+manual fn counts(text: &str) -> str:
+    mut n: vector[i64] = [0, 0, 0]
+    for b in text.bytes():
+        if b >= 97 and b <= 99:
+            n[size(b - 97)] += 1
+    return f"[{n[0]}, {n[1]}, {n[2]}]"
+
+manual fn reply(request: &http.Request) -> str raises json.JsonError:
+    const body: str = str.from_any_bytes(&request.body)
+    if request.path.ends_with("/embeddings"):
+        const asked: Texts = check json.parse[Texts](&body)
+        mut items: vector[str] = []
+        for text in &asked.input:
+            items.push(f"{{\"embedding\": {counts(text)}}}")
+        print(f"  {len(items)} vectors")
+        return f"{{\"data\": [{", ".join(&items)}]}}"
+    const asked: Chat = check json.parse[Chat](&body)
+    const last: str = asked.messages[len(asked.messages) - 1].content.copy()
+    const parts: vector[str] = last.split("\n")
+    print(f"  {asked.model}: {len(asked.messages)} messages, {len(last.split("<document path=")) - 1} documents, `{parts[len(parts) - 1]}`")
+    mut said: str = "<think>hm</think>\n\nBy hand."
+    if last == "long":
+        said = "<think>so"
+    return f"{{\"choices\": [{{\"message\": {{\"content\": {json.to_text(&said)}}}}}]}}"
+
+manual fn serve(owned listener: Listener, count: i64):
+    try:
+        for _ in range(count):
+            const conn: File = check net.accept(&listener)
+            const request: Optional[http.Request] = check http.receive(&conn)
+            if request is None:
+                return
+            const key: Optional[str] = request.headers.get(&"authorization")
+            print(f"{request.path} {"no key" if key is None else key}")
+            check http.respond(&conn, &(check reply(&request)).bytes(), content_type="application/json")
+    except IoError as e:
+        print(e.reason)
+    except json.JsonError as e:
+        print(e.reason)
+
+managed fn refused(question: str, about: str):
+    try:
+        print(f"{ai.ask(question, about=about)}")
+    except ai.LlmError as e:
+        print(e.reason)
+
+managed fn names(answer: ai.Answer) -> str:
+    out = ""
+    for path in answer.sources:
+        out += fs.name(path) + " "
+    return out.strip()
+
+managed fn main():
+    for name in ["AI_MODEL", "AI_SEARCH", "AI_KEY", "AI_SEARCH_KEY"]:
+        os.set_env(name, "")
+    refused("hi", "")
+    os.set_env("AI_MODEL", "http://127.0.0.1:27297/v1")
+    refused("hi", "")
+    scratch = fs.temp_dir()
+    chat_path = fs.join(scratch.path(), "chat.gguf")
+    fs.write_bytes(chat_path, embed_bytes("lib/tiny_chat.gguf"))
+    os.set_env("AI_MODEL", chat_path)
+    once = ai.ask("the cat", max_tokens=4, temperature=0.0)
+    print(f"{once.text == ai.ask("the cat", max_tokens=4, temperature=0.0).text}")
+
+    listener = net.listen("127.0.0.1", 27297, timeout=5.0)
+    t = spawn(serve, listener, 13)
+    os.set_env("AI_MODEL", "http://127.0.0.1:27297/v1  tiny")
+    os.set_env("AI_KEY", "k1")
+    print(f"{ai.ask("How?")}")
+    # The key has left the environment, and the model kept it.
+    print(f"{os.env("AI_KEY") is None}")
+    answer = ai.ask("How?")
+    print(f"{answer.text} {len(answer.sources)}")
+    refused("long", "")
+
+    # Documents the model reads at once.
+    docs = fs.join(scratch.path(), "docs")
+    fs.make_dir(fs.join(docs, "more"), parents=True)
+    fs.save(fs.join(docs, "one.md"), "aaa")
+    fs.save(fs.join(docs, "more/two.md"), "bbb")
+    fs.save(fs.join(docs, "empty.md"), "\n")
+    fs.save(fs.join(docs, ".hidden"), "ccc")
+    fs.write_bytes(fs.join(docs, "logo.png"), [137, 80, 78, 71, 0, 255])
+    print(names(ai.ask("How?", about=docs)))
+    print(names(ai.ask("How?", about=fs.join(docs, "one.md"))))
+    print(names(ai.ask("How?", about=fs.join(docs, "**/t*.md"))))
+    try:
+        ai.ask("How?", about=fs.join(docs, "logo.png"))
+    except ai.LlmError as e:
+        print(e.reason.replace(docs, "docs").replace("\\", "/"))
+    try:
+        ai.ask("How?", about=fs.join(docs, "none.md"))
+    except IoError as e:
+        print(e.reason)
+
+    # More than it reads at once: the parts that matter are searched.
+    for letter in ["a", "b", "c"]:
+        text = ""
+        for _ in range(7500):
+            text += letter + letter + letter + " "
+        fs.save(fs.join(docs, letter + ".md"), text)
+    try:
+        ai.ask("ccc", about=docs)
+    except ai.LlmError as e:
+        print(e.reason.replace(docs, "docs"))
+    os.set_env("AI_SEARCH", "http://127.0.0.1:27297/v1 finder")
+    print(names(ai.ask("ccc", about=docs)))
+    # The documents are not read again for a second question.
+    print(names(ai.ask("aaa", about=docs)))
+
+    # Models on this machine, given as arguments.
+    search_path = fs.join(scratch.path(), "search.gguf")
+    fs.write_bytes(search_path, embed_bytes("lib/tiny_embed.gguf"))
+    if True:
+        chat = llm.load(chat_path, device=llm.Device.Cpu)
+        search = embed.load(search_path)
+        near = ai.ask("the cat", model=chat, max_tokens=4)
+        print(f"{len(near.sources)}")
+        found = ai.ask("the cat", about=fs.join(docs, "a.md"), model=chat, search=search, max_tokens=4)
+        print(names(found))
+    t.join()
+# expect: no model: set AI_MODEL, in the environment or in `.env`, to the path of a model or to `https://server/v1 name`, or give `model=`
+# expect: AI_MODEL is `http://127.0.0.1:27297/v1`: give the address of the server, a space, and the name of the model
+# expect: True
+# expect: /v1/chat/completions Bearer k1
+# expect:   tiny: 1 messages, 0 documents, `How?`
+# expect: By hand.
+# expect: True
+# expect: /v1/chat/completions Bearer k1
+# expect:   tiny: 1 messages, 0 documents, `How?`
+# expect: By hand. 0
+# expect: /v1/chat/completions Bearer k1
+# expect:   tiny: 1 messages, 0 documents, `long`
+# expect: the model was still thinking after `max_tokens`: give it more
+# expect: /v1/chat/completions Bearer k1
+# expect:   tiny: 2 messages, 2 documents, `Question: How?`
+# expect: two.md one.md
+# expect: /v1/chat/completions Bearer k1
+# expect:   tiny: 2 messages, 1 documents, `Question: How?`
+# expect: one.md
+# expect: /v1/chat/completions Bearer k1
+# expect:   tiny: 2 messages, 1 documents, `Question: How?`
+# expect: two.md
+# expect: `docs/logo.png` is not a text in UTF-8
+# expect: No such file or directory
+# expect: `docs` holds more than the model reads at once: set AI_SEARCH to a model of embeddings, as AI_MODEL is, or give `search=`, to pick the parts that matter
+# expect: /v1/embeddings Bearer k1
+# expect:   32 vectors
+# expect: /v1/embeddings Bearer k1
+# expect:   32 vectors
+# expect: /v1/embeddings Bearer k1
+# expect:   13 vectors
+# expect: /v1/embeddings Bearer k1
+# expect:   1 vectors
+# expect: /v1/chat/completions Bearer k1
+# expect:   tiny: 2 messages, 8 documents, `Question: ccc`
+# expect: c.md
+# expect: /v1/embeddings Bearer k1
+# expect:   1 vectors
+# expect: /v1/chat/completions Bearer k1
+# expect:   tiny: 2 messages, 8 documents, `Question: aaa`
+# expect: a.md
+# expect: 0
+# expect: a.md
