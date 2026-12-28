@@ -18,20 +18,24 @@
 
 import archive
 import io
+import json
 import time
 import net
 import url
 from io import File, IoError
 from url import Url, Scheme, UrlError
+from json import Value as Json
 
 # What a request's body is unless `content_type=` says otherwise: a form, as
 # `"q=" + url.encode(term)` builds one.
 comptime FORM: str = "application/x-www-form-urlencoded"
 
-# A request that got no answer: why, and the address it was for.
+# A request that got no answer: why, and the address it was for. From `call`, which wants an
+# answer of its own kind, `status` is that of the answer refused; `None` when there was none.
 manual struct HttpError:
     url: str
     reason: str
+    status: Optional[Status] = None
 
 # The status of an answer: the common ones by name, any other as `Other(code)`.
 # `http.code(status)` gives the number.
@@ -910,6 +914,87 @@ manual fn patch(address: &str, body: &vector[u8], content_type: &str = FORM, hea
 manual fn delete(address: &str, headers: &dict[str, str] = {}, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> Response raises HttpError:
     mut s: Session = single()
     return check s.delete(address, headers, timeout, redirects, limit, verify)
+
+# --- an API in one call -----------------------------------------------------------------------
+
+# What `call` asks for: `Get` reads, `Post` creates, `Put` and `Patch` change, `Delete` removes.
+manual enum Verb:
+    Get
+    Post
+    Put
+    Patch
+    Delete
+
+# Asks an API that speaks JSON, and gives its answer as a `T`:
+#
+#     user = http.call[User]("https://api.site.com/users/1")
+#     made = http.call[User]("https://api.site.com/users", send=new_user, key=key)
+#
+# `T` is anything `json.parse` reads, a `json.Value` by default, or `str` for the text of the
+# answer as it is. `send` is anything `json.to_text` writes; with it, the request is a POST, and
+# a GET without, unless `verb=` says otherwise. `key` goes in `Authorization: Bearer`. The rest is
+# as for `get`.
+#
+# One request is made, whatever happens: only the program knows whether a second one is safe. An
+# answer that is not a success (200 to 299), or that does not fit `T`, raises `HttpError` with its
+# `status`, and what the server said in `reason`.
+manual fn call[T = Json, S = vector[str]](address: &str, send: &S = [], verb: Optional[Verb] = None, key: &Optional[Secret[str]] = None, headers: &dict[str, str] = {}, timeout: f64 = 10.0, redirects: i64 = 5, limit: size = 52428800, verify: bool = True) -> T raises HttpError:
+    mut all: dict[str, str] = headers.copy()
+    if key is not None and not names(headers, "authorization"):
+        all["Authorization"] = f"Bearer {key.revealed}"
+    if not names(headers, "accept"):
+        all["Accept"] = "application/json"
+    mut body: vector[u8] = []
+    mut sent: bool = True
+    comptime if S == vector[str]:
+        sent = len(send) > 0
+    if sent:
+        body = json.to_text(send).bytes()
+    mut how: Verb = Verb.Post if sent else Verb.Get
+    if verb is not None:
+        how = verb
+    const kind: str = "application/json"
+    mut s: Session = single()
+    mut answer: Response = empty[Response]()
+    match how:
+        case Verb.Get:
+            if sent:
+                raise HttpError(url=address.copy(), reason="a GET sends nothing: leave `send` out, or `verb`")
+            answer = check s.get(address, &all, timeout, redirects, limit, verify)
+        case Verb.Post:
+            answer = check s.post(address, &body, &kind, &all, timeout, redirects, limit, verify)
+        case Verb.Put:
+            answer = check s.put(address, &body, &kind, &all, timeout, redirects, limit, verify)
+        case Verb.Patch:
+            answer = check s.patch(address, &body, &kind, &all, timeout, redirects, limit, verify)
+        case Verb.Delete:
+            if sent:
+                raise HttpError(url=address.copy(), reason="a DELETE sends nothing: leave `send` out")
+            answer = check s.delete(address, &all, timeout, redirects, limit, verify)
+    const text: str = str.from_any_bytes(&answer.body)
+    const n: i64 = code(&answer.status)
+    if n < 200 or n > 299:
+        # The start of what it says: an error page can be long.
+        const said: str = text.strip()
+        const start: str = said[:300]
+        raise HttpError(url=answer.final_url.copy(), reason=f"answered {n}" if said == "" else f"answered {n}: {start}", status=answer.status.copy())
+    comptime if T == str:
+        return text
+    else:
+        comptime if T == Json:
+            # Nothing, as a 204 answers.
+            if text.strip() == "":
+                return json.Value.Null
+        try:
+            return check json.parse[T](&text)
+        except json.JsonError as e:
+            raise HttpError(url=answer.final_url.copy(), reason=f"the answer is not the one expected: {e.reason}", status=answer.status.copy())
+
+priv manual fn names(headers: &dict[str, str], lower: &str) -> bool:
+    for name in headers.keys():
+        if name.lower() == lower:
+            return True
+    return False
 
 # --- an answer read as it comes ----------------------------------------------------------------
 
