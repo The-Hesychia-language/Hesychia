@@ -1295,10 +1295,17 @@ line = read(stdin)
 ```
 
 ### `fs`
-Files and paths.
+Files and folders. Read and write a file in one line: its text, or your struct in the format its name says, `.json`, `.toml`, `.yaml` or `.csv`.
 ```python
 import fs
 
+notes = fs.load("notes.md")                       # its text
+config = fs.load[Config]("config.yaml")
+users = fs.load[vector[User]]("users.csv")
+fs.save("config.toml", config)
+```
+One step at a time:
+```python
 f = fs.open("out.txt", fs.Mode.Write)
 print("hi", to=f)
 data = fs.read_bytes("in.bin")
@@ -1494,6 +1501,7 @@ manual struct Manifest:
 
 m = toml.parse[Manifest](text)
 value = toml.parse(text)          # a toml.Value, without a type
+text = toml.to_text(m)            # and back
 ```
 
 ### `sqlite`
@@ -1613,10 +1621,26 @@ safe = html.escape(name.bytes())
 ```
 
 ### `http`
-Requests to `http://` and `https://` addresses.
+Ask an API, and get your struct:
 ```python
 import http
 
+user = http.call[User]("https://api.example.com/users/1")
+made = http.call[User]("https://api.example.com/users", send=new_user, key=key)
+```
+With `send=`, it is a POST; `verb=http.Verb.Put` asks for something else. An answer that is not a success raises `HttpError`. When the request may safely be sent twice, try again in a loop:
+```python
+for _ in range(3):
+    try:
+        user = http.call[User](address)
+        break
+    except http.HttpError as e:
+        print(e.reason)
+        time.sleep(1.0)
+```
+
+Every part of an answer, for requests to `http://` and `https://` addresses:
+```python
 r = http.get("https://example.com/")
 if r.status == http.Status.Ok and http.media_type(r) == "text/html":
     tags = html.tags(r.body)
@@ -1781,6 +1805,10 @@ See how a program, ELF or Windows, is protected, and whether it is packed.
 ```python
 import defsec
 
+print(f"{defsec.inspect("app.exe")}")      # all of it, from the path
+```
+Or one part at a time, from a program already read by `elf.parse` or `pe.parse`:
+```python
 print(f"{defsec.checksec(file)}")          # ASLR: yes | DEP: yes | CFG: no | canary: yes | ...
 print(f"{defsec.packing(file, data)}")     # packed: yes | UPX: yes | ...
 ```
