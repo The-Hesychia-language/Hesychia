@@ -1,0 +1,29 @@
+from io import print
+import json
+from json import Value as Json
+from json import JsonError as Bad
+
+# A type imported under another name is the same type.
+manual fn kind[T]() -> str:
+    comptime if T == Json:
+        return "json"
+    elif T == Bad:
+        return "error"
+    else:
+        return "other"
+
+manual fn shown(value: &Json) -> str:
+    return json.to_text(value)
+
+managed fn main():
+    for name in [kind[json.Value](), kind[Json](), kind[json.JsonError](), kind[i64]()]:
+        print(name)
+    print(shown(json.parse("[1]")))
+    mut items: vector[json.Value] = [Json.Null, json.Value.Null]
+    print(shown(Json.List(items)))
+# expect: json
+# expect: json
+# expect: error
+# expect: other
+# expect: [1]
+# expect: [null,null]

@@ -1134,7 +1134,7 @@ manual fn check_fits(value: &Value, ty: &Type, span: Span) raises Diagnostic:
         case Value.Variant(of, _):
             ok = of == ty
         case Value.NoneValue:
-            ok = ty.kind == Kind.Optional
+            ok = ty.kind == Kind.Optional or (ty.kind == Kind.Ref and not ty.flag and ty.args[0].kind == Kind.Optional)
         case Value.Str(_):
             ok = ty.kind == Kind.Str or (ty.kind == Kind.Ref and not ty.flag and ty.args[0].kind == Kind.Str)
         case _:
@@ -1766,8 +1766,9 @@ manual fn qualified_type(tables: &Tables, module: size, file: size, name: &str, 
 manual fn user_type(tables: &Tables, module: size, file: size, name: &str, span: Span) -> Type raises Located:
     match tables.symbol(module, name):
         case Symbol.Struct(id):
-            return named_type(Kind.Struct, id, name)
+            # By its own name, which `import ... as` may have changed here.
+            return named_type(Kind.Struct, id, &tables.types.structs[id].name)
         case Symbol.Enum(id):
-            return named_type(Kind.Enum, id, name, tables.types.enums[id].plain)
+            return named_type(Kind.Enum, id, &tables.types.enums[id].name, tables.types.enums[id].plain)
         case _:
             raise error(file, span, f"unknown type `{name}`", type_hint(tables, module, name))
