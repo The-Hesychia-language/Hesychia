@@ -23,10 +23,16 @@ manual fn serve(owned listener: Listener):
     except IoError as e:
         print(f"server: {e.reason}")
 
+manual fn hear(f: &File) raises IoError:
+    _ = check io.sys_read(f, 5)
+
 managed fn main():
     listener = net.listen_tls("127.0.0.1", 27256, net.certificate("localhost"), timeout=5.0)
     t = spawn(serve, listener)
-    io.close(net.connect_tls("127.0.0.1", 27256, timeout=5.0, verify=False))
+    # It leaves once it was accepted: before, `net.accept` itself may fail.
+    gone = net.connect_tls("127.0.0.1", 27256, timeout=5.0, verify=False)
+    hear(gone)
+    io.close(gone)
     next = net.connect_tls("127.0.0.1", 27256, timeout=5.0, verify=False)
     print(f"{io.read(next)}")
     t.join()
