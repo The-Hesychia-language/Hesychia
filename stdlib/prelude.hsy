@@ -1,7 +1,17 @@
 # The prelude: loaded with every program, its public names need no import.
 # Positions in a `str` count characters, as `len` does.
 
+from io import File, IoError, print, flush, stdin, stdout, stderr, read as read_line
+
 extern fn atof(text: ptr[u8]) -> f64
+@symbol("isatty")
+priv extern fn is_terminal(fd: i32) -> i32
+@symbol("hsy_term_hidden")
+priv extern fn hidden_line() -> Optional[ptr[u8]]
+@symbol("hsy_term_progress")
+priv extern fn progress_step(done: u64, total: u64, times: ptr[f64]) -> i32
+@symbol("free")
+priv extern fn free_line(line: ptr[u8])
 
 # A text that is not a number: `i64("4x")`. `reason` says why: "not a whole number",
 # "too large for `u8`".
@@ -1532,3 +1542,437 @@ manual fn batches[T](values: &vector[T], count: size) -> vector[vector[T]]:
         out.push(values[start:start + count])
         start += count
     return out
+
+# --- everyday scripts ------------------------------------------------------------------------
+
+# Writes `value` for people to read, to `to`:
+#
+# - a list of structs, of `dict[str, V]` or of lists: a table, a column for each field;
+# - a struct, or a `dict`: one line for each field, or key; a struct with a `show` of its own is
+#   written as it asks;
+# - bytes: in hexadecimal and as text, side by side, 16 to a line;
+# - another list: one item to a line; anything else, as `print` writes it.
+#
+# In a table, a cell is cut at `width` characters, 0 for no limit, and what would move the cursor, as
+# a line break, is a space.
+manual fn show[T](value: &T, to: &File = stdout, width: size = 60):
+    print(shown_text(value, width), end="", to=to)
+
+priv manual fn shown_text[T](value: &T, width: size) -> str:
+    comptime if T == vector[u8]:
+        return hex_text(value)
+    elif T == vector:
+        return list_text(value, width)
+    elif T == dict:
+        mut rows: vector[vector[str]] = []
+        for name in value.keys():
+            rows.push([key_text(&name), key_text(&value.get(&name))])
+        return pairs_text(&rows)
+    elif is_struct(T) and not is_shown(T):
+        mut rows: vector[vector[str]] = []
+        comptime for f in fields(T):
+            rows.push([f.name, key_text(&field(value, f))])
+        return pairs_text(&rows)
+    else:
+        return f"{value}\n"
+
+priv manual fn list_text[T](values: &vector[T], width: size) -> str:
+    mut head: vector[str] = []
+    mut rows: vector[vector[str]] = []
+    mut numbers: vector[bool] = []
+    comptime if T == dict:
+        for row in values:
+            for name in row.keys():
+                if not head.contains(&key_text(&name)):
+                    head.push(key_text(&name))
+                    numbers.push(is_number(&empty[item(T)]()))
+        for row in values:
+            mut cells: vector[str] = []
+            for _ in &head:
+                cells.push("")
+            for name in row.keys():
+                const at: Optional[size] = head.find(&key_text(&name))
+                if at is not None:
+                    cells[at] = field_text(row, &name)
+            rows.push(cells)
+    elif T == vector:
+        for row in values:
+            mut cells: vector[str] = []
+            for i in range(len(row)):
+                if len(cells) == len(numbers):
+                    numbers.push(is_number(&row[i]))
+                cells.push(key_text(&row[i]))
+            rows.push(cells)
+    elif is_struct(T) and not is_shown(T):
+        comptime for f in fields(T):
+            head.push(f.name)
+            numbers.push(False)
+        for i in range(len(values)):
+            mut cells: vector[str] = []
+            mut c: size = 0
+            comptime for f in fields(T):
+                numbers[c] = is_number(&field(values[i], f))
+                c += 1
+                cells.push(key_text(&field(values[i], f)))
+            rows.push(cells)
+    else:
+        mut out: str = ""
+        for i in range(len(values)):
+            out += key_text(&values[i]) + "\n"
+        return out
+    return table_text(&head, &rows, &numbers, width)
+
+priv manual fn is_number[K](_x: &K) -> bool:
+    comptime if is_optional(K):
+        comptime if is_int(item(K)) or is_float(item(K)):
+            return True
+        return False
+    else:
+        comptime if is_int(K) or is_float(K):
+            return True
+        return False
+
+# `text` on one line of a terminal, whatever it holds, cut at `width` characters.
+priv manual fn one_line(text: &str, width: size) -> str:
+    mut out: str = ""
+    mut count: size = 0
+    for c in text:
+        if width > 0 and count == width:
+            return out[:width - 1] + "…"
+        out += " " if u32(c) < 32 or (u32(c) >= 127 and u32(c) < 160) else f"{c}"
+        count += 1
+    return out
+
+# Columns two spaces apart, numbers to the right, under their names when there are some.
+priv manual fn table_text(head: &vector[str], rows: &vector[vector[str]], numbers: &vector[bool], width: size) -> str:
+    mut lines: vector[vector[str]] = []
+    if len(head) > 0:
+        lines.push(head.copy())
+    lines.extend(rows.copy())
+    mut widths: vector[size] = []
+    for line in &mut lines:
+        for c in range(len(line)):
+            line[c] = one_line(&line[c], width)
+            if c == len(widths):
+                widths.push(0)
+            widths[c] = max(&widths[c], len(line[c]))
+    mut out: str = ""
+    for r in range(len(lines)):
+        mut text: str = ""
+        for c in range(len(lines[r])):
+            const pad: str = repeated(' ', widths[c] - len(lines[r][c]))
+            text += (pad + lines[r][c] if numbers[c] else lines[r][c] + pad) + "  "
+        out += text.strip(side=Side.End) + "\n"
+        if r == 0 and len(head) > 0:
+            mut rule: str = ""
+            for w in &widths:
+                rule += repeated('-', w.copy()) + "  "
+            out += rule.strip(side=Side.End) + "\n"
+    return out
+
+# A name and its value on each line; the lines of a value that has several stay under it.
+priv manual fn pairs_text(rows: &vector[vector[str]]) -> str:
+    mut width: size = 0
+    for row in rows:
+        width = max(&width, len(row[0]))
+    mut out: str = ""
+    for row in rows:
+        const under: str = "\n" + repeated(' ', width + 2)
+        out += row[0] + repeated(' ', width - len(row[0])) + "  " + row[1].replace("\n", &under) + "\n"
+    return out
+
+priv manual fn hex_text(bytes: &vector[u8]) -> str:
+    mut out: str = ""
+    for start in range(0, len(bytes), 16):
+        mut codes: str = ""
+        mut text: str = ""
+        for i in range(start, start + 16):
+            if i == start + 8:
+                codes += " "
+            if i < len(bytes):
+                codes += f"{bytes[i]:02x} "
+                text += f"{char(u32(bytes[i]))}" if bytes[i] >= 32 and bytes[i] < 127 else "."
+            else:
+                codes += "   "
+        out += f"{start:08x}  {codes} {text}\n"
+    return out
+
+# Asks a question on the terminal, and gives the answer as a `T`: a text by default, a number, a
+# `bool` (`y` or `n`), or an enum, by the name of one of its cases (`dry-run` for `DryRun`):
+#
+#     age = ask[i64]("Your age? ", default=18)
+#
+# An answer that does not fit is asked again. Enter alone gives `default`, when there is one. With
+# `hidden`, for a password, what is typed is not shown.
+#
+# When nobody answers, the input having ended as in a task that cron starts, `default` is given, or
+# `IoError` raised without one, or when the last answer did not fit.
+manual fn ask[T = str](prompt: &str = "", owned default: Optional[T] = None, hidden: bool = False) -> T raises IoError:
+    mut question: str = prompt.copy()
+    mut wrong: bool = False
+    if default is not None and not hidden:
+        const usual: str = answer_text(&default)
+        if usual != "":
+            question += f"[{usual}] "
+    while True:
+        print(question, end="")
+        check flush(&stdout)
+        mut line: Optional[str] = None
+        if hidden:
+            const typed: Optional[ptr[u8]] = hidden_line()
+            if typed is not None:
+                line = str.from_c(typed)
+                free_line(typed)
+        else:
+            line = check read_line(&stdin)
+        if line is None:
+            print("")
+            if default is not None and not wrong:
+                return default
+            raise IoError(path="<stdin>", reason="nobody answered")
+        # A password may start or end with a space.
+        const text: str = (line[:len(line) - 1] if line.ends_with("\r") else line.copy()) if hidden else line.strip()
+        if text == "" and default is not None:
+            return default
+        try:
+            return check answer_of[T](&text)
+        except ParseError as e:
+            wrong = True
+            print(f"{e.reason[:1].upper()}{e.reason[1:]}.")
+
+priv manual fn answer_text[T](x: &T) -> str:
+    comptime if T == bool:
+        return "y" if x else "n"
+    elif is_enum(T):
+        comptime for v in variants(T):
+            if is_case(x, v):
+                return v.name.kebab_case()
+        return ""
+    else:
+        return f"{x}"
+
+priv manual fn answer_of[T](text: &str) -> T raises ParseError:
+    comptime if T == str:
+        return text.copy()
+    elif T == bool:
+        const word: str = text.lower()
+        for yes in ["y", "yes", "true"]:
+            if word == yes:
+                return True
+        for no in ["n", "no", "false"]:
+            if word == no:
+                return False
+        raise ParseError(text=text.copy(), reason="answer y or n")
+    elif is_int(T):
+        const fit: Optional[T] = T.checked(check i128(text))
+        if fit is None:
+            raise ParseError(text=text.copy(), reason="this number does not fit")
+        return fit
+    elif T == f64:
+        return check f64(text)
+    elif T == f32:
+        return check f32(text)
+    elif is_enum(T):
+        mut names: vector[str] = []
+        comptime for v in variants(T):
+            comptime for _f in fields(v):
+                comptime assert(False, "`ask` reads an enum whose cases carry no data")
+            if text.lower() == v.name.kebab_case():
+                return empty[T](v)
+            names.push(v.name.kebab_case())
+        raise ParseError(text=text.copy(), reason=f"answer one of {", ".join(&names)}")
+    else:
+        comptime assert(False, "`ask` gives a text, a number, a `bool` or an enum")
+
+# Shows how far a work is, on one line of the terminal drawn again and again, with the time left:
+#
+#     for i in range(len(files)):
+#         copy(files[i])
+#         progress(i + 1, len(files), "Copying")     # Copying [######------]  50%  3 s left
+#
+# It goes to the errors, apart from what the program writes. When they are not a terminal, as in a
+# log, only the end is written. One bar at a time.
+manual fn progress(done: i64, total: i64, label: &str = ""):
+    mut times: vector[f64] = [0.0, -1.0]
+    const step: i32 = progress_step(u64(max(&done, 0)), u64(max(&total, 0)), ptr(&mut times[0]))
+    if step == 0 or (step == 1 and is_terminal(2) == 0):
+        return
+    const name: str = "" if label == "" else label + " "
+    if is_terminal(2) == 0:
+        print(f"{name}{done}/{total} in {duration_text(times[0])}", to=stderr)
+        return
+    const share: f64 = 1.0 if done >= total else f64(done) / f64(total)
+    const full: size = size(share * 24.0)
+    mut line: str = f"{name}[{repeated('#', full)}{repeated('-', 24 - full)}] {share * 100.0:3.0f}%"
+    if step == 2:
+        line += f"  {duration_text(times[0])}"
+    elif times[1] >= 0.0:
+        line += f"  {duration_text(times[1])} left"
+    # Over what was there, without reaching the edge of a terminal of 80 columns.
+    if len(line) < 78:
+        line += repeated(' ', 78 - len(line))
+    print("\r" + line, end="\n" if step == 2 else "", to=stderr)
+    try:
+        check flush(&stderr)
+    except IoError as _:
+        pass
+
+# `3 s`, `2 min 05 s`, `1 h 02 min`.
+priv manual fn duration_text(seconds: f64) -> str:
+    const s: i64 = i64(seconds + 0.5)
+    if s < 60:
+        return f"{s} s"
+    if s < 3600:
+        return f"{s // 60} min {s % 60:02} s"
+    return f"{s // 3600} h {s % 3600 // 60:02} min"
+
+# A line that is in one text only: of the new one when `added`, of the old one otherwise. `number` is
+# its place there, from 1.
+manual struct DiffLine:
+    added: bool
+    number: size
+    text: str
+
+# What `diff` found, in order; `print` writes one line for each, after `+` or `-`.
+manual struct Diff(Show):
+    lines: vector[DiffLine]
+
+    # Nothing changed.
+    method same(&self) -> bool:
+        return len(self.lines) == 0
+
+    method show(&self) -> str:
+        mut out: vector[str] = []
+        for line in &self.lines:
+            out.push(("+ " if line.added else "- ") + line.text)
+        return "\n".join(&out)
+
+# The lines to take out of `old` and to add to make `new`, as few as can be: `diff(before, after)`.
+# Two texts are compared by lines, two lists by items, as `print` writes them. Between texts with
+# more than a thousand differences, there may be a few more lines than needed.
+manual fn diff[T](old: &T, new: &T) -> Diff:
+    comptime if T == str:
+        return changes(&old.split("\n"), &new.split("\n"))
+    elif T == vector:
+        mut a: vector[str] = []
+        mut b: vector[str] = []
+        for i in range(len(old)):
+            a.push(key_text(&old[i]))
+        for i in range(len(new)):
+            b.push(key_text(&new[i]))
+        return changes(&a, &b)
+    else:
+        comptime assert(False, "`diff` takes two texts or two lists")
+
+# How many differences the shortest way is searched for at once: the memory it takes is their
+# square. Past them, the farthest way so far is kept, and the search starts again from its end.
+priv comptime MOST_CHANGES: offset = 1000
+
+# E. Myers, "An O(ND) Difference Algorithm and Its Variations" (1986).
+priv manual fn changes(a: &vector[str], b: &vector[str]) -> Diff:
+    # What both start and end with is no difference.
+    mut head: size = 0
+    while head < len(a) and head < len(b) and a[head] == b[head]:
+        head += 1
+    mut tail: size = 0
+    while tail < len(a) - head and tail < len(b) - head and a[len(a) - 1 - tail] == b[len(b) - 1 - tail]:
+        tail += 1
+    const n: offset = offset(len(a) - tail)
+    const m: offset = offset(len(b) - tail)
+    mut gone: vector[bool] = []
+    mut come: vector[bool] = []
+    for i in range(n):
+        gone.push(i >= offset(head))
+    for i in range(m):
+        come.push(i >= offset(head))
+    mut x: offset = offset(head)
+    mut y: offset = offset(head)
+    while x < n or y < m:
+        const (to_x, to_y): (offset, offset) = way(a, b, x, y, n, m, &mut gone, &mut come)
+        x = to_x
+        y = to_y
+    mut out: vector[DiffLine] = []
+    mut i: size = 0
+    mut j: size = 0
+    while i < len(gone) or j < len(come):
+        while i < len(gone) and gone[i]:
+            out.push(DiffLine(added=False, number=i + 1, text=a[i].copy()))
+            i += 1
+        while j < len(come) and come[j]:
+            out.push(DiffLine(added=True, number=j + 1, text=b[j].copy()))
+            j += 1
+        i += 1
+        j += 1
+    return Diff(lines=out)
+
+# The shortest way from the lines `x0` and `y0` to the ends `n` and `m`, or the farthest one of
+# `MOST_CHANGES` differences: where it goes. The lines in both on it leave `gone` and `come`.
+priv manual fn way(a: &vector[str], b: &vector[str], x0: offset, y0: offset, n: offset, m: offset, gone: &mut vector[bool], come: &mut vector[bool]) -> (offset, offset):
+    const across: offset = n - x0
+    const down: offset = m - y0
+    # `far[k + most]`: how far in `a` the diagonal `k` (x - y) goes with the differences allowed so
+    # far; `past` keeps it as it was before each more.
+    const most: offset = min(&(across + down), MOST_CHANGES)
+    mut far: vector[offset] = []
+    for _ in range(2 * most + 2):
+        far.push(0)
+    mut past: vector[vector[offset]] = []
+    mut x: offset = 0
+    mut y: offset = 0
+    mut found: bool = False
+    mut d: offset = 0
+    while not found and d <= most:
+        past.push(far[size(most - d):size(most + d + 2)])
+        x = 0
+        y = 0
+        mut k: offset = -d
+        while k <= d:
+            mut at: offset = 0
+            if d > 0:
+                at = far[size(k + 1 + most)] if k == -d or (k != d and far[size(k - 1 + most)] < far[size(k + 1 + most)]) else far[size(k - 1 + most)] + 1
+            while at < across and at - k < down and a[size(x0 + at)] == b[size(y0 + at - k)]:
+                at += 1
+            far[size(k + most)] = at
+            # The end, or the farthest place from which to go on.
+            if at <= across and at - k <= down and at + at - k > x + y:
+                x = at
+                y = at - k
+            if at >= across and at - k >= down:
+                found = True
+                break
+            k += 2
+        d += 1
+    const end: (offset, offset) = (x0 + x, y0 + y)
+    # Back from there, a difference at a time.
+    for back in range(d):
+        const e: offset = d - 1 - back
+        const k: offset = x - y
+        mut from_x: offset = 0
+        mut from_y: offset = 0
+        if e > 0:
+            const from_k: offset = k + 1 if k == -e or (k != e and past[size(e)][size(k - 1 + e)] < past[size(e)][size(k + 1 + e)]) else k - 1
+            from_x = past[size(e)][size(from_k + e)]
+            from_y = from_x - from_k
+        while x > from_x and y > from_y:
+            x -= 1
+            y -= 1
+            gone[size(x0 + x)] = False
+            come[size(y0 + y)] = False
+        x = from_x
+        y = from_y
+    return end
+
+# What is in `text` between the first `start` and the next `end`; `None` when either is missing.
+# `""` for `start` is the beginning of the text, and for `end` its end:
+# `between(page, "<title>", "</title>")`.
+manual fn between(text: &str, start: &str, end: &str) -> Optional[str]:
+    const at: Optional[size] = text.find(start)
+    if at is None:
+        return None
+    const rest: str = text[at + len(start):]
+    if end == "":
+        return rest
+    const stop: Optional[size] = rest.find(end)
+    if stop is None:
+        return None
+    return rest[:stop]

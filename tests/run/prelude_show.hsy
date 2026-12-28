@@ -1,0 +1,86 @@
+from io import print
+
+managed enum Mode:
+    Slow
+    Fast
+
+managed struct User:
+    name: str
+    age: i64
+    ratio: f64
+    mode: Mode
+    nick: Optional[str]
+    key: Secret[str]
+
+managed struct Row:
+    id: i64
+    note: str
+    size: Optional[i64]
+
+manual struct Temperature(Show):
+    degrees: f64
+
+    method show(&self) -> str:
+        return f"{self.degrees} C"
+
+managed struct Place:
+    name: str
+    now: Temperature
+    sizes: vector[i64]
+
+managed fn main():
+    rows = [Row(id=1, note="été", size=12), Row(id=200, note="two\nlines\x1b[2J", size=None), Row(id=3, note="long " + "x" + "y" + "z", size=3400)]
+    show(rows)
+    show(rows, width=5)
+    mut none: vector[Row] = []
+    show(none)
+    show(User(name="Al", age=4, ratio=0.5, mode=Mode.Fast, nick="b", key=Secret("hush")))
+    show(Place(name="Lyon", now=Temperature(degrees=21.5), sizes=[1, 2]))
+    show({"cpu": 4, "memory": 16})
+    mut table: vector[dict[str, str]] = [{"id": "2", "k": "x"}, {"id": "1", "extra": "e"}]
+    show(table)
+    show([[1, 20], [300, 4]])
+    show(["a", "b"])
+    show([Temperature(degrees=1.0)])
+    show("text")
+    show(3)
+    bytes = "Hello, world\n".bytes()
+    for i in range(10):
+        bytes.push(250 + i % 6)
+    show(bytes)
+# expect:  id  note           size
+# expect: ---  -------------  ----
+# expect:   1  été              12
+# expect: 200  two lines [2J  None
+# expect:   3  long xyz       3400
+# expect:  id  note   size
+# expect: ---  -----  ----
+# expect:   1  été      12
+# expect: 200  two …  None
+# expect:   3  long…  3400
+# expect: id  note  size
+# expect: --  ----  ----
+# expect: name   Al
+# expect: age    4
+# expect: ratio  0.5
+# expect: mode   Mode.Fast
+# expect: nick   b
+# expect: key    ***
+# expect: name   Lyon
+# expect: now    21.5 C
+# expect: sizes  [1, 2]
+# expect: cpu     4
+# expect: memory  16
+# expect: id  k  extra
+# expect: --  -  -----
+# expect: 2   x
+# expect: 1      e
+# expect:   1  20
+# expect: 300   4
+# expect: a
+# expect: b
+# expect: 1.0 C
+# expect: text
+# expect: 3
+# expect: 00000000  48 65 6c 6c 6f 2c 20 77  6f 72 6c 64 0a fa fb fc  Hello, world....
+# expect: 00000010  fd fe ff fa fb fc fd                              .......

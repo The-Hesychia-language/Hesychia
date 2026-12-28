@@ -1144,7 +1144,8 @@ manual fn check_fits(value: &Value, ty: &Type, span: Span) raises Diagnostic:
         raise Diagnostic(span=span, message=f"this value does not fit in `{shown(ty)}`")
 
 # The `comptime fn`s every module has: `item(T)`, the tests `is_struct`, `is_enum`, `is_int`,
-# `is_float`, `is_optional` and `is_ordered` (`<` compares two of them), and `panic`. A `dict[K, V]` or a `set[T]` holds what its last
+# `is_float`, `is_optional`, `is_ordered` (`<` compares two of them) and `is_shown` (it has a `show`
+# of its own), and `panic`. A `dict[K, V]` or a `set[T]` holds what its last
 # type argument names.
 manual fn builtin_call(tables: &Tables, file: size, callee: &str, args: &vector[Value], span: Span) -> Value raises Located:
     if len(args) == 1:
@@ -1172,7 +1173,9 @@ manual fn builtin_call(tables: &Tables, file: size, callee: &str, args: &vector[
                 if callee == "is_optional":
                     return Value.Bool(ty.kind == Kind.Optional)
                 if callee == "is_ordered":
-                    return Value.Bool(is_ordered(tables, ty))
+                    return Value.Bool(implements(tables, ty, "Order"))
+                if callee == "is_shown":
+                    return Value.Bool(implements(tables, ty, "Show"))
             case Value.Str(message):
                 if callee == "panic":
                     raise error(file, span, message.copy())
@@ -1182,9 +1185,9 @@ manual fn builtin_call(tables: &Tables, file: size, callee: &str, args: &vector[
         raise error(file, span, "`item` takes one type")
     raise error(file, span, f"`{callee}` cannot be called at compile time")
 
-manual fn is_ordered(tables: &Tables, ty: &Type) -> bool:
+manual fn implements(tables: &Tables, ty: &Type, name: &str) -> bool:
     for id in range(len(tables.traits)):
-        if tables.traits[id].module is None and tables.traits[id].name == "Order":
+        if tables.traits[id].module is None and tables.traits[id].name == name:
             return satisfies(tables, ty, id)
     return False
 

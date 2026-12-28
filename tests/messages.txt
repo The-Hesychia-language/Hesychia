@@ -1589,9 +1589,9 @@ error: `values` is lent to a thread with `&mut` until the end of the `scope`
    = hint: use it after the `with` block
 == tests/fail/secret_type.hsy
 error: a `Secret` holds a `str` or a `vector[u8]`
-    --> <stdlib>/prelude.hsy:1292:13
+    --> <stdlib>/prelude.hsy:1302:13
      |
-1292 |             comptime assert(False, "a `Secret` holds a `str` or a `vector[u8]`")
+1302 |             comptime assert(False, "a `Secret` holds a `str` or a `vector[u8]`")
      |             ^^^^^^^^
 == tests/fail/select_limit_else.hsy
 error: a `select` with `else` does not wait
@@ -1634,6 +1634,12 @@ error: `Box` cannot be sliced
 6 |     const part: Box = b[0:1]
   |                        ^^^^^
   = hint: a struct gets `c[a:b]` from the trait `Slice`
+== tests/fail/sorted_not_comparable.hsy
+error: these items cannot be compared
+    --> <stdlib>/prelude.hsy:1459:13
+     |
+1459 |             comptime assert(False, "these items cannot be compared")
+     |             ^^^^^^^^
 == tests/fail/spawn_reference.hsy
 error: `&vector[i32]` is a reference, which cannot go to another thread
  --> tests/fail/spawn_reference.hsy:8:42
