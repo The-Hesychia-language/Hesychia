@@ -469,6 +469,57 @@ max(v)
 sum(v)
 ```
 
+### Sort, group and count
+On a list of values, or of structs with `by=` and the name of a field.
+```python
+for user in sorted(users, by="age", reverse=True):      # a sorted copy
+    print(user.name)
+
+for word, times in tally(words):                        # the most frequent first
+    print(f"{word} {times}")
+
+cities = group(users, by="city")                        # {"Lyon": [...], "Paris": [...]}
+once = unique(users, by="email")                        # the first of each
+for part in batches(users, 100):                        # lists of 100
+    db.insert("users", part)
+```
+
+### Show anything
+```python
+show(users)      # a table, a column for each field
+show(config)     # one field to a line
+show(data)       # bytes, in hexadecimal and as text
+```
+
+### Ask a question
+```python
+name = ask("Your name? ")
+age = ask[i64]("Your age? ", default=18)     # again until it is a number
+if ask[bool]("Go on? "):                     # y or n
+    word = ask("Password? ", hidden=True)
+```
+When nobody can answer, as in a task that cron starts, the default is given; without one, `IoError` is raised.
+
+### Show progress
+```python
+for i in range(len(files)):
+    copy(files[i])
+    progress(i + 1, len(files), "Copying")   # Copying [############------------]  50%  3 s left
+```
+
+### Compare two texts
+Line by line; two lists too, item by item.
+```python
+d = diff(old, new)
+if not d.same():
+    print(f"{d}")                            # - the lines gone, + the lines added
+```
+
+### Take a part of a text
+```python
+title = between(page, "<title>", "</title>")  # None if it is not there
+```
+
 ---
 
 ## 7. Optional values

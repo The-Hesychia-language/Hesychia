@@ -32,6 +32,7 @@ managed fn main():
 
 | Domain | Modules |
 | --- | --- |
+| Without an import | lists (`sorted`, `group`, `tally`, `unique`, `batches`), scripts (`show`, `ask`, `progress`, `diff`, `between`) |
 | Files and system | `io`, `fs`, `archive`, `os`, `term`, `time`, `math`, `stats`, `u256`, `log`, `random`, `mem`, `thread` |
 | Text and data | `json`, `csv`, `sql`, `sqlite`, `toml`, `yaml`, `re`, `scan`, `html`, `args` |
 | Network | `http`, `net`, `url` |
