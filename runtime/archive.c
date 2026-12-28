@@ -120,12 +120,8 @@ uint32_t hsy_zip_crc(const uint8_t* data, size_t n) {
 int32_t hsy_zip_look(const char* path, uint32_t* mode);
 int32_t hsy_zip_look(const char* path, uint32_t* mode) {
     struct stat st;
-#ifdef _WIN32
+    if (hsy_path_kind(path) == 3) { *mode = 0777; return 2; }
     if (stat(path, &st) != 0) return -1;
-#else
-    if (lstat(path, &st) != 0) return -1;
-    if (S_ISLNK(st.st_mode)) { *mode = 0777; return 2; }
-#endif
     *mode = (uint32_t)st.st_mode & 0777;
     return S_ISREG(st.st_mode) ? 0 : S_ISDIR(st.st_mode) ? 1 : 3;
 }
@@ -139,33 +135,6 @@ int32_t hsy_zip_same(const char* a, const char* b) {
 #else
     struct stat x, y;
     return stat(a, &x) == 0 && stat(b, &y) == 0 && x.st_dev == y.st_dev && x.st_ino == y.st_ino;
-#endif
-}
-
-/* Where the link at `path` leads, the caller's to free; NULL when it cannot be read. */
-char* hsy_zip_target(const char* path);
-char* hsy_zip_target(const char* path) {
-#ifdef _WIN32
-    (void)path;
-    return NULL;
-#else
-    char text[4096];
-    ssize_t n = readlink(path, text, sizeof text - 1);
-    if (n < 0) return NULL;
-    text[n] = 0;
-    return strdup(text);
-#endif
-}
-
-/* Makes a link at `path`, which must be free. */
-int32_t hsy_zip_link(const char* target, const char* path);
-int32_t hsy_zip_link(const char* target, const char* path) {
-#ifdef _WIN32
-    (void)target;
-    (void)path;
-    return -1;
-#else
-    return symlink(target, path);
 #endif
 }
 

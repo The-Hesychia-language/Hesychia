@@ -62,6 +62,29 @@ const uint8_t* hsy_error_text(void);
 uint8_t* hsy_stream(int which) { return (uint8_t*)(which == 0 ? stdin : which == 1 ? stdout : stderr); }
 const uint8_t* hsy_error_text(void) { return (const uint8_t*)strerror(errno); }
 
+/* The date of `t`, in seconds since 1970, where this computer is: its year, month, day, hour,
+   minute and second, in `out`; 0 when it worked. */
+int hsy_local_time(int64_t t, int64_t* out);
+int hsy_local_time(int64_t t, int64_t* out) {
+    struct tm d;
+    int64_t years = 0;
+#ifdef _WIN32
+    /* Windows reads no date before 1970: the same one, 400 years later or more, as the calendar
+       repeats itself. */
+    while (t < 86400) { t += 12622780800; years += 400; }
+    __time64_t at = t;
+    _tzset();
+    if (_localtime64_s(&d, &at) != 0) return -1;
+#else
+    time_t at = (time_t)t;
+    tzset();
+    if (!localtime_r(&at, &d)) return -1;
+#endif
+    out[0] = d.tm_year + 1900 - years; out[1] = d.tm_mon + 1; out[2] = d.tm_mday;
+    out[3] = d.tm_hour; out[4] = d.tm_min; out[5] = d.tm_sec;
+    return 0;
+}
+
 /* A float written with `precision` digits, for the formats of f-strings; read at once. */
 const uint8_t* hsy_format_float(double x, int32_t precision, bool exponent);
 const uint8_t* hsy_format_float(double x, int32_t precision, bool exponent) {
@@ -74,6 +97,7 @@ const uint8_t* hsy_format_float(double x, int32_t precision, bool exponent) {
 /* `fopen`, for a file the programs started by this one do not inherit. */
 FILE* hsy_open(const char* path, const char* mode);
 #ifdef _WIN32
+#include <direct.h>
 #include <io.h>
 __declspec(dllimport) int __stdcall SetHandleInformation(void* handle, unsigned long mask, unsigned long flags);
 static void hsy_keep_to_self(FILE* f) { SetHandleInformation((void*)_get_osfhandle(_fileno(f)), 1, 0); }
@@ -87,24 +111,94 @@ FILE* hsy_open(const char* path, const char* mode) {
     return f;
 }
 
+/* What a path is, for `fs.kind`: 1 a file, 2 a folder, 3 a link, 0 nothing; links are not followed. */
+int hsy_path_kind(const char* path);
+/* The path a link leads to, to free; NULL when `path` is not one. */
+char* hsy_read_link(const char* path);
+/* Makes at `path`, which must be free, a link to `target`, which is a `folder` or not (Windows
+   asks): 0 when it worked, 1 when Windows does not let this program make links, -1 otherwise. */
+int hsy_make_link(const char* target, const char* path, int folder);
+/* Gives a path its permissions: 0 when it worked, 1 when the system has no such permissions. */
+int hsy_set_mode(const char* path, uint32_t mode);
+
 /* Removes a file. Windows refuses for one marked read-only, as Git marks its own, where other
    systems look at the folder's permissions alone: the mark is taken off first. */
 int hsy_remove(const char* path);
 int hsy_remove(const char* path) {
 #ifdef _WIN32
     if (remove(path) == 0) return 0;
+    /* A link to a folder is removed as a folder is, and what it leads to is kept. */
+    if (hsy_path_kind(path) == 3) return _rmdir(path);
     if (errno != EACCES || _chmod(path, 0600) != 0) return -1;
 #endif
     return remove(path);
 }
 
-/* What a path is, for `fs.kind`: 1 a file, 2 a folder, 3 a link, 0 nothing; links are not followed. */
-int hsy_path_kind(const char* path);
 /* Whether `path` is a file, links followed: 1 when it is, for `os.which`. */
 int hsy_is_file(const char* path);
 #ifdef _WIN32
 #include <sys/stat.h>
+struct _SECURITY_ATTRIBUTES;
+struct _OVERLAPPED;
+__declspec(dllimport) unsigned long __stdcall GetLastError(void);
+__declspec(dllimport) unsigned long __stdcall GetFileAttributesA(const char* path);
+__declspec(dllimport) void* __stdcall CreateFileA(const char* path, unsigned long access, unsigned long share, struct _SECURITY_ATTRIBUTES* security, unsigned long how, unsigned long flags, void* like);
+__declspec(dllimport) int __stdcall DeviceIoControl(void* file, unsigned long code, void* in, unsigned long in_size, void* out, unsigned long out_size, unsigned long* got, struct _OVERLAPPED* later);
+__declspec(dllimport) int __stdcall CloseHandle(void* file);
+__declspec(dllimport) int __stdcall WideCharToMultiByte(unsigned int page, unsigned long flags, const wchar_t* text, int count, char* out, int room, const char* other, int* used);
+__declspec(dllimport) unsigned char __stdcall CreateSymbolicLinkA(const char* path, const char* target, unsigned long flags);
+char* hsy_read_link(const char* path) {
+    /* FILE_ATTRIBUTE_REPARSE_POINT: most files are told apart by it, without being opened. */
+    unsigned long marks = GetFileAttributesA(path);
+    if (marks == 0xffffffffu) { errno = ENOENT; return NULL; }
+    if (!(marks & 0x400u)) { errno = EINVAL; return NULL; }
+    /* OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (folders too) and FILE_FLAG_OPEN_REPARSE_POINT
+       (the link itself), shared with all; then FSCTL_GET_REPARSE_POINT. */
+    void* file = CreateFileA(path, 0, 7, NULL, 3, 0x02000000u | 0x00200000u, NULL);
+    if (file == (void*)(intptr_t)-1) { errno = EACCES; return NULL; }
+    /* The tag (4 bytes), two sizes (2 each), then where the text to show starts and its size
+       (at 12 and 14); the texts from 20 in a link, whose flags come before, from 16 in a junction. */
+    static __thread uint8_t data[16384];
+    unsigned long got = 0;
+    int worked = DeviceIoControl(file, 0x000900A8u, NULL, 0, data, sizeof data, &got, NULL);
+    CloseHandle(file);
+    uint32_t tag = 0;
+    uint16_t place[4] = { 0, 0, 0, 0 };
+    if (worked && got >= 20) { memcpy(&tag, data, 4); memcpy(place, data + 8, 8); }
+    size_t texts = tag == 0xA000000Cu ? 20 : 16;
+    if (tag != 0xA000000Cu && tag != 0xA0000003u) { errno = EINVAL; return NULL; }
+    /* Without a text to show, the one the system follows. */
+    size_t at = texts + (place[3] ? place[2] : place[0]), count = place[3] ? place[3] : place[1];
+    if (count == 0 || at + count > got) { errno = EINVAL; return NULL; }
+    /* CP_UTF8. */
+    int room = WideCharToMultiByte(65001, 0, (const wchar_t*)(data + at), (int)(count / 2), NULL, 0, NULL, NULL);
+    char* out = (char*)malloc((size_t)room + 1);
+    if (!out) return NULL;
+    WideCharToMultiByte(65001, 0, (const wchar_t*)(data + at), (int)(count / 2), out, room, NULL, NULL);
+    out[room] = 0;
+    return out;
+}
+int hsy_make_link(const char* target, const char* path, int folder) {
+    /* SYMBOLIC_LINK_FLAG_DIRECTORY, and _ALLOW_UNPRIVILEGED_CREATE: allowed in developer mode. */
+    if (CreateSymbolicLinkA(path, target, (folder ? 1u : 0u) | 2u)) return 0;
+    switch (GetLastError()) {
+        case 1314: return 1;                        /* a right this program does not have */
+        case 2: case 3: errno = ENOENT; break;
+        case 80: case 183: errno = EEXIST; break;
+        default: errno = EACCES; break;
+    }
+    return -1;
+}
+int hsy_set_mode(const char* path, uint32_t mode) {
+    /* Only a mark `read-only`, on files. */
+    if (hsy_path_kind(path) == 0) { errno = ENOENT; return -1; }
+    if ((mode != 0444 && mode != 0666) || (GetFileAttributesA(path) & 0x10u)) return 1;
+    return _chmod(path, mode == 0444 ? _S_IREAD : _S_IREAD | _S_IWRITE);
+}
 int hsy_path_kind(const char* path) {
+    char* target = hsy_read_link(path);
+    free(target);
+    if (target) return 3;
     struct _stat64 st;
     if (_stat64(path, &st) != 0) return 0;
     return (st.st_mode & _S_IFDIR) ? 2 : 1;
@@ -115,6 +209,22 @@ int hsy_is_file(const char* path) {
 }
 #else
 #include <sys/stat.h>
+#include <unistd.h>
+char* hsy_read_link(const char* path) {
+    /* The size `lstat` gives is 0 on some file systems, such as /proc: grown until it fits. */
+    for (size_t room = 256; room <= 1048576; room *= 2) {
+        char* out = (char*)malloc(room);
+        if (!out) return NULL;
+        ssize_t n = readlink(path, out, room);
+        if (n >= 0 && (size_t)n < room) { out[n] = 0; return out; }
+        free(out);
+        if (n < 0) return NULL;
+    }
+    errno = ENAMETOOLONG;
+    return NULL;
+}
+int hsy_make_link(const char* target, const char* path, int folder) { (void)folder; return symlink(target, path); }
+int hsy_set_mode(const char* path, uint32_t mode) { return chmod(path, (mode_t)mode); }
 int hsy_path_kind(const char* path) {
     struct stat st;
     if (lstat(path, &st) != 0) return 0;
@@ -141,12 +251,11 @@ int hsy_dir_close(void* folder) { return closedir((DIR*)folder); }
 
 /* What the file system knows of a file, for `fs.stat`, in `out`: its size, its kind (1 a
    file, 2 a folder, 3 a link), then the seconds and nanoseconds of its modification, its
-   access, its last change of information and its creation, and whether these last two are
-   known. Links are followed unless `follow` is 0. 0 when it worked, -1 with `errno` set. */
+   access, its last change of information and its creation, whether these last two are
+   known, and its permissions (-1 for none). Links are followed unless `follow` is 0. 0 when it worked, -1 with `errno` set. */
 int hsy_stat(const char* path, int follow, int64_t* out);
 #if defined(_WIN32)
 int hsy_stat(const char* path, int follow, int64_t* out) {
-    (void)follow;
     struct _stat64 st;
     if (_stat64(path, &st) != 0) return -1;
     out[0] = (int64_t)st.st_size;
@@ -156,7 +265,8 @@ int hsy_stat(const char* path, int follow, int64_t* out) {
     /* Windows has no change time; its st_ctime is the creation. */
     out[6] = 0; out[7] = 0;
     out[8] = (int64_t)st.st_ctime; out[9] = 0;
-    out[10] = 0; out[11] = 1;
+    out[10] = 0; out[11] = 1; out[12] = -1;
+    if (!follow && hsy_path_kind(path) == 3) out[1] = 3;
     return 0;
 }
 #else
@@ -166,6 +276,7 @@ int hsy_stat(const char* path, int follow, int64_t* out) {
 #include <sys/syscall.h>
 #endif
 static void hsy_stat_common(const struct stat* st, int64_t* out) {
+    out[12] = st->st_mode & 07777;
     out[0] = (int64_t)st->st_size;
     out[1] = S_ISLNK(st->st_mode) ? 3 : S_ISDIR(st->st_mode) ? 2 : 1;
 #if defined(__APPLE__)
@@ -204,7 +315,7 @@ int hsy_stat(const char* path, int follow, int64_t* out) {
         out[4] = sx.atime.tv_sec; out[5] = sx.atime.tv_nsec;
         out[6] = sx.ctime.tv_sec; out[7] = sx.ctime.tv_nsec;
         out[8] = sx.btime.tv_sec; out[9] = sx.btime.tv_nsec;
-        out[10] = 1; out[11] = (sx.mask & 0x800u) ? 1 : 0;
+        out[10] = 1; out[11] = (sx.mask & 0x800u) ? 1 : 0; out[12] = sx.mode & 07777;
         return 0;
     }
     /* An older kernel, or a sandbox that refuses statx: plain stat. */
@@ -243,7 +354,6 @@ uint8_t* hsy_real_path(const char* path);
 #include <io.h>
 #include <fcntl.h>
 __declspec(dllimport) int __stdcall MoveFileExA(const char* from, const char* to, unsigned long flags);
-__declspec(dllimport) unsigned long __stdcall GetLastError(void);
 /* Moves with MoveFileExA, its error turned into `errno` for `hsy_error_text`. */
 static int hsy_move_file(const char* from, const char* to, unsigned long flags) {
     if (MoveFileExA(from, to, flags)) return 0;

@@ -51,10 +51,6 @@ priv extern fn c_crc(data: ptr[u8], count: size) -> u32
 priv extern fn c_look(path: ptr[u8], mode: ptr[u32]) -> i32
 @symbol("hsy_zip_same")
 priv extern fn c_same(a: ptr[u8], b: ptr[u8]) -> i32
-@symbol("hsy_zip_target")
-priv extern fn c_target(path: ptr[u8]) -> Optional[ptr[u8]]
-@symbol("hsy_zip_link")
-priv extern fn c_link(target: ptr[u8], path: ptr[u8]) -> i32
 @symbol("hsy_zip_finish")
 priv extern fn c_finish(path: ptr[u8], mode: u32, modified: f64)
 @symbol("free")
@@ -478,8 +474,7 @@ manual fn extract(path: &str, into: &str, overwrite: bool = False, limit: size =
         if held.items[i].entry.kind == Kind.Link:
             if overwrite and look(&places[i])[0] >= 0:
                 check fs.remove(&places[i])
-            if c_link(held.items[i].entry.target.to_c(), places[i].to_c()) != 0:
-                raise ArchiveError(path=held.items[i].entry.path.copy(), reason="the link could not be made")
+            check fs.link(&places[i], &held.items[i].entry.target)
     for back in range(len(held.items)):
         const i: size = len(held.items) - 1 - back
         if held.items[i].entry.kind == Kind.Dir:
@@ -510,7 +505,7 @@ priv manual fn planned(items: &vector[Item], into: &str, overwrite: bool, limit:
             if not stays(&entry):
                 raise ArchiveError(path=entry.path.copy(), reason=f"a link to `{entry.target}`, which may lead out of the folder")
             comptime if target.os == "windows":
-                raise ArchiveError(path=entry.path.copy(), reason=f"a link to `{entry.target}`: Windows has none that a program may make")
+                raise ArchiveError(path=entry.path.copy(), reason=f"a link to `{entry.target}`: links are not extracted on Windows")
             links.add(place.copy())
         if items[i].same_as != "":
             const other: str = check within(into, &items[i].same_as)
@@ -607,12 +602,9 @@ priv manual fn gather(from_path: &str, name: &str, archive: &str, items: &mut ve
         return
     mut item: Item = Item(entry=Entry(path=name.copy(), kind=Kind.File, size=0, modified=info.modified, target=""), mode=mode, at=0, count=0)
     if kind == 2:
-        const held: Optional[ptr[u8]] = c_target(from_path.to_c())
-        if held is None:
-            raise ArchiveError(path=from_path.copy(), reason="this link cannot be read")
         item.entry.kind = Kind.Link
-        item.entry.target = str.from_c(held)
-        c_free(held)
+        const goal: str = check fs.read_link(from_path)
+        item.entry.target = goal.replace("\\", "/") if target.os == "windows" else goal
     elif kind == 1:
         item.entry.kind = Kind.Dir
     if name != "":
