@@ -1,8 +1,12 @@
 # fs: files and folders, named by their path.
 
 from io import File, IoError, from_handle
+import csv
+import json
 import os
 import random
+import toml
+import yaml
 
 @symbol("hsy_open")
 priv extern fn c_fopen(path: ptr[u8], mode: ptr[u8]) -> Optional[ptr[u8]]
@@ -1028,3 +1032,64 @@ manual fn join_within(folder: &str, path: &str) -> str raises IoError:
     for part in kept:
         joined = join(&joined, &part)
     return joined
+
+# --- values in files ----------------------------------------------------------------------
+
+# What the file at `path` holds: its text, or with `fs.load[Config]("config.yaml")` a `Config`, read
+# in the format its name says: `.json`, `.toml`, `.yaml` or `.yml`, and `.csv` for a list,
+# `fs.load[vector[User]]("users.csv")`. `T` is anything `json.parse` reads. The text may be in UTF-8,
+# UTF-16 or Windows-1252, as `csv.decode` reads it. What does not fit raises an `IoError` that says
+# where: "line 3: expected a number", "users[2].age: missing".
+manual fn load[T = str](path: &str) -> T raises IoError:
+    const text: str = csv.decode(&check read_bytes(path))
+    comptime if T == str:
+        return text
+    else:
+        try:
+            if extension(path, "json"):
+                return check json.parse[T](&text)
+            if extension(path, "yaml") or extension(path, "yml"):
+                return check yaml.parse[T](&text)
+            if extension(path, "toml"):
+                return check toml.parse[T](&text)
+            if extension(path, "csv"):
+                return check csv.read_as[T](&text)
+        except json.JsonError as e:
+            raise misread(path, e.line, &e.reason)
+        except yaml.YamlError as e:
+            raise misread(path, e.line, &e.reason)
+        except toml.TomlError as e:
+            raise misread(path, e.line, &e.reason)
+        except csv.CsvError as e:
+            raise misread(path, e.line, &(e.reason.copy() if e.column == "" else f"{e.column}: {e.reason}"))
+        raise unknown_format(path)
+
+# Writes `value` as the whole content of the file at `path`, as `write_bytes` does: a text as it is,
+# anything else in the format the name says, as `load` reads it.
+manual fn save[T](path: &str, value: &T) raises IoError:
+    mut text: str = ""
+    comptime if T == str:
+        text = value.copy()
+    else:
+        try:
+            if extension(path, "json"):
+                text = json.to_text(value, indent=2) + "\n"
+            elif extension(path, "yaml") or extension(path, "yml"):
+                text = yaml.to_text(value)
+            elif extension(path, "toml"):
+                text = check toml.to_text(value)
+            elif extension(path, "csv"):
+                text = check csv.write_as(value)
+            else:
+                raise unknown_format(path)
+        except toml.TomlError as e:
+            raise misread(path, 0, &e.reason)
+        except csv.CsvError as e:
+            raise misread(path, 0, &(e.reason.copy() if e.column == "" else f"{e.column}: {e.reason}"))
+    check write_bytes(path, &text.bytes())
+
+priv manual fn misread(path: &str, line: size, reason: &str) -> IoError:
+    return IoError(path=path.copy(), reason=reason.copy() if line == 0 else f"line {line}: {reason}")
+
+priv manual fn unknown_format(path: &str) -> IoError:
+    return IoError(path=path.copy(), reason="the name says no format: `.json`, `.toml`, `.yaml` or `.csv`")

@@ -1,0 +1,140 @@
+from io import print, IoError
+import fs
+import json
+
+managed enum Mode:
+    Fast
+    DryRun
+
+managed struct Server:
+    name: str
+    port: i64
+    tags: vector[str] = []
+
+managed struct Config:
+    title: str
+    ratio: f64
+    mode: Mode
+    debug: bool
+    servers: vector[Server]
+    limits: dict[str, i64]
+    note: Optional[str]
+    extra: Optional[json.Value]
+
+managed struct User:
+    name: str
+    age: i64
+    admin: bool
+
+managed fn same(folder: str, name: str, config: Config):
+    path = fs.join(folder, name)
+    fs.save(path, config)
+    back = fs.load[Config](path)
+    print(f"{name}: {json.to_text(back) == json.to_text(config)}")
+
+managed fn refused(path: str):
+    try:
+        print(f"{fs.load[vector[User]](path)}")
+    except IoError as e:
+        print(e.reason)
+
+managed fn main():
+    scratch = fs.temp_dir()
+    folder = scratch.path()
+    config = Config(title="a \"b\"\n\\ é", ratio=2.0, mode=Mode.DryRun, debug=True, servers=[Server(name="web", port=80, tags=["x", "y"]), Server(name="db", port=5432)], limits={"cpu": 4, "a.b": 2, "": 0}, note=None, extra=None)
+    for name in ["c.json", "c.yaml", "c.YML", "c.toml"]:
+        same(folder, name, config)
+    config.extra = json.parse("{\"deep\": {\"list\": [1, 2.5, {\"k\": [true]}], \"empty\": {}}}")
+    config.note = "here"
+    same(folder, "d.toml", config)
+    print(fs.load(fs.join(folder, "d.toml")))
+
+    users = [User(name="Zoé, \"Z\"", age=31, admin=True), User(name="Al", age=4, admin=False)]
+    table = fs.join(folder, "users.csv")
+    fs.save(table, users)
+    print(fs.load(table))
+    for user in fs.load[vector[User]](table):
+        print(f"{user.name} {user.age} {user.admin}")
+    print(f"{fs.load[vector[dict[str, str]]](table)[1]["name"]}")
+    print(f"{len(fs.load[vector[vector[str]]](table))}")
+    # The separator of a French Excel, and its encoding.
+    bytes = "name;age;admin\r\nZo#;31;true\r\n".bytes()
+    bytes[18] = 0xe9
+    fs.write_bytes(table, bytes)
+    print(fs.load[vector[User]](table)[0].name)
+
+    text = fs.join(folder, "notes.md")
+    fs.save(text, "# Notes\n")
+    print(fs.load(text))
+    refused(text)
+    refused(fs.join(folder, "none.json"))
+    fs.save(table, "name,age,admin\nAl,four,true\n")
+    refused(table)
+    bad = fs.join(folder, "bad.json")
+    fs.save(bad, "[\n{\"name\": \"Al\",,}]")
+    refused(bad)
+    fs.save(bad, "[{\"name\": \"Al\", \"admin\": true}]")
+    refused(bad)
+    # What a table does not hold.
+    try:
+        fs.save(table, config)
+    except IoError as e:
+        print(e.reason)
+    try:
+        fs.save(table, config.servers)
+    except IoError as e:
+        print(e.reason)
+    try:
+        fs.save(fs.join(folder, "l.toml"), [1, 2])
+    except IoError as e:
+        print(e.reason)
+# expect: c.json: True
+# expect: c.yaml: True
+# expect: c.YML: True
+# expect: c.toml: True
+# expect: d.toml: True
+# expect: title = "a \"b\"\n\\ é"
+# expect: ratio = 2.0
+# expect: mode = "dry-run"
+# expect: debug = true
+# expect: note = "here"
+# expect: 
+# expect: [[servers]]
+# expect: name = "web"
+# expect: port = 80
+# expect: tags = ["x", "y"]
+# expect: 
+# expect: [[servers]]
+# expect: name = "db"
+# expect: port = 5432
+# expect: tags = []
+# expect: 
+# expect: [limits]
+# expect: cpu = 4
+# expect: "a.b" = 2
+# expect: "" = 0
+# expect: 
+# expect: [extra.deep]
+# expect: list = [1, 2.5, { k = [true] }]
+# expect: 
+# expect: [extra.deep.empty]
+# expect: 
+# expect: name,age,admin
+# expect: "Zoé, ""Z""",31,true
+# expect: Al,4,false
+# expect: 
+# expect: Zoé, "Z" 31 True
+# expect: Al 4 False
+# expect: Al
+# expect: 3
+# expect: Zoé
+# expect: # Notes
+# expect: 
+# expect: the name says no format: `.json`, `.toml`, `.yaml` or `.csv`
+# expect: No such file or directory
+# expect: line 2: age: `four`: not a whole number
+# expect: line 2: expected a key in quotes
+# expect: [0].age: missing
+# expect: a table is written from a list of structs, `vector[User]`
+# expect: tags: a table has only texts, numbers, `bool` and enums in its cells
+# expect: a TOML document is a table: a struct or a `dict`
