@@ -50,6 +50,10 @@ managed fn main():
     fs.set_mode(file, 0o666)
     fs.write_bytes(file, "v43".bytes(), atomic=False)
     print(str.from_any_bytes(fs.read_bytes(file)))
+    # A file marked read-only is removed all the same.
+    fs.set_mode(file, 0o444)
+    fs.remove(file)
+    print(f"{fs.exists(file)}")
 # expect: releases/42
 # expect: v42
 # expect: True Kind.Dir Kind.Link
@@ -63,3 +67,4 @@ managed fn main():
 # expect: mode: refused
 # expect: mode: refused
 # expect: v43
+# expect: False

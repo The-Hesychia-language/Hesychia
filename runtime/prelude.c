@@ -196,9 +196,13 @@ int hsy_set_mode(const char* path, uint32_t mode) {
     return _chmod(path, mode == 0444 ? _S_IREAD : _S_IREAD | _S_IWRITE);
 }
 int hsy_path_kind(const char* path) {
+    /* Not being a link is no error: `hsy_remove` reads its own after this. */
+    int before = errno;
     char* target = hsy_read_link(path);
+    int link = target != NULL;
     free(target);
-    if (target) return 3;
+    errno = before;
+    if (link) return 3;
     struct _stat64 st;
     if (_stat64(path, &st) != 0) return 0;
     return (st.st_mode & _S_IFDIR) ? 2 : 1;
