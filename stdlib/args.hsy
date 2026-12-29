@@ -85,9 +85,10 @@ priv manual fn is_flag[F](_slot: &F) -> bool:
 priv manual fn is_number(word: &str) -> bool:
     return byte_len(word) > 1 and word.byte(1) >= 48 and word.byte(1) <= 57
 
-# Sorts the words from `start` on. `flags` are the options that take no value, and `shorts`
+# Sorts the words from `start` on. `flags` are the options that take no value, `valued` those that
+# take one: any other is refused here, before it takes the word after it. `shorts`
 # gives the option that each one-letter option stands for: "-v" for "--verbose".
-priv manual fn sort_out(words: &vector[str], start: size, flags: &vector[str], shorts: &dict[str, str]) -> Words raises ArgsError:
+priv manual fn sort_out(words: &vector[str], start: size, flags: &vector[str], valued: &vector[str], shorts: &dict[str, str]) -> Words raises ArgsError:
     mut sorted: Words = Words(options=dict[str, vector[str]](), others=[], next=0)
     mut plain: bool = False
     mut i: size = start
@@ -111,6 +112,8 @@ priv manual fn sort_out(words: &vector[str], start: size, flags: &vector[str], s
             if equal is not None:
                 name = word[:equal]
                 value = word[equal + 1:]
+            if not flags.contains(&name) and not valued.contains(&name):
+                raise ArgsError(reason=f"unknown option `{name}`")
             if flags.contains(&name):
                 if value is not None:
                     raise ArgsError(reason=f"`{name}` takes no value")
@@ -132,9 +135,10 @@ priv manual fn convert[F](slot: &mut F, text: &str, shown: &str) raises ArgsErro
         slot = text.copy()
     elif is_int(F):
         try:
-            const fit: Optional[F] = F.checked(check i64(text))
+            const value: i128 = check i128(text)
+            const fit: Optional[F] = F.checked(value)
             if fit is None:
-                raise ArgsError(reason=f"{shown}: `{text}`: too large")
+                raise ArgsError(reason=f"{shown}: `{text}`: {"too small" if value < 0 else "too large"}")
             slot = fit
         except ParseError as e:
             raise ArgsError(reason=f"{shown}: `{text}`: {e.reason}")
@@ -184,11 +188,16 @@ priv manual fn holds_optional[F](_slot: &F) -> bool:
     else:
         return False
 
-# What is left once every field has taken its part is not understood.
+# Whether the field `slot` is an option followed by its value: neither a flag, nor a word that must
+# be given, nor the list of the words left over.
+priv manual fn is_valued[F](slot: &F, has_default: bool) -> bool:
+    comptime if F == bool or F == vector:
+        return False
+    else:
+        return has_default or holds_optional(slot)
+
+# A word left once every field has taken its part is not understood.
 priv manual fn finish(words: &Words) raises ArgsError:
-    const unknown: vector[str] = words.options.keys()
-    if len(unknown) > 0:
-        raise ArgsError(reason=f"unknown option `{unknown[0]}`")
     if words.next < len(words.others):
         raise ArgsError(reason=f"unexpected `{words.others[words.next]}`")
 
@@ -196,6 +205,7 @@ priv manual fn finish(words: &Words) raises ArgsError:
 # the words after the program's name.
 manual fn parse[T](words: &vector[str]) -> T raises ArgsError:
     mut flags: vector[str] = []
+    mut valued: vector[str] = []
     mut shorts: dict[str, str] = dict()
     comptime if is_enum(T):
         if len(words) == 0:
@@ -206,7 +216,9 @@ manual fn parse[T](words: &vector[str]) -> T raises ArgsError:
                 comptime for f in fields(v):
                     if is_flag(&field(made, f)):
                         flags.push(option_of(f.name))
-                mut sorted: Words = check sort_out(words, 1, &flags, &shorts)
+                    elif is_valued(&field(made, f), f.has_default):
+                        valued.push(option_of(f.name))
+                mut sorted: Words = check sort_out(words, 1, &flags, &valued, &shorts)
                 comptime for f in fields(v):
                     check take(&mut field(made, f), f.name, f.has_default, &mut sorted)
                 check finish(&sorted)
@@ -217,9 +229,11 @@ manual fn parse[T](words: &vector[str]) -> T raises ArgsError:
         comptime for f in fields(T):
             if is_flag(&field(made, f)):
                 flags.push(option_of(f.name))
+            elif is_valued(&field(made, f), f.has_default):
+                valued.push(option_of(f.name))
             if byte_len(f.decorator("short")) > 0:
                 shorts[f"-{f.decorator("short")}"] = option_of(f.name)
-        mut sorted: Words = check sort_out(words, 0, &flags, &shorts)
+        mut sorted: Words = check sort_out(words, 0, &flags, &valued, &shorts)
         comptime for f in fields(T):
             check take(&mut field(made, f), f.name, f.has_default, &mut sorted)
         check finish(&sorted)
