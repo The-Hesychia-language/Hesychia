@@ -1,0 +1,49 @@
+from io import print
+import args
+import toml
+
+# Whole numbers of every width, options that no field has, and where a value TOML cannot hold is.
+managed struct Options:
+    source: str
+    count: u64 = 3
+    small: u8 = 0
+    wide: i128 = 0
+
+managed struct One:
+    n: u64
+
+managed struct Many:
+    all: vector[One]
+    named: dict[str, One]
+
+managed fn read(words: vector[str]):
+    try:
+        print(f"{args.parse[Options](words)}")
+    except e:
+        print(e.reason)
+
+managed fn write(m: Many):
+    try:
+        print(toml.to_text(m))
+    except e:
+        print(e.reason)
+
+managed fn main():
+    read(["a", "--count", "18446744073709551615", "--wide", "-9223372036854775809"])
+    read(["a", "--count", "-1"])
+    read(["a", "--small", "256"])
+    # An unknown option is told as such, first or last, whatever word it is followed by.
+    read(["--cuont", "a"])
+    read(["a", "--cuont"])
+    read(["--source", "a"])
+    most = One(n=u64("18446744073709551615"))
+    write(Many(all=[One(n=1), most], named={}))
+    write(Many(all=[], named={"x": most}))
+# expect: Options(source='a', count=18446744073709551615, small=0, wide=-9223372036854775809)
+# expect: --count: `-1`: too small
+# expect: --small: `256`: too large
+# expect: unknown option `--cuont`
+# expect: unknown option `--cuont`
+# expect: unknown option `--source`
+# expect: all[1].n: 18446744073709551615 is larger than the integers of TOML
+# expect: named.x.n: 18446744073709551615 is larger than the integers of TOML

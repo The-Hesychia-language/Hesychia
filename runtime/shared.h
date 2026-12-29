@@ -4,10 +4,14 @@ struct hsy_rc {
     uint8_t color;
     uint8_t buffered;
     uint8_t shown;    /* being written by an f-string: a cycle comes back here */
+    uint8_t garbage;  /* being released with the cycle that holds it */
     void (*children)(hsy_rc*, void (*)(hsy_rc*));
     void (*release)(hsy_rc*);
     size_t size;
 };
+/* Given to `children`, asks for the `drop` of each value that holds `shared` ones, instead of a
+   visit: those of a cycle all run before anything of it is released. */
+HSY_UNUSED static void hsy_rc_ended(hsy_rc* s) { (void)s; }
 /* A thread that ends collects the cycles it made: its candidates are its own. */
 static void hsy_shared_exit(void);
 #define HSY_THREAD_END() hsy_shared_exit()

@@ -658,6 +658,14 @@ priv manual fn refused(reason: &str) -> TomlError:
 priv manual fn within(e: &TomlError, part: &str) -> TomlError:
     return TomlError(line=e.line, column=e.column, reason=f"{part}{e.reason}")
 
+# `e` for the caller: its reason starts with ".name" or ": ", and the mark in front goes.
+priv manual fn unmarked(e: &TomlError) -> TomlError:
+    if e.reason.starts_with(": "):
+        return TomlError(line=e.line, column=e.column, reason=e.reason[2:])
+    if e.reason.starts_with("."):
+        return TomlError(line=e.line, column=e.column, reason=e.reason[1:])
+    return TomlError(line=e.line, column=e.column, reason=e.reason.copy())
+
 priv manual fn holds_optional[T](_slot: &T) -> bool:
     comptime if is_optional(T):
         return True
@@ -782,12 +790,7 @@ manual fn parse[T = Value](text: &str) -> T raises TomlError:
         try:
             check fill(&mut out, &value)
         except TomlError as e:
-            # The reason starts with ".name" or ": ": the mark in front goes.
-            if e.reason.starts_with(": "):
-                raise TomlError(line=e.line, column=e.column, reason=e.reason[2:])
-            if e.reason.starts_with("."):
-                raise TomlError(line=e.line, column=e.column, reason=e.reason[1:])
-            raise e
+            raise unmarked(&e)
         return out
 
 # What is written in the file, read as `parse` reads it: `toml.load[Config](f)`.
@@ -803,7 +806,7 @@ priv manual fn as_json(value: &Value) -> json.Value:
         case Value.Text(text):
             return json.Value.Text(text.copy())
         case Value.Int(number):
-            return json.Value.Number(f64(number))
+            return json.Value.I64(number)
         case Value.Float(number):
             return json.Value.Number(number)
         case Value.Bool(flag):
@@ -849,16 +852,16 @@ priv manual fn to_value[T](x: &T) -> Optional[Value] raises TomlError:
     elif T == vector:
         mut items: vector[Value] = []
         for i in range(len(x)):
-            const one: Optional[Value] = check to_value(&x[i])
+            const one: Optional[Value] = check value_at(&x[i], &f"[{i}]")
             if one is None:
-                raise refused("TOML has no `null` to put in a list")
+                raise within(&refused("TOML has no `null` to put in a list"), &f"[{i}]")
             items.push(one)
         return Value.List(items)
     elif T == dict:
         mut entries: dict[str, Value] = dict()
         const names: vector[str] = x.keys()
         for name in &names:
-            const one: Optional[Value] = check to_value(&x[name])
+            const one: Optional[Value] = check value_at(&x[name], &f".{name}")
             if one is not None:
                 entries[name.copy()] = one
         return Value.Table(entries)
@@ -870,14 +873,20 @@ priv manual fn to_value[T](x: &T) -> Optional[Value] raises TomlError:
     elif is_struct(T):
         mut entries: dict[str, Value] = dict()
         comptime for f in fields(T):
-            const one: Optional[Value] = check to_value(&field(x, f))
+            const one: Optional[Value] = check value_at(&field(x, f), &f".{f.name}")
             if one is not None:
                 entries[f.name] = one
         return Value.Table(entries)
     else:
         comptime assert(False, "toml writes texts, numbers, `bool`, structs, enums, `vector`, `dict`, `Optional` and `Value`")
 
-# JSON has one kind of number: a whole one is an integer.
+# `to_value`, for the part `part` of a value: an error says where it is.
+priv manual fn value_at[T](x: &T, part: &str) -> Optional[Value] raises TomlError:
+    try:
+        return check to_value(x)
+    except TomlError as e:
+        raise within(&e, part)
+
 priv manual fn from_json(value: &json.Value) -> Optional[Value] raises TomlError:
     match value:
         case json.Value.Null:
@@ -886,9 +895,11 @@ priv manual fn from_json(value: &json.Value) -> Optional[Value] raises TomlError
             return Value.Text(text.copy())
         case json.Value.Bool(flag):
             return Value.Bool(flag)
+        case json.Value.I64(whole):
+            return Value.Int(whole)
+        case json.Value.U64(whole):
+            raise refused(f"{whole} is larger than the integers of TOML")
         case json.Value.Number(number):
-            if number < 9007199254740992.0 and number > -9007199254740992.0 and number == f64(i64(number)):
-                return Value.Int(i64(number))
             return Value.Float(number)
         case json.Value.List(items):
             return check to_value(items)
@@ -898,7 +909,11 @@ priv manual fn from_json(value: &json.Value) -> Optional[Value] raises TomlError
 # `value` as TOML text: a struct, a `dict` or a `Value.Table`, each table under its `[header]`. A
 # field that is `None` is left out. Anything else, and a list that holds `None`, raises.
 manual fn to_text[T](value: &T) -> str raises TomlError:
-    const made: Optional[Value] = check to_value(value)
+    mut made: Optional[Value] = None
+    try:
+        made = check to_value(value)
+    except TomlError as e:
+        raise unmarked(&e)
     if made is not None:
         match &made:
             case Value.Table(entries):

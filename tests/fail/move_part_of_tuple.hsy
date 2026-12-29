@@ -1,0 +1,9 @@
+manual struct Pair:
+    both: (str, (str, i64))
+
+manual fn first(owned p: Pair) -> str:
+    return p.both[1][0]
+
+manual fn main():
+    _ = first(Pair(both=("a", ("b", 1))))
+# error: cannot move `p.both[1][0]` out of its owner

@@ -328,8 +328,9 @@ manual fn emit_declarations(e: &mut Emitter, bodies: &vector[Body], used: &set[s
         for item in &items:
             match item:
                 case LoweredItem.Extern(x):
-                    if f"hsy_extern_{x.name}" in used and x.name not in externs:
-                        externs.add(x.name.copy())
+                    const c_name: str = x.c_name()
+                    if c_name in used and c_name not in externs:
+                        externs.add(c_name)
                         if x.symbol.starts_with("hsy_case_"):
                             e.types.uses_case = True
                         if x.symbol.starts_with("hsy_arena_"):
@@ -458,7 +459,7 @@ manual fn fn_header(e: &mut Emitter, c_name: &str, f: &FnDecl) -> str:
 
 # Declares a C function under our own name, bound to the real symbol with an asm label.
 manual fn extern_declaration(e: &mut Emitter, x: &ExternFn) -> str:
-    const c_name: str = f"hsy_extern_{x.name}"
+    const c_name: str = x.c_name()
     const sig: Signature = e.signatures[c_name].copy()
     mut names: vector[str] = []
     for p in &x.params:

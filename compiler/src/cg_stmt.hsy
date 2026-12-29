@@ -1004,9 +1004,6 @@ manual fn hoist_parts(e: &mut Emitter, root: ExprId) -> bool:
     const total: size = checks(e, root)
     if total == 0:
         return False
-    mut seen: size = 0
-    if not ordered(e, root, &mut seen, total):
-        return False
     mut walk: Walk = Walk(total=total, seen=0, next=e.temps, dry=False, hoisted=[], count=0)
     walk_children(e, &mut walk, root)
     e.temps = walk.next
@@ -1027,8 +1024,7 @@ manual fn emit_hoisted_while(e: &mut Emitter, cond: ExprId, body: &vector[StmtId
     const total: size = checks(e, cond)
     if total == 0:
         return False
-    mut seen: size = 0
-    if not ordered(e, cond, &mut seen, total) or not needs_hoisting(e, cond, total):
+    if not needs_hoisting(e, cond, total):
         return False
     line(e, "while (1) {")
     e.indent += 1
@@ -1053,8 +1049,7 @@ manual fn emit_hoisted_logic(e: &mut Emitter, op: BinOp, left: ExprId, right: Ex
     const total: size = checks(e, right)
     if total == 0:
         return None
-    mut seen: size = 0
-    if not ordered(e, right, &mut seen, total) or not needs_hoisting(e, right, total):
+    if not needs_hoisting(e, right, total):
         return None
     const out: str = e.out.take()
     const indent: size = e.indent
@@ -1142,35 +1137,6 @@ manual fn any_filling_fails(e: &Emitter, body: &vector[StmtId]) -> bool:
         if filling_fails(e, id):
             return True
     return False
-
-# Whether the order of evaluation can be kept: no part evaluated only sometimes (the right side
-# of `and` / `or`) may come before the last fallible call.
-manual fn ordered(e: &Emitter, id: ExprId, seen: &mut size, total: size) -> bool:
-    match ex(e, id):
-        case ExprKind.Binary(op, left, right):
-            if op == BinOp.And or op == BinOp.Or:
-                const fine: bool = ordered(e, left, seen, total)
-                if fails_here(e, id):
-                    seen += 1
-                    return fine
-                return fine and (seen == total or not calls(e, right))
-        case ExprKind.TernaryOf(cond, yes, no, _):
-            const fine: bool = ordered(e, cond, seen, total)
-            if fails_here(e, id):
-                seen += 1
-                return fine
-            return fine and (seen == total or not (calls(e, yes) or calls(e, no)))
-        case _:
-            pass
-    mut fine: bool = True
-    const listed4: vector[ExprId] = evaluated(e, id)
-    for part in &listed4:
-        if not ordered(e, part, seen, total):
-            fine = False
-            break
-    if fails_here(e, id):
-        seen += 1
-    return fine
 
 # Whether an expression calls anything, where it may or may not be evaluated included.
 manual fn calls(e: &Emitter, id: ExprId) -> bool:
@@ -1312,7 +1278,11 @@ manual fn produces(e: &Emitter, id: ExprId, ty: &Type) -> bool:
     match ex(e, id):
         case ExprKind.CallTo(_, _, _, _) | ExprKind.CallValue(_, _) | ExprKind.Format(_) | ExprKind.Builtin(_, _) | ExprKind.Construct(_) | ExprKind.Tuple(_) | ExprKind.List(_) | ExprKind.Variant(_, _) | ExprKind.CopyOf(_):
             return True
-        case ExprKind.Binary(op, _, _):
+        case ExprKind.Binary(op, _, right):
+            # The right side of `and` / `or`, run only when it has to be, is taken out with the
+            # whole, and so runs in its turn.
+            if op == BinOp.And or op == BinOp.Or:
+                return calls(e, right)
             return op == BinOp.Add and ty.kind == Kind.Str
         case ExprKind.TernaryOf(_, _, _, _):
             return True

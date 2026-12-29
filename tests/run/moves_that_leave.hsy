@@ -1,0 +1,27 @@
+from io import print
+manual struct Bad:
+    why: str
+manual fn keep(owned s: str) -> size:
+    return len(s)
+manual fn give(owned s: str, n: i32) -> str raises Bad:
+    if n > 0:
+        raise Bad(why="w".copy())
+    return s
+manual fn main():
+    mut t: str = "a"
+    for i in range(2):
+        try:
+            const r: str = check give("z", i)
+            const _k: size = keep(t)
+            break
+        except Bad as _e:
+            t = t + "b"
+    mut u: str = "b"
+    const _k: size = keep(u)
+    while True:
+        u = "q"
+        if len(u) > 0:
+            break
+    const _z: size = keep(u)
+    print("end")
+# expect: end

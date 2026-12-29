@@ -88,7 +88,9 @@ int hsy_local_time(int64_t t, int64_t* out) {
 /* A float written with `precision` digits, for the formats of f-strings; read at once. */
 const uint8_t* hsy_format_float(double x, int32_t precision, bool exponent);
 const uint8_t* hsy_format_float(double x, int32_t precision, bool exponent) {
-    static __thread char text[512];
+    /* The largest `f64` has 309 digits, and a format asks for 1000 after the point at most. */
+    static __thread char text[1400];
+    if (x != x) return (const uint8_t*)"nan";
     if (exponent) snprintf(text, sizeof text, "%.*e", (int)precision, x);
     else snprintf(text, sizeof text, "%.*f", (int)precision, x);
     return (const uint8_t*)text;

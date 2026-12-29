@@ -19,12 +19,10 @@ from lsp_query import Hit, hit_at, hover, definition
 from lsp_complete import Item, complete
 from lsp_names import Place
 from lsp_rename import Search, Edits, CannotRename, search, same_file, rename, word_under
-from platform import host
+from platform import VERSION, host
 from lsp_fixes import Fix, fixes
 from lsp_hints import Hint, inlay_hints
 from lsp_signature import Help, signature_help
-
-comptime VERSION: str = "0.2.0"
 
 manual struct Doc:
     path: str
@@ -215,10 +213,8 @@ manual fn number_field(value: &Value, key: &str) -> Optional[u32]:
     if found is None:
         return None
     match &found:
-        case Value.Number(n):
-            if n < 0.0:
-                return None
-            return u32(n)
+        case Value.I64(n):
+            return u32.checked(n)
         case _:
             return None
 

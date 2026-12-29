@@ -1,0 +1,52 @@
+from io import print
+
+manual struct Item:
+    n: i32
+    text: str
+
+manual struct Registry:
+    items: vector[shared[Item]]
+
+# Releases, as it goes away, values that the rest of the program holds too.
+manual struct Log(Drop):
+    registry: shared[Registry]
+    own: shared[Item]
+
+    method drop(&mut self):
+        # A copy that goes away here, of a value released with the cycle.
+        const mine: shared[Item] = self.own.copy()
+        print(f"drop {mine.n}, {len(self.registry.items)} items")
+        self.registry.items.clear()
+
+managed struct Node:
+    next: vector[shared[Node]]
+    log: Log
+
+managed fn make(registry: shared[Registry], n: i32):
+    node = shared(Node(next=vector[shared[Node]](), log=Log(registry=registry, own=shared(Item(n=n, text=f"own {n}")))))
+    node.next.push(node)
+
+# Enough values for the cycles to be collected while the program runs.
+managed fn churn():
+    for i in range(6000):
+        a = shared(Item(n=i, text="x"))
+        b = a
+        if b.n != i:
+            print("wrong")
+
+# The cycle goes, and with it the values it was the last to hold; the others stay.
+managed fn main():
+    registry = shared(Registry(items=[]))
+    kept = shared(Item(n=3, text="ke" + "pt"))
+    registry.items.push(shared(Item(n=2, text="dropped")))
+    registry.items.push(kept)
+    make(registry, 1)
+    churn()
+    print(f"{len(registry.items)} {kept.text}")
+    registry.items.push(kept)
+    make(registry, 2)
+    print("end")
+# expect: drop 1, 2 items
+# expect: 0 kept
+# expect: end
+# expect: drop 2, 1 items

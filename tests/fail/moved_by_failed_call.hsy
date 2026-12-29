@@ -1,0 +1,14 @@
+manual struct Bad:
+    why: str
+manual fn give(owned s: str, n: i32) -> str raises Bad:
+    if n > 0:
+        raise Bad(why="w".copy())
+    return s
+manual fn main():
+    mut t: str = "a"
+    for i in range(2):
+        try:
+            t = check give(t, i)
+        except Bad as _e:
+            pass
+# error: `t` would be moved again on the next iteration

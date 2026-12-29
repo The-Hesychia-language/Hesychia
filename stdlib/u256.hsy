@@ -127,8 +127,8 @@ priv manual fn digits_of(text: &str, base: u32) -> str:
     mut digits: str = text.strip()
     if digits.starts_with("+"):
         digits = digits.byte_slice(1, byte_len(digits))
-    const start: str = digits.byte_slice(0, min(&byte_len(digits), 2)).lower()
-    if (base == 16 and start == "0x") or (base == 8 and start == "0o") or (base == 2 and start == "0b"):
+    const small: str = digits.lower()
+    if (base == 16 and small.starts_with("0x")) or (base == 8 and small.starts_with("0o")) or (base == 2 and small.starts_with("0b")):
         return digits.byte_slice(2, byte_len(digits))
     return digits
 

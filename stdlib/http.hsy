@@ -439,7 +439,7 @@ priv manual fn default_path(path: &str) -> str:
             last = i
     if last == 0:
         return "/"
-    return path[0:last]
+    return path.byte_slice(0, last)
 
 # Whether a cookie set for `cookie_path` goes with a request for `path`.
 priv manual fn path_matches(cookie_path: &str, path: &str) -> bool:
@@ -649,6 +649,9 @@ priv manual fn target_of(u: &Url) -> str:
     t.port = None
     t.fragment = ""
     const text: str = url.to_text(&t)
+    if text.starts_with("////"):
+        # `url` puts an empty host before a path that starts with `//`.
+        return text.byte_slice(2, byte_len(text))
     if not text.starts_with("/"):
         return "/" + text
     return text

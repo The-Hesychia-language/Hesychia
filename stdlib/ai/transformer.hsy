@@ -90,11 +90,18 @@ manual fn llama3_factors(dim: size, base: f64, factor: f64, low: f64, high: f64,
             out.push(f32(speed / scaled))
     return out
 
+# The setting `key` as a size. One far above any model's is a damaged file, which would fill the
+# memory before its tensors are found not to match.
+priv manual fn bounded(n: i64, key: &str) -> size raises LlmError:
+    if n < 1 or n > 16777216:
+        raise LlmError(reason=f"`{key}` is {n}: the file is damaged")
+    return size(n)
+
 priv manual fn need_int(w: &Weights, key: &str) -> size raises LlmError:
     const v: Optional[i64] = weights.meta_int(w, key)
     if v is None or v <= 0:
         raise LlmError(reason=f"the file has no setting `{key}`")
-    return size(v)
+    return check bounded(v, key)
 
 priv manual fn config_from_gguf(w: &Weights) -> Config raises LlmError:
     const named: Optional[str] = weights.meta_text(w, "general.architecture")
@@ -108,11 +115,11 @@ priv manual fn config_from_gguf(w: &Weights) -> Config raises LlmError:
     mut kv_heads: size = heads
     const kv: Optional[i64] = weights.meta_int(w, &f"{arch}.attention.head_count_kv")
     if kv is not None and kv > 0:
-        kv_heads = size(kv)
+        kv_heads = check bounded(kv, "head_count_kv")
     mut head_dim: size = dim // heads
     const key_length: Optional[i64] = weights.meta_int(w, &f"{arch}.attention.key_length")
     if key_length is not None and key_length > 0:
-        head_dim = size(key_length)
+        head_dim = check bounded(key_length, "key_length")
     mut eps: f64 = 0.00001
     const e: Optional[f64] = weights.meta_float(w, &f"{arch}.attention.layer_norm_rms_epsilon")
     if e is not None:
@@ -173,6 +180,8 @@ priv manual fn number(value: &json.Value, key: &str) -> Optional[f64]:
                 match &fields[key]:
                     case json.Value.Number(n):
                         return n
+                    case json.Value.I64(n):
+                        return f64(n)
                     case _:
                         pass
         case _:
@@ -192,17 +201,17 @@ priv manual fn text(value: &json.Value, key: &str) -> str:
             pass
     return ""
 
-# The numbers of a JSON value: one number, or a list of them.
+# The whole numbers of a JSON value: one number, or a list of them.
 manual fn numbers(value: &json.Value) -> vector[i64]:
     mut out: vector[i64] = []
     match value:
-        case json.Value.Number(n):
-            out.push(i64.truncate(n))
+        case json.Value.I64(n):
+            out.push(n)
         case json.Value.List(items):
             for item in &items:
                 match item:
-                    case json.Value.Number(n):
-                        out.push(i64.truncate(n))
+                    case json.Value.I64(n):
+                        out.push(n)
                     case _:
                         pass
         case _:
@@ -215,15 +224,16 @@ priv manual fn config_from_json(h: &HfConfig) -> Config raises LlmError:
         raise LlmError(reason=f"config.json: the model type `{arch}` is not supported (llama, mistral, qwen2 and qwen3 are)")
     if h.hidden_size <= 0 or h.num_hidden_layers <= 0 or h.num_attention_heads <= 0 or h.intermediate_size <= 0:
         raise LlmError(reason="config.json: a size is missing")
-    const heads: size = size(h.num_attention_heads)
+    const heads: size = check bounded(h.num_attention_heads, "num_attention_heads")
+    const dim: size = check bounded(h.hidden_size, "hidden_size")
     mut kv_heads: size = heads
     const kv: Optional[i64] = h.num_key_value_heads
     if kv is not None and kv > 0:
-        kv_heads = size(kv)
-    mut head_dim: size = size(h.hidden_size) // heads
+        kv_heads = check bounded(kv, "num_key_value_heads")
+    mut head_dim: size = dim // heads
     const hd: Optional[i64] = h.head_dim
     if hd is not None and hd > 0:
-        head_dim = size(hd)
+        head_dim = check bounded(hd, "head_dim")
     # transformers 5 writes the rope settings in `rope_parameters`, earlier versions in
     # `rope_theta` and `rope_scaling`.
     mut scaling: json.Value = json.Value.Null
@@ -262,7 +272,7 @@ priv manual fn config_from_json(h: &HfConfig) -> Config raises LlmError:
     const use: Optional[bool] = h.use_sliding_window
     if sw is not None and sw > 0 and (use is None or use):
         window = size(sw)
-    return Config(arch=arch, dim=size(h.hidden_size), layers=size(h.num_hidden_layers), heads=heads, kv_heads=kv_heads, head_dim=head_dim, ffn=size(h.intermediate_size), vocab=size(h.vocab_size), context=size(h.max_position_embeddings), eps=f32(h.rms_norm_eps), speeds=speeds(head_dim, base, &factors), neox=True, window=window)
+    return Config(arch=arch, dim=dim, layers=check bounded(h.num_hidden_layers, "num_hidden_layers"), heads=heads, kv_heads=kv_heads, head_dim=head_dim, ffn=check bounded(h.intermediate_size, "intermediate_size"), vocab=check bounded(h.vocab_size, "vocab_size"), context=check bounded(h.max_position_embeddings, "max_position_embeddings"), eps=f32(h.rms_norm_eps), speeds=speeds(head_dim, base, &factors), neox=True, window=window)
 
 # --- loading ---------------------------------------------------------------------------
 

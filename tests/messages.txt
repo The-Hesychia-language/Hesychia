@@ -229,6 +229,12 @@ error: `LOCK` is not a compile-time constant
   |
 1 | comptime HALF: size = LOCK // 2
   |                       ^^^^
+== tests/fail/comptime_variable_too_large.hsy
+error: this value does not fit in `u8`
+ --> tests/fail/comptime_variable_too_large.hsy:5:5
+  |
+5 |     t += 10
+  |     ^
 == tests/fail/const_assign.hsy
 error: cannot assign twice to `x`
  --> tests/fail/const_assign.hsy:3:5
@@ -667,9 +673,9 @@ error: what a `set` holds cannot be changed through a loop
   = hint: go over a copy, `list = d.keys()` or `s.values()`
 == tests/fail/json_unreadable_type.hsy
 error: json reads texts, numbers, `bool`, structs, enums, `vector`, `dict`, `Optional` and `Value`
-   --> <stdlib>/json.hsy:394:9
+   --> <stdlib>/json.hsy:441:9
     |
-394 |         comptime assert(False, "json reads texts, numbers, `bool`, structs, enums, `vector`, `dict`, `Optional` and `Value`")
+441 |         comptime assert(False, "json reads texts, numbers, `bool`, structs, enums, `vector`, `dict`, `Optional` and `Value`")
     |         ^^^^^^^^
 == tests/fail/lambda_capture.hsy
 error: this lambda uses `n`, a variable from outside
@@ -977,6 +983,13 @@ error: `text` would be moved again on the next iteration
 7 |         keep(text)
   |              ^^^^
   = hint: move a copy with `text.copy()`
+== tests/fail/move_part_of_tuple.hsy
+error: cannot move `p.both[1][0]` out of its owner
+ --> tests/fail/move_part_of_tuple.hsy:5:21
+  |
+5 |     return p.both[1][0]
+  |                     ^^^
+  = hint: copy it with `p.both[1][0].copy()`
 == tests/fail/move_then_continue.hsy
 error: `text` would be moved again on the next iteration
  --> tests/fail/move_then_continue.hsy:9:14
@@ -991,6 +1004,20 @@ error: `text` would be moved again on the next iteration
 8 |             keep(text)
   |                  ^^^^
   = hint: move a copy with `text.copy()`
+== tests/fail/moved_before_assign_value.hsy
+error: `t` was moved away on line 6
+ --> tests/fail/moved_before_assign_value.hsy:7:15
+  |
+7 |     t = "b" + t
+  |               ^
+  = hint: pass a copy there with `t.copy()`, or borrow it with `&t`
+== tests/fail/moved_before_loop.hsy
+error: `t` was moved away on line 6
+ --> tests/fail/moved_before_loop.hsy:9:11
+  |
+9 |     print(t)
+  |           ^
+  = hint: pass a copy there with `t.copy()`, or borrow it with `&t`
 == tests/fail/moved_branch.hsy
 error: `a` was moved away on line 10
   --> tests/fail/moved_branch.hsy:11:10
@@ -998,6 +1025,13 @@ error: `a` was moved away on line 10
 11 |     take(a)
    |          ^
    = hint: pass a copy there with `a.copy()`, or borrow it with `&a`
+== tests/fail/moved_by_failed_call.hsy
+error: `t` would be moved again on the next iteration
+  --> tests/fail/moved_by_failed_call.hsy:11:28
+   |
+11 |             t = check give(t, i)
+   |                            ^
+   = hint: move a copy with `t.copy()`
 == tests/fail/moved_in_condition.hsy
 error: `name` was moved away on line 6
  --> tests/fail/moved_in_condition.hsy:7:15
@@ -1005,6 +1039,13 @@ error: `name` was moved away on line 6
 7 |         print(name)
   |               ^^^^
   = hint: pass a copy there with `name.copy()`, or borrow it with `&name`
+== tests/fail/moved_in_failed_try.hsy
+error: `t` was moved away on line 14
+  --> tests/fail/moved_in_failed_try.hsy:17:11
+   |
+17 |     print(t)
+   |           ^
+   = hint: pass a copy there with `t.copy()`, or borrow it with `&t`
 == tests/fail/moved_in_while_condition.hsy
 error: `name` would be moved again on the next iteration
  --> tests/fail/moved_in_while_condition.hsy:6:22
@@ -1617,9 +1658,9 @@ error: `values` is lent to a thread with `&mut` until the end of the `scope`
    = hint: use it after the `with` block
 == tests/fail/secret_type.hsy
 error: a `Secret` holds a `str` or a `vector[u8]`
-    --> <stdlib>/prelude.hsy:1302:13
+    --> <stdlib>/prelude.hsy:1303:13
      |
-1302 |             comptime assert(False, "a `Secret` holds a `str` or a `vector[u8]`")
+1303 |             comptime assert(False, "a `Secret` holds a `str` or a `vector[u8]`")
      |             ^^^^^^^^
 == tests/fail/select_limit_else.hsy
 error: a `select` with `else` does not wait
@@ -1664,9 +1705,9 @@ error: `Box` cannot be sliced
   = hint: a struct gets `c[a:b]` from the trait `Slice`
 == tests/fail/sorted_not_comparable.hsy
 error: these items cannot be compared
-    --> <stdlib>/prelude.hsy:1459:13
+    --> <stdlib>/prelude.hsy:1460:13
      |
-1459 |             comptime assert(False, "these items cannot be compared")
+1460 |             comptime assert(False, "these items cannot be compared")
      |             ^^^^^^^^
 == tests/fail/spawn_reference.hsy
 error: `&vector[i32]` is a reference, which cannot go to another thread

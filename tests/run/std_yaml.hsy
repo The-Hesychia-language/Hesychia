@@ -51,7 +51,7 @@ managed fn main():
     print(f"{yaml.parse(yaml.to_text(all)) == all}")
     print(yaml.to_text(["no", "1.10", "12:30", "2026-12-27", "", " a", "a: b", "a #b", "été", "10.0.0.1/8", "- x", "a\nb", "a\nb\n", "\ta\n", "tab\t", "a\u{85}"]), end="")
 
-    for text in ["a: b: c", "a:\n\tb: 1", "a: 1\na: 2", "a: [1, 2", "a: 'b", "a: *x", "a: !vault x", "? a\n: b", "a: 1\n b: 2", "  a: 1\n b: 2", "a: 12345678901234567890", "- a\nb: 1", "a: @b", "a: \"\\q\"", "a: [1 2, {]", "a: 1\n---\nb: 2", "a: {b}: c", "a: -\n- b", "%TAG ! x\n---\na", "<<: 1", "a: |x\n  b"]:
+    for text in ["a: b: c", "a:\n\tb: 1", "a: 1\na: 2", "a: [1, 2", "a: 'b", "a: *x", "a: !vault x", "? a\n: b", "a: 1\n b: 2", "  a: 1\n b: 2", "a: 123456789012345678901", "- a\nb: 1", "a: @b", "a: \"\\q\"", "a: [1 2, {]", "a: 1\n---\nb: 2", "a: {b}: c", "a: -\n- b", "%TAG ! x\n---\na", "<<: 1", "a: |x\n  b"]:
         print(refused(text))
     for text in ["services: {web: {}}", "services: {web: {image: 1.10}}", "services: []", "services: {web: {image: a, restart: 'no'}}", "services: {web: {image: a, restart: sometimes}}"]:
         try:
@@ -110,7 +110,7 @@ managed fn main():
 # expect:   "0644",
 # expect:   "12:30",
 # expect:   1.5,
-# expect:   1000,
+# expect:   1000.0,
 # expect:   31,
 # expect:   null,
 # expect:   "1_000"
@@ -171,7 +171,7 @@ managed fn main():
 # expect: 1:1 a key after `? ` is not read: a key is a text, followed by `: `
 # expect: 2:3 a `: ` in a text without quotes: quote it, or check how this line is indented
 # expect: 2:2 expected the end of the document: check how this line is indented
-# expect: 1:4 a whole number past 2^53 would lose digits: quote it
+# expect: 1:4 a whole number past 64 bits would lose digits: quote it
 # expect: 2:1 expected the end of the document: check how this line is indented
 # expect: 1:4 a text that starts with `@` needs quotes
 # expect: 1:6 no such escape: write `\\` for a backslash, or use single quotes

@@ -1,0 +1,24 @@
+from io import print
+import net
+import sqlite
+from lib import extern_other
+
+# Two modules may give one name to two C functions, of one signature or of two.
+@symbol("sin")
+extern fn compute(x: f64) -> f64
+@symbol("toupper")
+extern fn turned(c: i32) -> i32
+@symbol("floor")
+extern fn low(x: f64) -> f64
+
+managed fn main():
+    print(f"{compute(0.0)} {extern_other.cosine(0.0)} {turned(97)} {extern_other.positive(-5)} {low(1.5)}")
+    db = sqlite.open(":memory:")
+    print(f"{db.query[i64]("SELECT 7")[0]}")
+    try:
+        net.connect("127.0.0.1", 70000)
+    except net.IoError as e:
+        print(e.reason)
+# expect: 0.0 1.0 65 5 1.0
+# expect: 7
+# expect: the port 70000 is not between 0 and 65535

@@ -190,7 +190,7 @@ priv manual fn line_after(message: &str, before: &str) -> Optional[u32]:
     if at is None:
         return None
     try:
-        return check u32(first_name(&message.byte_slice(at + byte_len(before), byte_len(message))))
+        return check u32(first_name(&message[at + len(before):]))
     except ParseError as _:
         return None
 
@@ -338,7 +338,7 @@ priv manual fn add_check(lines: &vector[str], d: &Diagnostic, code: &str, out: &
     mut callee: str = code.replace("check ", "")
     const open: Optional[size] = callee.find("(")
     if open is not None:
-        callee = callee.byte_slice(0, open)
+        callee = callee[:open]
     const name: str = last_name(&callee)
     mut starts: vector[size] = []
     for col in words_in_code(&line, &name):
@@ -517,7 +517,7 @@ priv manual fn add_bound(lines: &vector[str], from_line: u32, code: &str, out: &
         const of_type: Optional[size] = lines[i].find(&f"[{name}]:")
         const found: Optional[size] = of_type if at is None else at
         if found is not None and is_declaration(&lines[i]):
-            const start: size = len(lines[i].byte_slice(0, found))
+            const start: size = found
             offer(out, Fix(title=f"Write `{code}` in the declaration", line=u32(i + 1), start=u32(start + 1), end=u32(start + len(name) + 3), text=code.copy()))
             return
 
@@ -552,7 +552,7 @@ priv manual fn write_codes(lines: &vector[str], d: &Diagnostic, codes: &vector[s
         elif code.starts_with("for "):
             const place: Optional[size] = line.find(" in ")
             if place is not None:
-                const at: u32 = u32(len(line.byte_slice(0, place)) + 5)
+                const at: u32 = u32(place + 5)
                 offer(out, Fix(title="Iterate it with `&`", line=d.span.line, start=at, end=at, text="&"))
         elif code == "elif":
             replace_phrase(d, &line, "else if", code, out)

@@ -1,0 +1,18 @@
+from io import print
+
+manual struct Bad:
+    why: str
+
+manual fn give(owned s: str) -> str raises Bad:
+    if len(s) > 2:
+        raise Bad(why="long")
+    return s
+
+manual fn main():
+    mut t: str = "abc"
+    try:
+        t = check give(t)
+    except Bad as _e:
+        pass
+    print(t)
+# error: `t` was moved away on line 14

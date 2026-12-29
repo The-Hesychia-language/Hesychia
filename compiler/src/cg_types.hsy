@@ -1086,6 +1086,11 @@ manual fn visit_body(r: &mut TypeRegistry, ty: &Type) -> str:
         case _:
             pass
     mut out: str = ""
+    if ty.kind == Kind.Struct:
+        # The collector runs the `drop`s of a cycle through the same visit, each once.
+        const user: Optional[str] = r.table.structs[ty.id].operators.get("drop")
+        if user is not None:
+            out += f"    if (f == hsy_rc_ended && v->hsy_live) {{ v->hsy_live = 0; {user}(v); }}\n"
     const parts: vector[(str, Type)] = members(r, ty)
     for m in &parts:
         const v: Optional[str] = visit_fn(r, &m[1])

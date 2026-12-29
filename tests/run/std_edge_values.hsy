@@ -1,0 +1,66 @@
+from io import print
+import csv
+import random
+import re
+import time
+import url
+from u256 import U256
+
+# Values at the edges of what the standard library takes.
+managed fn numbers():
+    print(f"{-0.0:+.1f} {-0.0:07.2f} {-0.0:.1f} {0.0:+.1f} {-1.5:+.1f}")
+    nan = 0.0
+    nan = nan / nan
+    print(f"{nan} {nan:.1f} {-nan} {-nan:+.1f}")
+    print(f"{len(f"{1e308:.900f}")}")
+    lowest = -9223372036854775807 - 1
+    seen = 0
+    for _ in range(100):
+        n = random.int(lowest, 9223372036854775807)
+        m = random.int(-9223372036854775807, 9223372036854775807)
+        k = random.int(9223372036854775806, 9223372036854775807)
+        if n != m and k > 0:
+            seen += 1
+    print(f"{seen} {random.int(5, 5)} {random.int(lowest, lowest)}")
+    for text in ["€1", "é", "0x€", "+", ""]:
+        try:
+            print(f"{U256.parse(text, base=16)}")
+        except ParseError as e:
+            print(f"{e.text}: {e.reason}")
+    print(f"{time.date(-62167219201.0)} {time.date(-62200000000.0)} {time.date(-1000000000000.0)}")
+
+managed fn texts():
+    # A row of one empty cell is not an empty line.
+    table = csv.to_text([["a"], [""], ["b"]])
+    print(f"{table.quoted()} {csv.parse[vector](table)}")
+    print(f"{re.find_all("\\é+", "aéé€é")} {re.find_all("[\\é\\€]", "aé€")} {re.search("\\€$", "1€") is not None}")
+
+managed fn addresses():
+    base = url.parse("https://a.com/x/y")
+    for link in ["/web/https://b.com/c", "//b.com//c/../d", "p//q", "/a//../b"]:
+        print(url.to_text(url.join(base, link)))
+    # A path that starts with `//` is not a host.
+    path = url.parse("////evil.com/x")
+    print(f"{path.host.quoted()} {path.path} {url.to_text(path)} {url.parse(url.to_text(path)).path}")
+
+managed fn main():
+    numbers()
+    texts()
+    addresses()
+# expect: -0.0 -000.00 -0.0 +0.0 -1.5
+# expect: nan nan nan +nan
+# expect: 1210
+# expect: 100 5 -9223372036854775808
+# expect: €1: not a whole number in base 16
+# expect: é: not a whole number in base 16
+# expect: 0x€: not a whole number in base 16
+# expect: +: no digits
+# expect: : no digits
+# expect: -1/12/31 23:59:59 -2/12/17 14:13:20 -29719/04/05 22:13:20
+# expect: "a\n\"\"\nb\n" [['a'], [''], ['b']]
+# expect: ['éé', 'é'] ['é', '€'] True
+# expect: https://a.com/web/https://b.com/c
+# expect: https://b.com//d
+# expect: https://a.com/x/p//q
+# expect: https://a.com/a/b
+# expect: "" //evil.com/x ////evil.com/x //evil.com/x

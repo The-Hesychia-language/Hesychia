@@ -120,6 +120,8 @@ managed fn main():
     bob.name = "robert"       # alice.friends[0].name is "robert"
 ```
 
+When a cycle is collected, the `drop`s that can reach its values all run first, then the values are released; a `drop` that keeps one of them, by a copy put elsewhere, stops the program with a message.
+
 What a loop, a call or a `match` is using of a `shared` value stays in place while it does: a change that would release it, made through any owner, stops the program with a message. Each thread has `shared` values of its own, and collects their cycles. An f-string writes `...` for a value met again inside itself.
 
 ### Threads
@@ -303,7 +305,7 @@ Inside `()`, `[]` or `{}`, a line goes on to the next ones, indented as you like
 
 `deallocate(b)` takes the value out of a `heap[T]` and gives its memory back, the reverse of `allocate(x)`; `&b` lends what a `heap` holds where a `&T` is expected. An enum's type parameters can have bounds (`enum Tree[T: Order]`). `x = f(x)` can move `x` in a loop, since it is filled again. `while True:` without a `break` counts as never ending, so a function may end with one. A `comptime` constant can be a `char` (`comptime QUOTE: char = '"'`), or a variant without fields of an enum (`comptime MODE: Mode = Mode.Safe`), which `comptime if` compares with `==` and `!=`.
 
-A value can be moved inside a loop when the loop is left right after, by `return` or `break`, with no `continue` in between. A value given where an `Optional[T]` is expected is converted to `T` first, as `managed` converts. A parameter's name cannot be declared again at the top of its function. `_` discards a value wherever a name would bind it (`a, _ = pair`, `for _ in range(3)`, `const (x, _): (i32, str) = ...`), as often as needed, and `_ = f()` lets the result go at once; `_` is never read.
+A value can be moved inside a loop when the loop is left right after, by `return` or `break`, with no `continue` in between. A value given back later (`t = "x"` after `t` was moved) counts only on the ways that reach it: a loop may take no turn, a `break` or a call that raises may leave before. So after `t = check f(t)` in a `try`, the `except` clauses find `t` moved when `f` raised (`managed` gives `f` a copy when `t` is read there), and in a loop that goes on after the error the move is refused. A value given where an `Optional[T]` is expected is converted to `T` first, as `managed` converts. A parameter's name cannot be declared again at the top of its function. `_` discards a value wherever a name would bind it (`a, _ = pair`, `for _ in range(3)`, `const (x, _): (i32, str) = ...`), as often as needed, and `_ = f()` lets the result go at once; `_` is never read.
 
 A local variable may take a prelude name (`sum = 0`). `for a, b in pairs:` takes each item apart, in a comprehension too (`[n for w, n in d.items()]`); `for w in ["a", "b"]:` goes over a list written in place; `for k in d:` goes over the keys of a `dict` and `for x in s:` over a `set`, in the order they were added and without copying them (`manual` writes `&d`), and neither changes them; a loop over a temporary, `for w in s.split():`, owns it. A struct whose fields are all private is built empty with `S()`, which is how `dict` and `set` start.
 
@@ -328,7 +330,7 @@ else:
 comptime assert(size_of[u64]() == 8, "u64 must be 8 bytes")
 ```
 
-A `comptime fn` runs in the compiler, on values and on types. It can declare variables, assign them, loop with `while` and `for ... in range(...)`, branch, recurse and call other `comptime fn`s; it cannot reach the system. It takes and gives numbers, `bool`s, texts, cases of enums and types. Its value replaces the call, in code as in types, with the type the function declares:
+A `comptime fn` runs in the compiler, on values and on types. It can declare variables, assign them, loop with `while` and `for ... in range(...)`, branch, recurse and call other `comptime fn`s; it cannot reach the system. It takes and gives numbers, `bool`s, texts, cases of enums and types. Whole numbers are exact in between, and a variable, a parameter or a result with a written type holds what that type can: 1 given to an `f64` is 1.0, and 260 in a `u8` is refused. Its value replaces the call, in code as in types, with the type the function declares:
 
 ```python
 comptime fn fact(n: i64) -> i64:
@@ -490,7 +492,7 @@ Reads the rows of an SQL export (`pg_dump`, `mysqldump`, SQLite's `.dump`), with
 
 ### `json`
 
-`parse[User](text)` reads a text as a struct, as `csv.parse` does, and `to_text(user, indent=0)` writes one: each field from the key of its name. A field is a text, a number, a `bool`, a struct, a `vector`, a `dict` from texts, an `Optional` (absent or `null` is `None`) or a `Value`, and a `managed enum` is the text of its case (`Mode.DryRun` is `"dry-run"`); an absent key gives the field's default, and is refused when it has none; keys that name no field are passed over; `parse[vector[User]](text)` reads a list. `load[User](f)` and `dump(user, to=stdout, indent=0)` do the same with a file. `to_value(user)` gives the `json.Value` of anything it writes, and `from_value[User](value)` reads one. Without a type, `parse(text)` and `load(f)` give a `json.Value` (`Null`, `Bool`, `Number`, `Text`, `List`, `Object`). `JsonError` says what is wrong, and where: `line` and `column` in the text (from 1), or, for a value that does not fit, `0` and a `reason` that starts with where: `users[2].age: expected a number`
+`parse[User](text)` reads a text as a struct, as `csv.parse` does, and `to_text(user, indent=0)` writes one: each field from the key of its name. A field is a text, a number, a `bool`, a struct, a `vector`, a `dict` from texts, an `Optional` (absent or `null` is `None`) or a `Value`, and a `managed enum` is the text of its case (`Mode.DryRun` is `"dry-run"`); an absent key gives the field's default, and is refused when it has none; keys that name no field are passed over; `parse[vector[User]](text)` reads a list. `load[User](f)` and `dump(user, to=stdout, indent=0)` do the same with a file. `to_value(user)` gives the `json.Value` of anything it writes, and `from_value[User](value)` reads one. Without a type, `parse(text)` and `load(f)` give a `json.Value` (`Null`, `Bool`, `I64`, `U64`, `Number`, `Text`, `List`, `Object`): a number written without point nor exponent is an `I64`, exact, as a 64-bit identifier needs, or a `U64` from 9223372036854775808, which only a `u64` holds (a smaller one is always an `I64`), and any other a `Number`, an `f64`; so is a whole number past 64 bits, which is then the nearest float. A `Number` is written with its point (`3.0`), and so reads back as one. `JsonError` says what is wrong, and where: `line` and `column` in the text (from 1), or, for a value that does not fit, `0` and a `reason` that starts with where: `users[2].age: expected a number`
 
 ### `toml`
 
@@ -514,7 +516,7 @@ A program that uses it is linked with the system's SQLite (`-lsqlite3`): `libsql
 
 `parse[Config](text)` reads a YAML 1.2 document as a struct, as `json.parse` does; `parse(text)` alone gives a `json.Value`, which `json.to_text` writes as JSON; `parse_all[T](text)` gives every document, separated by `---`, those that hold nothing left out; `load[T](f)` reads a file. `to_text(value)` and `dump(value, to=stdout)` write a struct or a `json.Value`, the texts that another reader could take for something else (`no`, `1.10`, `12:30`) in quotes.
 
-Read: block and flow collections, texts without quotes, in single or double quotes, after `|` and `>`, comments, anchors and aliases, merges (`<<`, the keys written beside it winning), `!!str`. Refused, by a `YamlError` with `line`, `column` and `reason`: other tags (`!vault`), keys after `? ` or that are collections, a key given twice, tabs that indent, whole numbers past 2^53, more than 200 levels, aliases that copy more than a million values. Only `true` and `false` are booleans (`no`, `on`, `yes` are texts), and a number that starts with 0 (`0644`) stays a text, as YAML 1.1 and 1.2 give it two values. A value that does not fit has `0` for `line`, and a `reason` that says where: `services.web.ports: expected a list`
+Read: block and flow collections, texts without quotes, in single or double quotes, after `|` and `>`, comments, anchors and aliases, merges (`<<`, the keys written beside it winning), `!!str`. Refused, by a `YamlError` with `line`, `column` and `reason`: other tags (`!vault`), keys after `? ` or that are collections, a key given twice, tabs that indent, whole numbers past 64 bits, more than 200 levels, aliases that copy more than a million values. Only `true` and `false` are booleans (`no`, `on`, `yes` are texts), and a number that starts with 0 (`0644`) stays a text, as YAML 1.1 and 1.2 give it two values. A value that does not fit has `0` for `line`, and a `reason` that says where: `services.web.ports: expected a list`
 
 ### `log`
 
@@ -616,7 +618,7 @@ In an ELF, the canary and FORTIFY are found through the symbols their checks cal
 
 ### `defsec.integrity`
 
-A snapshot of a folder, to find later what was added, removed or changed in it. `snapshot(root)` gives a `Snapshot` of every file, folder and link under `root`, at any depth, sorted by path (a folder that cannot be read raises `IoError`): each `Entry` holds its `path` from the root with `/`, `kind` (`Kind.File`, `Dir`, `Link`), `size`, `digest` (SHA-256 of a file in hexadecimal), `target` (where a link points; links are never followed, so none leads the snapshot out of the folder), `owner` and `permissions` (on Unix the uid and the mode in octal, setuid bit included; on Windows the SID and the access list in SDDL, where a link's target is not read).
+A snapshot of a folder, to find later what was added, removed or changed in it. `snapshot(root)` gives a `Snapshot` of every file, folder and link under `root`, at any depth, sorted by path (a folder that cannot be read raises `IoError`): each `Entry` holds its `path` from the root with `/`, `kind` (`Kind.File`, `Dir`, `Link`, or `Special` for a pipe, a socket or a device, whose content is not read), `size`, `digest` (SHA-256 of a file in hexadecimal), `target` (where a link points; links are never followed, so none leads the snapshot out of the folder), `owner` and `permissions` (on Unix the uid and the mode in octal, setuid bit included; on Windows the SID and the access list in SDDL, where a link's target is not read).
 
 `compare(before, after)` gives the `Changes`: `added` and `removed` paths, and `changed`, each a `Change` with its `path` and `fields` (`Field.Kind`, `Content`, `Target`, `Owner`, `Permissions`); `clean()`, and `f"{changes}"` writes `+ new`, `- gone`, `~ path (content, permissions)`.
 

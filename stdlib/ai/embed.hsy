@@ -97,8 +97,8 @@ priv manual fn remote_vectors(r: &Remote, texts: &vector[str]) -> vector[vector[
                 # Each says which text it is of; in order when it does not.
                 mut place: size = i
                 match member(&items[i], "index"):
-                    case json.Value.Number(n):
-                        place = size(n) if n >= 0.0 and n < f64(len(texts)) else len(texts)
+                    case json.Value.I64(n):
+                        place = size(n) if n >= 0 and n < i64(len(texts)) else len(texts)
                     case _:
                         pass
                 match member(&items[i], "embedding"):
@@ -107,6 +107,8 @@ priv manual fn remote_vectors(r: &Remote, texts: &vector[str]) -> vector[vector[
                         for x in &numbers:
                             match x:
                                 case json.Value.Number(n):
+                                    v.push(f32(n))
+                                case json.Value.I64(n):
                                     v.push(f32(n))
                                 case _:
                                     raise LlmError(reason=f"{r.base}/embeddings gave a vector that holds something else than numbers")

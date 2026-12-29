@@ -385,9 +385,21 @@ static void hsy_process_close_others(void) {
 
 static int hsy_process_pipe(int ends[2]) {
     if (pipe(ends) != 0) return -1;
-    fcntl(ends[0], F_SETFD, FD_CLOEXEC);
-    fcntl(ends[1], F_SETFD, FD_CLOEXEC);
-    return 0;
+    for (int i = 0; i < 2; i++) {
+        if (ends[i] > 2) {
+            fcntl(ends[i], F_SETFD, FD_CLOEXEC);
+            continue;
+        }
+        /* This program was started without one of its standard streams: a pipe that takes its
+           number would be closed, or written over, when the new process is given its own. */
+        int above = fcntl(ends[i], F_DUPFD_CLOEXEC, 3);
+        close(ends[i]);
+        ends[i] = above;
+    }
+    if (ends[0] >= 0 && ends[1] >= 0) return 0;
+    if (ends[0] >= 0) close(ends[0]);
+    if (ends[1] >= 0) close(ends[1]);
+    return -1;
 }
 
 /* `write` to the program's input, which may have ended without reading it all: that gives an
@@ -726,21 +738,20 @@ void hsy_process_release(uint8_t* given) {
 }
 
 /* `os.stopping`: SIGTERM and Ctrl-C noted, from the first time it is asked. */
-static volatile sig_atomic_t hsy_process_asked;
+static int hsy_process_asked;
 
 static void hsy_process_on_stop(int number) {
-    if (hsy_process_asked && number == SIGINT) {
+    if (__atomic_load_n(&hsy_process_asked, __ATOMIC_RELAXED) && number == SIGINT) {
         /* A second Ctrl-C does not wait. */
         signal(number, SIG_DFL);
         raise(number);
     }
-    hsy_process_asked = 1;
+    __atomic_store_n(&hsy_process_asked, 1, __ATOMIC_RELAXED);
 }
 
 int32_t hsy_process_stopping(void) {
-    static volatile sig_atomic_t watched;
-    if (!watched) {
-        watched = 1;
+    static char watched;
+    if (!__atomic_test_and_set(&watched, __ATOMIC_ACQ_REL)) {
         int numbers[2] = { SIGTERM, SIGINT };
         for (int i = 0; i < 2; i++) {
             struct sigaction now;
@@ -753,7 +764,7 @@ int32_t hsy_process_stopping(void) {
             sigaction(numbers[i], &now, NULL);
         }
     }
-    return hsy_process_asked;
+    return __atomic_load_n(&hsy_process_asked, __ATOMIC_RELAXED);
 }
 #endif
 

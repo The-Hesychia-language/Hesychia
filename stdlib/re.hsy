@@ -246,6 +246,11 @@ priv manual fn escaped_char(pattern: &str, at: &mut size, letter: u8) -> u32 rai
         raise error(pattern, at - 2, "backreferences are not supported")
     if is_word(letter):
         raise error(pattern, at - 2, "an unknown escape")
+    if letter >= 128:
+        # The first byte of a character that takes several.
+        const (code, n): (u32, size) = decoded(pattern, at - 1)
+        at += n - 1
+        return code
     return u32(letter)
 
 # One end of a range in a class: a character or an escape.

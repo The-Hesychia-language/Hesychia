@@ -190,6 +190,8 @@ manual fn number_member(value: &Value, path: &str) -> f64:
         match &found:
             case Value.Number(n):
                 return n
+            case Value.I64(n):
+                return f64(n)
             case _:
                 pass
     return -1.0

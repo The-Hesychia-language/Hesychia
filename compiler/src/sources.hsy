@@ -221,7 +221,7 @@ manual fn repoint(text: &str, name: &str, old: &str, new: &str) -> str:
                 const quoted: str = f"{quote}{old}{quote}"
                 const at: Optional[size] = line.find(&quoted)
                 if at is not None:
-                    out += line.byte_slice(0, at) + f"{quote}{new}{quote}" + line.byte_slice(at + byte_len(quoted), byte_len(line))
+                    out += line[:at] + f"{quote}{new}{quote}" + line[at + len(quoted):]
                     done = True
                     break
             if done:

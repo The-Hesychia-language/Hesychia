@@ -603,7 +603,7 @@ manual fn sign_item(tables: &mut Tables, signer: &mut Signer, externs: &mut dict
             const index: size = fn_index(tables, module, &e.name)
             const params: vector[ParamSig] = check params_of(tables, signer, &e.params, Level.Manual, module)
             const ret: Type = check return_type(tables, signer, e.ret, module)
-            const sig: FnSig = FnSig(params=params, ret=ret, errors=[], generics=[], values=[], variadic=e.variadic, c_name=f"hsy_extern_{e.name}", receiver=None)
+            const sig: FnSig = FnSig(params=params, ret=ret, errors=[], generics=[], values=[], variadic=e.variadic, c_name=e.c_name(), receiver=None)
             check check_extern(tables, externs, module, &e.name, index, &sig, e.span)
             tables.fn_spans[index] = Where(file=source_of(tables, module), line=e.span.line, col=e.span.col)
             tables.fns[index] = sig
@@ -966,7 +966,7 @@ manual fn check_extern(tables: &Tables, externs: &mut dict[str, size], module: s
     for p in &sig.params:
         if p.ty.kind == Kind.Fn and len(errors_of(&p.ty)) > 0:
             raise error(module, span, f"`{name}` cannot take a `{shown(&p.ty)}`: C knows nothing of errors", "take a function that catches its own")
-    const previous: Optional[size] = externs.get(name)
+    const previous: Optional[size] = externs.get(&sig.c_name)
     if previous is not None:
         const other: FnSig = tables.fns[previous].copy()
         mut same: bool = len(other.params) == len(sig.params)
@@ -976,7 +976,7 @@ manual fn check_extern(tables: &Tables, externs: &mut dict[str, size], module: s
                     same = False
         if not same or other.ret != sig.ret or other.variadic != sig.variadic:
             raise error(module, span, f"`{name}` is declared with another signature elsewhere")
-    externs[name.copy()] = index
+    externs[sig.c_name.copy()] = index
 
 # --- the checks after signing ---
 

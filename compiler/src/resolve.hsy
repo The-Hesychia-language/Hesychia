@@ -8,7 +8,7 @@ from loader import Module
 from stdlib import PRELUDE
 from types import Type, Kind, TypeTable, StructDef, EnumDef, VariantDef, FieldDef, simple, scalar, shown, typed, wrapping, int_type
 from types import Value
-from tables import evaluate_noting, Ref, source_of, Where, Tables, Symbol, Located, Export, Constant, Global, TraitDef, StructTemplate, EnumTemplate, ComptimeFn, TExpr, TypeForm, FnSig, TraitMethodSig, error, located, evaluate, tree, check_fits, placeholder, MethodInstance, GenericMethod
+from tables import evaluate_noting, Ref, source_of, Where, Tables, Symbol, Located, Export, Constant, Global, TraitDef, StructTemplate, EnumTemplate, ComptimeFn, TExpr, TypeForm, FnSig, TraitMethodSig, error, located, evaluate, tree, check_fits, stored, placeholder, MethodInstance, GenericMethod
 
 
 # The program's tables once every module's names are known and its namespace built; the items of
@@ -365,7 +365,7 @@ manual fn evaluate_const(tables: &mut Tables, module: size, c: &ComptimeConst) -
         check check_fits(&value, &ty, tables.asts[module].exprs[c.value.at].span)
     except Diagnostic as e:
         raise located(module, e)
-    return Constant(ty=ty, value=value)
+    return Constant(ty=ty.copy(), value=stored(&value, &ty))
 
 # The items of the first branch whose condition holds.
 manual fn select_branch(tables: &mut Tables, module: size, branches: &vector[ItemBranch], otherwise: &Optional[vector[Item]]) -> vector[Item] raises Located:

@@ -1,0 +1,34 @@
+from io import print
+
+manual struct Item:
+    n: i32
+
+manual struct Registry:
+    items: vector[shared[Item]]
+
+# Puts in the registry a value that is released with the cycle.
+manual struct Log(Drop):
+    registry: shared[Registry]
+    own: shared[Item]
+
+    method drop(&mut self):
+        self.registry.items.push(self.own.copy())
+
+managed struct Node:
+    next: vector[shared[Node]]
+    log: Log
+
+managed fn make(registry: shared[Registry]):
+    node = shared(Node(next=vector[shared[Node]](), log=Log(registry=registry, own=shared(Item(n=7)))))
+    node.next.push(node)
+
+managed fn main():
+    registry = shared(Registry(items=[]))
+    make(registry)
+    for i in range(6000):
+        a = shared(Item(n=i))
+        b = a
+        if b.n != i:
+            print("wrong")
+    print(f"{registry.items[0].n}")
+# stderr: a `drop` kept a `shared` value that was being released

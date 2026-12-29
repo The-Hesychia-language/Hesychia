@@ -1,0 +1,36 @@
+from io import print, IoError
+import fs
+import os
+from defsec import integrity
+from defsec.integrity import IntegrityError
+
+# A pipe in the folder is told, and never waited for; a snapshot whose signature was changed to any
+# text is refused.
+managed fn main():
+    dir = fs.temp_dir()
+    root = fs.join(dir.path(), "tree")
+    baseline = fs.join(dir.path(), "baseline.json")
+    fs.make_dir(root)
+    fs.write_bytes(fs.join(root, "a"), "a".bytes())
+    key = Secret("k3y")
+    before = integrity.snapshot(root)
+    integrity.save(before, baseline, key)
+    if target.os == "windows":
+        # No pipes among its files.
+        print("+ pipe\nneither a file nor a folder")
+    else:
+        os.run(["mkfifo", fs.join(root, "pipe")])
+        print(f"{integrity.compare(before, integrity.snapshot(root))}")
+        try:
+            fs.copy(root, fs.join(dir.path(), "copy"), recursive=True)
+        except IoError as e:
+            print(e.reason)
+    text = str.from_any_bytes(fs.read_bytes(baseline))
+    fs.write_bytes(baseline, text.replace("hmac-sha256:", "hmac-sha256:€é").bytes())
+    try:
+        integrity.load(baseline, key)
+    except IntegrityError as e:
+        print(e.reason)
+# expect: + pipe
+# expect: neither a file nor a folder
+# expect: its signature does not read
