@@ -1,0 +1,30 @@
+from io import print
+
+# What a type is written for is held as that type, in `comptime` as at run time.
+comptime fn half(n: f64) -> f64:
+    return n / 2
+
+comptime fn mean(count: i64) -> f64:
+    mut total: f64 = 0
+    for _i in range(count):
+        total += 1
+    total += 2
+    return total / 4
+
+# The right side of `and`, `or` runs only when the left one lets it.
+comptime fn divides(n: i64, d: i64) -> bool:
+    return d != 0 and n % d == 0
+
+comptime fn free(d: i64) -> bool:
+    return d == 0 or 10 // d > 3
+
+comptime ONE: f64 = 1
+comptime THIRD: f64 = ONE / 4
+
+manual fn main():
+    comptime A: f64 = half(1)
+    comptime B: f64 = mean(3)
+    print(f"{A} {B} {THIRD} {ONE}")
+    print(f"{divides(6, 0)} {divides(6, 3)} {free(0)} {free(5)}")
+# expect: 0.5 1.25 0.25 1.0
+# expect: False True True False

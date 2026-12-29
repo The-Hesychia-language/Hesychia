@@ -607,6 +607,8 @@ manual struct Frame:
     locals: vector[(str, Value)]
     in_fn: bool
     depth: size
+    # The type written for a local, by its place in `locals`: what it is given later is checked too.
+    written: vector[(size, TypeId)] = []
 
 # Evaluates `id`, an expression of `module`, outside any `comptime fn`.
 manual fn evaluate(tables: &Tables, module: size, id: ExprId) -> Value raises Located:
@@ -666,6 +668,13 @@ manual fn eval(tables: &Tables, frame: &mut Frame, run: &mut Run, id: ExprId) ->
             return check unary(file, op, value, span)
         case ExprKind.Binary(op, left, right):
             const a: Value = check eval(tables, frame, run, left)
+            # The right side of `and` and `or` runs only when the left one does not settle it.
+            match &a:
+                case Value.Bool(known):
+                    if (op == BinOp.And and not known) or (op == BinOp.Or and known):
+                        return Value.Bool(known)
+                case _:
+                    pass
             const b: Value = check eval(tables, frame, run, right)
             return check binary(tables, file, op, a, b, span)
         case ExprKind.Ternary(cond, yes, no):
@@ -922,8 +931,9 @@ manual fn run_fn_body(tables: &Tables, func: size, owned args: vector[Value], ru
         raise error(caller, span, f"`{decl.name}` takes {counted(len(decl.params), "argument")}, you gave {len(args)}")
     mut frame: Frame = Frame(module=module, arena=module, extra=[], locals=[], in_fn=True, depth=depth)
     for i in range(len(decl.params)):
-        check check_kind(tables, &frame, run, &args[i], &tree(&tables.asts[module], module, decl.params[i].ty), caller, span)
-        frame.locals.push((decl.params[i].name.copy(), args[i].copy()))
+        const given: Value = check check_kind(tables, &frame, run, &args[i], &tree(&tables.asts[module], module, decl.params[i].ty), caller, span)
+        frame.written.push((i, decl.params[i].ty))
+        frame.locals.push((decl.params[i].name.copy(), given))
     const flow: Flow = check block(tables, &mut frame, run, &decl.body)
     mut value: Value = Value.NoneValue
     match flow:
@@ -933,7 +943,7 @@ manual fn run_fn_body(tables: &Tables, func: size, owned args: vector[Value], ru
             raise error(module, decl.span, f"`{decl.name}` ended without returning")
     const ret: Optional[TypeId] = decl.ret
     if ret is not None:
-        check check_kind(tables, &frame, run, &value, &tree(&tables.asts[module], module, ret), caller, span)
+        value = check check_kind(tables, &frame, run, &value, &tree(&tables.asts[module], module, ret), caller, span)
     return value
 
 manual enum Flow:
@@ -946,13 +956,18 @@ manual fn block(tables: &Tables, frame: &mut Frame, run: &mut Run, body: &vector
     const depth: size = len(frame.locals)
     try:
         const flow: Flow = check stmts(tables, frame, run, body)
-        while len(frame.locals) > depth:
-            _ = frame.locals.pop()
+        leave(frame, depth)
         return flow
     except Located as e:
-        while len(frame.locals) > depth:
-            _ = frame.locals.pop()
+        leave(frame, depth)
         raise e
+
+# Forgets the locals from `depth` on, and the types written for them.
+manual fn leave(frame: &mut Frame, depth: size):
+    while len(frame.locals) > depth:
+        _ = frame.locals.pop()
+    while len(frame.written) > 0 and frame.written[len(frame.written) - 1][0] >= depth:
+        _ = frame.written.pop()
 
 manual fn stmts(tables: &Tables, frame: &mut Frame, run: &mut Run, body: &vector[StmtId]) -> Flow raises Located:
     for id in body:
@@ -975,10 +990,11 @@ manual fn stmt(tables: &Tables, frame: &mut Frame, run: &mut Run, id: StmtId) ->
         case StmtKind.Var(_, names, tuple, ty, value):
             if tuple:
                 raise cannot_do(file, span)
-            const found: Value = check eval(tables, frame, run, value)
+            mut found: Value = check eval(tables, frame, run, value)
             const written: Optional[TypeId] = ty
             if written is not None:
-                check check_kind(tables, frame, run, &found, &tree(&tables.asts[file], file, written), file, span)
+                found = check check_kind(tables, frame, run, &found, &tree(&tables.asts[file], file, written), file, span)
+                frame.written.push((len(frame.locals), written))
             frame.locals.push((names[0].copy(), found))
         case StmtKind.Assign(target, op, value):
             mut name: str = ""
@@ -996,6 +1012,9 @@ manual fn stmt(tables: &Tables, frame: &mut Frame, run: &mut Run, id: StmtId) ->
             for i in range(len(frame.locals)):
                 const at: size = len(frame.locals) - 1 - i
                 if frame.locals[at][0] == name:
+                    for j in range(len(frame.written)):
+                        if frame.written[j][0] == at:
+                            found = check check_kind(tables, frame, run, &found, &tree(&tables.asts[file], file, frame.written[j][1]), file, span)
                     frame.locals[at] = (name.copy(), found)
                     return Flow.Next
             raise error(file, target_span, f"unknown variable `{name}`", f"declare it with `mut {name} = ...`")
@@ -1094,13 +1113,13 @@ manual fn condition(tables: &Tables, frame: &mut Frame, run: &mut Run, cond: Exp
         case _:
             raise error(frame.arena, tables.asts[frame.arena].exprs[cond.at].span, "a condition is `True` or `False`")
 
-# Checks a parameter, a variable or the result against its written type. A mismatch is reported
-# at `span`, in `at`'s file.
-manual fn check_kind(tables: &Tables, frame: &Frame, run: &mut Run, value: &Value, texpr: &TExpr, at: size, span: Span) raises Located:
+# Checks a parameter, a variable or the result against its written type, and gives it as that type
+# holds it. A mismatch is reported at `span`, in `at`'s file.
+manual fn check_kind(tables: &Tables, frame: &Frame, run: &mut Run, value: &Value, texpr: &TExpr, at: size, span: Span) -> Value raises Located:
     if texpr.form == TypeForm.Named and texpr.name == "type" and len(texpr.args) == 0:
         match value:
             case Value.TypeValue(_):
-                return
+                return value.copy()
             case _:
                 raise error(at, span, "expected a type")
     match value:
@@ -1113,13 +1132,24 @@ manual fn check_kind(tables: &Tables, frame: &Frame, run: &mut Run, value: &Valu
     match value:
         case Value.Str(_):
             if ty.kind == Kind.Str:
-                return
+                return value.copy()
         case _:
             pass
     try:
         check check_fits(value, &ty, span)
     except Diagnostic as e:
         raise located(at, e)
+    return stored(value, &ty)
+
+# `value` as `ty` holds it: a whole number given to an `f64` is a float from there on.
+manual fn stored(value: &Value, ty: &Type) -> Value:
+    match value:
+        case Value.Int(v):
+            if ty.kind == Kind.Float:
+                return Value.Float(f64(v))
+        case _:
+            pass
+    return value.copy()
 
 # Checks that a value can be stored in `ty`.
 manual fn check_fits(value: &Value, ty: &Type, span: Span) raises Diagnostic:
@@ -1267,12 +1297,16 @@ manual fn binary(tables: &Tables, file: size, op: BinOp, owned left: Value, owne
             match right:
                 case Value.Int(b):
                     return check int_binary(file, op, a, b, span)
+                case Value.Float(b):
+                    return check float_binary(file, op, f64(a), b, span)
                 case _:
                     pass
         case Value.Float(a):
             match right:
                 case Value.Float(b):
                     return check float_binary(file, op, a, b, span)
+                case Value.Int(b):
+                    return check float_binary(file, op, a, f64(b), span)
                 case _:
                     pass
         case Value.Bool(a):

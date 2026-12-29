@@ -14,7 +14,7 @@ from suggest import Closest, closest
 import fs
 from text import float_text
 from tables import type_call as tables_type_call
-from tables import closest_variant, Where, RefTarget, note_ref, ref_item, here_at, decl_where, source_of, Tables, Symbol, Export, Located, Constant, Frame, Run, Missing, TExpr, TypeForm, eval, start, finish, tree, check_fits, MethodInstance, GenericMethod, Ref, display, FnSig, ParamSig, error, note, located, layout_query, target_property
+from tables import closest_variant, Where, RefTarget, note_ref, ref_item, here_at, decl_where, source_of, Tables, Symbol, Export, Located, Constant, Frame, Run, Missing, TExpr, TypeForm, eval, start, finish, tree, check_fits, stored, MethodInstance, GenericMethod, Ref, display, FnSig, ParamSig, error, note, located, layout_query, target_property
 from diag import Diagnostic
 from lowered import Lowered, LoweredItem
 from lower import Rewrites, no_rewrites, empty_lowered, copy_fn, copy_global, copy_extern
@@ -2008,7 +2008,7 @@ manual fn check_iterable(tables: &mut Tables, c: &mut Checker, iter: ExprId, at:
         raise error(c.file, span, "only a vector in a variable, field or item can be iterated")
     if mutable and borrowed:
         if not place.mutable:
-            raise error(c.file, span, f"cannot change the items of `{place.text}`", "its variable must be `mut`, or reached through `&mut`")
+            raise error(c.file, span, f"cannot change the items of `{as_written(&place.text)}`", "its variable must be `mut`, or reached through `&mut`")
         forget_narrowing(c, place.var, &place.text, span)
     const item: Type = vector.args[0].copy()
     const var: Optional[size] = place.var
@@ -2093,7 +2093,7 @@ manual fn iterate_owned(tables: &mut Tables, c: &mut Checker, iter: ExprId, foun
         # Moving a text into the loop would only lose it: `manual` lends it with `&`.
         const place: Optional[Place] = place_of(tables, c, iter)
         if place is not None:
-            raise error(c.file, expr_span(tables, c, iter), "a text in a variable is iterated through `&` in `manual`", f"write `for c in &{place.text}`")
+            raise error(c.file, expr_span(tables, c, iter), "a text in a variable is iterated through `&` in `manual`", f"write `for c in &{as_written(&place.text)}`")
         check consume(tables, c, iter)
         const none: Optional[size] = None
         return (simple(Kind.Char), none)
@@ -2318,7 +2318,21 @@ manual fn written(tables: &Tables, c: &Checker, id: ExprId) -> str:
     const place: Optional[Place] = place_of(tables, c, id)
     if place is None or place.text.contains("..."):
         return "..."
-    return place.text.copy()
+    return as_written(&place.text)
+
+# The text of a place as the source writes it: the first part of the pair `p` is `p.0` in a place,
+# which no field is named, and `p[0]` in a message.
+manual fn as_written(text: &str) -> str:
+    const parts: vector[str] = text.split(".")
+    mut out: str = parts[0].copy()
+    for i in range(1, len(parts)):
+        const part: str = parts[i].copy()
+        const digits: size = byte_len(part.split("[")[0])
+        if digits > 0 and part.byte(0) >= 48 and part.byte(0) <= 57:
+            out += f"[{part.byte_slice(0, digits)}]{part.byte_slice(digits, byte_len(part))}"
+        else:
+            out += "." + part
+    return out
 
 manual fn check_return(tables: &mut Tables, c: &mut Checker, value: Optional[ExprId], span: Span) raises Located | Unsupported:
     const expected: Type = c.ret.copy()
@@ -3390,7 +3404,7 @@ manual fn place_inner(tables: &Tables, c: &Checker, id: ExprId) -> Optional[Plac
             if mark is not None:
                 match mark:
                     case Mark.Tuple(position):
-                        return Place(var=inner.var, mutable=inner.mutable, whole=False, text=f"{inner.text}.f{position}", depth=inner.depth)
+                        return Place(var=inner.var, mutable=inner.mutable, whole=False, text=f"{inner.text}.{position}", depth=inner.depth)
                     case _:
                         pass
             # What a pointer points to can always be written, unchecked.
@@ -3416,13 +3430,13 @@ manual fn consume(tables: &mut Tables, c: &mut Checker, id: ExprId) raises Locat
     if place.var == GLOBAL:
         # `managed` owns a copy of a constant, as `manual` writes `NAME.copy()`.
         if c.is_managed and not tables.types.has_drop_impl(&ty):
-            c.warnings.push(note(c.file, span, f"`{place.text}` is copied here: it is a constant"))
+            c.warnings.push(note(c.file, span, f"`{as_written(&place.text)}` is copied here: it is a constant"))
             set_mark(c, id.at, Mark.Copied)
             rewrite(c, id, ExprKind.CopyOf(hold(tables, c, id, &ty)))
             return
-        raise error(c.file, span, f"`{place.text}` is a module constant: it cannot be moved", f"own a copy with `{place.text}.copy()`, or lend it with `&`")
+        raise error(c.file, span, f"`{as_written(&place.text)}` is a module constant: it cannot be moved", f"own a copy with `{as_written(&place.text)}.copy()`, or lend it with `&`")
     if lent_to(c, place.var) is not None:
-        raise error(c.file, span, f"`{place.text}` is lent to a thread until the end of the `scope`", "move it before the threads start, or after the `with` block")
+        raise error(c.file, span, f"`{as_written(&place.text)}` is lent to a thread until the end of the `scope`", "move it before the threads start, or after the `with` block")
     # `managed` copies where `manual` would refuse the move, or where the value is used again.
     const again: bool = f"{span.line}:{span.col}" in c.copies
     const refused: bool = not place.whole or (place.depth < c.loop_depth and not c.returning)
@@ -3434,14 +3448,14 @@ manual fn consume(tables: &mut Tables, c: &mut Checker, id: ExprId) raises Locat
                 why = "it is used again later"
             elif place.whole:
                 why = "it is moved in a loop"
-            c.warnings.push(note(c.file, span, f"`{place.text}` is copied here: {why}"))
+            c.warnings.push(note(c.file, span, f"`{as_written(&place.text)}` is copied here: {why}"))
         if again and ty.kind != Kind.Shared:
             c.copied[place.var] = span
         set_mark(c, id.at, Mark.Copied)
         rewrite(c, id, ExprKind.CopyOf(hold(tables, c, id, &ty)))
         return
     if not place.whole:
-        raise error(c.file, span, f"cannot move `{place.text}` out of its owner", f"copy it with `{place.text}.copy()`")
+        raise error(c.file, span, f"cannot move `{as_written(&place.text)}` out of its owner", f"copy it with `{as_written(&place.text)}.copy()`")
     mut continues: size = c.loop_depth
     const leaves: Optional[size] = c.leaves_to
     if leaves is not None:
@@ -3452,7 +3466,7 @@ manual fn consume(tables: &mut Tables, c: &mut Checker, id: ExprId) raises Locat
     const refilled: Optional[size] = c.refilled
     const refills: bool = refilled is not None and refilled == place.var
     if place.depth < limit and not c.returning and not refills:
-        raise error(c.file, span, f"`{place.text}` would be moved again on the next iteration", f"move a copy with `{place.text}.copy()`")
+        raise error(c.file, span, f"`{as_written(&place.text)}` would be moved again on the next iteration", f"move a copy with `{as_written(&place.text)}.copy()`")
     c.moved[place.var] = span
     c.changes.push((place.var, place.text.copy(), span, c.loop_depth))
     note_use(c, place.var, 2, span)
@@ -3838,7 +3852,7 @@ manual fn assign_to_part(tables: &mut Tables, c: &mut Checker, target: ExprId) -
         raise error(c.file, span, "only variables, fields and items can be assigned")
     if not place.mutable and not loop_needs_mut(c, place.var):
         check outside_write(c, &place.text, span)
-        raise error(c.file, span, f"cannot assign to `{place.text}`", "its variable must be `mut`, or reached through `&mut`")
+        raise error(c.file, span, f"cannot assign to `{as_written(&place.text)}`", "its variable must be `mut`, or reached through `&mut`")
     forget_narrowing(c, place.var, &place.text, span)
     return ty
 
@@ -4144,7 +4158,7 @@ manual fn check_address(tables: &mut Tables, c: &mut Checker, arg: ExprId, span:
     if place is None:
         raise error(c.file, expr_span(tables, c, inner), "only variables, fields and items have an address")
     if mutable and not place.mutable:
-        raise error(c.file, expr_span(tables, c, inner), f"cannot take `&mut {place.text}`")
+        raise error(c.file, expr_span(tables, c, inner), f"cannot take `&mut {as_written(&place.text)}`")
     if mutable:
         forget_narrowing(c, place.var, &place.text, expr_span(tables, c, inner))
     set_type(c, arg, &typed(Kind.Ref, [ty.copy()], "", 0, 0, mutable))
@@ -4609,11 +4623,11 @@ manual fn check_arg_as_written(tables: &mut Tables, c: &mut Checker, arg: ExprId
             return
         raise error(c.file, expr_span(tables, c, inner), "only variables, fields, items and literals can be borrowed")
     if borrowed_mut and not place.mutable and not loop_needs_mut(c, place.var):
-        raise error(c.file, expr_span(tables, c, inner), f"cannot borrow `{place.text}` with `&mut`", "its variable must be `mut`, or reached through `&mut`")
+        raise error(c.file, expr_span(tables, c, inner), f"cannot borrow `{as_written(&place.text)}` with `&mut`", "its variable must be `mut`, or reached through `&mut`")
     if borrowed_mut:
         forget_narrowing(c, place.var, &place.text, expr_span(tables, c, inner))
     if mutable and not borrowed_mut:
-        raise error(c.file, expr_span(tables, c, arg), f"expected `{shown(ty)}`, found `&{shown(&found)}`", f"borrow it with `&mut {place.text}`")
+        raise error(c.file, expr_span(tables, c, arg), f"expected `{shown(ty)}`, found `&{shown(&found)}`", f"borrow it with `&mut {as_written(&place.text)}`")
 
 # How one argument uses its variable: 0 read, 1 borrowed, 2 borrowed with `&mut`, 3 moved.
 manual fn conflicts(a: i32, b: i32) -> bool:
@@ -4738,7 +4752,7 @@ manual fn check_call_conflicts(tables: &Tables, c: &Checker, pre: &Optional[Pre]
             if i < by_callee and entry[1] == 0 and type_of(c, entry[0]).kind != Kind.Ref:
                 continue
             if uses[i][0] == place.var and overlap(&uses[i][1], &place.text) and conflicts(entry[1], uses[i][2]):
-                raise error(c.file, expr_span(tables, c, entry[2]), f"`{place.text}` is already used by another argument", "a value borrowed with `&mut` cannot be used elsewhere in the same call")
+                raise error(c.file, expr_span(tables, c, entry[2]), f"`{as_written(&place.text)}` is already used by another argument", "a value borrowed with `&mut` cannot be used elsewhere in the same call")
         uses.push((place.var, place.text.copy(), entry[1]))
         if entry[1] == 2 or entry[1] == 3:
             lent_mut.push((place.var, place.text.copy(), entry[2]))
@@ -5183,7 +5197,7 @@ manual fn self_argument(tables: &mut Tables, c: &mut Checker, receiver: ExprId, 
         forget_narrowing(c, place.var, &place.text, expr_span(tables, c, receiver))
     if mutable and not place.mutable and not loop_needs_mut(c, place.var):
         check outside_write(c, &place.text, expr_span(tables, c, receiver))
-        raise error(c.file, expr_span(tables, c, receiver), f"`{name}` changes `{place.text}`, which is not mutable", "declare the variable with `mut`")
+        raise error(c.file, expr_span(tables, c, receiver), f"`{name}` changes `{as_written(&place.text)}`, which is not mutable", "declare the variable with `mut`")
     return Pre(id=receiver, ty=typed(Kind.Ref, [ty], "", 0, 0, mutable), borrowed=mutable)
 
 # The function behind `x.name(...)` when the standard library adds `name` to `x`'s type: its
@@ -5286,7 +5300,7 @@ manual fn method_hint(tables: &Tables, c: &Checker, receiver: ExprId, ty: &Type,
     mut value: str = ""
     const place: Optional[Place] = place_of(tables, c, receiver)
     if place is not None:
-        value = place.text.copy()
+        value = as_written(&place.text)
     if name == "append" and ty.kind == Kind.Vector:
         return f"write `{value}.push(...)`"
     if name == "len" and (ty.kind == Kind.Vector or ty.kind == Kind.Str):
@@ -5316,7 +5330,7 @@ manual fn none_hint(tables: &Tables, c: &Checker, value: ExprId, holds: bool) ->
     const place: Optional[Place] = place_of(tables, c, value)
     if not holds or place is None or place.text.contains("["):
         return None
-    return f"`{place.text}` may be `None`: check it first with `if {place.text} is not None:`"
+    return f"`{as_written(&place.text)}` may be `None`: check it first with `if {as_written(&place.text)} is not None:`"
 
 manual fn check_method_of(tables: &mut Tables, c: &mut Checker, call: ExprId, receiver: ExprId, ty: &Type, name: &str, args: &vector[ExprId], span: Span) -> Type raises Located | Unsupported:
     mut with_receiver: vector[ExprId] = [receiver]
@@ -5378,7 +5392,7 @@ manual fn check_method_of(tables: &mut Tables, c: &mut Checker, call: ExprId, re
             raise error(c.file, expr_span(tables, c, receiver), f"`{name}` borrows its value; store it in a variable first")
         if sig.mutates and not place.mutable and not loop_needs_mut(c, place.var):
             check outside_write(c, &place.text, expr_span(tables, c, receiver))
-            raise error(c.file, expr_span(tables, c, receiver), f"`{name}` changes `{place.text}`, which is not mutable", "declare the variable with `mut`")
+            raise error(c.file, expr_span(tables, c, receiver), f"`{name}` changes `{as_written(&place.text)}`, which is not mutable", "declare the variable with `mut`")
         if sig.mutates:
             forget_narrowing(c, place.var, &place.text, expr_span(tables, c, receiver))
     for i in range(len(args)):
@@ -5602,7 +5616,7 @@ manual fn check_matched_place(tables: &Tables, c: &mut Checker, subject: ExprId,
     if mutable:
         if not place.mutable and not loop_needs_mut(c, place.var):
             check outside_write(c, &place.text, expr_span(tables, c, subject))
-            raise error(c.file, expr_span(tables, c, subject), f"`match &mut` changes `{place.text}`, which is not mutable", "declare the variable with `mut`")
+            raise error(c.file, expr_span(tables, c, subject), f"`match &mut` changes `{as_written(&place.text)}`, which is not mutable", "declare the variable with `mut`")
         forget_narrowing(c, place.var, &place.text, expr_span(tables, c, subject))
 
 # Checks a pattern against the subject type and returns the names it binds.
@@ -7156,7 +7170,7 @@ manual fn local_constant(tables: &mut Tables, c: &mut Checker, decl: &ComptimeCo
         check check_fits(&value, &ty, expr_span(tables, c, decl.value))
     except Diagnostic as e:
         raise located(c.file, e)
-    return Constant(ty=ty, value=value)
+    return Constant(ty=ty.copy(), value=stored(&value, &ty))
 
 # --- functions as values ---
 
@@ -8387,7 +8401,7 @@ manual fn check_locked(tables: &mut Tables, c: &mut Checker, value: ExprId, owne
         raise error(c.file, expr_span(tables, c, value), "`with` locks a mutex kept in a variable")
     for text in &c.locked:
         if text == place.text:
-            raise error(c.file, expr_span(tables, c, value), f"`{place.text}` is already locked by the `with` around", "locking it again would wait forever")
+            raise error(c.file, expr_span(tables, c, value), f"`{as_written(&place.text)}` is already locked by the `with` around", "locking it again would wait forever")
     c.locked.push(place.text.copy())
     const depth: size = len(c.scopes)
     push_scope(c)
@@ -8488,7 +8502,7 @@ manual fn lend_place(tables: &Tables, c: &Checker, id: ExprId, mutable: bool, sp
     if place is None or place.var == GLOBAL:
         return
     if in_shared(tables, c, id):
-        raise error(c.file, span, f"`{place.text}` is a part of a `shared` value, which stays in one thread", "lend a copy of it, made with `.copy()`")
+        raise error(c.file, span, f"`{as_written(&place.text)}` is a part of a `shared` value, which stays in one thread", "lend a copy of it, made with `.copy()`")
     lends.push((place.var, place.text.copy(), mutable, span))
 
 # A borrowed function may capture anything, which its type does not say.
@@ -9036,7 +9050,7 @@ manual fn check_asm(tables: &mut Tables, c: &mut Checker, operands: &vector[AsmO
         if place is None:
             raise error(c.file, operand.span, "an `out` operand is a variable, field or item")
         if not place.mutable:
-            raise error(c.file, expr_span(tables, c, given), f"`asm` writes `{place.text}`, which is not mutable", "declare it with `mut`")
+            raise error(c.file, expr_span(tables, c, given), f"`asm` writes `{as_written(&place.text)}`, which is not mutable", "declare it with `mut`")
         forget_narrowing(c, place.var, &place.text, expr_span(tables, c, given))
 
 # `doc(T)`: the comment above the struct or the enum `T`.

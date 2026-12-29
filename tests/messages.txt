@@ -229,6 +229,12 @@ error: `LOCK` is not a compile-time constant
   |
 1 | comptime HALF: size = LOCK // 2
   |                       ^^^^
+== tests/fail/comptime_variable_too_large.hsy
+error: this value does not fit in `u8`
+ --> tests/fail/comptime_variable_too_large.hsy:5:5
+  |
+5 |     t += 10
+  |     ^
 == tests/fail/const_assign.hsy
 error: cannot assign twice to `x`
  --> tests/fail/const_assign.hsy:3:5
@@ -977,6 +983,13 @@ error: `text` would be moved again on the next iteration
 7 |         keep(text)
   |              ^^^^
   = hint: move a copy with `text.copy()`
+== tests/fail/move_part_of_tuple.hsy
+error: cannot move `p.both[1][0]` out of its owner
+ --> tests/fail/move_part_of_tuple.hsy:5:21
+  |
+5 |     return p.both[1][0]
+  |                     ^^^
+  = hint: copy it with `p.both[1][0].copy()`
 == tests/fail/move_then_continue.hsy
 error: `text` would be moved again on the next iteration
  --> tests/fail/move_then_continue.hsy:9:14
