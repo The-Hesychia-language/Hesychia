@@ -67,7 +67,10 @@ jobs:
           exe=""; [ "${{ runner.os }}" = Windows ] && exe=".exe"
           mkdir -p dist
           cp "bootstrap/hsy$exe" "dist/${{ matrix.asset }}"
-          "dist/${{ matrix.asset }}" --version
+          # The binary says the version of the tag: `VERSION` in `compiler/src/platform.hsy`.
+          said="$("dist/${{ matrix.asset }}" --version)"
+          echo "$said"
+          [ "$said" = "hsy ${GITHUB_REF_NAME#v}" ] || { echo "the tag is $GITHUB_REF_NAME" >&2; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:
