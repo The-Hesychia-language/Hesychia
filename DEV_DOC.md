@@ -926,4 +926,4 @@ The first compiler was written in Rust; the one in `compiler/` was written from 
 
 ### Releases
 
-Pushing a tag `v*` publishes a release: `.github/workflows/release.yml` builds `hsy` from `bootstrap/` for Linux (static binaries, with musl), macOS and Windows, on x86-64 and AArch64, and attaches them, with their SHA-256 sums.
+Pushing a tag `v*` publishes a release: `.github/workflows/release.yml` builds `hsy` from `bootstrap/` for Linux (static binaries, with musl), macOS and Windows, on x86-64 and AArch64, and attaches them, with their SHA-256 sums. A release made by hand for the tag gets them too. When GitHub has no free machine for a system, the others are published, and `Re-run failed jobs` adds the missing binary; `Run workflow`, with a tag, builds them all again.
