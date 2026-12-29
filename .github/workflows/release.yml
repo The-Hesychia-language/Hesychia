@@ -1,11 +1,22 @@
 # Pushing a tag `v*` builds `hsy` for each system from the C in `bootstrap/`, with a C compiler
 # alone, and publishes the binaries in a GitHub release, which `install.sh` downloads. The
 # standard library is inside the binary; programs still need a C compiler.
+#
+# A release already made by hand for the tag gets the binaries too. Started by hand with a tag,
+# the workflow gives them to a release that lacks them.
 name: release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The tag to build, such as v0.3.0"
+        required: true
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 permissions:
   contents: write
@@ -13,7 +24,7 @@ permissions:
 jobs:
   build:
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           # Static binaries, with musl: they run on any Linux distribution.
@@ -28,6 +39,8 @@ jobs:
       HSY_TRIPLE: ${{ matrix.triple }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: musl (Linux)
         if: runner.os == 'Linux'
@@ -70,16 +83,18 @@ jobs:
           # The binary says the version of the tag: `VERSION` in `compiler/src/platform.hsy`.
           said="$("dist/${{ matrix.asset }}" --version)"
           echo "$said"
-          [ "$said" = "hsy ${GITHUB_REF_NAME#v}" ] || { echo "the tag is $GITHUB_REF_NAME" >&2; exit 1; }
+          [ "$said" = "hsy ${TAG#v}" ] || { echo "the tag is $TAG" >&2; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
 
-  # One release, made once every binary is built.
+  # The release, with every binary that was built: when a system has no free machine, its binary is
+  # missing, and `Re-run failed jobs` adds it later.
   publish:
     needs: build
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -92,5 +107,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd dist && sha256sum hsy-* > SHA256SUMS)
-          gh release create "${{ github.ref_name }}" dist/* --repo "${{ github.repository }}" \
-            --title "Hesychia ${{ github.ref_name }}" --generate-notes
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "Hesychia $TAG" --generate-notes
+          fi
