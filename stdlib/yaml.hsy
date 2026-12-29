@@ -819,20 +819,17 @@ priv manual fn resolved(r: &Reader, at: size, owned text: str) -> Value raises Y
         return Value.Text(text)
     # Only a float has a `-0`.
     if is_whole(&text) and not (number == 0.0 and text.starts_with("-")):
-        const whole: Optional[i64] = whole_of(&text)
+        const whole: Optional[Value] = whole_of(&text)
         if whole is None:
             raise r.error_at(at, "a whole number past 64 bits would lose digits: quote it")
-        return Value.I64(whole)
+        return whole
     return Value.Number(number)
 
-# The whole number that `text`, which `is_whole`, writes; `None` when an `i64` does not hold it.
-priv manual fn whole_of(text: &str) -> Optional[i64]:
-    try:
-        if text.starts_with("0x") or text.starts_with("0o"):
-            return i64.checked(check u64(text.byte_slice(2, byte_len(text)), base=u32(16 if text.byte(1) == 120 else 8)))
-        return check i64(text)
-    except ParseError as _:
-        return None
+# The whole number that `text`, which `is_whole`, writes; `None` when 64 bits do not hold it.
+priv manual fn whole_of(text: &str) -> Optional[Value]:
+    if text.starts_with("0x") or text.starts_with("0o"):
+        return json.whole_value(&text.byte_slice(2, byte_len(text)), base=u32(16 if text.byte(1) == 120 else 8))
+    return json.whole_value(text)
 
 priv manual fn is_digit(b: u8) -> bool:
     return b >= 48 and b <= 57
@@ -1048,6 +1045,8 @@ priv manual fn write_value(out: &mut str, value: &Value, depth: size):
             else:
                 out += written_text(text) + "\n"
         case Value.I64(whole):
+            out += f"{whole}\n"
+        case Value.U64(whole):
             out += f"{whole}\n"
         case Value.Number(number):
             out += written_number(number) + "\n"

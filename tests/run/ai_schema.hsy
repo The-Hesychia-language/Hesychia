@@ -49,6 +49,8 @@ manual fn main():
     print(f"{reads(&byte, "255")} {reads(&byte, "256")} {reads(&byte, "-1")} {reads(&small, "-128")} {reads(&small, "-129")} {reads(&small, "128")}")
     const big: schema.Schema = schema.schema[i64]()
     print(f"{reads(&big, "9223372036854775807")} {reads(&big, "9223372036854775808")} {reads(&big, "92233720368547758070")} {reads(&big, "-9223372036854775808")}")
+    const wide: schema.Schema = schema.schema[u64]()
+    print(f"{reads(&wide, "18446744073709551615")} {reads(&wide, "18446744073709551616")} {reads(&wide, "184467440737095516150")} {reads(&wide, "-1")}")
     print(f"{reads(&number, "1e307")} {reads(&number, "1e308")} {reads(&number, "12e307")} {reads(&number, "0.5e-999999999999")} {reads(&number, "1E+3")}")
     # A call of one of the tools of an enum: its name, then its arguments.
     const tools: schema.Schema = schema.tools[Tool]("arguments")
@@ -71,6 +73,7 @@ manual fn main():
 # expect: may end may end on the way on the way
 # expect: may end no no may end no no
 # expect: may end no no may end
+# expect: may end no no no
 # expect: may end no no may end may end
 # expect: whole whole on the way no no no
 # expect: whole on the way

@@ -6,12 +6,14 @@ from io import File, IoError, print, stdout
 from scan import Class, Scanner, ScanError
 
 # A JSON value. Objects keep their keys in the order they were read or added. A number written
-# without point nor exponent is an `I64`, exact to its last digit, when it fits; any other is a
+# without point nor exponent is exact to its last digit: an `I64`, or a `U64` when it is above the
+# largest `i64`, which a `u64` still holds; any other is a
 # `Number`, which keeps about 16 digits.
 manual enum Value:
     Null
     Bool(flag: bool)
     I64(whole: i64)
+    U64(whole: u64)
     Number(number: f64)
     Text(text: str)
     List(items: vector[Value])
@@ -97,6 +99,18 @@ priv manual fn read_text(s: &mut Scanner) -> str raises JsonError:
             raise error(s, at, "an unknown escape")
     return ""
 
+# The whole number that `text` writes in `base`: an `I64`, or a `U64` above the largest `i64`; `None`
+# when neither holds it.
+manual fn whole_value(text: &str, base: u32 = 10) -> Optional[Value]:
+    try:
+        return Value.I64(check i64(text, base=base))
+    except ParseError as _:
+        pass
+    try:
+        return Value.U64(check u64(text, base=base))
+    except ParseError as _:
+        return None
+
 priv manual fn read_number(s: &mut Scanner) -> Value raises JsonError:
     const start: size = s.mark()
     mut whole: bool = True
@@ -119,11 +133,10 @@ priv manual fn read_number(s: &mut Scanner) -> Value raises JsonError:
     const digits_text: str = s.since(start)
     # Only a float has a `-0`.
     if whole and digits_text != "-0":
-        try:
-            return Value.I64(check i64(digits_text))
-        except ParseError as _:
-            # Past 64 bits: the nearest float.
-            pass
+        const exact: Optional[Value] = whole_value(&digits_text)
+        # Past 64 bits: the nearest float.
+        if exact is not None:
+            return exact
     try:
         const number: f64 = check f64(digits_text)
         if number - number != 0.0:
@@ -239,6 +252,8 @@ priv manual fn dump_into(out: &mut str, value: &Value, indent: size, depth: size
                 out += "false"
         case Value.I64(whole):
             out += f"{whole}"
+        case Value.U64(whole):
+            out += f"{whole}"
         case Value.Number(number):
             # JSON has no infinity nor NaN: `null`, as JavaScript writes them. A whole float keeps
             # its `.0`, and is read back as a float.
@@ -335,6 +350,8 @@ priv manual fn fill[T](out: &mut T, value: &Value) raises JsonError:
                 out = number
             case Value.I64(whole):
                 out = f64(whole)
+            case Value.U64(whole):
+                out = f64(whole)
             case _:
                 raise refused("expected a number")
     elif T == f32:
@@ -343,11 +360,18 @@ priv manual fn fill[T](out: &mut T, value: &Value) raises JsonError:
                 out = f32(number)
             case Value.I64(whole):
                 out = f32(whole)
+            case Value.U64(whole):
+                out = f32(whole)
             case _:
                 raise refused("expected a number")
     elif is_int(T):
         match value:
             case Value.I64(whole):
+                const fit: Optional[T] = T.checked(whole)
+                if fit is None:
+                    raise refused(f"{whole} does not fit the field's type")
+                out = fit
+            case Value.U64(whole):
                 const fit: Optional[T] = T.checked(whole)
                 if fit is None:
                     raise refused(f"{whole} does not fit the field's type")
@@ -458,6 +482,10 @@ manual fn to_value[T](x: &T) -> Value:
         const whole: Optional[i64] = i64.checked(x)
         if whole is not None:
             return Value.I64(whole)
+        const large: Optional[u64] = u64.checked(x)
+        if large is not None:
+            return Value.U64(large)
+        # An `i128` or a `u128` past 64 bits: the nearest float.
         return Value.Number(f64(x))
     elif is_float(T):
         return Value.Number(f64(x))

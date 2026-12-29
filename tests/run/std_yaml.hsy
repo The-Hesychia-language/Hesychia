@@ -51,7 +51,7 @@ managed fn main():
     print(f"{yaml.parse(yaml.to_text(all)) == all}")
     print(yaml.to_text(["no", "1.10", "12:30", "2026-12-27", "", " a", "a: b", "a #b", "été", "10.0.0.1/8", "- x", "a\nb", "a\nb\n", "\ta\n", "tab\t", "a\u{85}"]), end="")
 
-    for text in ["a: b: c", "a:\n\tb: 1", "a: 1\na: 2", "a: [1, 2", "a: 'b", "a: *x", "a: !vault x", "? a\n: b", "a: 1\n b: 2", "  a: 1\n b: 2", "a: 12345678901234567890", "- a\nb: 1", "a: @b", "a: \"\\q\"", "a: [1 2, {]", "a: 1\n---\nb: 2", "a: {b}: c", "a: -\n- b", "%TAG ! x\n---\na", "<<: 1", "a: |x\n  b"]:
+    for text in ["a: b: c", "a:\n\tb: 1", "a: 1\na: 2", "a: [1, 2", "a: 'b", "a: *x", "a: !vault x", "? a\n: b", "a: 1\n b: 2", "  a: 1\n b: 2", "a: 123456789012345678901", "- a\nb: 1", "a: @b", "a: \"\\q\"", "a: [1 2, {]", "a: 1\n---\nb: 2", "a: {b}: c", "a: -\n- b", "%TAG ! x\n---\na", "<<: 1", "a: |x\n  b"]:
         print(refused(text))
     for text in ["services: {web: {}}", "services: {web: {image: 1.10}}", "services: []", "services: {web: {image: a, restart: 'no'}}", "services: {web: {image: a, restart: sometimes}}"]:
         try:

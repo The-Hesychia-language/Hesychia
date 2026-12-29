@@ -897,6 +897,8 @@ priv manual fn from_json(value: &json.Value) -> Optional[Value] raises TomlError
             return Value.Bool(flag)
         case json.Value.I64(whole):
             return Value.Int(whole)
+        case json.Value.U64(whole):
+            raise refused(f"{whole} is larger than the integers of TOML")
         case json.Value.Number(number):
             return Value.Float(number)
         case json.Value.List(items):
