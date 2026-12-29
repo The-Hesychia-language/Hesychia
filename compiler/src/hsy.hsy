@@ -356,6 +356,8 @@ manual fn build_and_run(input: &Input, options: &BuildOptions, name: &str, words
 # `hsy new <name>`: a project with a manifest, `src/main.hsy`, an empty `.env` and a
 # `.gitignore` that leaves the `.env` out of Git.
 manual fn create(name: &str) raises Failure:
+    if fs.name(name) == "":
+        raise Failure(message="a project needs a name: `hsy new hello`")
     if fs.exists(name):
         raise Failure(message=f"`{name}` already exists")
     const project: str = fs.name(name)
@@ -363,7 +365,7 @@ manual fn create(name: &str) raises Failure:
         check fs.make_dir(&join(name, "src"), parents=True)
     except IoError as e:
         raise Failure(message=f"cannot create {name}: {e.reason}")
-    check write(&join(name, &MANIFEST), &f"[project]\nname = \"{project}\"\nversion = \"0.1.0\"\n\n[dependencies]\n")
+    check write(&join(name, &MANIFEST), &f"[project]\nname = {project.quoted()}\nversion = \"0.1.0\"\n\n[dependencies]\n")
     check write(&join(name, "src/main.hsy"), "from io import print\n\nmanaged fn main():\n    print(\"Hello, Hesychia!\")\n")
     check write(&join(name, ".env"), "# The variables `hsy run` gives the program, one NAME=value per line.\n")
     check write(&join(name, ".gitignore"), "/target/\n/.hesychia/\n/.env\n")

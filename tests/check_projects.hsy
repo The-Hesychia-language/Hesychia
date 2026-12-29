@@ -27,6 +27,7 @@ manual fn new_project_runs(c: &mut Check):
     const dir: str = workspace(c, "projects/new")
     _ = printed(c, &hsy(c, &dir, &["new", "hello"]))
     const hello: str = fs.join(&dir, "hello")
+    c.expect(not hsy(c, &dir, &["new", ""]).ok() and not fs.exists(&fs.join(&dir, "src")), "`hsy new` made a project without a name")
     c.expect(read(&fs.join(&hello, "AGENTS.md")).starts_with("# AGENTS.md"), "the new project has no AGENTS.md")
     c.expect(fs.exists(&fs.join(&hello, ".env")), "the new project has no .env")
     c.expect(read(&fs.join(&hello, ".gitignore")).contains("/.env"), "the new project's .gitignore keeps the .env")
