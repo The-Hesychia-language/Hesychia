@@ -53,6 +53,8 @@ managed fn main():
     unclosed = html.tags("<!-- never closed <a href=x>".bytes())
     print(f"{len(unclosed)}")
     print(html.text("1 < 2 and <3".bytes()))
+    # The codes from 128 to 159, as browsers read them.
+    print(html.unescape("&#128; &#150; &#x99;".bytes()))
 # expect: html 0
 # expect: head 0
 # expect: title 0
@@ -94,3 +96,4 @@ managed fn main():
 # expect: 1
 # expect: 0
 # expect: 1 < 2 and <3
+# expect: € – ™

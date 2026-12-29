@@ -60,8 +60,13 @@ priv manual fn find_word(page: &vector[u8], at: size, word: &str) -> size:
 
 # --- character references --------------------------------------------------------------------
 
+comptime WINDOWS: array[i64, 32] = [
+    8364, 129, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, 352, 8249, 338, 141, 381, 143,
+    144, 8216, 8217, 8220, 8221, 8226, 8211, 8212, 732, 8482, 353, 8250, 339, 157, 382, 376]
+
 # The character a numeric reference names, from after `&#` to its `;`; -1 if it names none.
-# 0, surrogates and codes past Unicode are U+FFFD, as browsers read them.
+# 0, surrogates and codes past Unicode are U+FFFD, as browsers read them. From 128
+# to 159 they read Windows-1252: `&#150;` is a dash.
 priv manual fn numeric_code(page: &vector[u8], start: size, semi: size) -> i64:
     mut k: size = start
     mut base: i64 = 10
@@ -80,6 +85,8 @@ priv manual fn numeric_code(page: &vector[u8], start: size, semi: size) -> i64:
         k += 1
     if code == 0 or code > 1114111 or (code >= 55296 and code <= 57343):
         return 65533
+    if code >= 128 and code <= 159:
+        return WINDOWS[code - 128]
     return code
 
 priv manual fn named_code(page: &vector[u8], at: size) -> i64:
