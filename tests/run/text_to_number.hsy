@@ -1,0 +1,46 @@
+# What `f64(text)` and `i64(text)` read, and what they refuse.
+from io import print
+managed fn main():
+    for t in ["1", " 1.5 ", "nan", "inf", "Infinity", "-inf", "1e3", "٣", ".5", "5.", "1_0", "+2", "\u{00A0}1", "0x10", "", "1e", "-"]:
+        try:
+            print(f"{t.quoted()} {f64(t)}")
+        except ParseError as e:
+            print(f"{t.quoted()} {e.reason}")
+        try:
+            print(f"{t.quoted()} {i64(t)}")
+        except ParseError as e:
+            print(f"{t.quoted()} {e.reason}")
+# expect: "1" 1.0
+# expect: "1" 1
+# expect: " 1.5 " 1.5
+# expect: " 1.5 " not a whole number
+# expect: "nan" not a number
+# expect: "nan" not a whole number
+# expect: "inf" not a number
+# expect: "inf" not a whole number
+# expect: "Infinity" not a number
+# expect: "Infinity" not a whole number
+# expect: "-inf" not a number
+# expect: "-inf" not a whole number
+# expect: "1e3" 1000.0
+# expect: "1e3" not a whole number
+# expect: "٣" not a number
+# expect: "٣" not a whole number
+# expect: ".5" 0.5
+# expect: ".5" not a whole number
+# expect: "5." 5.0
+# expect: "5." not a whole number
+# expect: "1_0" not a number
+# expect: "1_0" not a whole number
+# expect: "+2" 2.0
+# expect: "+2" 2
+# expect: " 1" not a number
+# expect: " 1" not a whole number
+# expect: "0x10" not a number
+# expect: "0x10" not a whole number
+# expect: "" not a number
+# expect: "" no digits
+# expect: "1e" not a number
+# expect: "1e" not a whole number
+# expect: "-" not a number
+# expect: "-" no digits

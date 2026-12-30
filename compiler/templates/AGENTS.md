@@ -39,3 +39,16 @@ This process, showing how an exemple input is transformed and passed on to multi
 ### Tests
 
 When an agent is asked to test the code, the agent must ask the user multiples questions regarding what needs to be tested ; for each question, there's 3 propositions for a given thing to test, ranking from light test to harsh test. The agent must then create a folder at depth 1 nammed "tester", that contains a program testing what was asked for by the user. That tester must be automatically run once built, and the result of it must be stored in a pdf file nammed test_result.pdf
+
+## Emitted code
+
+`hsy build --emit-c` and `hsy build --emit-py` write a Hesychia project in C or in Python, in `target/c/` or `target/py/` of that project, with a copy of this file. This section is only for a codebase in C or in Python: there, the agent must, in this order:
+
+1. Run the emitted code and the Hesychia project (`hsy run`, `hsy test`) on the same inputs, and keep what the Hesychia project prints: it is the reference for the next steps. Take ordinary inputs, and bad ones: a missing or malformed file, an empty one, numbers at their limits, a wrong option. In Python, run the tests too, with `python -m unittest`.
+2. Look for `EMIT_TODO.md`, which `--force` writes when parts of the project have no form in this language. Each part it lists is in the code, with its signature, and raises an error until it is written. Write each one so that it does what its Hesychia source does, with the module that fits best (`ctypes` for a C function, `numpy` for SIMD, `cryptography` for ciphers), test it against the Hesychia project, and tick it. Delete `EMIT_TODO.md` once every part is ticked and step 4 has passed.
+3. Simplify the codebase by using the modules that fit it best, such as `requests` instead of `urllib.request`, or `pandas` instead of loops over rows. A module that changes the results is not one that fits: the results of the Hesychia project come first. The files of `std/` in Python, and of `lib/` in C, only stand for what the language lacks: replace what a known module does better, and remove what is no longer used. Name the modules added in `pyproject.toml` for Python, in the `Makefile` for C.
+4. Test the output of the C or Python project against the Hesychia project again, on the same inputs. Python code must also pass `flake8`, to install when it is missing. Only the wording of error messages may differ.
+5. Fix what differs, and test again, until both give the same results. Fix the emitted code, never the Hesychia project.
+6. Delete this AGENTS.md from the emitted code once everything has ended properly, and tell the user that `target/` is not kept by Git: the finished code must be moved to a repository of its own. If something still differs, keep it, and tell the user what is left.
+
+Of the rules above, those on the README, on commits and on comments apply to emitted code. The others (depth, `manual` and `managed`, planning, the tester) are for code written in Hesychia.

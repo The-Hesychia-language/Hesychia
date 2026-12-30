@@ -1,0 +1,784 @@
+# Functions, structs, enums, traits and constants as Python writes them: functions with type hints,
+# structs as dataclasses, the comment above each as its docstring.
+
+from diag import Span
+from ast import Item, FnDecl, ExternFn, StructDecl, EnumDecl, TraitDecl, FieldDecl, VariantDecl, ComptimeConst, GlobalDecl, Param, ExprId, StmtId, TypeId, ExprKind, StmtKind, BinOp, Receiver, Level, Decorator
+from tables import Symbol, FnSig, Export
+from types import Type, Kind, Value, FieldDef, named_type
+from py_names import Look, Out, Part, warn, lent_key, is_replaced, symbol_type, symbol_named, find_local, listed, expr_kind, type_of, refuse, field_name, item_name, declare, open_scope, close_scope, add_line, add_raw, import_name, helper, std_type, is_bytes, type_key, is_frozen, written_hint, item_ref, set_name, held, is_member_enum
+from py_expr import known, text_of, note_shown
+from py_calls import trait_method, takes_names, empty
+from py_stmt import comments_before, comment_after, in_scope, make_cell
+from py_text import PyLine, WIDTH, filled, py_quoted
+
+# --- docstrings ---
+
+# Takes the comment just above `line`, and leaves the ones before it to be written as they are.
+manual fn doc_above(e: &mut Out, line: u32) -> vector[str]:
+    mut last: size = e.next_comment
+    while last < len(e.comments) and e.comments[last].line < line:
+        last += 1
+    mut first: size = last
+    mut above: u32 = line
+    while first > e.next_comment and e.comments[first - 1].line + 1 == above and not e.comments[first - 1].trailing:
+        first -= 1
+        above = e.comments[first].line
+    comments_before(e, above)
+    mut out: vector[str] = []
+    for i in range(first, last):
+        out.push(e.comments[i].text.copy())
+    e.next_comment = last
+    return out
+
+# Writes `doc` as a docstring: its sentences filled again, what is laid out by hand kept.
+manual fn write_doc(e: &mut Out, doc: &vector[str]):
+    if len(doc) == 0:
+        return
+    const room: size = WIDTH - e.indent * 4
+    mut lines: vector[str] = []
+    mut text: str = ""
+    for each in doc:
+        const line: str = each.strip(side=Side.End)
+        const by_hand: bool = line.starts_with("  ") or line.starts_with(" - ") or line.starts_with(" |") or byte_len(line) == 0
+        if by_hand and byte_len(text) > 0:
+            lines.extend(filled(&text, room - 3))
+            text = ""
+        if by_hand:
+            lines.push(line[1:] if byte_len(line) > 0 else "")
+        else:
+            text += line
+    if byte_len(text) > 0:
+        lines.extend(filled(&text, room - 4 if len(filled(&text, room - 7)) > 1 else room - 7))
+    mut raw: str = ""
+    for i in range(len(lines)):
+        lines[i] = lines[i].replace("\"\"\"", "'''")
+        if lines[i].contains("\\"):
+            raw = "r"
+    if len(lines) == 1 and len(lines[0]) + byte_len(raw) + 6 <= room and not lines[0].ends_with("\""):
+        add_raw(e, &f"{raw}\"\"\"{lines[0]}\"\"\"")
+        return
+    # The quotes take room on the first line.
+    if len(lines[0]) + byte_len(raw) + 3 > room:
+        add_raw(e, &f"{raw}\"\"\"")
+        add_raw(e, &lines[0])
+    else:
+        add_raw(e, &f"{raw}\"\"\"{lines[0]}")
+    for i in range(1, len(lines)):
+        add_raw(e, &lines[i])
+    add_raw(e, "\"\"\"")
+
+# --- functions ---
+
+manual enum Shape:
+    Function
+    Method
+    Test
+
+manual fn signature_of(x: &Look, e: &Out, name: &str, owned owner: Optional[Type]) -> Optional[FnSig]:
+    if owner is not None:
+        const key: str = f"{owner.id}.{name}"
+        const index: Optional[size] = x.tables.enum_methods.get(&key) if owner.kind == Kind.Enum else x.tables.methods.get(&key)
+        if index is None:
+            return None
+        return x.tables.fns[index].copy()
+    const export: Optional[Export] = x.tables.exports[e.module].get(name)
+    if export is None:
+        return None
+    match &export.symbol:
+        case Symbol.Fn(index):
+            return x.tables.fns[index].copy()
+        case _:
+            return None
+
+manual fn function(x: &Look, e: &mut Out, f: &FnDecl, shape: Shape, owned owner: Optional[Type] = None):
+    const doc: vector[str] = doc_above(e, first_line(f))
+    const was_generic: bool = e.generic
+    e.generic = e.generic or len(f.generics) > 0
+    const sig: Optional[FnSig] = signature_of(x, e, &f.name, owner.copy())
+    e.function = f.name.copy()
+    const above: Part = e.part.copy()
+    mut name: str = item_name(e, &f.name)
+    match shape:
+        case Shape.Method:
+            name = method_name(e, &f.name)
+        case Shape.Test:
+            name = f.name.copy() if f.name.starts_with("test") else "test_" + f.name
+        case _:
+            pass
+    e.part = function_part(x, e, f, &(f"{e.owner}.{name}" if owner is not None else name.copy()))
+    write_function(x, e, f, &name, &sig, shape, &doc)
+    e.part = above
+    e.generic = was_generic
+
+# A function and where it stands: down to the last line set further right than its `fn`.
+priv manual fn function_part(x: &Look, e: &Out, f: &FnDecl, name: &str) -> Part:
+    const lines: vector[str] = x.modules[e.module].text.split("\n")
+    const top: u32 = first_line(f)
+    mut last: size = size(f.span.line) - 1
+    const edge: size = indent_of(&lines[last])
+    # Its parameters may go down over several lines, closed at the edge.
+    if len(f.body) > 0 and f.body[0].at < len(x.asts[e.module].stmts):
+        last = size(x.asts[e.module].stmts[f.body[0].at].span.line) - 1
+    for i in range(last + 1, len(lines)):
+        if byte_len(lines[i].strip()) == 0:
+            continue
+        if indent_of(&lines[i]) <= edge:
+            break
+        last = i
+    return Part(file=e.file.copy(), name=name.copy(), is_function=True, first=comment_top(&lines, top), last=u32(last + 1))
+
+priv manual fn indent_of(line: &str) -> size:
+    mut n: size = 0
+    while n < byte_len(line) and line.byte(n) == 32:
+        n += 1
+    return n
+
+# The first of the comment lines that touch `line`.
+manual fn comment_top(lines: &vector[str], line: u32) -> u32:
+    mut top: u32 = line
+    while top > 1 and lines[size(top) - 2].strip().starts_with("#"):
+        top -= 1
+    return top
+
+# The body of a function left to write: it says so when it is called.
+priv manual fn left_to_write(e: &mut Out):
+    e.indent += 1
+    add_line(e, &f"raise NotImplementedError(\"{e.part.name}: see EMIT_TODO.md\")")
+    e.indent -= 1
+    while e.next_comment < len(e.comments) and e.comments[e.next_comment].line <= e.part.last:
+        e.next_comment += 1
+
+# A C function, for Python to write another way.
+manual fn c_function(x: &Look, e: &mut Out, f: &ExternFn):
+    const doc: vector[str] = doc_above(e, f.span.line)
+    refuse(x, e, f.span, &f"`{f.name}` is a C function: it has no Python form", "keep the code that calls C out of the exported code")
+    open_scope(e)
+    mut params: vector[str] = []
+    mut guards: vector[str] = []
+    const none: Optional[FnSig] = None
+    for p in &f.params:
+        params.push(parameter(x, e, p, &none, &mut guards))
+    if f.variadic:
+        params.push("*values: " + import_name(e, "typing", "Any"))
+    close_scope(e)
+    mut ret: str = "None"
+    const written: Optional[TypeId] = f.ret
+    if written is not None:
+        ret = written_hint(x, e, written)
+    add_line(e, &f"def {item_name(e, &f.name)}({", ".join(&params)}) -> {ret}:")
+    e.indent += 1
+    write_doc(e, &doc)
+    e.indent -= 1
+    left_to_write(e)
+
+# Whether a generic body is used with some type: one that never is was not read, nor is written.
+manual fn is_used(x: &Look, e: &Out, f: &FnDecl, of_generic: bool) -> bool:
+    if not of_generic and len(f.generics) == 0:
+        return True
+    return f"{e.module}:{f.span.line}:{f.span.col}" in x.notes.instances
+
+# Whether a body holds a `comptime if` or a `comptime for`.
+priv manual fn turns_on_types(x: &Look, e: &Out, body: &vector[StmtId]) -> bool:
+    for id in body:
+        match &x.asts[e.module].stmts[id.at].kind:
+            case StmtKind.ComptimeIf(_, _) | StmtKind.ComptimeFor(_, _, _):
+                return True
+            case StmtKind.If(branches, otherwise):
+                for branch in branches:
+                    if turns_on_types(x, e, &branch.body):
+                        return True
+                const rest: Optional[vector[StmtId]] = otherwise.copy()
+                if rest is not None and turns_on_types(x, e, &rest):
+                    return True
+            case StmtKind.Try(inner, handlers):
+                for handler in handlers:
+                    if turns_on_types(x, e, &handler.body):
+                        return True
+                if turns_on_types(x, e, inner):
+                    return True
+            case StmtKind.While(_, inner) | StmtKind.For(_, _, inner) | StmtKind.With(_, _, inner):
+                if turns_on_types(x, e, inner):
+                    return True
+            case _:
+                pass
+    return False
+
+# Where a function starts: its first decorator, or its own line.
+manual fn first_line(f: &FnDecl) -> u32:
+    if len(f.decorators) > 0 and f.decorators[0].span.line < f.span.line:
+        return f.decorators[0].span.line
+    return f.span.line
+
+# `__add__` for the `add` that `Add` asks for.
+priv manual fn method_name(e: &Out, name: &str) -> str:
+    for each in &e.traits:
+        const special: Optional[str] = trait_method(&each[0], name)
+        if special is not None:
+            return special
+    return field_name(name)
+
+manual fn write_function(x: &Look, e: &mut Out, f: &FnDecl, name: &str, sig: &Optional[FnSig], shape: Shape, doc: &vector[str]):
+    const is_left: bool = e.level == 0 and e.part.is_function and e.part.key() in e.facts.left
+    if not is_left and e.generic and turns_on_types(x, e, &f.body):
+        refuse(x, e, f.span, &f"`{f.name}` is written anew for each type it is used with, by `comptime`: it has no Python form", "write it for the types the program uses, or keep it out of the exported code")
+        return
+    const was_managed: bool = e.is_managed
+    const outer: vector[str] = e.outer_sets.take()
+    match f.level:
+        case Level.Managed:
+            e.is_managed = True
+        case Level.Manual:
+            e.is_managed = False
+    e.level += 1
+    open_scope(e)
+    mut params: vector[str] = []
+    mut guards: vector[str] = []
+    match shape:
+        case Shape.Function:
+            pass
+        case Shape.Test:
+            params.push("self")
+        case Shape.Method:
+            if f.receiver is None:
+                add_line(e, "@staticmethod")
+            else:
+                params.push("self")
+    const known_sig: Optional[FnSig] = sig.copy()
+    for i in range(len(f.params)):
+        if f.params[i].name == "self":
+            continue
+        params.push(parameter(x, e, &f.params[i], &known_sig, &mut guards))
+        lend_parameter(x, e, &f.params[i], &mut guards)
+    mut ret: str = "None"
+    const written: Optional[TypeId] = f.ret
+    if written is not None:
+        ret = written_hint(x, e, written)
+    const at: size = len(e.lines)
+    add_line(e, &f"def {name}({", ".join(&params)}) -> {ret}:")
+    e.indent += 1
+    write_doc(e, doc)
+    const start: size = len(e.lines)
+    if is_left:
+        guards.clear()
+    for guard in &guards:
+        const parts: vector[str] = guard.split("=")
+        if parts[1].ends_with(")") and parts[1].starts_with("Ref("):
+            add_line(e, &f"{parts[0]} = {parts[1]}")
+            continue
+        add_line(e, &f"if {parts[0]} is None:")
+        e.indent += 1
+        add_line(e, &f"{parts[0]} = {parts[1]}")
+        e.indent -= 1
+    e.indent -= 1
+    if is_left:
+        left_to_write(e)
+    elif len(f.body) > 0 and len(doc) > 0 and len(guards) == 0 and only_passes(x, e, f):
+        # The docstring is a body already.
+        comments_before(e, x.asts[e.module].stmts[f.body[0].at].span.line + 1)
+    else:
+        in_scope(x, e, &f.body)
+    close_scope(e)
+    const sets: vector[str] = e.outer_sets.take()
+    if len(sets) > 0:
+        e.lines.insert(start, PyLine(indent=e.indent + 1, text="nonlocal " + ", ".join(&sets)))
+        shift_sets(e, start)
+    comment_after(e, f.span.line, at)
+    e.outer_sets = outer
+    e.level -= 1
+    e.is_managed = was_managed
+
+# A line was put at `at`: those noted after it moved down.
+manual fn shift_sets(e: &mut Out, at: size):
+    for s in range(len(e.scopes)):
+        for i in range(len(e.scopes[s])):
+            for k in range(len(e.scopes[s][i].set_at)):
+                if e.scopes[s][i].set_at[k] >= at:
+                    e.scopes[s][i].set_at[k] += 1
+
+# A `&mut` to a number or a text comes as a `Ref`; one given by value and lent on becomes one.
+priv manual fn lend_parameter(x: &Look, e: &mut Out, p: &Param, guards: &mut vector[str]):
+    const at: Optional[(size, size)] = find_local(e, &p.name)
+    if at is None:
+        return
+    if is_cell_type(x, e, p.ty):
+        make_cell(e, at)
+    elif lent_key(e, &p.name) in e.facts.lent:
+        const py: str = e.scopes[at[0]][at[1]].py.copy()
+        guards.push(f"{py}={helper(x, e, "Ref")}({py})")
+        make_cell(e, at)
+
+# Whether a written type is a `&mut` to a value Python never changes in place.
+priv manual fn is_cell_type(x: &Look, e: &Out, id: TypeId) -> bool:
+    match &x.asts[e.module].types[id.at].kind:
+        case TypeKind.Ref(mutable, inner):
+            if not mutable:
+                return False
+            match &x.asts[e.module].types[inner.at].kind:
+                case TypeKind.Tuple(_):
+                    return True
+                case TypeKind.Named(name, _):
+                    if listed(" i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 size offset f32 f64 bool char str Optional ", name):
+                        return True
+                    const found: Optional[Type] = symbol_type(x, &symbol_named(x, e, name))
+                    return found is not None and is_replaced(&found)
+                case _:
+                    return False
+        case _:
+            return False
+
+priv manual fn only_passes(x: &Look, e: &Out, f: &FnDecl) -> bool:
+    if len(f.body) != 1 or f.body[0].at >= len(x.asts[e.module].stmts):
+        return False
+    match &x.asts[e.module].stmts[f.body[0].at].kind:
+        case StmtKind.Pass:
+            return True
+        case _:
+            return False
+
+# `name: hint = default`. An empty collection is made anew at each call, by a line of `guards`.
+priv manual fn parameter(x: &Look, e: &mut Out, p: &Param, sig: &Optional[FnSig], guards: &mut vector[str]) -> str:
+    const given: str = helper(x, e, "Ref") if is_cell_type(x, e, p.ty) else written_hint(x, e, p.ty)
+    const py: str = declare(x, e, &p.name)
+    const default: Optional[ExprId] = p.default
+    if default is None:
+        return f"{py}: {given}"
+    const found: Optional[FnSig] = sig.copy()
+    if found is not None:
+        for each in &found.params:
+            const value: Optional[Value] = each.default.copy()
+            if each.name == p.name and value is not None:
+                match &value:
+                    case Value.Empty(_):
+                        guards.push(f"{py}={empty(x, e, &held(&each.ty))}")
+                        return f"{py}: {given} | None = None"
+                    case _:
+                        return f"{py}: {given} = {known(x, e, &value)}"
+    return f"{py}: {given} = {text_of(x, e, default)}"
+
+# A function inside another one.
+manual fn nested(x: &Look, e: &mut Out, f: &FnDecl):
+    space_above(e)
+    const name: str = declare(x, e, &f.name)
+    const last: size = len(e.scopes) - 1
+    e.scopes[last][len(e.scopes[last]) - 1].used = True
+    const none: Optional[FnSig] = None
+    write_function(x, e, f, &name, &none, Shape.Function, &[])
+
+# An empty line above a function inside another one and its comments, unless it opens a block.
+priv manual fn space_above(e: &mut Out):
+    mut at: size = len(e.lines)
+    while at > 0 and e.lines[at - 1].raw and e.lines[at - 1].text.starts_with("#"):
+        at -= 1
+    if at == 0 or e.lines[at - 1].text.ends_with(":") or byte_len(e.lines[at - 1].text) == 0:
+        return
+    e.lines.insert(at, PyLine(indent=e.indent, text=""))
+    shift_sets(e, at)
+
+# A lambda kept in a variable, as a function: flake8 asks for one.
+manual fn named_lambda(x: &Look, e: &mut Out, name: &str, params: &vector[Param], ret: Optional[TypeId], body: ExprId):
+    space_above(e)
+    const py: str = declare(x, e, name)
+    const last: size = len(e.scopes) - 1
+    e.scopes[last][len(e.scopes[last]) - 1].used = True
+    open_scope(e)
+    mut parts: vector[str] = []
+    for p in params:
+        const kind: str = written_hint(x, e, p.ty)
+        parts.push(f"{declare(x, e, &p.name)}: {kind}")
+    mut result: str = "None"
+    if ret is not None:
+        result = written_hint(x, e, ret)
+    add_line(e, &f"def {py}({", ".join(&parts)}) -> {result}:")
+    e.indent += 1
+    const text: str = text_of(x, e, body)
+    add_line(e, &(text if ret is None else "return " + text))
+    e.indent -= 1
+    close_scope(e)
+
+# --- structs ---
+
+manual fn implements(traits: &vector[(str, Span)], name: &str) -> bool:
+    for each in traits:
+        if each[0] == name:
+            return True
+    return False
+
+# Whether `@derive` wrote the method `name`, which a dataclass has by itself.
+priv manual fn is_derived(methods: &vector[FnDecl], name: &str) -> bool:
+    for m in methods:
+        if m.name == name:
+            return m.source is not None
+    return False
+
+# The traits of the program a type implements, whose Python classes it takes after.
+priv manual fn bases(x: &Look, e: &mut Out, traits: &vector[(str, Span)], raised: bool, ordered: bool) -> vector[str]:
+    mut out: vector[str] = []
+    if ordered:
+        out.push(helper(x, e, "Ordered"))
+    for each in traits:
+        match x.tables.symbol(e.module, &each[0]):
+            case Symbol.Trait(index):
+                const module: Optional[size] = x.tables.traits[index].module
+                if module is not None:
+                    out.push(item_ref(x, e, module, &x.tables.traits[index].name))
+            case _:
+                pass
+    if raised:
+        out.push("Exception")
+    return out
+
+priv manual fn class_line(name: &str, parents: &vector[str]) -> str:
+    if len(parents) == 0:
+        return f"class {name}:"
+    return f"class {name}({", ".join(parents)}):"
+
+priv manual fn dataclass_line(options: &vector[str]) -> str:
+    if len(options) == 0:
+        return "@dataclass"
+    return f"@dataclass({", ".join(options)})"
+
+manual fn struct_class(x: &Look, e: &mut Out, s: &StructDecl):
+    mut owner: Optional[Type] = None
+    mut key: str = x.modules[e.module].dotted + "." + s.name
+    match x.tables.symbol(e.module, &s.name):
+        case Symbol.Struct(id):
+            owner = named_type(Kind.Struct, id, &s.name)
+        case _:
+            pass
+    const doc: vector[str] = doc_above(e, struct_line(&s.decorators, s.span))
+    const raised: bool = key in e.facts.raised
+    const compares: bool = implements(&s.traits, "Order") and not is_derived(&s.methods, "compare")
+    mut options: vector[str] = []
+    if is_derived(&s.methods, "compare"):
+        options.push("order=True")
+    if is_derived(&s.methods, "hash"):
+        options.push("unsafe_hash=True" if raised or key in e.facts.mutated else "frozen=True")
+    if owner is not None and takes_names(x, &owner):
+        options.push("kw_only=True")
+    import_name(e, "dataclasses", "dataclass")
+    const at: size = len(e.lines)
+    add_line(e, &dataclass_line(&options))
+    add_line(e, &class_line(&item_name(e, &s.name), &bases(x, e, &s.traits, raised, compares)))
+    comment_after(e, s.span.line, at + 1)
+    e.owner = item_name(e, &s.name)
+    e.indent += 1
+    write_doc(e, &doc)
+    if len(doc) > 0 and len(s.fields) > 0:
+        add_line(e, "")
+    if implements(&s.traits, "Drop"):
+        warn(x, e, s.span, &f"`drop` of `{s.name}` runs in Python when nothing holds the value any more, not at the end of its block")
+    const start: size = len(e.lines)
+    const private: bool = starts_empty(x, &owner)
+    for i in range(len(s.fields)):
+        mut def: Optional[FieldDef] = None
+        if owner is not None:
+            def = x.tables.types.structs[owner.id].fields[i].copy()
+        class_field(x, e, &s.fields[i], &def, private, key in e.facts.described)
+    const has_fields: bool = len(e.lines) > start
+    if raised and not implements(&s.traits, "Show"):
+        write_error_text(e)
+    e.generic = len(s.generics) > 0
+    e.traits = s.traits.copy()
+    methods(x, e, &s.methods, &owner, has_fields or raised)
+    e.generic = False
+    if len(e.lines) == start and len(doc) == 0:
+        add_line(e, "pass")
+    e.indent -= 1
+
+priv manual fn struct_line(decorators: &vector[Decorator], span: Span) -> u32:
+    if len(decorators) > 0 and decorators[0].span.line < span.line:
+        return decorators[0].span.line
+    return span.line
+
+# An error says what it holds, as Hesychia shows it when nothing catches it.
+priv manual fn write_error_text(e: &mut Out):
+    add_line(e, "")
+    add_line(e, "def __str__(self) -> str:")
+    e.indent += 1
+    add_line(e, "return repr(self)")
+    e.indent -= 1
+
+# Whether `S()` builds the struct empty: a private field, and a default for each public one.
+priv manual fn starts_empty(x: &Look, owner: &Optional[Type]) -> bool:
+    const ty: Optional[Type] = owner.copy()
+    if ty is None:
+        return False
+    mut private: bool = False
+    for f in &x.tables.types.structs[ty.id].fields:
+        private = private or f.private
+        if not f.private and f.default is None:
+            return False
+    return private
+
+priv manual fn class_field(x: &Look, e: &mut Out, f: &FieldDecl, def: &Optional[FieldDef], starts: bool, described: bool):
+    comments_before(e, f.span.line)
+    const at: size = len(e.lines)
+    const given: str = written_hint(x, e, f.ty)
+    const name: str = field_name(&f.name)
+    mut default: Optional[str] = None
+    const known_def: Optional[FieldDef] = def.copy()
+    if known_def is not None:
+        const value: Optional[Value] = known_def.default.copy()
+        if value is not None:
+            match &value:
+                case Value.Empty(_):
+                    default = empty(x, e, &held(&known_def.ty))
+                case _:
+                    default = known(x, e, &value)
+        elif starts:
+            default = empty(x, e, &held(&known_def.ty)) if known_def.ty.kind != Kind.Optional else "None"
+    const metadata: str = field_metadata(f, described)
+    if byte_len(metadata) > 0:
+        const field: str = import_name(e, "dataclasses", "field")
+        mut start: str = ""
+        if default is not None:
+            start = f"default={default}, "
+            if default == "[]" or default == "{}":
+                start = f"default_factory={"list" if default == "[]" else "dict"}, "
+        add_line(e, &f"{name}: {given} = {field}({start}metadata={{{metadata}}})")
+    elif default is None:
+        add_line(e, &f"{name}: {given}")
+    elif default == "[]" or default == "{}" or default.ends_with("()"):
+        mut factory: str = "list"
+        if default == "{}":
+            factory = "dict"
+        elif default.ends_with("()"):
+            factory = default.byte_slice(0, byte_len(default) - 2)
+        add_line(e, &f"{name}: {given} = {import_name(e, "dataclasses", "field")}(default_factory={factory})")
+    else:
+        add_line(e, &f"{name}: {given} = {default}")
+    comment_after(e, f.span.line, at)
+
+# What `args` reads of a field: the comment above it, and its short option.
+priv manual fn field_metadata(f: &FieldDecl, described: bool) -> str:
+    if not described:
+        return ""
+    mut parts: vector[str] = []
+    if byte_len(f.doc) > 0:
+        parts.push("\"help\": " + py_quoted(&f.doc.replace("\n", " ")))
+    for each in &f.decorators:
+        if each[0] == "short":
+            parts.push("\"short\": " + py_quoted(&each[1]))
+    return ", ".join(&parts)
+
+# The methods of a class, each after an empty line; those a trait or a dataclass gives are left
+# to them.
+manual fn methods(x: &Look, e: &mut Out, list: &vector[FnDecl], owner: &Optional[Type], after: bool):
+    mut spaced: bool = after
+    for m in list:
+        if m.source is not None or m.home is not None or not is_used(x, e, m, e.generic):
+            continue
+        if spaced:
+            add_line(e, "")
+        spaced = True
+        function(x, e, m, Shape.Method, owner.copy())
+
+# --- enums ---
+
+manual fn enum_class(x: &Look, e: &mut Out, d: &EnumDecl):
+    const key: str = x.modules[e.module].dotted + "." + d.name
+    mut owner: Optional[Type] = None
+    mut plain: bool = True
+    for v in &d.variants:
+        plain = plain and len(v.fields) == 0
+    match x.tables.symbol(e.module, &d.name):
+        case Symbol.Enum(id):
+            owner = named_type(Kind.Enum, id, &d.name, plain)
+        case _:
+            pass
+    const doc: vector[str] = doc_above(e, struct_line(&d.decorators, d.span))
+    e.owner = item_name(e, &d.name)
+    mut has_members: bool = False
+    if owner is not None:
+        has_members = plain and is_member_enum(x, e, &owner)
+    if has_members:
+        member_enum(x, e, d, &owner, &doc)
+        return
+    const raised: bool = key in e.facts.raised
+    if is_derived(&d.methods, "compare"):
+        refuse(x, e, d.span, "`Order` derived for an enum whose cases carry data has no Python form", "write its `compare` method")
+    const compares: bool = implements(&d.traits, "Order")
+    const name: str = item_name(e, &d.name)
+    add_line(e, &class_line(&name, &bases(x, e, &d.traits, raised, compares)))
+    comment_after(e, d.span.line, len(e.lines) - 1)
+    e.indent += 1
+    const start: size = len(e.lines)
+    write_doc(e, &doc)
+    e.generic = len(d.generics) > 0
+    e.traits = d.traits.copy()
+    methods(x, e, &d.methods, &owner, len(doc) > 0)
+    e.generic = False
+    if len(e.lines) == start:
+        write_doc(e, &[f" One of the cases of {d.name}."])
+    e.indent -= 1
+    for v in &d.variants:
+        comments_before_class(e, v)
+        variant_class(x, e, d, v, raised)
+
+priv manual fn comments_before_class(e: &mut Out, v: &VariantDecl):
+    add_line(e, "")
+    add_line(e, "")
+    comments_before(e, v.span.line)
+
+priv manual fn member_enum(x: &Look, e: &mut Out, d: &EnumDecl, owner: &Optional[Type], doc: &vector[str]):
+    import_name(e, "enum", "auto")
+    mut parent: str = ""
+    if implements(&d.traits, "Order") and is_derived(&d.methods, "compare"):
+        parent = helper(x, e, "OrderedEnum")
+    else:
+        parent = import_name(e, "enum", "Enum")
+    mut parents: vector[str] = bases(x, e, &d.traits, False, implements(&d.traits, "Order") and not is_derived(&d.methods, "compare"))
+    parents.push(parent)
+    add_line(e, &class_line(&item_name(e, &d.name), &parents))
+    comment_after(e, d.span.line, len(e.lines) - 1)
+    e.indent += 1
+    write_doc(e, doc)
+    if len(doc) > 0:
+        add_line(e, "")
+    for v in &d.variants:
+        comments_before(e, v.span.line)
+        add_line(e, &f"{field_name(&v.name)} = auto()")
+        comment_after(e, v.span.line, len(e.lines) - 1)
+    const shown_inside: bool = (x.modules[e.module].dotted + "." + d.name) in e.facts.shown
+    if shown_inside and not implements(&d.traits, "Show"):
+        add_line(e, "")
+        add_line(e, "def __repr__(self) -> str:")
+        e.indent += 1
+        add_line(e, "return str(self)")
+        e.indent -= 1
+    e.traits = d.traits.copy()
+    methods(x, e, &d.methods, owner, True)
+    e.indent -= 1
+
+priv manual fn variant_class(x: &Look, e: &mut Out, d: &EnumDecl, v: &VariantDecl, raised: bool):
+    import_name(e, "dataclasses", "dataclass")
+    mut options: vector[str] = []
+    if is_derived(&d.methods, "hash"):
+        options.push("unsafe_hash=True" if raised else "frozen=True")
+    # Written by hand, they are those of the class above.
+    const equal: bool = implements(&d.traits, "Equal") and not is_derived(&d.methods, "equal")
+    const hash: bool = implements(&d.traits, "Hash") and not is_derived(&d.methods, "hash")
+    if equal:
+        options.push("eq=False")
+    if implements(&d.traits, "Show") and not is_derived(&d.methods, "show"):
+        options.push("repr=False")
+    const key: str = x.modules[e.module].dotted + "." + d.name
+    add_line(e, &dataclass_line(&options))
+    const parent: str = item_name(e, &d.name)
+    add_line(e, &f"class {parent}{v.name}({parent}):")
+    comment_after(e, v.span.line, len(e.lines) - 1)
+    e.indent += 1
+    const start: size = len(e.lines)
+    const described: bool = key in e.facts.described
+    if described and byte_len(v.doc) > 0:
+        write_doc(e, &[" " + v.doc.replace("\n", " ")])
+        add_line(e, "")
+    for i in range(len(v.fields)):
+        mut def: Optional[FieldDef] = None
+        match x.tables.symbol(e.module, &d.name):
+            case Symbol.Enum(id):
+                for each in &x.tables.types.enums[id].variants:
+                    if each.name == v.name:
+                        def = each.fields[i].copy()
+            case _:
+                pass
+        class_field(x, e, &v.fields[i], &def, False, described)
+    if hash and not equal:
+        add_line(e, &f"__hash__ = {parent}.__hash__")
+    const shown_somewhere: bool = raised or key in e.facts.shown
+    if shown_somewhere and not implements(&d.traits, "Show"):
+        if len(e.lines) > start:
+            add_line(e, "")
+        add_line(e, "def __repr__(self) -> str:")
+        e.indent += 1
+        mut parts: vector[str] = []
+        for f in &v.fields:
+            parts.push(f"{f.name}={{self.{field_name(&f.name)}!r}}")
+        if len(parts) == 0:
+            add_line(e, &f"return \"{d.name}.{v.name}\"")
+        else:
+            add_line(e, &f"return f\"{d.name}.{v.name}({", ".join(&parts)})\"")
+        e.indent -= 1
+        if raised:
+            write_error_text(e)
+    if len(e.lines) == start:
+        add_line(e, "pass")
+    e.indent -= 1
+
+# --- traits and constants ---
+
+manual fn trait_class(x: &Look, e: &mut Out, t: &TraitDecl):
+    const doc: vector[str] = doc_above(e, t.span.line)
+    e.owner = item_name(e, &t.name)
+    add_line(e, &f"class {item_name(e, &t.name)}:")
+    e.indent += 1
+    write_doc(e, &doc)
+    mut spaced: bool = len(doc) > 0
+    for m in &t.methods:
+        if spaced:
+            add_line(e, "")
+        spaced = True
+        if m.default:
+            function(x, e, &m.decl, Shape.Method)
+            continue
+        const above: vector[str] = doc_above(e, m.decl.span.line)
+        abstract_method(x, e, &m.decl, &above)
+    if len(t.methods) == 0 and len(doc) == 0:
+        add_line(e, "pass")
+    e.indent -= 1
+
+# A method each implementation writes.
+priv manual fn abstract_method(x: &Look, e: &mut Out, f: &FnDecl, doc: &vector[str]):
+    open_scope(e)
+    mut params: vector[str] = ["self"]
+    mut guards: vector[str] = []
+    const none: Optional[FnSig] = None
+    for p in &f.params:
+        if p.name != "self":
+            params.push(parameter(x, e, p, &none, &mut guards))
+    close_scope(e)
+    mut ret: str = "None"
+    const written: Optional[TypeId] = f.ret
+    if written is not None:
+        ret = written_hint(x, e, written)
+    add_line(e, &f"def {field_name(&f.name)}({", ".join(&params)}) -> {ret}:")
+    e.indent += 1
+    write_doc(e, doc)
+    add_line(e, "raise NotImplementedError")
+    e.indent -= 1
+
+manual fn constant_item(x: &Look, e: &mut Out, c: &ComptimeConst):
+    comments_before(e, c.span.line)
+    const at: size = len(e.lines)
+    mut text: str = ""
+    if is_simple_sum(x, e, c.value) or is_embedded(x, e, c.value):
+        text = text_of(x, e, c.value)
+    else:
+        match x.tables.symbol(e.module, &c.name):
+            case Symbol.Const(index):
+                text = known(x, e, &x.tables.consts[index].value)
+            case _:
+                text = text_of(x, e, c.value)
+    add_line(e, &f"{item_name(e, &c.name)} = {text}")
+    comment_after(e, c.span.line, at)
+
+priv manual fn is_embedded(x: &Look, e: &Out, id: ExprId) -> bool:
+    match expr_kind(x, e, id):
+        case ExprKind.Call(callee, _, _):
+            return callee == "embed" or callee == "embed_bytes"
+        case _:
+            return False
+
+# `60 * 60 * 24`, kept as written: whole numbers, other constants, and no division.
+priv manual fn is_simple_sum(x: &Look, e: &Out, id: ExprId) -> bool:
+    match expr_kind(x, e, id):
+        case ExprKind.Int(_) | ExprKind.Name(_):
+            return True
+        case ExprKind.Binary(op, left, right):
+            match op:
+                case BinOp.Add | BinOp.Sub | BinOp.Mul:
+                    return is_simple_sum(x, e, left) and is_simple_sum(x, e, right)
+                case _:
+                    return False
+        case _:
+            return False

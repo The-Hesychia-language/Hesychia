@@ -1,0 +1,741 @@
+# What the emitter of Python knows and keeps: the checked program it reads, the names it gives,
+# the imports and the standard functions each file needs, and Python's types.
+
+from diag import Span, Diagnostic
+from ast import Ast, Item, Expr, ExprKind, Stmt, StmtKind, TypeKind, ExprId, StmtId, TypeId, FnDecl
+from checker import Mark, Notes
+from tables import Tables, Symbol, Export
+from types import Type, Kind, typed, simple
+from py_text import PyLine, Comment, py_tokens
+from py_support import provides
+
+# Where a module goes: the names of its Python module, `shop.store.item`, the text it was
+# parsed from, and the path errors show.
+manual struct PyModule:
+    dotted: str
+    # In the standard library.
+    stdlib: bool
+    text: str
+    shown: str
+
+# The program behind one entry file, checked: its tables, its syntax as the parser made it, and
+# what the checker noted beside each node.
+manual struct Look:
+    tables: Tables
+    asts: vector[Ast]
+    items: vector[vector[Item]]
+    notes: Notes
+    modules: vector[PyModule]
+    # The module and the name of each function, by index.
+    homes: dict[size, (size, str)]
+    # The index of each function, by its C name.
+    sigs: dict[str, size]
+    # The Python package that holds the program.
+    root: str
+
+# What only the whole program tells, gathered by a first pass, by names that hold from one entry
+# file to the next: `shop.store.Item`.
+manual struct Facts:
+    # The structs with a field that changes.
+    mutated: set[str]
+    # The types written inside others by an f-string.
+    shown: set[str]
+    # The types raised as errors.
+    raised: set[str]
+    # The variables lent with `&mut` whose value Python never changes in place, by their
+    # module, function and name.
+    lent: set[str]
+    # The structs that describe a command line.
+    described: set[str]
+    # A set is gone over somewhere, in the order items were added.
+    ordered_sets: bool
+    # The names imports bring in: no variable takes them.
+    imported: set[str]
+    # The parts `--force` leaves to write, by their `key`.
+    left: set[str]
+
+manual struct Local:
+    name: str
+    py: str
+    # It is never below zero.
+    positive: bool
+    # The place a number read through `&mut` is written back to.
+    back: str
+    # The `Ref` that holds it, for a number or a text other functions change: `py` is then its
+    # `value`. "" for any other.
+    cell: str
+    used: bool
+    # The lowest value of a loop's counter, 0 when it is not known.
+    least: i128
+    # The lines that only give it a value, by position.
+    set_at: vector[size]
+    # The function nesting it belongs to.
+    level: size
+
+# A function, a type or a constant of the program: what `--force` leaves to write.
+manual struct Part:
+    # Its file in the emitted folder, and its name there.
+    file: str
+    name: str
+    is_function: bool
+    # Its first line and its last one in the source, the comments above it included.
+    first: u32
+    last: u32
+
+    method key(&self) -> str:
+        return f"{self.file}:{self.first}:{self.name}"
+
+manual struct Refusal:
+    # What of the program it is in.
+    part: Part
+    path: str
+    text: str
+    diagnostic: Diagnostic
+
+# The Python being written.
+manual struct Out:
+    facts: Facts
+    # The functions of the standard library's Python versions the program needs, by module.
+    needs: dict[str, vector[str]]
+    refusals: vector[Refusal]
+    # What Python does otherwise, said once.
+    warned_f32: bool
+    warnings: vector[Refusal]
+    # The file being written: its module, its lines, what it imports (`from a import b`, by `a`;
+    # `import a`), and its comments still to place.
+    module: size
+    lines: vector[PyLine]
+    from_imports: dict[str, vector[str]]
+    imports: vector[str]
+    comments: vector[Comment]
+    next_comment: size
+    indent: size
+    # The function being written: its variables, and whether it is `managed`.
+    scopes: vector[vector[Local]]
+    is_managed: bool
+    level: size
+    # Where the code being written is in the source.
+    at: Span
+    # The names of its outer variables a nested function gives values to.
+    outer_sets: vector[str]
+    # The name of the struct or enum whose methods are written, and the traits it names.
+    owner: str
+    traits: vector[(str, Span)]
+    # The function being written, by its name.
+    function: str
+    # What of the program is being written, and the file it goes to.
+    part: Part
+    file: str
+    # The files opened in the loop being written.
+    closing: vector[str]
+    # The files `embed` takes in: where each goes in the folder, and where it is.
+    data: vector[(str, str)]
+    # A unittest class is being written: `self` checks.
+    testing: bool
+    # A generic body is being written, whose values may be of any type.
+    generic: bool
+    # The variables given away on the line being written, whose end counts: senders of a channel.
+    gone: vector[str]
+    # What is written goes in a file apart from its module, which it imports.
+    apart: bool
+
+comptime KEYWORDS: str = " False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case type "
+
+# The functions and types of Python the emitted code calls, and the names flake8 finds too
+# close to a digit.
+comptime TAKEN: str = " abs all any bool bytearray bytes chr copy deepcopy dict enumerate float getattr hash input int isinstance len list map max min object open ord print range repr reversed round set sorted str sum super tuple type zip l O I "
+
+# The modules of Python the emitted code imports whole.
+comptime PYTHON_MODULES: str = " sys os math time random copy enum typing unittest "
+
+manual fn new_out(owned facts: Facts) -> Out:
+    return Out(facts=facts, needs=dict[str, vector[str]](), refusals=[], warned_f32=False, warnings=[], module=0, lines=[], from_imports=dict[str, vector[str]](), imports=[], comments=[], next_comment=0, indent=0, scopes=[], is_managed=False, level=0, at=Span(line=1, col=1), outer_sets=[], owner="", traits=[], function="", testing=False, generic=False, gone=[], apart=False, data=[], closing=[], file="", part=Part(file="", name="", is_function=False, first=1, last=1))
+
+manual fn no_facts() -> Facts:
+    return Facts(mutated=set[str](), shown=set[str](), raised=set[str](), lent=set[str](), described=set[str](), ordered_sets=False, imported=set[str](), left=set[str]())
+
+# --- reading the program ---
+
+# The parser's node, or one the checker made.
+manual fn expr_kind(x: &Look, e: &Out, id: ExprId) -> ExprKind:
+    if id.at < len(x.asts[e.module].exprs):
+        return x.asts[e.module].exprs[id.at].kind.copy()
+    # A node made for a generic body goes with it.
+    if id.at >= len(x.tables.asts[e.module].exprs):
+        return ExprKind.NoneValue
+    return x.tables.asts[e.module].exprs[id.at].kind.copy()
+
+manual fn expr_span(x: &Look, e: &Out, id: ExprId) -> Span:
+    if id.at < len(x.asts[e.module].exprs):
+        return x.asts[e.module].exprs[id.at].span
+    if id.at >= len(x.tables.asts[e.module].exprs):
+        return Span(line=1, col=1)
+    return x.tables.asts[e.module].exprs[id.at].span
+
+manual fn stmt_of(x: &Look, e: &Out, id: StmtId) -> Stmt:
+    if id.at < len(x.asts[e.module].stmts):
+        return x.asts[e.module].stmts[id.at].copy()
+    if id.at >= len(x.tables.asts[e.module].stmts):
+        return Stmt(kind=StmtKind.Pass, span=Span(line=1, col=1))
+    return x.tables.asts[e.module].stmts[id.at].copy()
+
+manual fn type_of(x: &Look, e: &Out, id: ExprId) -> Type:
+    const found: Optional[Type] = x.notes.types[e.module].get(&id.at)
+    if found is not None:
+        return found
+    # What only lends or checks a value has its type.
+    match expr_kind(x, e, id):
+        case ExprKind.AddrOf(_, inner) | ExprKind.Check(inner) | ExprKind.Formatted(inner, _) | ExprKind.Named(_, inner):
+            return type_of(x, e, inner)
+        case _:
+            return simple(Kind.Void)
+
+# The type behind references, `heap` and `shared` pointers.
+manual fn bare(ty: &Type) -> Type:
+    if ty.kind == Kind.Ref or ty.kind == Kind.Heap or ty.kind == Kind.Shared or ty.kind == Kind.Locked:
+        if len(ty.args) > 0:
+            return bare(&ty.args[0])
+    return ty.copy()
+
+# The type of a value once an `Optional` is known to hold one.
+manual fn held(ty: &Type) -> Type:
+    const inner: Type = bare(ty)
+    if inner.kind == Kind.Optional:
+        return held(&inner.args[0])
+    return inner
+
+manual fn mark_of(x: &Look, e: &Out, id: ExprId) -> Optional[Mark]:
+    return x.notes.marks[e.module].get(&id.at)
+
+# What the checker wrote in place of a node, past the copies, moves and borrows it put around it:
+# those hold a node of their own, made with what the first one was.
+manual fn rewrite_of(x: &Look, e: &Out, id: ExprId) -> Optional[ExprKind]:
+    const found: Optional[ExprKind] = x.notes.rewrites[e.module].exprs.get(&id.at)
+    match &found:
+        case ExprKind.AddrOf(_, inner) | ExprKind.CopyOf(inner) | ExprKind.Move(inner, _) | ExprKind.Wrap(inner) | ExprKind.Unwrap(inner) | ExprKind.Deref(inner) | ExprKind.Convert(inner):
+            if inner.at >= len(x.asts[e.module].exprs) and inner.at != id.at:
+                return rewrite_of(x, e, inner)
+        case _:
+            pass
+    return found
+
+manual fn first_rewrite(x: &Look, e: &Out, id: ExprId) -> Optional[ExprKind]:
+    return x.notes.rewrites[e.module].exprs.get(&id.at)
+
+manual fn refuse(x: &Look, e: &mut Out, span: Span, message: &str, hint: &str = ""):
+    mut why: Optional[str] = None
+    if byte_len(hint) > 0:
+        why = hint.copy()
+    for r in &e.refusals:
+        if r.path == x.modules[e.module].shown and r.diagnostic.span.line == span.line and r.diagnostic.message == message:
+            return
+    e.refusals.push(Refusal(part=e.part.copy(), path=x.modules[e.module].shown.copy(), text=x.modules[e.module].text.copy(), diagnostic=Diagnostic(span=span, message=message.copy(), hint=why)))
+
+manual fn warn(x: &Look, e: &mut Out, span: Span, message: &str):
+    e.warnings.push(Refusal(part=e.part.copy(), path=x.modules[e.module].shown.copy(), text=x.modules[e.module].text.copy(), diagnostic=Diagnostic(span=span, message=message.copy())))
+
+# --- names ---
+
+manual fn listed(words: &str, name: &str) -> bool:
+    return words.contains(&(" " + name + " "))
+
+# A field or method name: only Python's keywords are out of reach.
+manual fn field_name(name: &str) -> str:
+    if listed(&KEYWORDS, name) and name != "match" and name != "case" and name != "type":
+        return name + "_"
+    return name.copy()
+
+# The name of a function, a type, a constant or a parameter.
+manual fn item_name(e: &Out, name: &str) -> str:
+    if listed(&KEYWORDS, name) or listed(&TAKEN, name) or name in e.facts.imported:
+        return name + "_"
+    return name.copy()
+
+manual fn find_local(e: &Out, name: &str) -> Optional[(size, size)]:
+    mut s: size = len(e.scopes)
+    while s > 0:
+        s -= 1
+        mut i: size = len(e.scopes[s])
+        while i > 0:
+            i -= 1
+            if e.scopes[s][i].name == name:
+                return (s, i)
+    return None
+
+manual fn has_local(e: &Out, name: &str) -> bool:
+    return find_local(e, name) is not None
+
+# Whether a variable alive here has the Python name `py`.
+priv manual fn alive(e: &Out, py: &str) -> bool:
+    for scope in &e.scopes:
+        for each in scope:
+            if each.py == py:
+                return True
+    return False
+
+# A variable of the innermost block, and its name in Python, where blocks have none of their own:
+# one that hides another gets a number.
+manual fn declare(x: &Look, e: &mut Out, name: &str) -> str:
+    if name == "_":
+        return "_"
+    mut base: str = item_name(e, name)
+    if hides_item(x, e, name):
+        base += "_"
+    mut py: str = base.copy()
+    mut count: size = 1
+    while alive(e, &py):
+        count += 1
+        py = f"{base}_{count}"
+    if len(e.scopes) == 0:
+        e.scopes.push([])
+    const last: size = len(e.scopes) - 1
+    e.scopes[last].push(Local(name=name.copy(), py=py.copy(), positive=False, back="", cell="", used=False, least=0, set_at=[], level=e.level))
+    return py
+
+# Whether `name` is an item of the program where the code is.
+priv manual fn hides_item(x: &Look, e: &Out, name: &str) -> bool:
+    match x.tables.symbol(e.module, name):
+        case Symbol.Fn(index):
+            const home: Optional[(size, str)] = x.homes.get(&index)
+            return home is not None and not x.modules[home[0]].stdlib
+        case Symbol.Struct(_) | Symbol.Enum(_) | Symbol.Const(_):
+            return True
+        case _:
+            return False
+
+manual fn open_scope(e: &mut Out):
+    e.scopes.push([])
+
+# Leaves a block. A value given to a variable never read is only computed, as flake8 asks.
+manual fn close_scope(e: &mut Out):
+    const gone: Optional[vector[Local]] = e.scopes.pop()
+    if gone is None:
+        return
+    for each in &gone:
+        if each.used:
+            continue
+        for at in &each.set_at:
+            e.lines[at].text = without_name(&e.lines[at].text, &each.py)
+
+priv manual fn without_name(line: &str, py: &str) -> str:
+    if line.starts_with("case "):
+        # What a pattern binds and nothing reads.
+        const whole: str = line.replace(&f" as {py}", "")
+        mut out: str = ""
+        for token in py_tokens(&whole):
+            out += "_" if token.text == py else token.text.copy()
+        return out
+    if line.ends_with(&f" as {py}:"):
+        return line.byte_slice(0, byte_len(line) - byte_len(py) - 5) + ":"
+    const at: Optional[size] = line.find(" = ")
+    if at is None:
+        return line.copy()
+    const value: str = line.slice(at + 3, len(line))
+    if value.ends_with(")"):
+        return value
+    return "_ = " + value
+
+manual fn use_local(e: &mut Out, at: (size, size)) -> str:
+    e.scopes[at[0]][at[1]].used = True
+    return e.scopes[at[0]][at[1]].py.copy()
+
+# --- lines and imports ---
+
+manual fn add_line(e: &mut Out, text: &str):
+    e.lines.push(PyLine(indent=e.indent, text=text.copy()))
+
+manual fn add_raw(e: &mut Out, text: &str):
+    e.lines.push(PyLine(indent=e.indent, text=text.copy(), raw=True))
+
+manual fn import_module(e: &mut Out, name: &str) -> str:
+    if name not in e.imports:
+        e.imports.push(name.copy())
+    e.facts.imported.add(name.split(".")[0].copy())
+    return name.copy()
+
+# `from origin import name`, and `name`.
+manual fn import_name(e: &mut Out, origin: &str, name: &str) -> str:
+    if origin not in e.from_imports:
+        e.from_imports[origin.copy()] = []
+    if name not in e.from_imports[origin]:
+        e.from_imports[origin].push(name.copy())
+    return name.copy()
+
+# A module by its last name: `item`, from `from shop.store import item`.
+manual fn import_from(e: &mut Out, dotted: &str) -> str:
+    const parts: vector[str] = dotted.split(".")
+    const last: str = parts[len(parts) - 1].copy()
+    const folder: str = dotted.byte_slice(0, byte_len(dotted) - byte_len(last) - 1)
+    mut alias: str = last.copy()
+    if listed(&PYTHON_MODULES, &last):
+        alias = last + "_module"
+    for origin in e.from_imports.keys():
+        if origin != folder and last in e.from_imports[origin]:
+            # Two modules of one name, in two folders.
+            alias = parts[len(parts) - 2] + "_" + last
+    e.facts.imported.add(alias.copy())
+    if alias != last:
+        import_name(e, &folder, &f"{last} as {alias}")
+        return alias
+    return import_name(e, &folder, &last)
+
+manual fn need(e: &mut Out, module: &str, name: &str):
+    if module not in e.needs:
+        e.needs[module.copy()] = []
+    if name not in e.needs[module]:
+        e.needs[module].push(name.copy())
+
+# A small function the emitted code counts on, by its name: `quotient`.
+manual fn helper(x: &Look, e: &mut Out, name: &str) -> str:
+    if not provides("helpers", name):
+        refuse(x, e, e.at, &f"`{name}` has no Python version yet")
+        return import_name(e, "typing", "Any")
+    need(e, "helpers", name)
+    e.facts.imported.add(name.copy())
+    return import_name(e, &(x.root + ".std.helpers"), name)
+
+# `fs.read_bytes`, of the Python version of a standard module.
+manual fn std_name(x: &Look, e: &mut Out, module: &str, name: &str) -> str:
+    if module == "prelude":
+        return helper(x, e, name)
+    if not provides(module, name):
+        refuse(x, e, e.at, &f"`{module}.{name}` has no Python version yet", "keep this part out of the exported code, or write it by hand after the export")
+        return import_name(e, "typing", "Any")
+    need(e, &module.replace(".", "_"), name)
+    return import_from(e, &(x.root + ".std." + module.replace(".", "_") + "_tools")) + "." + name
+
+# An item of another module of the program, `item.price`, or of this one, `price`.
+manual fn item_ref(x: &Look, e: &mut Out, module: size, name: &str) -> str:
+    if x.modules[module].stdlib:
+        return std_name(x, e, &x.modules[module].dotted, name)
+    const py: str = item_name(e, name)
+    if module == e.module and not e.apart:
+        return py
+    return import_from(e, &x.modules[module].dotted) + "." + py
+
+# --- types ---
+
+# `Pair` for `Pair[i32]`.
+manual fn base_name(name: &str) -> str:
+    return name.split("[")[0].copy()
+
+# The struct or enum of a type, as `Facts` names it.
+manual fn type_key(x: &Look, ty: &Type) -> str:
+    mut module: size = 0
+    if ty.kind == Kind.Enum:
+        module = x.tables.types.enums[ty.id].module
+    else:
+        module = x.tables.types.structs[ty.id].module
+    return x.modules[module].dotted + "." + base_name(&ty.name)
+
+# `dict`, `set`, or a struct of the standard library as `io.File`; "" for one of the program.
+manual fn std_type(x: &Look, ty: &Type) -> str:
+    if ty.kind != Kind.Struct and ty.kind != Kind.Enum:
+        return ""
+    const key: str = type_key(x, ty)
+    if key.starts_with("prelude."):
+        return key.byte_slice(8, byte_len(key))
+    mut module: size = 0
+    if ty.kind == Kind.Enum:
+        module = x.tables.types.enums[ty.id].module
+    else:
+        module = x.tables.types.structs[ty.id].module
+    return key if x.modules[module].stdlib else ""
+
+# The types a `dict[K, V]` or `set[T]` holds.
+manual fn type_args(x: &Look, ty: &Type) -> vector[Type]:
+    const origin: Optional[(size, vector[Type])] = x.tables.origin(ty.kind == Kind.Enum, ty.id)
+    if origin is None:
+        return []
+    return origin[1].copy()
+
+manual fn is_bytes(ty: &Type) -> bool:
+    return ty.kind == Kind.Vector and ty.args[0].kind == Kind.Int and ty.args[0].name == "u8"
+
+# The name of a struct or an enum where the code is.
+manual fn type_ref(x: &Look, e: &mut Out, ty: &Type) -> str:
+    if ty.kind == Kind.Enum:
+        return item_ref(x, e, x.tables.types.enums[ty.id].module, &base_name(&ty.name))
+    return item_ref(x, e, x.tables.types.structs[ty.id].module, &base_name(&ty.name))
+
+# Whether an enum says itself when two of its values are the same. `match` on a member asks `==`,
+# which would then ask `match` again.
+priv manual fn has_own_equal(x: &Look, ty: &Type) -> bool:
+    return f"{ty.id}.equal" in x.tables.enum_methods
+
+# Whether the cases of an enum are the members of an `Enum`: none holds anything, and none is
+# raised, which Python asks a class for.
+manual fn is_member_enum(x: &Look, e: &Out, ty: &Type) -> bool:
+    return ty.kind == Kind.Enum and x.tables.types.enums[ty.id].plain and type_key(x, ty) not in e.facts.raised and not has_own_equal(x, ty)
+
+# The values of `json.Value` and `toml.Value` are Python's own.
+manual fn is_plain_value(x: &Look, ty: &Type) -> bool:
+    return ty.kind == Kind.Enum and listed(" json.Value toml.Value ", &std_type(x, ty))
+
+# A type as Python writes it.
+manual fn hint(x: &Look, e: &mut Out, ty: &Type) -> str:
+    match ty.kind:
+        case Kind.Int:
+            return "int"
+        case Kind.Float:
+            return "float"
+        case Kind.Bool:
+            return "bool"
+        case Kind.Char | Kind.Str:
+            return "str"
+        case Kind.Void:
+            return "None"
+        case Kind.Ref | Kind.Heap | Kind.Shared | Kind.Locked:
+            if is_cell(ty):
+                return helper(x, e, "Ref")
+            return hint(x, e, &ty.args[0])
+        case Kind.Optional:
+            const inner: str = hint(x, e, &ty.args[0])
+            return inner if inner.ends_with("| None") else inner + " | None"
+        case Kind.Vector | Kind.Array:
+            if is_bytes(ty):
+                return "bytearray"
+            return f"list[{hint(x, e, &ty.args[0])}]"
+        case Kind.Tuple:
+            mut parts: vector[str] = []
+            for each in &ty.args:
+                parts.push(hint(x, e, each))
+            return "tuple[" + ", ".join(&parts) + "]"
+        case Kind.Struct | Kind.Enum:
+            const known: str = std_type(x, ty)
+            if known == "dict" or known == "set":
+                mut parts: vector[str] = []
+                for each in type_args(x, ty):
+                    parts.push(hint(x, e, &each))
+                return set_name(x, e, &known) + "[" + ", ".join(&parts) + "]"
+            if is_plain_value(x, ty):
+                return import_name(e, "typing", "Any")
+            if known == "io.File":
+                return import_name(e, "typing", "TextIO")
+            if known == "time.Instant":
+                return "float"
+            return type_ref(x, e, ty)
+        case Kind.Param:
+            return import_name(e, "typing", "Any")
+        case Kind.Thread | Kind.Sender | Kind.Receiver | Kind.Atomic | Kind.Mutex | Kind.Scope:
+            return std_name(x, e, "thread", &thread_type(ty.kind))
+        case _:
+            return import_name(e, "typing", "Any")
+
+manual fn thread_type(kind: Kind) -> str:
+    match kind:
+        case Kind.Thread:
+            return "Thread"
+        case Kind.Sender:
+            return "Sender"
+        case Kind.Receiver:
+            return "Receiver"
+        case Kind.Atomic:
+            return "Atomic"
+        case Kind.Mutex:
+            return "Mutex"
+        case _:
+            return "Scope"
+
+# A `set` keeps the order items were added in: Python's own does when no one looks at it.
+manual fn set_name(x: &Look, e: &mut Out, name: &str) -> str:
+    if name == "set" and e.facts.ordered_sets:
+        return helper(x, e, "OrderedSet")
+    return name.copy()
+
+# A type as written in the source, for Python.
+manual fn written_hint(x: &Look, e: &mut Out, id: TypeId) -> str:
+    match &x.asts[e.module].types[id.at].kind:
+        case TypeKind.Ref(_, inner):
+            return written_hint(x, e, inner)
+        case TypeKind.Tuple(items):
+            return "tuple[" + written_hints(x, e, items) + "]"
+        case TypeKind.Fn(params, ret, _):
+            const result: Optional[TypeId] = ret
+            mut last: str = "None"
+            if result is not None:
+                last = written_hint(x, e, result)
+            const callable: str = import_name(e, "collections.abc", "Callable")
+            return f"{callable}[[{written_hints(x, e, params)}], {last}]"
+        case TypeKind.Named(name, args):
+            return named_hint(x, e, id, name, args)
+        case _:
+            return import_name(e, "typing", "Any")
+
+manual fn written_hints(x: &Look, e: &mut Out, ids: &vector[TypeId]) -> str:
+    mut parts: vector[str] = []
+    for each in ids:
+        parts.push(written_hint(x, e, each))
+    return ", ".join(&parts)
+
+priv manual fn named_hint(x: &Look, e: &mut Out, at: TypeId, name: &str, args: &vector[TypeId]) -> str:
+    if listed(" i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 size offset ", name):
+        return "int"
+    if name == "f32" and not e.warned_f32:
+        e.warned_f32 = True
+        warn(x, e, x.asts[e.module].types[at.at].span, "`f32` is computed with the 64 bits of Python's `float`: its last digits may differ")
+    if name == "f32" or name == "f64":
+        return "float"
+    if name == "bool" or name == "str":
+        return name.copy()
+    if name == "char":
+        return "str"
+    if name == "heap" or name == "shared":
+        return written_hint(x, e, args[0])
+    if name == "Optional":
+        const inner: str = written_hint(x, e, args[0])
+        return inner if inner.ends_with("| None") else inner + " | None"
+    if len(args) == 0 and (name == "vector" or name == "dict"):
+        return "list" if name == "vector" else "dict"
+    if name == "vector" or name == "array":
+        match &x.asts[e.module].types[args[0].at].kind:
+            case TypeKind.Named(item, _):
+                if item == "u8" and name == "vector":
+                    return "bytearray"
+            case _:
+                pass
+        return f"list[{written_hint(x, e, args[0])}]"
+    if name == "dict" or name == "set":
+        return f"{set_name(x, e, name)}[{written_hints(x, e, args)}]"
+    if name == "Self":
+        return e.owner.copy()
+    if listed(" thread sender receiver atomic mutex scope ", name):
+        return std_name(x, e, "thread", &(name.byte_slice(0, 1).upper() + name.byte_slice(1, byte_len(name))))
+    return item_hint(x, e, name)
+
+# A struct or an enum by the name the source gives it, `Item` or `item.Item`.
+manual fn item_hint(x: &Look, e: &mut Out, name: &str) -> str:
+    const symbol: Optional[Symbol] = symbol_named(x, e, name)
+    match symbol:
+        case Symbol.GenericStruct(id):
+            return item_ref(x, e, x.tables.struct_templates[id].module, &x.tables.struct_templates[id].decl.name)
+        case Symbol.GenericEnum(id):
+            return item_ref(x, e, x.tables.enum_templates[id].module, &x.tables.enum_templates[id].decl.name)
+        case _:
+            const found: Optional[Type] = symbol_type(x, &symbol)
+            return import_name(e, "typing", "Any") if found is None else hint(x, e, &found)
+
+# What a name leads to, `Item` or `item.Item`.
+manual fn symbol_named(x: &Look, e: &Out, name: &str) -> Optional[Symbol]:
+    mut module: size = e.module
+    mut item: str = name.copy()
+    const dot: Optional[size] = name.find(".")
+    if dot is not None:
+        match x.tables.symbol(e.module, &name.slice(0, dot)):
+            case Symbol.Module(index):
+                module = index
+                item = name.slice(dot + 1, len(name))
+            case _:
+                pass
+    mut symbol: Optional[Symbol] = x.tables.symbol(e.module, name)
+    if module != e.module:
+        const origin: (size, str) = x.tables.source_of_name(module, &item)
+        const export: Optional[Export] = x.tables.exports[origin[0]].get(&origin[1])
+        if export is not None:
+            symbol = export.symbol.copy()
+    return symbol
+
+manual fn symbol_type(x: &Look, symbol: &Optional[Symbol]) -> Optional[Type]:
+    match symbol:
+        case Symbol.Struct(id):
+            return typed(Kind.Struct, [], &x.tables.types.structs[id].name, id)
+        case Symbol.Enum(id):
+            return typed(Kind.Enum, [], &x.tables.types.enums[id].name, id, 0, x.tables.types.enums[id].plain)
+        case _:
+            return None
+
+# Whether Python only ever replaces a value of `ty`, never changes it in place.
+manual fn is_replaced(ty: &Type) -> bool:
+    match ty.kind:
+        case Kind.Int | Kind.Float | Kind.Bool | Kind.Char | Kind.Str | Kind.Optional | Kind.Tuple:
+            return True
+        case Kind.Enum:
+            return ty.flag
+        case _:
+            return False
+
+# A `&mut` to such a value: the function gets a `Ref`, whose `value` it changes.
+manual fn is_cell(ty: &Type) -> bool:
+    return ty.kind == Kind.Ref and ty.flag and is_replaced(&ty.args[0])
+
+# How `Facts.lent` names a variable of the function being written.
+manual fn lent_key(e: &Out, name: &str) -> str:
+    return f"{e.module}.{e.owner}.{e.function}.{name}"
+
+# --- copies ---
+
+# Whether two names may share a value of `ty`: nothing changes it in place.
+manual fn is_frozen(x: &Look, e: &Out, ty: &Type) -> bool:
+    mut seen: vector[Type] = []
+    return frozen_seen(x, e, ty, &mut seen)
+
+priv manual fn frozen_seen(x: &Look, e: &Out, ty: &Type, seen: &mut vector[Type]) -> bool:
+    match ty.kind:
+        case Kind.Vector | Kind.Array | Kind.Simd | Kind.Param:
+            return False
+        case Kind.Ref | Kind.Heap | Kind.Optional | Kind.Tuple:
+            for each in &ty.args:
+                if not frozen_seen(x, e, each, seen):
+                    return False
+            return True
+        case Kind.Enum:
+            if ty.flag or ty in seen:
+                return True
+            seen.push(ty.copy())
+            for v in &x.tables.types.enums[ty.id].variants:
+                for f in &v.fields:
+                    if not frozen_seen(x, e, &f.ty, seen):
+                        return False
+            return True
+        case Kind.Struct:
+            const known: str = std_type(x, ty)
+            if known == "dict" or known == "set":
+                return False
+            if ty in seen:
+                return True
+            if type_key(x, ty) in e.facts.mutated:
+                return False
+            seen.push(ty.copy())
+            for f in &x.tables.types.structs[ty.id].fields:
+                if not frozen_seen(x, e, &f.ty, seen):
+                    return False
+            return True
+        case _:
+            return True
+
+# `text`, a value of `ty`, as a value of its own.
+manual fn copied(x: &Look, e: &mut Out, text: &str, ty: &Type) -> str:
+    const inner: Type = held(ty)
+    if ty.kind == Kind.Shared or (is_frozen(x, e, &inner) and not e.generic):
+        return text.copy()
+    if e.generic:
+        return import_name(e, "copy", "deepcopy") + f"({text})"
+    if ty.kind != Kind.Optional and bare(ty).kind != Kind.Optional:
+        if is_bytes(&inner):
+            return f"bytearray({text})"
+        if (inner.kind == Kind.Vector or inner.kind == Kind.Array) and is_frozen(x, e, &inner.args[0]):
+            return f"list({text})"
+        const known: str = std_type(x, &inner)
+        if known == "dict" or known == "set":
+            const args: vector[Type] = type_args(x, &inner)
+            if is_frozen(x, e, &args[len(args) - 1]):
+                return f"{set_name(x, e, &known)}({text})"
+        elif inner.kind == Kind.Struct and flat(x, e, &inner):
+            return import_name(e, "copy", "copy") + f"({text})"
+    return import_name(e, "copy", "deepcopy") + f"({text})"
+
+# Whether a copy of a struct may share what its fields hold.
+priv manual fn flat(x: &Look, e: &Out, ty: &Type) -> bool:
+    for f in &x.tables.types.structs[ty.id].fields:
+        if not is_frozen(x, e, &f.ty):
+            return False
+    return True
+
+# Notes a type raised as an error, and those of a set of them.
+manual fn note_raised_type(x: &Look, facts: &mut Facts, ty: &Type):
+    const error: Type = bare(ty)
+    if error.kind == Kind.Errors:
+        for each in &error.args:
+            note_raised_type(x, facts, each)
+    elif error.kind == Kind.Struct or error.kind == Kind.Enum:
+        facts.raised.add(type_key(x, &error))

@@ -1,0 +1,889 @@
+# Calls as Python writes them: the program's own functions by their name, the language's by what
+# Python has for them, and the standard library's by Python's, or by a small Python version of
+# their own (`compiler/templates/py`).
+
+from diag import Span
+from ast import ExprId, ExprKind, TypeId, TypeKind
+from tables import Symbol, Export, FnSig, ParamSig
+from types import Type, Kind, bits, signed, shown
+from py_names import Look, Out, expr_kind, expr_span, type_of, bare, held, rewrite_of, refuse, field_name, item_name, find_local, has_local, use_local, import_module, import_name, helper, std_name, item_ref, std_type, is_bytes, type_ref, set_name, is_frozen, copied, listed, written_hint, hint, type_key, symbol_type, symbol_named, is_cell
+from checker import Mark
+from py_names import mark_of
+from py_names import type_args as held_types
+from py_expr import Code, atom, at_least, expr, of_kind, text_of, atom_of, value, values, conversion, format, module_named, mask, variant, note_set, name_in, lent, OR, ATOM
+from paths import join, parent
+from py_text import py_quoted
+from py_support import provides, provides_method
+
+# --- arguments ---
+
+# The signature behind a call, from what the checker made of it.
+manual fn sig_of(x: &Look, e: &Out, id: ExprId) -> Optional[FnSig]:
+    match rewrite_of(x, e, id):
+        case ExprKind.CallTo(_, _, _, target):
+            const name: Optional[str] = target.copy()
+            if name is None:
+                return None
+            const index: Optional[size] = x.sigs.get(&name)
+            if index is None:
+                return None
+            mut sig: FnSig = x.tables.fns[index].copy()
+            if index in x.tables.managed_fns:
+                # A `managed` function changes what its parameters hold, never gives them others.
+                for p in &mut sig.params:
+                    p.ty.flag = p.ty.flag and p.ty.kind != Kind.Ref
+            return sig
+        case _:
+            return None
+
+# The parameters the arguments of a call fill, without `self`.
+priv manual fn params_of(x: &Look, e: &Out, id: ExprId, skip: size) -> vector[ParamSig]:
+    const sig: Optional[FnSig] = sig_of(x, e, id)
+    mut out: vector[ParamSig] = []
+    if sig is None:
+        return out
+    for i in range(skip, len(sig.params)):
+        out.push(sig.params[i].copy())
+    return out
+
+# One argument, as the parameter it fills takes it.
+priv manual fn argument(x: &Look, e: &mut Out, id: ExprId, params: &vector[ParamSig], at: size, name: &str) -> str:
+    for i in range(len(params)):
+        if (i == at) if byte_len(name) == 0 else (params[i].name == name):
+            if is_cell(&params[i].ty):
+                return lent(x, e, id)
+            if params[i].ty.kind == Kind.Ref:
+                return text_of(x, e, id)
+            break
+    return value(x, e, id)
+
+# The arguments as written, `name=value` for those named.
+manual fn arguments(x: &Look, e: &mut Out, args: &vector[ExprId], params: &vector[ParamSig], as_written: bool = False) -> vector[str]:
+    mut out: vector[str] = []
+    for i in range(len(args)):
+        match expr_kind(x, e, args[i]):
+            case ExprKind.Named(name, inner):
+                const text: str = argument(x, e, inner, params, i, &name)
+                const key: str = field_name(&name) if as_written else item_name(e, &name)
+                out.push(f"{key}={text}")
+            case _:
+                out.push(argument(x, e, args[i], params, i, ""))
+    return out
+
+# The value given for the parameter `name`, the one at `at`; "" when it is left out.
+priv manual fn given(x: &Look, e: &mut Out, args: &vector[ExprId], at: size, name: &str) -> str:
+    for i in range(len(args)):
+        match expr_kind(x, e, args[i]):
+            case ExprKind.Named(key, inner):
+                if key == name:
+                    return text_of(x, e, inner)
+            case _:
+                if i == at:
+                    return text_of(x, e, args[i])
+    return ""
+
+priv manual fn called(x: &Look, e: &mut Out, id: ExprId, function: &str, args: &vector[ExprId], skip: size = 0) -> Code:
+    const params: vector[ParamSig] = params_of(x, e, id, skip)
+    return atom(f"{function}({", ".join(&arguments(x, e, args, &params))})")
+
+# --- calls by name ---
+
+manual fn call(x: &Look, e: &mut Out, id: ExprId, callee: &str, types: &vector[TypeId], args: &vector[ExprId]) -> Code:
+    const at: Optional[(size, size)] = find_local(e, callee)
+    if at is not None:
+        const function: str = use_local(e, at)
+        return called(x, e, id, &function, args)
+    match x.tables.symbol(e.module, callee):
+        case Symbol.Fn(index):
+            const home: Optional[(size, str)] = x.homes.get(&index)
+            if home is not None:
+                return program_call(x, e, id, home[0], &home[1], types, args)
+        case Symbol.Struct(_) | Symbol.GenericStruct(_):
+            return construct(x, e, id, args)
+        case Symbol.Builtin(op):
+            return runtime_call(x, e, &op, args)
+        case Symbol.ComptimeFn(_):
+            return known_value(x, e, id)
+        case _:
+            pass
+    return language_call(x, e, id, callee, args)
+
+# What the compiler found when it ran a `comptime fn`.
+priv manual fn known_value(x: &Look, e: &mut Out, id: ExprId) -> Code:
+    const made: ExprKind = x.tables.asts[e.module].exprs[id.at].kind.copy()
+    match rewrite_of(x, e, id):
+        case ExprKind.Variant(index, _):
+            return variant(x, e, &type_of(x, e, id), index, &[])
+        case _:
+            pass
+    const written: Optional[ExprKind] = rewrite_of(x, e, id)
+    if written is not None:
+        match &written:
+            case ExprKind.CallTo(_, _, _, _):
+                pass
+            case _:
+                return of_kind(x, e, id, written.copy())
+    match &made:
+        case ExprKind.Call(callee, _, _):
+            refuse(x, e, expr_span(x, e, id), &f"the value of `{callee}`, worked out when compiling, has no Python form")
+            return atom("None")
+        case _:
+            return of_kind(x, e, id, made.copy())
+
+priv manual fn program_call(x: &Look, e: &mut Out, id: ExprId, module: size, name: &str, types: &vector[TypeId], args: &vector[ExprId]) -> Code:
+    if x.modules[module].stdlib:
+        return std_call(x, e, id, &x.modules[module].dotted, name, types, args)
+    const function: str = item_ref(x, e, module, name)
+    return called(x, e, id, &function, args)
+
+manual fn construct(x: &Look, e: &mut Out, id: ExprId, args: &vector[ExprId]) -> Code:
+    const ty: Type = held(&type_of(x, e, id))
+    const known: str = std_type(x, &ty)
+    if known == "dict":
+        return atom("{}")
+    if known == "set":
+        return atom(set_name(x, e, "set") + "()")
+    if byte_len(known) > 0 and not known.contains(".") and not provides("helpers", &known):
+        refuse(x, e, expr_span(x, e, id), &f"`{known}` has no Python version yet")
+    mut params: vector[ParamSig] = []
+    for f in &x.tables.types.structs[ty.id].fields:
+        params.push(ParamSig(name=f.name.copy(), ty=f.ty.copy(), default=None))
+    mut texts: vector[str] = arguments(x, e, args, &params, True)
+    if takes_names(x, &ty):
+        for i in range(len(texts)):
+            match expr_kind(x, e, args[i]):
+                case ExprKind.Named(_, _):
+                    pass
+                case _:
+                    texts[i] = f"{field_name(&params[i].name)}={texts[i]}"
+    return atom(f"{type_ref(x, e, &ty)}({", ".join(&texts)})")
+
+# Whether a field with a default stands before one without, which a dataclass takes by name only.
+manual fn takes_names(x: &Look, ty: &Type) -> bool:
+    mut seen: bool = False
+    for f in &x.tables.types.structs[ty.id].fields:
+        if f.default is not None:
+            seen = True
+        elif seen:
+            return True
+    return False
+
+# `print`, `spawn`, `channel`...
+priv manual fn runtime_call(x: &Look, e: &mut Out, op: &str, args: &vector[ExprId]) -> Code:
+    if op == "Print":
+        return print_call(x, e, args)
+    mut name: str = "scope"
+    if op == "Spawn":
+        name = "spawn"
+    elif op == "Channel":
+        name = "channel"
+    elif op == "AtomicNew":
+        name = "Atomic"
+    elif op == "MutexNew":
+        name = "Mutex"
+    elif op == "ScopeNew":
+        name = "Scope"
+    return atom(f"{std_name(x, e, "thread", &name)}({", ".join(&started(x, e, args))})")
+
+# The arguments of `spawn`: a function, then those it takes.
+priv manual fn started(x: &Look, e: &mut Out, args: &vector[ExprId]) -> vector[str]:
+    const out: vector[str] = thread_values(x, e, args)
+    # A file given away is closed by the thread: it must not stay in its variable.
+    for each in args:
+        const mark: Optional[Mark] = mark_of(x, e, each)
+        const at: Optional[(size, size)] = find_local(e, &name_in(x, e, each))
+        if at is not None and mark is not None and mark == Mark.Moved and std_type(x, &type_of(x, e, each)) == "io.File":
+            e.gone.push(e.scopes[at[0]][at[1]].py.copy())
+    return out
+
+priv manual fn thread_values(x: &Look, e: &mut Out, args: &vector[ExprId]) -> vector[str]:
+    mut params: vector[ParamSig] = []
+    if len(args) > 0:
+        const ty: Type = bare(&type_of(x, e, args[0]))
+        params.push(ParamSig(name="", ty=ty.copy(), default=None))
+        match rewrite_of(x, e, args[0]):
+            case ExprKind.FnRef(c_name):
+                const index: Optional[size] = x.sigs.get(&c_name)
+                if index is not None:
+                    params.extend(x.tables.fns[index].params.copy())
+                    return arguments(x, e, args, &params)
+            case _:
+                pass
+        if ty.kind == Kind.Fn:
+            for each in &ty.args:
+                params.push(ParamSig(name="", ty=each.copy(), default=None))
+    return arguments(x, e, args, &params)
+
+priv manual fn print_call(x: &Look, e: &mut Out, args: &vector[ExprId]) -> Code:
+    mut parts: vector[str] = []
+    for each in args:
+        match expr_kind(x, e, each):
+            case ExprKind.Named(name, inner):
+                const text: str = text_of(x, e, inner)
+                if name == "end":
+                    parts.push(f"end={text}")
+                elif text != "sys.stdout":
+                    parts.push(f"file={text}")
+            case _:
+                parts.push(text_of(x, e, each))
+    return atom(f"print({", ".join(&parts)})")
+
+# `len`, `panic`, `i64(x)`, `str(x)` and the rest of the language.
+priv manual fn language_call(x: &Look, e: &mut Out, id: ExprId, callee: &str, args: &vector[ExprId]) -> Code:
+    if callee == "len":
+        return atom(f"len({text_of(x, e, args[0])})")
+    if callee == "byte_len":
+        return atom(f"len({atom_of(x, e, args[0])}.encode())")
+    if callee == "panic":
+        return atom(f"{helper(x, e, "panic")}({text_of(x, e, args[0])})")
+    if callee == "allocate" or callee == "deallocate" or callee == "shared":
+        return atom(value(x, e, args[0]))
+    if (callee == "embed" or callee == "embed_bytes") and len(args) == 1:
+        return embedded(x, e, callee, args[0])
+    if callee == "vector":
+        return atom("bytearray()" if is_bytes(&held(&type_of(x, e, id))) else "[]")
+    if callee == "empty":
+        return atom(empty(x, e, &held(&type_of(x, e, id))))
+    if callee == "str" and len(args) == 1:
+        const shown_as: Code = format(x, e, args)
+        const text: str = shown_as.text.copy()
+        # `f"{x}"` is `str(x)`.
+        if text.starts_with("f\"{") and text.ends_with("}\"") and not text.slice(3, len(text) - 2).contains("}"):
+            return atom(f"str({text_of(x, e, args[0])})")
+        return shown_as
+    if listed(" i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 size offset f32 f64 char ", callee):
+        return convert_call(x, e, id, callee, args)
+    refuse(x, e, expr_span(x, e, id), &f"`{callee}` has no Python form", "write this part by hand after the export, or keep it out of the exported code")
+    return atom("None")
+
+# `embed("help.txt")`: the file is copied in the package, and read from there.
+priv manual fn embedded(x: &Look, e: &mut Out, callee: &str, arg: ExprId) -> Code:
+    mut path: str = ""
+    match expr_kind(x, e, arg):
+        case ExprKind.Str(text):
+            path = text.copy()
+        case _:
+            pass
+    mut folder: str = ""
+    const file: Optional[str] = x.tables.module_files[e.module].copy()
+    if file is not None:
+        const up: Optional[str] = parent(&file)
+        folder = "" if up is None else up
+    const source: str = join(&folder, &path)
+    const parts: vector[str] = path.replace("\\", "/").split("/")
+    mut name: str = parts[len(parts) - 1].copy()
+    mut n: size = 1
+    # Two files of one name, in two folders.
+    while taken_by_another(e, &f"{x.root}/data/{name}", &source):
+        n += 1
+        name = f"{n}_{parts[len(parts) - 1]}"
+    const place: (str, str) = (f"{x.root}/data/{name}", source.copy())
+    if place not in e.data:
+        e.data.push(place)
+    const reader: str = "embedded_text" if callee == "embed" else "embedded_bytes"
+    return atom(f"{helper(x, e, &reader)}({py_quoted(&name)})")
+
+priv manual fn taken_by_another(e: &Out, place: &str, source: &str) -> bool:
+    for each in &e.data:
+        if each[0] == place and each[1] != source:
+            return True
+    return False
+
+manual fn empty(x: &Look, e: &mut Out, ty: &Type) -> str:
+    const known: str = std_type(x, ty)
+    if known == "dict":
+        return "{}"
+    if known == "set":
+        return set_name(x, e, "set") + "()"
+    if is_bytes(ty):
+        return "bytearray()"
+    match ty.kind:
+        case Kind.Vector:
+            return "[]"
+        case Kind.Str:
+            return "\"\""
+        case Kind.Int:
+            return "0"
+        case Kind.Float:
+            return "0.0"
+        case Kind.Bool:
+            return "False"
+        case _:
+            return "None"
+
+# `i64(x)` between numbers, and `i64("42")`, which reads a text.
+priv manual fn convert_call(x: &Look, e: &mut Out, id: ExprId, callee: &str, args: &vector[ExprId]) -> Code:
+    const source_ty: Type = held(&type_of(x, e, args[0]))
+    const to: Type = held(&type_of(x, e, id))
+    if source_ty.kind == Kind.Str:
+        if to.kind == Kind.Float:
+            return atom(f"{helper(x, e, "parse_float")}({text_of(x, e, args[0])})")
+        mut out: str = f"{helper(x, e, "parse_int")}({text_of(x, e, args[0])}"
+        if callee != "i64":
+            out += f", \"{callee}\""
+        const base: str = given(x, e, args, 9, "base")
+        if byte_len(base) > 0:
+            out += f", base={base}"
+        return atom(out + ")")
+    if to.kind == Kind.Float and to.name == "f32" and not (source_ty.kind == Kind.Float and source_ty.name == "f32") and not is_written_number(x, e, args[0]):
+        return atom(f"{helper(x, e, "round_f32")}({text_of(x, e, args[0])})")
+    # A length is far below what 32 bits hold.
+    if to.kind == Kind.Int and bits(&to.name) >= 32 and is_length(x, e, args[0]):
+        return expr(x, e, args[0])
+    return conversion(x, e, &expr(x, e, args[0]), &source_ty, &to, expr_kind(x, e, args[0]))
+
+priv manual fn is_written_number(x: &Look, e: &Out, id: ExprId) -> bool:
+    match expr_kind(x, e, id):
+        case ExprKind.Int(_) | ExprKind.Float(_):
+            return True
+        case _:
+            return False
+
+priv manual fn is_length(x: &Look, e: &Out, id: ExprId) -> bool:
+    match expr_kind(x, e, id):
+        case ExprKind.Call(callee, _, _):
+            return callee == "len" or callee == "byte_len"
+        case _:
+            return False
+
+# --- methods ---
+
+manual fn method_call(x: &Look, e: &mut Out, id: ExprId, receiver: ExprId, name: &str, types: &vector[TypeId], args: &vector[ExprId]) -> Code:
+    const module: Optional[size] = module_named(x, e, receiver)
+    if module is not None:
+        return module_call(x, e, id, module, name, types, args)
+    match rewrite_of(x, e, id):
+        case ExprKind.Variant(index, _):
+            const ty: Type = held(&type_of(x, e, id))
+            mut params: vector[ParamSig] = []
+            for f in &x.tables.types.enums[ty.id].variants[index].fields:
+                params.push(ParamSig(name=f.name.copy(), ty=f.ty.copy(), default=None))
+            return variant(x, e, &ty, index, &arguments(x, e, args, &params, True))
+        case ExprKind.Cast(_, _):
+            return cast(x, e, id, name, args)
+        case _:
+            pass
+    if name == "copy" and len(args) == 0:
+        const ty: Type = type_of(x, e, receiver)
+        const text: str = text_of(x, e, receiver)
+        if bare(&ty).kind == Kind.Sender:
+            return atom(f"{text}.copy()")
+        const code: Code = expr(x, e, receiver)
+        const own: str = copied(x, e, &code.text, &ty)
+        return code if own == code.text else atom(own)
+    const owner: Optional[str] = type_named(x, e, receiver)
+    if owner is not None:
+        return static_call(x, e, id, &owner, name, args)
+    const on: str = std_type(x, &held(&type_of(x, e, receiver)))
+    if on == "sqlite.Database" and (name == "query" or name == "create"):
+        # Python does not know what the rows are read as, or the table made of.
+        mut kind: str = ""
+        if len(types) > 0:
+            kind = written_hint(x, e, types[0])
+        else:
+            kind = hint(x, e, &held(&type_of(x, e, id)).args[0])
+        mut texts: vector[str] = arguments(x, e, args, &[], True)
+        texts.push(f"kind={kind}")
+        return atom(f"{atom_of(x, e, receiver)}.{name}({", ".join(&texts)})")
+    return value_method(x, e, id, receiver, name, args)
+
+# The type a name leads to, as `Point` in `Point.origin()`.
+priv manual fn type_named(x: &Look, e: &mut Out, id: ExprId) -> Optional[str]:
+    match expr_kind(x, e, id):
+        case ExprKind.Name(name):
+            if has_local(e, &name) or name == "self":
+                return None
+            if name == "str":
+                return "str"
+            match x.tables.symbol(e.module, &name):
+                case Symbol.Struct(s):
+                    return item_ref(x, e, x.tables.types.structs[s].module, &x.tables.types.structs[s].name)
+                case Symbol.GenericStruct(s):
+                    return item_ref(x, e, x.tables.struct_templates[s].module, &x.tables.struct_templates[s].decl.name)
+                case _:
+                    return None
+        case ExprKind.Field(base, name):
+            const module: Optional[size] = module_named(x, e, base)
+            if module is None:
+                return None
+            const export: Optional[Export] = x.tables.exports[module].get(&name)
+            if export is None:
+                return None
+            match &export.symbol:
+                case Symbol.Struct(_) | Symbol.GenericStruct(_):
+                    return item_ref(x, e, module, &name)
+                case _:
+                    return None
+        case _:
+            return None
+
+priv manual fn static_call(x: &Look, e: &mut Out, id: ExprId, owner: &str, name: &str, args: &vector[ExprId]) -> Code:
+    if owner == "str":
+        if name == "from_bytes":
+            return atom(f"{helper(x, e, "text_from_bytes")}({text_of(x, e, args[0])})")
+        if name == "from_any_bytes":
+            return atom(f"{helper(x, e, "text_from_any_bytes")}({text_of(x, e, args[0])})")
+        refuse(x, e, expr_span(x, e, id), &f"`str.{name}` works on C's memory, which Python does not reach")
+        return atom("None")
+    return called(x, e, id, &(owner + "." + field_name(name)), args)
+
+priv manual fn module_call(x: &Look, e: &mut Out, id: ExprId, module: size, name: &str, types: &vector[TypeId], args: &vector[ExprId]) -> Code:
+    const origin: (size, str) = x.tables.source_of_name(module, name)
+    const export: Optional[Export] = x.tables.exports[origin[0]].get(&origin[1])
+    if export is not None:
+        match &export.symbol:
+            case Symbol.Struct(_) | Symbol.GenericStruct(_):
+                return construct(x, e, id, args)
+            case Symbol.Builtin(op):
+                return runtime_call(x, e, op, args)
+            case Symbol.ComptimeFn(_):
+                return known_value(x, e, id)
+            case _:
+                pass
+    return program_call(x, e, id, origin[0], &origin[1], types, args)
+
+# `T.checked(x)`, `T.truncate(x)`, `T.reinterpret(x)`.
+priv manual fn cast(x: &Look, e: &mut Out, id: ExprId, name: &str, args: &vector[ExprId]) -> Code:
+    const to: Type = held(&type_of(x, e, id))
+    const source_ty: Type = held(&type_of(x, e, args[0]))
+    mut code: Code = expr(x, e, args[0])
+    if source_ty.kind == Kind.Char and to.kind == Kind.Int:
+        code = atom(f"ord({code.text})")
+    if name == "checked":
+        if to.kind == Kind.Int:
+            return atom(f"{helper(x, e, "checked_int")}({code.text}, \"{to.name}\")")
+        if to.kind == Kind.Char:
+            return atom(f"{helper(x, e, "checked_char")}({code.text})")
+    elif source_ty.kind == Kind.Int and to.kind == Kind.Int:
+        if not signed(&to.name):
+            return Code(text=f"{at_least(&code, 8)} & {mask(&to.name)}", binds=8)
+        return atom(f"{helper(x, e, "wrap_int")}({code.text}, \"{to.name}\")")
+    elif name == "truncate" and to.kind == Kind.Int:
+        return atom(f"{helper(x, e, "truncate_float")}({code.text}, \"{to.name}\")")
+    refuse(x, e, expr_span(x, e, id), &f"`{shown(&to)}.{name}` has no Python form for a `{shown(&source_ty)}`")
+    return atom("None")
+
+manual fn value_method(x: &Look, e: &mut Out, id: ExprId, receiver: ExprId, name: &str, args: &vector[ExprId]) -> Code:
+    const ty: Type = held(&type_of(x, e, receiver))
+    const own: str = atom_of(x, e, receiver)
+    if ty.kind == Kind.Str:
+        return text_method(x, e, id, &own, name, args)
+    if ty.kind == Kind.Vector or (ty.kind == Kind.Optional and name == "take"):
+        return vector_method(x, e, id, receiver, &own, name, args)
+    if ty.kind == Kind.Int:
+        if name == "hash":
+            return atom(f"hash({own})")
+        const symbol: str = "+" if name == "wrapping_add" else ("-" if name == "wrapping_sub" else "*")
+        const right: str = atom_of(x, e, args[0])
+        if signed(&ty.name):
+            return atom(f"{helper(x, e, "wrap_int")}({own} {symbol} {right}, \"{ty.name}\")")
+        return Code(text=f"({own} {symbol} {right}) & {mask(&ty.name)}", binds=8)
+    const known: str = std_type(x, &ty)
+    if known == "dict":
+        return dict_method(x, e, id, &own, &ty, name, args)
+    if known == "set":
+        return set_method(x, e, id, &own, &ty, name, args)
+    if name == "hash" and (ty.kind == Kind.Bool or ty.kind == Kind.Char):
+        return atom(f"hash({own})")
+    if ty.kind == Kind.Struct or ty.kind == Kind.Enum:
+        const special: Optional[str] = special_name(x, &ty, name)
+        if special is not None:
+            return special_call(x, e, &own, &special, args)
+        if known.contains(".") and not provides_method(&known, name):
+            refuse(x, e, expr_span(x, e, id), &f"the method `{name}` of `{known}` has no Python version yet")
+            return atom("None")
+        return called(x, e, id, &f"{own}.{field_name(name)}", args, 1)
+    if ty.kind == Kind.Param or ty.kind == Kind.Thread or ty.kind == Kind.Sender or ty.kind == Kind.Receiver or ty.kind == Kind.Atomic or ty.kind == Kind.Scope or ty.kind == Kind.Mutex:
+        if name == "spawn":
+            return atom(f"{own}.spawn({", ".join(&started(x, e, args))})")
+        return atom(f"{own}.{field_name(name)}({values(x, e, args)})")
+    refuse(x, e, expr_span(x, e, id), &f"the method `{name}` of a `{shown(&ty)}` has no Python form")
+    return atom("None")
+
+# The method of Python behind one a built-in trait asks for: `__add__` for `add`.
+manual fn special_name(x: &Look, ty: &Type, name: &str) -> Optional[str]:
+    mut traits: Optional[vector[size]] = x.tables.impls.get(&ty.id)
+    if ty.kind == Kind.Enum:
+        traits = x.tables.enum_impls.get(&ty.id)
+    if traits is None:
+        return None
+    for each in &traits:
+        const found: Optional[str] = trait_method(&x.tables.traits[each].name, name)
+        if found is not None and x.tables.traits[each].module is None:
+            return found
+    return None
+
+manual fn trait_method(trait_name: &str, name: &str) -> Optional[str]:
+    for row in ["Add add __add__", "Sub sub __sub__", "Mul mul __mul__", "Div div __truediv__", "Mod mod __mod__", "Equal equal __eq__", "Hash hash __hash__", "Show show __repr__", "Contains contains __contains__", "Len len __len__", "Index index __getitem__", "IndexSet set_index __setitem__", "Drop drop __del__"]:
+        const parts: vector[str] = row.split(" ")
+        if parts[0] == trait_name and parts[1] == name:
+            return parts[2].copy()
+    return None
+
+# A direct call of a method Python calls by itself: `hash(x)` rather than `x.__hash__()`.
+priv manual fn special_call(x: &Look, e: &mut Out, own: &str, special: &str, args: &vector[ExprId]) -> Code:
+    if special == "__hash__":
+        return atom(f"hash({own})")
+    if special == "__repr__":
+        return atom(f"repr({own})")
+    if special == "__len__":
+        return atom(f"len({own})")
+    if special == "__eq__":
+        return Code(text=f"{own} == {atom_of(x, e, args[0])}", binds=5)
+    if special == "__contains__":
+        return Code(text=f"{atom_of(x, e, args[0])} in {own}", binds=5)
+    return atom(f"{own}.{special}({values(x, e, args)})")
+
+# --- text ---
+
+priv manual fn text_method(x: &Look, e: &mut Out, id: ExprId, own: &str, name: &str, args: &vector[ExprId]) -> Code:
+    if name == "bytes":
+        return atom(f"bytearray({own}.encode())")
+    if name == "starts_with":
+        return atom(f"{own}.startswith({text_of(x, e, args[0])})")
+    if name == "ends_with":
+        return atom(f"{own}.endswith({text_of(x, e, args[0])})")
+    if name == "contains":
+        const part: Code = expr(x, e, args[0])
+        return Code(text=f"{at_least(&part, 6)} in {own}", binds=5)
+    if name == "slice":
+        return atom(f"{own}[{text_of(x, e, args[0])}:{text_of(x, e, args[1])}]")
+    if name == "byte":
+        return atom(f"{own}.encode()[{text_of(x, e, args[0])}]")
+    if name == "upper" or name == "lower":
+        return atom(f"{own}.{name}()")
+    if name == "hash":
+        return atom(f"hash({own})")
+    if name == "replace":
+        # Python puts the new text between all characters for an empty one.
+        return atom(f"{own}.replace({values(x, e, args)})")
+    if name == "join":
+        return atom(f"{own}.join({text_of(x, e, args[0])})")
+    if name == "split" and len(args) == 1 and is_empty_text(x, e, args[0]):
+        return atom(f"{own}.split()")
+    if name == "split":
+        return atom(f"{own}.split({values(x, e, args)})")
+    if name == "strip":
+        const function: str = "strip" if len(args) == 0 else side_function(x, e, args[0])
+        return atom(f"{own}.{function}()")
+    if name == "take":
+        return take(x, e, id)
+    mut function: str = name.copy()
+    if name == "find":
+        function = "find_text"
+    elif name == "format":
+        function = "fill_template"
+    if provides("helpers", &function):
+        mut all: vector[str] = [own.copy()]
+        for each in args:
+            all.push(value(x, e, each))
+        return atom(f"{helper(x, e, &function)}({", ".join(&all)})")
+    refuse(x, e, expr_span(x, e, id), &f"`str.{name}` has no Python form")
+    return atom("None")
+
+# Whether a text is written empty, as the separator that stands for any spaces.
+priv manual fn is_empty_text(x: &Look, e: &Out, id: ExprId) -> bool:
+    match expr_kind(x, e, id):
+        case ExprKind.Str(text):
+            return text == ""
+        case ExprKind.AddrOf(_, inner) | ExprKind.Named(_, inner):
+            return is_empty_text(x, e, inner)
+        case _:
+            return False
+
+# `lstrip` for `side=Side.Start`.
+priv manual fn side_function(x: &Look, e: &mut Out, id: ExprId) -> str:
+    match expr_kind(x, e, id):
+        case ExprKind.Named(_, inner):
+            return side_function(x, e, inner)
+        case ExprKind.Field(_, name):
+            if name == "Start":
+                return "lstrip"
+            if name == "End":
+                return "rstrip"
+        case ExprKind.Name(_):
+            refuse(x, e, expr_span(x, e, id), "`strip` has a Python form for a side written in the call")
+        case _:
+            pass
+    return "strip"
+
+# --- collections ---
+
+priv manual fn vector_method(x: &Look, e: &mut Out, id: ExprId, receiver: ExprId, own: &str, name: &str, args: &vector[ExprId]) -> Code:
+    const ty: Type = held(&type_of(x, e, receiver))
+    if name == "push":
+        return atom(f"{own}.append({value(x, e, args[0])})")
+    if name == "pop":
+        return atom(f"{helper(x, e, "pop_last")}({own})")
+    if name == "remove":
+        return atom(f"{own}.pop({text_of(x, e, args[0])})")
+    if name == "insert" or name == "clear" or name == "reverse" or name == "count" or name == "extend":
+        return atom(f"{own}.{name}({values(x, e, args)})")
+    if name == "sort":
+        return atom(f"{own}.sort()")
+    if name == "contains":
+        const item: Code = expr(x, e, args[0])
+        return Code(text=f"{at_least(&item, 6)} in {own}", binds=5)
+    if name == "slice":
+        return atom(copied(x, e, &f"{own}[{text_of(x, e, args[0])}:{text_of(x, e, args[1])}]", &ty))
+    if name == "find":
+        return atom(f"{helper(x, e, "index_of")}({own}, {text_of(x, e, args[0])})")
+    if name == "swap":
+        return atom(f"{helper(x, e, "swap_items")}({own}, {values(x, e, args)})")
+    if name == "take":
+        return take(x, e, id)
+    refuse(x, e, expr_span(x, e, id), &f"`vector.{name}` has no Python form")
+    return atom("None")
+
+# `x.f.take()`: a field's value, an empty one left in its place.
+priv manual fn take(x: &Look, e: &mut Out, id: ExprId) -> Code:
+    match expr_kind(x, e, id):
+        case ExprKind.Method(receiver, _, _, _):
+            const ty: Type = bare(&type_of(x, e, receiver))
+            const known: str = std_type(x, &ty)
+            if ty.kind == Kind.Vector or known == "dict" or known == "set":
+                return atom(f"{helper(x, e, "take_items")}({atom_of(x, e, receiver)})")
+            match expr_kind(x, e, receiver):
+                case ExprKind.Field(base, name):
+                    const left: str = "\"\"" if ty.kind == Kind.Str else "None"
+                    return atom(f"{helper(x, e, "take_field")}({text_of(x, e, base)}, \"{field_name(&name)}\", {left})")
+                case _:
+                    pass
+        case _:
+            pass
+    refuse(x, e, expr_span(x, e, id), "`take()` has a Python form on a field and on a collection only", "give the variable another value on the next line")
+    return atom("None")
+
+priv manual fn dict_method(x: &Look, e: &mut Out, id: ExprId, own: &str, ty: &Type, name: &str, args: &vector[ExprId]) -> Code:
+    const item: Type = held_types(x, ty)[1].copy()
+    const frozen: bool = is_frozen(x, e, &item)
+    if name == "get":
+        const text: str = f"{own}.get({text_of(x, e, args[0])})"
+        return atom(text if frozen else import_name(e, "copy", "deepcopy") + f"({text})")
+    if name == "remove":
+        return atom(f"{own}.pop({text_of(x, e, args[0])}, None)")
+    if name == "keys":
+        return atom(f"list({own})")
+    if name == "values" or name == "items":
+        const text: str = f"list({own}.{name}())"
+        return atom(text if frozen else import_name(e, "copy", "deepcopy") + f"({text})")
+    if name == "clear":
+        return atom(f"{own}.clear()")
+    if name == "contains":
+        const key: Code = expr(x, e, args[0])
+        return Code(text=f"{at_least(&key, 6)} in {own}", binds=5)
+    if name == "take":
+        return take(x, e, id)
+    refuse(x, e, expr_span(x, e, id), &f"`dict.{name}` has no Python form")
+    return atom("None")
+
+priv manual fn set_method(x: &Look, e: &mut Out, id: ExprId, own: &str, ty: &Type, name: &str, args: &vector[ExprId]) -> Code:
+    if name == "add":
+        return atom(f"{own}.add({value(x, e, args[0])})")
+    if name == "remove":
+        return atom(f"{helper(x, e, "remove_item")}({own}, {text_of(x, e, args[0])})")
+    if name == "clear":
+        return atom(f"{own}.clear()")
+    if name == "contains":
+        const item: Code = expr(x, e, args[0])
+        return Code(text=f"{at_least(&item, 6)} in {own}", binds=5)
+    if name == "values":
+        note_set(x, e, ty)
+        return atom(f"list({own})")
+    if name == "union" or name == "intersection":
+        note_set(x, e, ty)
+        return atom(f"{own}.{name}({text_of(x, e, args[0])})")
+    if name == "take":
+        return take(x, e, id)
+    refuse(x, e, expr_span(x, e, id), &f"`set.{name}` has no Python form")
+    return atom("None")
+
+# --- the standard library ---
+
+# A constant of a standard module: `math.pi`.
+manual fn std_constant(x: &Look, e: &mut Out, module: &str, name: &str) -> str:
+    if module == "math":
+        return import_module(e, "math") + "." + name
+    return std_name(x, e, module, name)
+
+priv manual fn std_call(x: &Look, e: &mut Out, id: ExprId, module: &str, name: &str, types: &vector[TypeId], args: &vector[ExprId]) -> Code:
+    const direct: Optional[Code] = python_call(x, e, id, module, name, args)
+    if direct is not None:
+        return direct
+    const file: str = "helpers" if module == "prelude" else module.copy()
+    if not provides(&file, name):
+        const owner: str = f"`{name}`" if module == "prelude" else f"`{module}.{name}`"
+        refuse(x, e, expr_span(x, e, id), &f"{owner} has no Python version yet", "keep this part out of the exported code, or write it by hand after the export")
+        return atom("None")
+    const params: vector[ParamSig] = params_of(x, e, id, 0)
+    mut texts: vector[str] = arguments(x, e, args, &params, True)
+    if e.generic and len(types) > 0 and is_parameter(x, e, types[0]):
+        refuse(x, e, expr_span(x, e, id), "this reads a value as a type parameter, which Python does not know when it runs", "write this function for the types the program uses")
+    const kind: Optional[str] = type_argument(x, e, id, module, name, types)
+    if kind is not None:
+        texts.push(f"kind={kind}")
+    # A plain text needs nothing of the formats a file may hold.
+    mut known: str = name.copy()
+    if module == "fs" and name == "load" and kind is None:
+        known = "read_text"
+    elif module == "fs" and name == "save" and len(args) == 2 and held(&type_of(x, e, args[1])).kind == Kind.Str:
+        known = "write_text"
+    return atom(f"{std_name(x, e, module, &known)}({", ".join(&texts)})")
+
+# Whether a written type is a type parameter, `T`.
+priv manual fn is_parameter(x: &Look, e: &Out, id: TypeId) -> bool:
+    match &x.asts[e.module].types[id.at].kind:
+        case TypeKind.Named(name, args):
+            return len(args) == 0 and len(name) == 1 and x.tables.symbol(e.module, name) is None
+        case _:
+            return False
+
+# The type a function that builds a value reads it as: written, or the one expected.
+priv manual fn type_argument(x: &Look, e: &mut Out, id: ExprId, module: &str, name: &str, types: &vector[TypeId]) -> Optional[str]:
+    const full: str = f" {module}.{name} "
+    const by_rows: bool = " csv.parse csv.load yaml.parse_all ".contains(&full)
+    if not by_rows and not " json.parse json.load json.from_value toml.parse toml.load yaml.parse yaml.load ai.llm.chat ai.llm.chat_tools ai.llm.json_schema ai.extract args.parse args.from_command_line args.help fs.load http.call prelude.ask csv.read_as ".contains(&full):
+        return None
+    mut kind: str = ""
+    if len(types) > 0:
+        kind = written_hint(x, e, types[0])
+    else:
+        mut ty: Type = held(&type_of(x, e, id))
+        if by_rows:
+            ty = ty.args[0].copy()
+        elif name == "chat_tools":
+            # The `T` of the `Reply[T]` it gives.
+            ty = held_types(x, &ty)[0].copy()
+        kind = hint(x, e, &ty)
+    if module == "args":
+        note_described(x, e, &held(&type_of(x, e, id)), types)
+    elif module.starts_with("ai"):
+        # A model is shown the comments of what it is to write.
+        mut ty: Type = held(&type_of(x, e, id))
+        if name == "chat_tools":
+            ty = held_types(x, &ty)[0].copy()
+        describe_all(x, e, &ty, 0)
+    if kind == "Any" or (kind == "str" and " prelude.ask fs.load ai.llm.chat ".contains(&full)):
+        return None
+    return kind
+
+# The same as `note_described`, for the types a type holds too.
+priv manual fn describe_all(x: &Look, e: &mut Out, ty: &Type, depth: size):
+    if depth > 8:
+        return
+    for each in &ty.args:
+        describe_all(x, e, each, depth + 1)
+    if ty.kind == Kind.Struct and not std_type(x, ty).contains("."):
+        for each in held_types(x, ty):
+            describe_all(x, e, &each, depth + 1)
+        if byte_len(std_type(x, ty)) == 0:
+            e.facts.described.add(type_key(x, ty))
+            for f in &x.tables.types.structs[ty.id].fields:
+                describe_all(x, e, &f.ty, depth + 1)
+    if ty.kind == Kind.Enum and byte_len(std_type(x, ty)) == 0:
+        e.facts.described.add(type_key(x, ty))
+        for v in &x.tables.types.enums[ty.id].variants:
+            for f in &v.fields:
+                describe_all(x, e, &f.ty, depth + 1)
+
+# A struct `args` reads keeps the comments above its fields, for `--help`.
+priv manual fn note_described(x: &Look, e: &mut Out, ty: &Type, types: &vector[TypeId]):
+    if ty.kind == Kind.Struct or ty.kind == Kind.Enum:
+        e.facts.described.add(type_key(x, ty))
+    if len(types) > 0:
+        match &x.asts[e.module].types[types[0].at].kind:
+            case TypeKind.Named(name, _):
+                const found: Optional[Type] = symbol_type(x, &symbol_named(x, e, name))
+                if found is not None:
+                    e.facts.described.add(type_key(x, &found))
+            case _:
+                pass
+
+# What Python's own modules do as Hesychia's.
+priv manual fn python_call(x: &Look, e: &mut Out, id: ExprId, module: &str, name: &str, args: &vector[ExprId]) -> Optional[Code]:
+    const full: str = f"{module}.{name}"
+    const n: size = len(args)
+    if module == "math":
+        return math_call(x, e, name, args)
+    if module == "prelude":
+        return prelude_call(x, e, id, name, args)
+    if module == "random":
+        return random_call(x, e, name, args)
+    if full == "os.args":
+        return atom(import_module(e, "sys") + ".argv")
+    if full == "os.exit":
+        return atom(f"{import_module(e, "sys")}.exit({text_of(x, e, args[0])})")
+    if full == "os.env":
+        return atom(f"{import_module(e, "os")}.environ.get({text_of(x, e, args[0])})")
+    if full == "os.cwd":
+        return atom(import_module(e, "os") + ".getcwd()")
+    if full == "fs.exists":
+        return atom(f"{import_module(e, "os")}.path.exists({text_of(x, e, args[0])})")
+    if full == "time.sleep" and n == 1:
+        return atom(f"{import_module(e, "time")}.sleep({text_of(x, e, args[0])})")
+    if full == "time.timestamp" and n == 0:
+        return atom(import_module(e, "time") + ".time()")
+    if full == "time.now":
+        return atom(import_module(e, "time") + ".monotonic()")
+    if full == "time.elapsed" and n == 1:
+        const start: Code = expr(x, e, args[0])
+        return Code(text=f"{import_module(e, "time")}.monotonic() - {at_least(&start, 11)}", binds=10)
+    if module == "testing" and e.testing and (name == "expect" or name == "equal"):
+        const check_name: str = "assertTrue" if name == "expect" else "assertEqual"
+        return atom(f"self.{check_name}({values(x, e, args)})")
+    return None
+
+priv manual fn math_call(x: &Look, e: &mut Out, name: &str, args: &vector[ExprId]) -> Optional[Code]:
+    if name == "abs":
+        return atom(f"abs({text_of(x, e, args[0])})")
+    if name == "round":
+        return None
+    const first: str = text_of(x, e, args[0])
+    const math: str = import_module(e, "math")
+    if name == "floor" or name == "ceil":
+        return atom(f"float({math}.{name}({first}))")
+    if name == "is_nan":
+        return atom(f"{math}.isnan({first})")
+    if name == "log" and len(args) == 2:
+        return atom(f"{math}.log({first}, {given(x, e, args, 1, "base")})")
+    return atom(f"{math}.{name}({values(x, e, args)})")
+
+priv manual fn random_call(x: &Look, e: &mut Out, name: &str, args: &vector[ExprId]) -> Optional[Code]:
+    if name == "sys_bytes":
+        return atom(f"bytearray({import_module(e, "os")}.urandom({text_of(x, e, args[0])}))")
+    const random: str = import_module(e, "random")
+    if name == "int":
+        return atom(f"{random}.randint({given(x, e, args, 0, "low")}, {given(x, e, args, 1, "high")})")
+    if name == "float":
+        if len(args) == 0:
+            return atom(f"{random}.random()")
+        const low: str = given(x, e, args, 0, "low")
+        const high: str = given(x, e, args, 1, "high")
+        return atom(f"{random}.uniform({low if byte_len(low) > 0 else "0.0"}, {high if byte_len(high) > 0 else "1.0"})")
+    if name == "item":
+        return atom(f"{random}.choice({text_of(x, e, args[0])})")
+    return atom(f"{random}.{name}({text_of(x, e, args[0])})")
+
+priv manual fn prelude_call(x: &Look, e: &mut Out, id: ExprId, name: &str, args: &vector[ExprId]) -> Optional[Code]:
+    if name == "sum":
+        const ty: Type = held(&type_of(x, e, id))
+        if len(args) == 1 and ty.kind == Kind.Float:
+            return atom(f"sum({text_of(x, e, args[0])}, 0.0)")
+        if ty.kind == Kind.Str:
+            const all: str = f"\"\".join({text_of(x, e, args[0])})"
+            const start: Code = expr(x, e, args[1])
+            return atom(all) if start.text == "\"\"" else Code(text=f"{at_least(&start, 10)} + {all}", binds=10)
+        return atom(f"sum({values(x, e, args)})")
+    if (name == "min" or name == "max") and len(args) == 2:
+        return atom(f"{name}({values(x, e, args)})")
+    if name == "min" or name == "max":
+        const ty: Type = type_of(x, e, id)
+        if ty.kind == Kind.Optional:
+            return atom(f"{name}({text_of(x, e, args[0])}, default=None)")
+        return atom(f"{name}({text_of(x, e, args[0])})")
+    if name == "sorted" and len(args) > 1:
+        return called(x, e, id, &helper(x, e, "sort_by"), args)
+    if name == "sorted" and len(args) == 1:
+        const ty: Type = held(&type_of(x, e, args[0]))
+        return atom(copied(x, e, &f"sorted({text_of(x, e, args[0])})", &ty) if not is_frozen(x, e, &ty.args[0]) else f"sorted({text_of(x, e, args[0])})")
+    return None

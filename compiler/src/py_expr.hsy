@@ -1,0 +1,851 @@
+# Expressions as Python writes them: each with how tightly it binds, for parentheses to be put only
+# where they are needed.
+
+from diag import Span
+from ast import ExprId, ExprKind, Expr, UnOp, BinOp, CastKind, FormatSpec, Param, Receiver, binop_text
+from checker import Mark
+from tables import Symbol, FnSig, ParamSig
+from types import Type, Kind, Value, bits, signed, shown, fits
+from text import char_text, float_text
+from py_text import py_quoted, escaped
+from py_names import Look, Out, Local, expr_kind, expr_span, type_of, bare, held, mark_of, rewrite_of, first_rewrite, lent_key, refuse, field_name, item_name, find_local, has_local, use_local, declare, open_scope, close_scope, import_module, import_name, helper, std_name, item_ref, std_type, type_args, is_bytes, is_plain_value, type_ref, set_name, is_frozen, copied, type_key, listed, is_member_enum
+from py_support import provides_case
+import py_calls
+
+comptime LAMBDA: i32 = 0
+comptime TERNARY: i32 = 1
+comptime OR: i32 = 2
+comptime AND: i32 = 3
+comptime NOT: i32 = 4
+comptime COMPARE: i32 = 5
+comptime UNARY: i32 = 12
+comptime ATOM: i32 = 15
+
+manual struct Code:
+    text: str
+    binds: i32
+
+manual fn atom(owned text: str) -> Code:
+    return Code(text=text, binds=ATOM)
+
+# `code` where something that binds as `least` is expected.
+manual fn at_least(code: &Code, least: i32) -> str:
+    if code.binds < least:
+        return "(" + code.text + ")"
+    return code.text.copy()
+
+# The text of an expression that stands alone: an argument, what follows `=`.
+manual fn text_of(x: &Look, e: &mut Out, id: ExprId) -> str:
+    return expr(x, e, id).text.copy()
+
+manual fn atom_of(x: &Look, e: &mut Out, id: ExprId) -> str:
+    const code: Code = expr(x, e, id)
+    return at_least(&code, ATOM)
+
+manual fn expr(x: &Look, e: &mut Out, id: ExprId) -> Code:
+    const mark: Optional[Mark] = mark_of(x, e, id)
+    if mark is None:
+        # A vector a loop changes while going over it.
+        match first_rewrite(x, e, id):
+            case ExprKind.CopyOf(_):
+                if is_place(x, e, id):
+                    return copy_code(x, e, id)
+            case _:
+                pass
+        return plain(x, e, id)
+    match mark:
+        case Mark.Copied:
+            return copy_code(x, e, id)
+        case Mark.Converted:
+            return converted(x, e, id)
+        case Mark.Moved:
+            note_gone(x, e, id)
+            return plain(x, e, id)
+        case _:
+            return plain(x, e, id)
+
+# A channel ends when its last sender goes: one given away must not stay in its variable.
+priv manual fn note_gone(x: &Look, e: &mut Out, id: ExprId):
+    const at: Optional[(size, size)] = find_local(e, &name_in(x, e, id))
+    if at is not None and type_of(x, e, id).kind == Kind.Sender:
+        e.gone.push(e.scopes[at[0]][at[1]].py.copy())
+
+priv manual fn copy_code(x: &Look, e: &mut Out, id: ExprId) -> Code:
+    const code: Code = plain(x, e, id)
+    const text: str = copied(x, e, &code.text, &type_of(x, e, id))
+    if text == code.text:
+        return code
+    return atom(text)
+
+# A value kept, passed on or returned: what the language copies by itself, a struct of numbers,
+# is copied for Python, which would share it.
+manual fn value(x: &Look, e: &mut Out, id: ExprId) -> str:
+    const ty: Type = type_of(x, e, id)
+    const text: str = text_of(x, e, id)
+    if ty.kind != Kind.Ref and not is_frozen(x, e, &ty) and x.tables.types.is_copy(&ty) and is_place(x, e, id):
+        return copied(x, e, &text, &ty)
+    return text
+
+# Whether an expression names something kept elsewhere.
+manual fn is_place(x: &Look, e: &Out, id: ExprId) -> bool:
+    match expr_kind(x, e, id):
+        case ExprKind.Name(_):
+            return mark_of(x, e, id) is None or has_local(e, &name_in(x, e, id))
+        case ExprKind.Field(_, _):
+            const rewritten: Optional[ExprKind] = rewrite_of(x, e, id)
+            if rewritten is None:
+                return True
+            match rewritten:
+                case ExprKind.Variant(_, _):
+                    return False
+                case _:
+                    return True
+        case ExprKind.Index(_, _):
+            return True
+        case _:
+            return False
+
+manual fn name_in(x: &Look, e: &Out, id: ExprId) -> str:
+    match expr_kind(x, e, id):
+        case ExprKind.Name(name):
+            return name.copy()
+        case _:
+            return ""
+
+# A number `managed` converts to the type expected.
+priv manual fn converted(x: &Look, e: &mut Out, id: ExprId) -> Code:
+    mut source_ty: Type = type_of(x, e, id)
+    match first_rewrite(x, e, id):
+        case ExprKind.Convert(inner):
+            source_ty = type_of(x, e, inner)
+        case _:
+            pass
+    return conversion(x, e, &plain(x, e, id), &source_ty, &type_of(x, e, id), expr_kind(x, e, id))
+
+# `T(x)`: a check only where the value may not fit.
+manual fn conversion(x: &Look, e: &mut Out, code: &Code, source_ty: &Type, to: &Type, owned kind: ExprKind) -> Code:
+    const source: Type = held(source_ty)
+    if to.kind == Kind.Float:
+        if source.kind == Kind.Float:
+            return code.copy()
+        match &kind:
+            case ExprKind.Int(n):
+                return atom(f"{n}.0")
+            case _:
+                return atom(f"float({code.text})")
+    if to.kind == Kind.Char:
+        return atom(f"chr({code.text})")
+    if source.kind == Kind.Char:
+        return atom(f"ord({code.text})")
+    match &kind:
+        case ExprKind.Int(n):
+            if fits(&to.name, n):
+                return code.copy()
+        case _:
+            pass
+    if source.kind == Kind.Int and holds(&to.name, &source.name):
+        return code.copy()
+    const checked: str = helper(x, e, "to_int")
+    if to.name == "i64":
+        return atom(f"{checked}({code.text})")
+    return atom(f"{checked}({code.text}, \"{to.name}\")")
+
+# Whether the integer type `to` holds every value of `from`; a length always fits an `i64`.
+manual fn holds(to: &str, source_ty: &str) -> bool:
+    if to == source_ty or (source_ty == "size" and bits(to) >= 64):
+        return True
+    if signed(to) == signed(source_ty):
+        return bits(to) >= bits(source_ty)
+    return signed(to) and bits(to) > bits(source_ty)
+
+manual fn plain(x: &Look, e: &mut Out, id: ExprId) -> Code:
+    return of_kind(x, e, id, expr_kind(x, e, id))
+
+# The node `id`, read as `kind`.
+manual fn of_kind(x: &Look, e: &mut Out, id: ExprId, owned kind: ExprKind) -> Code:
+    match kind:
+        case ExprKind.Int(n):
+            return int_literal(x, e, id, n)
+        case ExprKind.Float(text):
+            return atom(float_literal(&text))
+        case ExprKind.Bool(flag):
+            return atom("True" if flag else "False")
+        case ExprKind.Str(text):
+            return atom(py_quoted(&text))
+        case ExprKind.Char(code):
+            return atom(py_quoted(&char_text(code)))
+        case ExprKind.NoneValue:
+            return atom("None")
+        case ExprKind.Name(name):
+            return name_code(x, e, id, &name)
+        case ExprKind.Unary(op, inner):
+            return unary(x, e, id, op, inner)
+        case ExprKind.Binary(op, left, right):
+            return binary(x, e, op, left, right)
+        case ExprKind.Call(callee, given_types, args):
+            return py_calls.call(x, e, id, &callee, &given_types, &args)
+        case ExprKind.Method(receiver, name, given_types, args):
+            return py_calls.method_call(x, e, id, receiver, &name, &given_types, &args)
+        case ExprKind.Field(base, name):
+            return field(x, e, id, base, &name)
+        case ExprKind.AddrOf(_, inner):
+            return expr(x, e, inner)
+        case ExprKind.Check(inner):
+            return expr(x, e, inner)
+        case ExprKind.Index(base, index):
+            return atom(f"{atom_of(x, e, base)}[{index_text(x, e, base, index)}]")
+        case ExprKind.Slice(base, start, end):
+            return slice_code(x, e, base, start, end)
+        case ExprKind.Tuple(items):
+            const texts: str = values(x, e, &items)
+            return atom(f"({texts},)" if len(items) == 1 else f"({texts})")
+        case ExprKind.List(items):
+            const ty: Type = type_of(x, e, id)
+            const list: str = f"[{values(x, e, &items)}]"
+            if is_bytes(&held(&ty)):
+                return atom("bytearray()" if len(items) == 0 else f"bytearray({list})")
+            return atom(list)
+        case ExprKind.Collection(keys, held_values):
+            return collection(x, e, id, &keys, &held_values)
+        case ExprKind.Comprehension(result, var, names, iter, filter):
+            return comprehension(x, e, id, result, &var, &names, iter, filter)
+        case ExprKind.Format(parts):
+            return format(x, e, &parts)
+        case ExprKind.Formatted(inner, _):
+            return expr(x, e, inner)
+        case ExprKind.Lambda(_, params, _, body):
+            return lambda_code(x, e, &params, body)
+        case ExprKind.Ternary(cond, yes, no):
+            const chosen: Code = expr(x, e, yes)
+            const test: Code = expr(x, e, cond)
+            const other: Code = expr(x, e, no)
+            return Code(text=f"{at_least(&chosen, OR)} if {at_least(&test, OR)} else {at_least(&other, TERNARY)}", binds=TERNARY)
+        case ExprKind.Variant(index, _):
+            return variant(x, e, &type_of(x, e, id), index, &[])
+        case ExprKind.GlobalRef(module, name):
+            return global_code(x, e, module, &name)
+        case _:
+            refuse(x, e, expr_span(x, e, id), "this expression has no Python form yet")
+            return atom("None")
+
+# An integer as the source writes it: `0xFF`, `1_000_000`.
+priv manual fn int_literal(x: &Look, e: &Out, id: ExprId, n: i128) -> Code:
+    const ty: Type = type_of(x, e, id)
+    if held(&ty).kind == Kind.Float:
+        return atom(f"{n}.0")
+    if id.at < len(x.asts[e.module].exprs):
+        const span: Span = expr_span(x, e, id)
+        const lines: vector[str] = x.modules[e.module].text.split("\n")
+        if size(span.line) <= len(lines) and span.line > 0:
+            const rest: str = lines[size(span.line) - 1].slice(size(span.col) - 1, len(lines[size(span.line) - 1]))
+            mut word: str = ""
+            for c in &rest:
+                if not ((c >= '0' and c <= '9') or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_'):
+                    break
+                word += f"{c}"
+            if (word.starts_with("0x") or word.starts_with("0b") or word.starts_with("0o")) and byte_len(word) > 2:
+                return atom(word)
+    if n < 0:
+        return Code(text=f"{n}", binds=UNARY)
+    return atom(f"{n}")
+
+priv manual fn float_literal(text: &str) -> str:
+    if text.contains(".") or text.contains("e") or text.contains("E"):
+        return text.copy()
+    return text + ".0"
+
+manual fn values(x: &Look, e: &mut Out, items: &vector[ExprId]) -> str:
+    mut out: vector[str] = []
+    for each in items:
+        out.push(value(x, e, each))
+    return ", ".join(&out)
+
+priv manual fn name_code(x: &Look, e: &mut Out, id: ExprId, name: &str) -> Code:
+    const at: Optional[(size, size)] = find_local(e, name)
+    if at is not None:
+        return atom(use_local(e, at))
+    if name == "self":
+        return atom("self")
+    match x.tables.symbol(e.module, name):
+        case Symbol.Const(index):
+            const constant: str = x.tables.consts[index].name.copy()
+            const module: size = x.tables.consts[index].module
+            if byte_len(constant) > 0 and not x.modules[module].stdlib:
+                return atom(item_ref(x, e, module, &constant))
+            if byte_len(constant) > 0:
+                return atom(py_calls.std_constant(x, e, &x.modules[module].dotted, &constant))
+            return atom(item_name(e, name))
+        case Symbol.Global(index):
+            return global_code(x, e, x.tables.globals[index].module, &x.tables.globals[index].name)
+        case Symbol.Fn(index):
+            const home: Optional[(size, str)] = x.homes.get(&index)
+            if home is not None:
+                return atom(item_ref(x, e, home[0], &home[1]))
+        case _:
+            pass
+    refuse(x, e, expr_span(x, e, id), &f"`{name}` has no Python form: its value is only known when compiling")
+    return atom(item_name(e, name))
+
+manual fn global_code(x: &Look, e: &mut Out, module: size, name: &str) -> Code:
+    if x.modules[module].dotted == "io" and (name == "stdin" or name == "stdout" or name == "stderr"):
+        return atom(import_module(e, "sys") + "." + name)
+    return atom(item_ref(x, e, module, name))
+
+# What a function that takes a `&mut` to a number or a text is given: a `Ref` to where it is.
+manual fn lent(x: &Look, e: &mut Out, id: ExprId) -> str:
+    match expr_kind(x, e, id):
+        case ExprKind.AddrOf(_, inner):
+            return lent(x, e, inner)
+        case ExprKind.Name(name):
+            const at: Optional[(size, size)] = find_local(e, &name)
+            if at is not None:
+                const cell: str = e.scopes[at[0]][at[1]].cell.copy()
+                if byte_len(cell) > 0:
+                    _ = use_local(e, at)
+                    return cell
+                const key: str = lent_key(e, &name)
+                if key in e.facts.lent:
+                    refuse(x, e, expr_span(x, e, id), &f"`{name}` is lent with `&mut`, but Python never changes such a value in place", "keep it in a variable of its own first, or in a field")
+                e.facts.lent.add(key)
+                return "None"
+        case ExprKind.Field(base, name):
+            const owner: Type = held(&type_of(x, e, base))
+            if owner.kind == Kind.Struct:
+                e.facts.mutated.add(type_key(x, &owner))
+            return f"{helper(x, e, "FieldRef")}({text_of(x, e, base)}, \"{field_name(&name)}\")"
+        case ExprKind.Index(base, index):
+            return f"{helper(x, e, "ItemRef")}({text_of(x, e, base)}, {index_text(x, e, base, index)})"
+        case _:
+            pass
+    refuse(x, e, expr_span(x, e, id), "this `&mut` has no Python form", "keep the value in a variable, and lend that")
+    return "None"
+
+# --- operators ---
+
+priv manual fn unary(x: &Look, e: &mut Out, id: ExprId, op: UnOp, inner: ExprId) -> Code:
+    match op:
+        case UnOp.Not:
+            # `x not in y` rather than `not (x in y)`.
+            match expr_kind(x, e, inner):
+                case ExprKind.Binary(BinOp.In, left, right):
+                    return binary(x, e, BinOp.NotIn, left, right)
+                case _:
+                    pass
+            const code: Code = expr(x, e, inner)
+            return Code(text="not " + at_least(&code, NOT), binds=NOT)
+        case UnOp.Neg:
+            const code: Code = expr(x, e, inner)
+            return Code(text="-" + at_least(&code, UNARY), binds=UNARY)
+        case UnOp.BitNot:
+            const ty: Type = held(&type_of(x, e, id))
+            const code: Code = expr(x, e, inner)
+            if ty.kind == Kind.Int and not signed(&ty.name):
+                return Code(text=f"{at_least(&code, 8)} ^ {mask(&ty.name)}", binds=7)
+            return Code(text="~" + at_least(&code, UNARY), binds=UNARY)
+
+# The bits of an unsigned type, all set.
+manual fn mask(name: &str) -> str:
+    mut out: str = "0x"
+    for _ in range(size(bits(name) // 4)):
+        out += "F"
+    return out
+
+manual fn binds_as(op: BinOp) -> i32:
+    match op:
+        case BinOp.Or:
+            return OR
+        case BinOp.And:
+            return AND
+        case BinOp.BitOr:
+            return 6
+        case BinOp.BitXor:
+            return 7
+        case BinOp.BitAnd:
+            return 8
+        case BinOp.Shl | BinOp.Shr:
+            return 9
+        case BinOp.Add | BinOp.Sub:
+            return 10
+        case BinOp.Mul | BinOp.Div | BinOp.FloorDiv | BinOp.Mod:
+            return 11
+        case BinOp.Pow:
+            return 13
+        case _:
+            return COMPARE
+
+priv manual fn is_equality(op: BinOp) -> bool:
+    match op:
+        case BinOp.Eq | BinOp.Ne:
+            return True
+        case _:
+            return False
+
+priv manual fn binary(x: &Look, e: &mut Out, op: BinOp, left: ExprId, right: ExprId) -> Code:
+    if is_equality(op):
+        const tested: Optional[Code] = against_constant(x, e, op, left, right)
+        if tested is not None:
+            return tested
+    # Beside a float, an integer needs no conversion of its own.
+    const a: Code = operand(x, e, left)
+    const b: Code = operand(x, e, right)
+    const ty: Type = held(&type_of(x, e, left))
+    return operation(x, e, op, &a, &b, &ty, never_negative(x, e, left) and never_negative(x, e, right))
+
+# `a op b` for operands of type `ty`; `positive` when neither can be below zero.
+manual fn operation(x: &Look, e: &mut Out, op: BinOp, a: &Code, b: &Code, ty: &Type, positive: bool) -> Code:
+    match op:
+        case BinOp.Div | BinOp.FloorDiv | BinOp.Mod:
+            if ty.kind == Kind.Int:
+                const remainder: bool = binop_text(op) == "%"
+                if not positive and signed(&ty.name):
+                    return atom(f"{helper(x, e, &("remainder" if remainder else "quotient"))}({a.text}, {b.text})")
+                const symbol: str = "%" if remainder else "//"
+                return Code(text=f"{at_least(a, 11)} {symbol} {at_least(b, 12)}", binds=11)
+        case BinOp.Shl:
+            if not e.is_managed and ty.kind == Kind.Int:
+                # The bits pushed out are dropped.
+                if signed(&ty.name):
+                    return atom(f"{helper(x, e, "wrap_int")}({at_least(a, 9)} << {at_least(b, 10)}, \"{ty.name}\")")
+                return Code(text=f"({at_least(a, 9)} << {at_least(b, 10)}) & {mask(&ty.name)}", binds=8)
+        case _:
+            pass
+    const level: i32 = binds_as(op)
+    if level == COMPARE and is_equality(op) and b.text == "None":
+        return Code(text=f"{at_least(a, 6)} {"is" if binop_text(op) == "==" else "is not"} None", binds=COMPARE)
+    if level == COMPARE:
+        return Code(text=f"{at_least(a, 6)} {binop_text(op)} {at_least(b, 6)}", binds=COMPARE)
+    if level == 13:
+        return Code(text=f"{at_least(a, ATOM)} ** {at_least(b, UNARY)}", binds=13)
+    return Code(text=f"{at_least(a, level)} {binop_text(op)} {at_least(b, level + 1)}", binds=level)
+
+priv manual fn operand(x: &Look, e: &mut Out, id: ExprId) -> Code:
+    const mark: Optional[Mark] = mark_of(x, e, id)
+    if mark is not None and mark == Mark.Converted:
+        const to: Type = type_of(x, e, id)
+        match expr_kind(x, e, id):
+            case ExprKind.Int(_):
+                pass
+            case _:
+                if to.kind == Kind.Float:
+                    return plain(x, e, id)
+    return expr(x, e, id)
+
+# `x == True`, `x % 2 == 0`, as Python programs write them.
+priv manual fn against_constant(x: &Look, e: &mut Out, op: BinOp, left: ExprId, right: ExprId) -> Optional[Code]:
+    const equal: bool = binop_text(op) == "=="
+    match expr_kind(x, e, right):
+        case ExprKind.Bool(flag):
+            const code: Code = expr(x, e, left)
+            if flag == equal:
+                return code
+            return Code(text="not " + at_least(&code, NOT), binds=NOT)
+        case ExprKind.NoneValue:
+            const code: Code = expr(x, e, left)
+            return Code(text=f"{at_least(&code, 6)} {"is" if equal else "is not"} None", binds=COMPARE)
+        case ExprKind.Int(0):
+            # A remainder is zero in both languages at once.
+            match expr_kind(x, e, left):
+                case ExprKind.Binary(BinOp.Mod, a, b):
+                    if held(&type_of(x, e, a)).kind == Kind.Int:
+                        const first: Code = expr(x, e, a)
+                        const second: Code = expr(x, e, b)
+                        return Code(text=f"{at_least(&first, 11)} % {at_least(&second, 12)} {binop_text(op)} 0", binds=COMPARE)
+                case _:
+                    pass
+        case _:
+            pass
+    return None
+
+# Whether a number is known not to be below zero: a length, a literal, a loop's counter.
+manual fn never_negative(x: &Look, e: &Out, id: ExprId) -> bool:
+    const ty: Type = held(&type_of(x, e, id))
+    if ty.kind == Kind.Int and not signed(&ty.name):
+        return True
+    match expr_kind(x, e, id):
+        case ExprKind.Int(n):
+            return n >= 0
+        case ExprKind.Name(name):
+            const at: Optional[(size, size)] = find_local(e, &name)
+            return at is not None and e.scopes[at[0]][at[1]].positive
+        case ExprKind.Call(callee, _, args):
+            if callee == "len" or callee == "byte_len":
+                return True
+            return listed(" i8 i16 i32 i64 i128 offset ", &callee) and len(args) == 1 and held(&type_of(x, e, args[0])).kind == Kind.Int and never_negative(x, e, args[0])
+        case ExprKind.Binary(op, left, right):
+            match op:
+                case BinOp.Add | BinOp.Mul | BinOp.FloorDiv | BinOp.Mod | BinOp.Shr | BinOp.BitAnd:
+                    return never_negative(x, e, left) and never_negative(x, e, right)
+                case _:
+                    return False
+        case _:
+            return False
+
+# --- parts of values ---
+
+# An index that may be below zero is refused by `from_start`: Python counts it from the end.
+priv manual fn index_text(x: &Look, e: &mut Out, base: ExprId, index: ExprId) -> str:
+    const text: str = text_of(x, e, index)
+    const ty: Type = held(&type_of(x, e, base))
+    if ty.kind != Kind.Vector and ty.kind != Kind.Array:
+        return text
+    if stays_inside(x, e, base, index):
+        return text
+    return f"{helper(x, e, "from_start")}({text})"
+
+priv manual fn stays_inside(x: &Look, e: &Out, base: ExprId, index: ExprId) -> bool:
+    match expr_kind(x, e, index):
+        case ExprKind.Binary(op, left, right):
+            if op != BinOp.Sub:
+                return never_negative(x, e, index)
+            match expr_kind(x, e, right):
+                case ExprKind.Int(taken):
+                    match expr_kind(x, e, left):
+                        # `x[len(x) - 1]`: of an empty list, Python refuses it too.
+                        case ExprKind.Call(callee, _, args):
+                            return taken == 1 and callee == "len" and len(args) == 1 and known_place(x, e, args[0]) == known_place(x, e, base) and byte_len(known_place(x, e, base)) > 0
+                        # `x[i - 1]`, the counter `i` starting at 1.
+                        case ExprKind.Name(name):
+                            const at: Optional[(size, size)] = find_local(e, &name)
+                            return at is not None and taken >= 0 and e.scopes[at[0]][at[1]].least >= taken
+                        case _:
+                            return False
+                case _:
+                    return False
+        case _:
+            return never_negative(x, e, index)
+
+# `a.b.c`, "" for what is not written with names alone.
+priv manual fn known_place(x: &Look, e: &Out, id: ExprId) -> str:
+    match expr_kind(x, e, id):
+        case ExprKind.Name(name):
+            return name.copy()
+        case ExprKind.AddrOf(_, inner):
+            return known_place(x, e, inner)
+        case ExprKind.Field(owner, name):
+            const text: str = known_place(x, e, owner)
+            return "" if byte_len(text) == 0 else f"{text}.{name}"
+        case _:
+            return ""
+
+# The module a name leads to, when no variable hides it.
+manual fn module_named(x: &Look, e: &Out, id: ExprId) -> Optional[size]:
+    match expr_kind(x, e, id):
+        case ExprKind.Name(name):
+            if has_local(e, &name):
+                return None
+            match x.tables.symbol(e.module, &name):
+                case Symbol.Module(index):
+                    return index
+                case _:
+                    return None
+        case _:
+            return None
+
+priv manual fn field(x: &Look, e: &mut Out, id: ExprId, base: ExprId, name: &str) -> Code:
+    const rewritten: Optional[ExprKind] = rewrite_of(x, e, id)
+    if rewritten is not None:
+        match rewritten:
+            case ExprKind.Variant(index, _):
+                return variant(x, e, &type_of(x, e, id), index, &[])
+            case ExprKind.GlobalRef(module, constant):
+                return global_code(x, e, module, &constant)
+            case ExprKind.FnRef(_):
+                pass
+            case _:
+                pass
+    const module: Optional[size] = module_named(x, e, base)
+    if module is not None:
+        if x.modules[module].stdlib:
+            if x.modules[module].dotted == "io":
+                return global_code(x, e, module, name)
+            return atom(py_calls.std_constant(x, e, &x.modules[module].dotted, name))
+        return atom(item_ref(x, e, module, name))
+    if name_in(x, e, base) == "target" and not has_local(e, "target"):
+        return target(x, e, name)
+    return atom(f"{atom_of(x, e, base)}.{field_name(name)}")
+
+# `target.os` is what the machine that runs the Python says.
+priv manual fn target(x: &Look, e: &mut Out, name: &str) -> Code:
+    if name == "os":
+        return atom(helper(x, e, "target_os") + "()")
+    return atom("False")
+
+priv manual fn slice_code(x: &Look, e: &mut Out, base: ExprId, start: Optional[ExprId], end: Optional[ExprId]) -> Code:
+    mut first: str = ""
+    mut last: str = ""
+    if start is not None:
+        first = text_of(x, e, start)
+    if end is not None:
+        last = text_of(x, e, end)
+    const text: str = f"{atom_of(x, e, base)}[{first}:{last}]"
+    const ty: Type = held(&type_of(x, e, base))
+    if ty.kind == Kind.Vector and not is_bytes(&ty) and not is_frozen(x, e, &ty.args[0]):
+        return atom(import_name(e, "copy", "deepcopy") + f"({text})")
+    return atom(text)
+
+# A value known when compiling: a default, a constant.
+manual fn known(x: &Look, e: &mut Out, value: &Value) -> str:
+    match value:
+        case Value.Int(n):
+            return f"{n}"
+        case Value.Float(n):
+            if n != n:
+                return "float(\"nan\")"
+            const text: str = float_text(n)
+            if text.contains("inf"):
+                return "float(\"-inf\")" if n < 0.0 else "float(\"inf\")"
+            return float_literal(&text)
+        case Value.Bool(flag):
+            return "True" if flag else "False"
+        case Value.Char(code):
+            return py_quoted(&char_text(code))
+        case Value.Str(text):
+            return py_quoted(text)
+        case Value.Global(module, name):
+            return global_code(x, e, module, name).text.copy()
+        case Value.Variant(ty, index):
+            return variant(x, e, ty, index, &[]).text.copy()
+        case _:
+            return "None"
+
+# A variant: a member of an `Enum` when none of the enum's cases holds anything, else a class.
+manual fn variant(x: &Look, e: &mut Out, ty: &Type, index: size, args: &vector[str]) -> Code:
+    const enum_ty: Type = held(ty)
+    const name: str = x.tables.types.enums[enum_ty.id].variants[index].name.copy()
+    if is_plain_value(x, &enum_ty):
+        if name == "Null":
+            return atom("None")
+        return atom(args[0].copy() if len(args) > 0 else "None")
+    const known_as: str = std_type(x, &enum_ty)
+    if known_as.contains(".") and not provides_case(&known_as, &name):
+        refuse(x, e, e.at, &f"`{known_as}.{name}` has no Python version yet")
+        return atom("None")
+    if is_member_enum(x, e, &enum_ty):
+        return atom(type_ref(x, e, &enum_ty) + "." + field_name(&name))
+    return atom(f"{type_ref(x, e, &enum_ty)}{name}({", ".join(args)})")
+
+priv manual fn collection(x: &Look, e: &mut Out, id: ExprId, keys: &vector[ExprId], held_values: &Optional[vector[ExprId]]) -> Code:
+    const ty: Type = held(&type_of(x, e, id))
+    const is_set: bool = std_type(x, &ty) == "set"
+    const given: Optional[vector[ExprId]] = held_values.copy()
+    if is_set:
+        const name: str = set_name(x, e, "set")
+        if len(keys) == 0:
+            return atom(name + "()")
+        const items: str = values(x, e, keys)
+        return atom("{" + items + "}" if name == "set" else f"{name}([{items}])")
+    if given is None or len(keys) == 0:
+        return atom("{}")
+    mut parts: vector[str] = []
+    for i in range(len(keys)):
+        const key: str = value(x, e, keys[i])
+        parts.push(f"{key}: {value(x, e, given[i])}")
+    return atom("{" + ", ".join(&parts) + "}")
+
+# What a loop goes over.
+manual fn iterated(x: &Look, e: &mut Out, id: ExprId) -> str:
+    const ty: Type = held(&type_of(x, e, id))
+    match expr_kind(x, e, id):
+        case ExprKind.Call(callee, _, args):
+            if callee == "range":
+                mut parts: vector[str] = []
+                for each in &args:
+                    parts.push(text_of(x, e, each))
+                return "range(" + ", ".join(&parts) + ")"
+        case _:
+            pass
+    note_set(x, e, &ty)
+    match first_rewrite(x, e, id):
+        case ExprKind.AddrOf(_, inner):
+            # The loop changes what it goes over: it was given a copy.
+            if inner.at < len(x.tables.asts[e.module].exprs) and not e.generic:
+                match &x.tables.asts[e.module].exprs[inner.at].kind:
+                    case ExprKind.CopyOf(_):
+                        const text: str = text_of(x, e, id)
+                        const own: str = copied(x, e, &text, &ty)
+                        return f"list({text})" if own == text else own
+                    case _:
+                        pass
+        case _:
+            pass
+    return text_of(x, e, id)
+
+manual fn note_set(x: &Look, e: &mut Out, ty: &Type):
+    if std_type(x, ty) == "set":
+        e.facts.ordered_sets = True
+
+priv manual fn comprehension(x: &Look, e: &mut Out, id: ExprId, result: ExprId, var: &str, names: &vector[str], iter: ExprId, filter: Optional[ExprId]) -> Code:
+    const source: str = iterated(x, e, iter)
+    open_scope(e)
+    mut target_names: str = ""
+    if len(names) > 0:
+        mut parts: vector[str] = []
+        for name in names:
+            parts.push(declare(x, e, name))
+        target_names = ", ".join(&parts)
+    else:
+        target_names = declare(x, e, var)
+    const item: str = value(x, e, result)
+    mut text: str = f"{item} for {target_names} in {source}"
+    if filter is not None:
+        const test: Code = expr(x, e, filter)
+        text += " if " + at_least(&test, OR)
+    close_scope(e)
+    if is_bytes(&held(&type_of(x, e, id))):
+        return atom(f"bytearray({text})")
+    # `[x for x in y]` is a copy.
+    if filter is None and item == target_names:
+        return atom(f"list({source})")
+    return atom(f"[{text}]")
+
+priv manual fn lambda_code(x: &Look, e: &mut Out, params: &vector[Param], body: ExprId) -> Code:
+    open_scope(e)
+    mut names: vector[str] = []
+    for p in params:
+        names.push(declare(x, e, &p.name))
+    const inner: Code = expr(x, e, body)
+    close_scope(e)
+    const head: str = "lambda " + ", ".join(&names) if len(names) > 0 else "lambda"
+    return Code(text=f"{head}: {at_least(&inner, LAMBDA)}", binds=LAMBDA)
+
+# --- f-strings ---
+
+# An f-string. One that would hold a quote or a backslash inside its braces, which Python
+# refuses before 3.12, becomes `"...".format(...)`.
+manual fn format(x: &Look, e: &mut Out, parts: &vector[ExprId]) -> Code:
+    mut body: str = ""
+    mut template: str = ""
+    mut given: vector[str] = []
+    mut inline: bool = True
+    for part in parts:
+        match expr_kind(x, e, part):
+            case ExprKind.Str(text):
+                const written: str = escaped(&text, "\"").replace("{", "{{").replace("}", "}}")
+                body += written
+                template += written
+            case _:
+                const spec: str = shown_as(x, e, part) + format_spec(x, e, part)
+                const code: str = shown_value(x, e, part)
+                const quoted: Optional[str] = single_quoted(&code)
+                if quoted is None:
+                    inline = False
+                else:
+                    body += "{" + (" " if quoted.starts_with("{") else "") + quoted + spec + "}"
+                template += "{" + spec + "}"
+                given.push(code)
+    if len(given) == 0:
+        return atom("\"" + body.replace("{{", "{").replace("}}", "}") + "\"")
+    if inline:
+        return atom(f"f\"{body}\"")
+    return atom(f"\"{template}\".format({", ".join(&given)})")
+
+# The value a format is given to.
+priv manual fn formatted(x: &Look, e: &Out, id: ExprId) -> ExprId:
+    match expr_kind(x, e, id):
+        case ExprKind.Formatted(inner, _):
+            return inner
+        case _:
+            return id
+
+# `!r` for a text that may be `None`, which is shown in quotes, and `!s` for what Python lays out
+# only as a text.
+priv manual fn shown_as(x: &Look, e: &Out, id: ExprId) -> str:
+    const ty: Type = bare(&type_of(x, e, formatted(x, e, id)))
+    if e.generic:
+        return ""
+    if ty.kind == Kind.Optional and (held(&ty).kind == Kind.Str or held(&ty).kind == Kind.Char):
+        return "!r"
+    if ty.kind == Kind.Int or ty.kind == Kind.Float or ty.kind == Kind.Str or ty.kind == Kind.Char or format_spec(x, e, id) == "":
+        return ""
+    return "!s"
+
+# What stands in the braces, as an f-string of Hesychia shows it.
+manual fn shown_value(x: &Look, e: &mut Out, id: ExprId) -> str:
+    const ty: Type = type_of(x, e, formatted(x, e, id))
+    const inner: Type = bare(&ty)
+    note_shown(x, e, &inner, True)
+    const code: Code = expr(x, e, id)
+    if holds_bytes(&inner):
+        return f"{helper(x, e, "listed")}({code.text})"
+    # A `:` or a `!` at the top of the braces would start a format.
+    return at_least(&code, OR)
+
+priv manual fn holds_bytes(ty: &Type) -> bool:
+    if is_bytes(ty):
+        return True
+    if ty.kind != Kind.Vector and ty.kind != Kind.Optional and ty.kind != Kind.Tuple:
+        return False
+    for each in &ty.args:
+        if holds_bytes(each):
+            return True
+    return False
+
+# Notes the types an f-string writes inside others, by their `repr` in Python.
+manual fn note_shown(x: &Look, e: &mut Out, ty: &Type, top: bool):
+    match ty.kind:
+        case Kind.Struct | Kind.Enum:
+            const known: str = std_type(x, ty)
+            if known == "dict" or known == "set":
+                note_set(x, e, ty)
+                for each in type_args(x, ty):
+                    note_shown(x, e, &each, False)
+                return
+            const key: str = type_key(x, ty)
+            const plain_enum: bool = is_member_enum(x, e, ty)
+            if key in e.facts.shown or (plain_enum and top):
+                return
+            e.facts.shown.add(key)
+            if ty.kind == Kind.Struct:
+                for f in &x.tables.types.structs[ty.id].fields:
+                    note_shown(x, e, &f.ty, False)
+            else:
+                for v in &x.tables.types.enums[ty.id].variants:
+                    for f in &v.fields:
+                        note_shown(x, e, &f.ty, False)
+        case Kind.Vector | Kind.Array | Kind.Optional | Kind.Tuple | Kind.Ref | Kind.Heap | Kind.Shared:
+            for each in &ty.args:
+                note_shown(x, e, each, False)
+        case _:
+            pass
+
+# `code` with its texts between single quotes, to stand inside double ones; None when it cannot.
+priv manual fn single_quoted(code: &str) -> Optional[str]:
+    if code.contains("\\"):
+        return None
+    if not code.contains("\""):
+        return code.copy()
+    if code.contains("'") or code.contains("f\""):
+        return None
+    return code.replace("\"", "'")
+
+priv manual fn format_spec(x: &Look, e: &Out, id: ExprId) -> str:
+    match expr_kind(x, e, id):
+        case ExprKind.Formatted(_, spec):
+            return spec_text(&spec)
+        case _:
+            return ""
+
+manual fn spec_text(spec: &FormatSpec) -> str:
+    mut out: str = ":"
+    const align: Optional[u32] = spec.align
+    if align is not None:
+        if spec.fill != 32:
+            out += char_text(spec.fill)
+        out += char_text(align)
+    if spec.plus:
+        out += "+"
+    if spec.zero:
+        out += "0"
+    if spec.width > 0:
+        out += f"{spec.width}"
+    if spec.comma:
+        out += ","
+    const precision: Optional[u32] = spec.precision
+    const kind: Optional[u32] = spec.kind
+    if precision is not None:
+        out += f".{precision}"
+        if kind is None:
+            out += "f"
+    if kind is not None:
+        out += char_text(kind)
+    return "" if out == ":" else out

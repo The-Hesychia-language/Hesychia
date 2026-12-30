@@ -1,0 +1,397 @@
+# The text of emitted Python: literals, lines cut at 79 columns as flake8 asks, and the comments
+# of a Hesychia source, which its tokens leave out.
+
+from text import decode, text_of, char_text
+
+# The longest line flake8 accepts.
+comptime WIDTH: size = 79
+
+# One line of code before it is cut, `indent` levels deep. A `trailing` comment ends it.
+manual struct PyLine:
+    indent: size
+    text: str
+    trailing: str = ""
+    # Written as it is: a comment, or a part of a docstring.
+    raw: bool = False
+
+# --- literals ---
+
+# `text` as a Python literal, between double quotes unless single ones spare it escapes.
+manual fn py_quoted(text: &str) -> str:
+    const quote: str = "'" if text.contains("\"") and not text.contains("'") else "\""
+    return quote + escaped(text, &quote) + quote
+
+# The characters of `text` inside a literal that `quote` closes.
+manual fn escaped(text: &str, quote: &str) -> str:
+    mut out: str = ""
+    for code in decode(text):
+        const c: str = char_text(code)
+        if c == "\\" or c == quote:
+            out += "\\" + c
+        elif code == 10:
+            out += "\\n"
+        elif code == 13:
+            out += "\\r"
+        elif code == 9:
+            out += "\\t"
+        elif code < 32 or code == 127:
+            out += f"\\x{code:02x}"
+        else:
+            out += c
+    return out
+
+# --- comments ---
+
+manual struct Comment:
+    line: u32
+    # The text after `#`, with the space that follows it.
+    text: str
+    # Code stands before it on its line.
+    trailing: bool
+    # It starts at the left edge: it speaks of what follows it, not of what it is in.
+    edge: bool
+
+# The comments of a Hesychia source, in order.
+manual fn comments_of(source: &str) -> vector[Comment]:
+    mut out: vector[Comment] = []
+    mut number: u32 = 0
+    for line in source.split("\n"):
+        number += 1
+        const at: Optional[size] = comment_start(&line)
+        if at is None:
+            continue
+        const before: str = line.byte_slice(0, at)
+        const text: str = line.byte_slice(at + 1, byte_len(line)).strip(side=Side.End)
+        out.push(Comment(line=number, text=text, trailing=byte_len(before.strip()) > 0, edge=at == 0))
+    return out
+
+# The byte of `line` where a comment starts: the first `#` outside texts and characters.
+manual fn comment_start(line: &str) -> Optional[size]:
+    mut quote: u8 = 0
+    mut raw: bool = False
+    mut i: size = 0
+    while i < byte_len(line):
+        const b: u8 = line.byte(i)
+        if quote != 0:
+            if b == 92 and not raw:
+                i += 1
+            elif b == quote:
+                quote = 0
+        elif b == 34 or b == 39:
+            quote = b
+            raw = i > 0 and line.byte(i - 1) == 114
+        elif b == 35:
+            return i
+        i += 1
+    return None
+
+# `text` in lines of at most `width` characters, cut between words.
+manual fn filled(text: &str, width: size) -> vector[str]:
+    mut out: vector[str] = []
+    mut line: str = ""
+    for word in text.split():
+        if byte_len(line) > 0 and len(line) + 1 + len(word) > width:
+            out.push(line.copy())
+            line = ""
+        if byte_len(line) > 0:
+            line += " "
+        line += word
+    out.push(line)
+    return out
+
+# --- cutting lines ---
+
+@derive(Equal)
+manual enum TokenKind:
+    Word
+    Text
+    Open
+    Close
+    Comma
+    Space
+    Other
+
+# A piece of a line of Python, and how many brackets are open around it.
+manual struct PyToken:
+    kind: TokenKind
+    text: str
+    depth: size
+
+manual fn is_word_byte(b: u8) -> bool:
+    return (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or (b >= 48 and b <= 57) or b == 95 or b >= 128
+
+# The pieces of a line of Python.
+manual fn py_tokens(line: &str) -> vector[PyToken]:
+    mut out: vector[PyToken] = []
+    mut depth: size = 0
+    mut i: size = 0
+    const n: size = byte_len(line)
+    while i < n:
+        const start: size = i
+        const b: u8 = line.byte(i)
+        mut kind: TokenKind = TokenKind.Other
+        i += 1
+        if b == 34 or b == 39:
+            kind = TokenKind.Text
+            i = text_end(line, start)
+        elif is_word_byte(b):
+            kind = TokenKind.Word
+            while i < n and is_word_byte(line.byte(i)):
+                i += 1
+            if i < n and (line.byte(i) == 34 or line.byte(i) == 39) and i - start <= 2:
+                kind = TokenKind.Text
+                i = text_end(line, i)
+        elif b == 32:
+            kind = TokenKind.Space
+        elif b == 44:
+            kind = TokenKind.Comma
+        elif b == 40 or b == 91 or b == 123:
+            kind = TokenKind.Open
+        elif b == 41 or b == 93 or b == 125:
+            kind = TokenKind.Close
+            depth -= 1
+        out.push(PyToken(kind=kind, text=line.byte_slice(start, i), depth=depth))
+        if kind == TokenKind.Open:
+            depth += 1
+    return out
+
+# The byte after the literal whose opening quote is at `start`.
+manual fn text_end(line: &str, start: size) -> size:
+    const quote: u8 = line.byte(start)
+    mut i: size = start + 1
+    while i < byte_len(line) and line.byte(i) != quote:
+        if line.byte(i) == 92:
+            i += 1
+        i += 1
+    return i + 1
+
+manual fn joined(tokens: &vector[PyToken], start: size, end: size) -> str:
+    mut out: str = ""
+    for i in range(start, end):
+        out += tokens[i].text
+    return out.strip()
+
+manual fn spaces(indent: size) -> str:
+    mut out: str = ""
+    for _ in range(indent):
+        out += "    "
+    return out
+
+manual fn fits(text: &str, indent: size) -> bool:
+    return indent * 4 + len(text) <= WIDTH
+
+# A line and its trailing comment as lines of at most 79 columns.
+manual fn wrapped(line: &PyLine) -> vector[str]:
+    if byte_len(line.text) == 0:
+        return [""]
+    if line.raw:
+        return [(spaces(line.indent) + line.text).strip(side=Side.End)]
+    mut out: vector[str] = []
+    if byte_len(line.trailing) > 0:
+        const whole: str = f"{line.text}  #{line.trailing}"
+        if fits(&whole, line.indent):
+            return [spaces(line.indent) + whole]
+        for part in filled(&line.trailing, WIDTH - line.indent * 4 - 2):
+            out.push(f"{spaces(line.indent)}# {part}")
+    out.extend(cut(&line.text, line.indent))
+    return out
+
+# `text` cut into lines, from its brackets first.
+manual fn cut(text: &str, indent: size) -> vector[str]:
+    if fits(text, indent):
+        return [spaces(indent) + text]
+    const tokens: vector[PyToken] = py_tokens(text)
+    const pair: Optional[(size, size)] = bracket_to_open(&tokens, indent)
+    if pair is not None:
+        return cut_brackets(&tokens, pair[0], pair[1], indent)
+    const given: Optional[(str, str, str)] = in_parentheses(&tokens)
+    if given is not None:
+        mut out: vector[str] = [spaces(indent) + given[0] + "("]
+        out.extend(cut_inside(&given[1], indent + 1, False))
+        out.push(spaces(indent) + ")" + given[2])
+        return out
+    if len(tokens) == 1 and tokens[0].kind == TokenKind.Text:
+        const parts: vector[str] = cut_text(&tokens[0].text, WIDTH - indent * 4)
+        if len(parts) > 1:
+            mut out: vector[str] = []
+            for part in &parts:
+                out.push(spaces(indent) + part + ("" if fits(part, indent) else "  # noqa: E501"))
+            return out
+    return [f"{spaces(indent)}{text}  # noqa: E501"]
+
+# The last pair of brackets that leaves short lines before and after it, by position.
+manual fn bracket_to_open(tokens: &vector[PyToken], indent: size) -> Optional[(size, size)]:
+    mut i: size = len(tokens)
+    while i > 0:
+        i -= 1
+        if tokens[i].kind != TokenKind.Close or tokens[i].depth > 0:
+            continue
+        mut open: size = i
+        while open > 0:
+            open -= 1
+            if tokens[open].kind == TokenKind.Open and tokens[open].depth == 0:
+                break
+        if open + 1 < i and fits(&joined(tokens, 0, open + 1), indent) and fits(&joined(tokens, i, len(tokens)), indent):
+            return (open, i)
+        i = open
+    return None
+
+manual fn cut_brackets(tokens: &vector[PyToken], open: size, close: size, indent: size) -> vector[str]:
+    mut out: vector[str] = [spaces(indent) + joined(tokens, 0, open + 1)]
+    const subscript: bool = tokens[open].text == "[" and open > 0 and (tokens[open - 1].kind == TokenKind.Word or tokens[open - 1].kind == TokenKind.Close)
+    out.extend(cut_inside(&joined(tokens, open + 1, close), indent + 1, not subscript))
+    out.push(spaces(indent) + joined(tokens, close, len(tokens)))
+    return out
+
+# What stands between two brackets: on one line, else one item per line, else cut at its
+# operators. Items end with a comma when `commas`.
+manual fn cut_inside(text: &str, indent: size, commas: bool) -> vector[str]:
+    if fits(text, indent):
+        return [spaces(indent) + text]
+    const tokens: vector[PyToken] = py_tokens(text)
+    const items: vector[str] = split_items(&tokens)
+    mut out: vector[str] = []
+    if len(items) > 1:
+        for i in range(len(items)):
+            const last: bool = i + 1 == len(items)
+            out.extend(cut_item(&items[i], indent, &("" if last and not commas else ",")))
+        return out
+    const operands: vector[str] = split_operands(&tokens)
+    if len(operands) > 1:
+        for part in &operands:
+            out.extend(cut(part, indent))
+        return out
+    return cut_item(text, indent, "")
+
+# One item, then `end`. A long text given to a name is cut inside parentheses.
+manual fn cut_item(item: &str, indent: size, end: &str) -> vector[str]:
+    if fits(&(item + end), indent):
+        return [spaces(indent) + item + end]
+    const tokens: vector[PyToken] = py_tokens(item)
+    const last: size = len(tokens) - 1
+    if len(tokens) > 1 and tokens[last].kind == TokenKind.Text and tokens[last].depth == 0 and bracket_to_open(&tokens, indent) is None:
+        const head: str = joined(&tokens, 0, last)
+        if head.ends_with("=") or head.ends_with(":"):
+            mut out: vector[str] = [spaces(indent) + head + (" (" if head.ends_with(":") else "(")]
+            out.extend(cut(&tokens[last].text, indent + 1))
+            out.push(spaces(indent) + ")" + end)
+            return out
+    mut out: vector[str] = cut(item, indent)
+    const at: size = len(out) - 1
+    const note: str = "  # noqa: E501"
+    if out[at].ends_with(&note):
+        out[at] = out[at].byte_slice(0, byte_len(out[at]) - byte_len(note)) + end + note
+    else:
+        out[at] = out[at] + end
+        if len(out[at]) > WIDTH:
+            out[at] += note
+    return out
+
+# The items between the commas of a line, leaving alone those of a `lambda` or of the names of
+# a `for`.
+manual fn split_items(tokens: &vector[PyToken]) -> vector[str]:
+    mut out: vector[str] = []
+    mut start: size = 0
+    mut kept: bool = False
+    for i in range(len(tokens)):
+        if tokens[i].depth > 0:
+            continue
+        const word: str = tokens[i].text.copy()
+        if tokens[i].kind == TokenKind.Word and (word == "lambda" or word == "for"):
+            kept = True
+        elif word == ":" or word == "in":
+            kept = False
+        elif tokens[i].kind == TokenKind.Comma and not kept:
+            out.push(joined(tokens, start, i))
+            start = i + 1
+    const rest: str = joined(tokens, start, len(tokens))
+    if byte_len(rest) > 0:
+        out.push(rest)
+    return out
+
+# An expression cut before its operators that bind the least: each part but the first starts with
+# one.
+manual fn split_operands(tokens: &vector[PyToken]) -> vector[str]:
+    for operators in [" for if else ", " or ", " and ", " + - ", " * / // "]:
+        mut out: vector[str] = []
+        mut start: size = 0
+        for i in range(1, len(tokens)):
+            if tokens[i].depth == 0 and tokens[i - 1].kind == TokenKind.Space and operators.contains(&(" " + tokens[i].text + " ")) and tokens[i].kind != TokenKind.Space:
+                out.push(joined(tokens, start, i))
+                start = i
+        out.push(joined(tokens, start, len(tokens)))
+        if len(out) > 1:
+            return out
+    return []
+
+# `return x`, `y = x`, `if x:` as what stands before `x`, `x`, and what stands after it, for `x`
+# to be put in parentheses.
+manual fn in_parentheses(tokens: &vector[PyToken]) -> Optional[(str, str, str)]:
+    mut end: size = len(tokens)
+    mut after: str = ""
+    const first: str = tokens[0].text.copy()
+    if first == "if" or first == "elif" or first == "while":
+        after = ":"
+        end -= 1
+    elif first != "return" and first != "raise" and first != "assert":
+        for i in range(1, len(tokens)):
+            if tokens[i].depth == 0 and tokens[i].kind == TokenKind.Other and (tokens[i].text == "=") and tokens[i - 1].kind != TokenKind.Other and i + 1 < len(tokens) and tokens[i + 1].kind == TokenKind.Space:
+                return (joined(tokens, 0, i + 1) + " ", joined(tokens, i + 1, end), after)
+        return None
+    return (first + " ", joined(tokens, 1, end), after)
+
+# A long literal as several, which Python joins: cut after a space where it can be, never inside
+# the braces of an f-string or an escape.
+manual fn cut_text(literal: &str, width: size) -> vector[str]:
+    mut quote_at: size = 0
+    while literal.byte(quote_at) != 34 and literal.byte(quote_at) != 39:
+        quote_at += 1
+    const prefix: str = literal.byte_slice(0, quote_at)
+    const quote: str = literal.byte_slice(quote_at, quote_at + 1)
+    const body: str = literal.byte_slice(quote_at + 1, byte_len(literal) - 1)
+    const room: size = width - byte_len(prefix) - 2
+    mut out: vector[str] = []
+    mut line: str = ""
+    for piece in unbreakable(&body, prefix.contains("f")):
+        if byte_len(line) > 0 and len(line) + len(piece) > room:
+            out.push(written_part(&prefix, &quote, &line))
+            line = ""
+        line += piece
+    out.push(written_part(&prefix, &quote, &line))
+    return out
+
+# An f-string without braces is a plain text.
+manual fn written_part(prefix: &str, quote: &str, body: &str) -> str:
+    if prefix == "f" and not body.contains("{") and not body.contains("}"):
+        return quote + body + quote
+    return prefix + quote + body + quote
+
+# The pieces of a literal that stay whole: words with the space after them, and, in an f-string,
+# what braces hold.
+manual fn unbreakable(body: &str, format: bool) -> vector[str]:
+    mut out: vector[str] = []
+    mut piece: str = ""
+    mut depth: size = 0
+    const codes: vector[u32] = decode(body)
+    mut i: size = 0
+    while i < len(codes):
+        const code: u32 = codes[i]
+        const doubled: bool = i + 1 < len(codes) and codes[i + 1] == code
+        piece += char_text(code)
+        if code == 92 and i + 1 < len(codes):
+            i += 1
+            piece += char_text(codes[i])
+        elif format and (code == 123 or code == 125) and doubled and depth == 0:
+            i += 1
+            piece += char_text(code)
+        elif format and code == 123:
+            depth += 1
+        elif format and code == 125 and depth > 0:
+            depth -= 1
+        elif code == 32 and depth == 0:
+            out.push(piece.copy())
+            piece = ""
+        i += 1
+    if byte_len(piece) > 0:
+        out.push(piece)
+    return out

@@ -24,6 +24,7 @@ managed fn main():
 ## What it offers
 
 - **Small native binaries**: the compiler, `hsy`, emits C, and only the code a program uses ends up in its binary. `hsy build --emit-c` gives that C as a folder laid out like your project, with a Makefile.
+- **Readable Python out**: `hsy build --emit-py` turns a project into a Python package that a team can review and maintain: same modules, names and comments, type hints, tests in `unittest`, clean under flake8, nothing to install. `--force` writes even a project that uses what Python lacks, and lists in `EMIT_TODO.md` what is left to write.
 - **Memory released automatically**, by ownership, at both levels.
 - **Checks that stay in release**: integer overflow and out-of-bounds indexing stop the program with a clear message.
 - **Cross-platform**: Linux, macOS and Windows, with cross-compiling through `--target`.
