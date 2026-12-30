@@ -76,6 +76,12 @@ priv manual fn check_name(name: &str) raises IoError:
     if name.contains("\0"):
         raise IoError(path=name.copy(), reason="a name holds no zero byte")
 
+# In the names of a certificate, a comma or a line break would start another name.
+priv manual fn check_certified(name: &str) raises IoError:
+    check check_name(name)
+    if name.contains(",") or name.contains("\n") or name.contains("\r"):
+        raise IoError(path=name.copy(), reason="a name of a certificate holds no comma and no line break: give the others in `names`")
+
 # A connection to `host` on `port`. `timeout` limits connecting, then each read and write.
 manual fn connect(host: &str, port: i32, timeout: f64 = 0.0) -> File raises IoError:
     check check_name(host)
@@ -215,11 +221,15 @@ priv manual fn pem_text(bytes: &vector[u8]) -> str:
 # certificate. `authority=True` makes a certificate authority instead, which signs others:
 # give its `cert` to the clients (`SSL_CERT_FILE`), keep its `key`. Valid for `days`.
 manual fn certificate(name: &str, owned names: Optional[vector[str]] = None, owned signer: Optional[Certificate] = None, authority: bool = False, days: i32 = 30, key: Key = Key.Ecdsa) -> Certificate raises IoError:
-    check check_name(name)
+    # The name of an authority is the one of a company, not of a server: "Acme, Inc.".
+    if authority:
+        check check_name(name)
+    else:
+        check check_certified(name)
     mut listed: str = ""
     if names is not None:
         for each in &names:
-            check check_name(each)
+            check check_certified(each)
         listed = "\n".join(&names)
     mut flags: (i32, i32) = (0, 0)
     if authority:
