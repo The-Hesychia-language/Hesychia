@@ -24,7 +24,7 @@ from checker import Unsupported, Checked, check_program
 from types import Type
 from unused import unused_imports
 from cg import CPart, Options, Signature, generate
-from c_folder import CFile, MARK, Place, Recipe, c_files, makefile
+from c_folder import CFile, MARK, PAYLOAD, Place, Recipe, c_files, makefile, tools
 from platform import Failure, host, is_host, triple, exe_suffix, c_compiler
 from tables import Tables
 
@@ -508,7 +508,11 @@ manual fn emit(input: &Input, options: &BuildOptions, platform: &Platform, only:
         check empty_folder(&output)
         for file in &job.files:
             check write_file(&join(&output, &file.path), &file.text)
-        check write_file(&join(&output, "Makefile"), &makefile(&job.files, &recipe(input, &job, platform)))
+        const how: Recipe = check recipe(input, &job, platform)
+        const extra: vector[CFile] = tools(&how)
+        for file in &extra:
+            check write_file(&join(&output, &file.path), &file.text)
+        check write_file(&join(&output, "Makefile"), &makefile(&job.files, &how))
     else:
         check write_file(&output, &job.code)
     if job.refused:
@@ -537,7 +541,7 @@ manual fn empty_folder(path: &str) raises Failure:
         const made: str = join(path, "Makefile")
         if not fs.exists(&made) or not (check read_text(&made)).starts_with(&MARK):
             raise Failure(message=f"`{path}` holds files that `--emit-c` did not write: name another folder with `-o`")
-        for name in ["include", "src", "lib", "build"]:
+        for name in ["include", "src", "lib", "tools", "build"]:
             const old: str = join(path, &name)
             if fs.exists(&old):
                 check fs.remove(&old, recursive=True)
@@ -554,11 +558,20 @@ manual fn write_file(path: &str, text: &str) raises Failure:
         raise Failure(message=f"cannot write {path}: {e.reason}")
 
 # The flags of `c_command`, those of the linker apart.
-manual fn recipe(input: &Input, job: &CJob, platform: &Platform) -> Recipe:
+manual fn recipe(input: &Input, job: &CJob, platform: &Platform) -> Recipe raises Failure:
+    mut attached: vector[str] = []
+    for path in &input.attach:
+        if path.contains("\n") or path.contains("\r"):
+            raise Failure(message=f"a Makefile cannot name the attached file {path.quoted()}")
+        attached.push(path.replace("\\", "/") if platform.os == "windows" else path.copy())
+    const macos: bool = platform.os == "macos"
+    mut given: CFlags = job.flags.copy()
+    if macos and len(attached) > 0:
+        given.attached = PAYLOAD.copy()
     mut flags: vector[str] = ["-std=c11"]
     mut link: vector[str] = []
     mut libraries: vector[str] = []
-    const (own, last): (vector[str], vector[str]) = c_options(platform, &job.flags)
+    const (own, last): (vector[str], vector[str]) = c_options(platform, &given)
     for f in &own:
         if f.starts_with("-Wl,") or f == "-pie" or f == "-static" or f == "-s":
             link.push(f.copy())
@@ -566,7 +579,7 @@ manual fn recipe(input: &Input, job: &CJob, platform: &Platform) -> Recipe:
             flags.push(f.copy())
     for f in &last:
         libraries.push(f.copy())
-    return Recipe(program=plain(&(input.name + exe_suffix(platform))), compiler=job.compiler.copy(), flags=flags, link=link, libraries=libraries, release=job.flags.release, attached=input.attach.copy())
+    return Recipe(program=plain(&(input.name + exe_suffix(platform))), compiler=job.compiler.copy(), flags=flags, link=link, libraries=libraries, release=job.flags.release, attached=attached, macos=macos)
 
 manual fn build(input: &Input, options: &BuildOptions, platform: &Platform, only: bool) -> str raises Failure:
     const job: CJob = check prepare(input, options, platform, only)

@@ -3,6 +3,7 @@
 
 import os
 import fs
+import time
 from check_util import Check, Ran, run_in, run_with, hsy, installed, read, write, workspace, program, unix, windows
 
 # What `hsy` printed, when it succeeded.
@@ -306,6 +307,24 @@ manual fn attached_files(c: &mut Check):
         const elsewhere: str = workspace(c, "projects/attach-run")
         const ran: Ran = run_in(c, &elsewhere, &[program(&fs.join(&dir, &f"target/{mode}/agent"))])
         c.expect(ran.ok() and unix(&ran.out) == expected, &f"attached files, run from another folder ({mode}):\n{ran.out}{ran.err}")
+    # The Makefile of `--emit-c` takes them where they are, and again when they change; a path is
+    # never a command.
+    const odd: str = "it's $(shell touch ran.txt) #1.txt"
+    write(&fs.join(&dir, &f"data/{odd}"), "odd")
+    write(&fs.join(&dir, "hesychia.toml"), &f"[project]\nname = \"agent\"\n\n[[bin]]\nname = \"agent\"\npath = \"src/main.hsy\"\nattach = [\"data/words.txt\", \"data/more/blob.bin\", \"data/{odd}\"]\n")
+    c.expect(hsy(c, &dir, &["build", "--emit-c"]).ok(), "--emit-c with attached files")
+    if installed(c, "make"):
+        const folder: str = fs.join(&dir, "target/c/agent")
+        const with_odd: str = expected.replace("`blob.bin`", &f"`blob.bin`, `{odd}`")
+        const made: Ran = run_in(c, &folder, &["make", "-s"])
+        c.expect(made.ok(), &f"make with attached files:\n{made.err}")
+        c.expect(printed(c, &run_in(c, &folder, &[program("./agent")])) == with_odd, "attached files, built with make")
+        c.expect(not fs.exists(&fs.join(&folder, "ran.txt")), "make ran a command named in an attached file")
+        # `make` compares dates, which some file systems keep in seconds.
+        time.sleep(1.1)
+        write(&fs.join(&dir, "data/more/blob.bin"), "xyzt")
+        _ = run_in(c, &folder, &["make", "-s"])
+        c.expect(printed(c, &run_in(c, &folder, &[program("./agent")])) == with_odd.replace(" 3\n", " 4\n"), "an attached file changed, then make")
     write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"agent\"\n\n[[bin]]\nname = \"agent\"\npath = \"src/main.hsy\"\nattach = [\"data/words.txt\", \"data/words.txt\"]\n")
     refused(c, &dir, &["build"], "two attached files are named `words.txt`")
     write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"agent\"\n\n[[bin]]\nname = \"agent\"\npath = \"src/main.hsy\"\nattach = [\"data/none.txt\"]\n")

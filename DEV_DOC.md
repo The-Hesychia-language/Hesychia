@@ -768,9 +768,9 @@ target/c/shop/
 - Only what the program reaches is written: a module imported and not used has no file.
 - A header shows every function that is not `priv`. A `priv` one is `static` in its source, unless generated code of another file calls it, as releasing a value calls its `priv` `drop`. So are lambdas and nested functions, which have no name outside their function, and what the runtime (`lib/hsy/`) keeps to itself.
 - Types are together in `include/hsy/types.h`: a `Pair[Item]` needs both the module of `Pair` and that of `Item`.
-- `--release` and `--debug` apply, and the Makefile follows. In release it asks for `-flto`, as functions are no longer all in one file; `make LTO=` does without.
+- `--release` and `--debug` apply, and the Makefile follows. In release it asks for `-flto`, as functions are no longer all in one file; `make LTO=` does without, and so does macOS, whose linker does not find every function with it.
 - The folder is replaced each time. One that holds files `--emit-c` did not write is refused.
-- Files that `attach` writes into a binary (see `[[bin]]` below) are not in it: `hsy build` adds them after the C compiler, so `make` gives a program where `fs.attached` finds none. What `embed` takes in is in the C.
+- Files that `attach` writes into a binary (see `[[bin]]` below) are not copied: the Makefile names each where it is, and adds them to the program with `tools/attach.c`, a small C program built for this machine with `HOSTCC`. They must still be there when `make` runs; `make` adds them again when one changes.
 - An enum that names a case or a field twice is an error, but its C is still written, with a warning above the enum.
 
 With `-o <name>.c`, the C is one file, the one `hsy build` compiles; built by hand, it takes `-fopenmp-simd -fno-strict-aliasing`.
