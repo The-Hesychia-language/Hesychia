@@ -89,7 +89,7 @@ priv manual fn todo_text(left: &vector[Refusal], input: &Input) -> str:
     if target_dir is not None:
         const above: Optional[str] = parent(&target_dir)
         if above is not None:
-            root = above + "/"
+            root = above.replace("\\", "/") + "/"
     mut done: set[str] = set[str]()
     mut files: vector[str] = []
     for r in left:
@@ -101,7 +101,11 @@ priv manual fn todo_text(left: &vector[Refusal], input: &Input) -> str:
             if r.part.file != file or r.part.key() in done:
                 continue
             done.add(r.part.key())
-            out += f"\n- [ ] **`{r.part.name}`**, from `{r.path.byte_slice(byte_len(root), byte_len(r.path)) if r.path.starts_with(&root) else r.path.copy()}`, line {r.part.first}\n\n"
+            # Windows writes them with `\`.
+            mut path: str = r.path.replace("\\", "/")
+            if path.starts_with(&root):
+                path = path.byte_slice(byte_len(root), byte_len(path))
+            out += f"\n- [ ] **`{r.part.name}`**, from `{path}`, line {r.part.first}\n\n"
             if not r.part.is_function:
                 out += "  It is written, but with `Any` or `None` in place of what has no Python.\n\n"
             for each in left:
