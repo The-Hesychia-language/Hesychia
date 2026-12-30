@@ -850,6 +850,9 @@ priv manual fn number_of(text: &str) -> Optional[f64]:
     if text == ".nan" or text == ".NaN" or text == ".NAN":
         return math.nan
     if text.starts_with("0x") or text.starts_with("0o"):
+        # A space or a sign, which `u64` takes, is no digit.
+        if n == 2 or text.byte(2) < 48 or text.byte(n - 1) <= 32:
+            return None
         try:
             return f64(check u64(text.byte_slice(2, n), base=u32(16 if text.byte(1) == 120 else 8)))
         except ParseError as _:
