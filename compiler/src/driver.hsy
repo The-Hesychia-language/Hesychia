@@ -22,6 +22,7 @@ from resolve import Named, names
 from signer import sign_all, check_main
 from checker import Unsupported, Checked, check_program
 from types import Type
+from unused import unused_imports
 from cg import Options, Signature, generate
 from platform import Failure, host, is_host, triple, exe_suffix, c_compiler
 from tables import Tables
@@ -364,6 +365,9 @@ manual fn checked_c(program: &mut Program, input: &Input, options: &BuildOptions
     check check_main(&named.tables)
     mut checked: Checked = check check_program(&mut named.tables, &items, &stdlib)
     if not options.quiet:
+        const imports: vector[Located] = unused_imports(&program.modules)
+        for w in &imports:
+            print(render_located(program, "warning", w), end="", to=stderr)
         for w in &checked.warnings:
             print(render_located(program, "warning", w), end="", to=stderr)
     if options.warn_copies:
