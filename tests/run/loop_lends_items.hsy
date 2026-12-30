@@ -1,0 +1,18 @@
+from io import print
+
+# Each item of a `&mut` loop is lent to a function that gives it another value.
+manual fn shout(text: &mut str):
+    text += "!"
+
+manual fn main():
+    mut words: vector[str] = ["a", "b"]
+    for w in &mut words:
+        shout(w)
+        w += "?"
+    print(f"{words}")
+    mut numbers: vector[i64] = [1, 2]
+    for n in &mut numbers:
+        n *= 2
+    print(f"{numbers}")
+# expect: ['a!?', 'b!?']
+# expect: [2, 4]

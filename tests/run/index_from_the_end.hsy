@@ -1,0 +1,17 @@
+from io import print
+
+# Indexes near the start: `--emit-py` must not count from the end.
+managed fn before(items: vector[i32], i: i32) -> i32:
+    if i > 0:
+        return items[i - 1]
+    return items[i]
+
+managed fn main():
+    xs = [1, 2, 3]
+    mut total: i32 = 0
+    for i in range(1, len(xs)):
+        total += xs[i] - xs[i - 1]
+    for i in range(len(xs)):
+        total += xs[len(xs) - 1 - i]
+    print(f"{before(xs, 2)} {before(xs, 0)} {xs[len(xs) - 1]} {total}")
+# expect: 2 1 3 8

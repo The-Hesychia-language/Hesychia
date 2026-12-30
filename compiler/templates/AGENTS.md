@@ -39,3 +39,15 @@ This process, showing how an exemple input is transformed and passed on to multi
 ### Tests
 
 When an agent is asked to test the code, the agent must ask the user multiples questions regarding what needs to be tested ; for each question, there's 3 propositions for a given thing to test, ranking from light test to harsh test. The agent must then create a folder at depth 1 nammed "tester", that contains a program testing what was asked for by the user. That tester must be automatically run once built, and the result of it must be stored in a pdf file nammed test_result.pdf
+
+## Emitted code
+
+`hsy build --emit-c` and `hsy build --emit-py` write a Hesychia project in C or in Python, with a copy of this file. When the codebase is in C or in Python, the agent must, in this order:
+
+1. Run the emitted code and the Hesychia project (`hsy run`, `hsy test`) on the same inputs, and keep what the Hesychia project prints: it is the reference for the next steps. In Python, run the tests too, with `python -m unittest`.
+2. Simplify the codebase by using the modules that fit it best, such as `requests` instead of `urllib.request`, or `pandas` instead of loops over rows. The files of `std/` in Python, and of `lib/` in C, only stand for what the language lacks: replace what a known module does better, and remove what is no longer used. Name the modules added in `pyproject.toml` for Python, in the `Makefile` for C.
+3. Test the output of the C or Python project against the Hesychia project again, on the same inputs. Python code must also pass `flake8`.
+4. Fix what differs, and test again, until both give the same results. Fix the emitted code, never the Hesychia project.
+5. Delete this AGENTS.md from the emitted code once everything has ended properly. If something still differs, keep it, and tell the user what is left.
+
+The rules above about depth, `manual` and `managed` are for code written in Hesychia, and do not apply to emitted code.

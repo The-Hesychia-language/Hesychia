@@ -235,6 +235,8 @@ manual struct Checker:
     hollow: set[size]
     callers: dict[size, vector[size]]
     leaning: dict[size, vector[size]]
+    # What the first use of each generic body noted, for the Python of the program.
+    generic_notes: Notes
 
 # An error that stopped a declaration, with its function; None for a constant.
 manual struct Failure:
@@ -273,10 +275,23 @@ manual struct Checked:
     # For the editor: the errors found, one per function at most. There are no warnings and no
     # instances of generic functions then.
     errors: vector[Located] = []
+    # What was noted beside each node, for the Python of the program.
+    notes: Notes
+
+# The type of each expression, and what is to be read in place of nodes, by module then node.
+manual struct Notes:
+    types: vector[dict[size, Type]]
+    marks: vector[dict[size, Mark]]
+    rewrites: vector[Rewrites]
+    # The generic bodies read with some types: `module:line:col` of each.
+    instances: set[str]
+
+manual fn no_notes() -> Notes:
+    return Notes(types=[], marks=[], rewrites=[], instances=set[str]())
 
 # Checks every body of the program. `items` are the modules' items after resolution.
 manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdlib: &vector[bool]) -> Checked raises Located | Unsupported:
-    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], emptied=[], turns=[], ends=[], failing=[], loop_empties=dict[str, bool](), ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), reassigned=dict[size, Span](), param_conflicts=dict[size, Located](), spawned=dict[size, bool](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), lambda_bounds=[], comprehensions=0, heaped=dict[str, bool](), allocated=dict[str, bool](), lending=[], open_loops=[], loops=0, changed_in=dict[size, vector[size]](), origins=dict[size, Origin](), dotted=None, shared_params=False, lend_error=None, locked=[], parallel_reads=[], workers=0, modes_forced=False, values=[], tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), matched=dict[size, Inside](), changes=[], mut_loops=dict[str, bool](), loop_names=dict[size, str](), own_loops=dict[str, bool](), loop_copies=dict[size, (str, Span)](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[], rewrites=[], out=[], methods_open=False, operator_call=ExprId(at=0), caught=Catch.All(""), lambdas=0, journal=[], current=None, failures=[], hollow=set[size](), callers=dict[size, vector[size]](), leaning=dict[size, vector[size]]())
+    mut c: Checker = Checker(module=0, file=0, stdlib=stdlib.copy(), types=[], marks=[], scopes=[], next_var=0, moved=dict[size, Span](), narrowed=[], emptied=[], turns=[], ends=[], failing=[], loop_empties=dict[str, bool](), ret=simple(Kind.Void), errors=[], fn_name="", self_type=None, loop_depth=0, leaves_to=None, returning=False, refilled=None, warnings=[], is_managed=False, widened=dict[str, Type](), recheck=False, copies=dict[str, bool](), copied=dict[size, Span](), assigning=None, moved_into=dict[size, (str, Span)](), kept_at=dict[str, Span](), probe_params=[], probe_vars=dict[size, (size, i32, Optional[Span])](), probe_errors=dict[size, Located](), reassigned=dict[size, Span](), param_conflicts=dict[size, Located](), spawned=dict[size, bool](), lent=dict[str, bool](), expanded=dict[str, vector[StmtId]](), lambda_bounds=[], comprehensions=0, heaped=dict[str, bool](), allocated=dict[str, bool](), lending=[], open_loops=[], loops=0, changed_in=dict[size, vector[size]](), origins=dict[size, Origin](), dotted=None, shared_params=False, lend_error=None, locked=[], parallel_reads=[], workers=0, modes_forced=False, values=[], tries=[], infer_raises=False, checking=None, checked_raises=None, unchecked=[], loop_vars=dict[size, str](), matched=dict[size, Inside](), changes=[], mut_loops=dict[str, bool](), loop_names=dict[size, str](), own_loops=dict[str, bool](), loop_copies=dict[size, (str, Span)](), iterating=[], type_params=[], bounds=[], generic_decls=dict[size, (size, FnDecl)](), instances=[], waiting=[], rewrites=[], out=[], methods_open=False, operator_call=ExprId(at=0), caught=Catch.All(""), lambdas=0, journal=[], current=None, failures=[], hollow=set[size](), callers=dict[size, vector[size]](), leaning=dict[size, vector[size]](), generic_notes=no_notes())
     for _ in range(len(items)):
         c.types.push(dict[size, Type]())
         c.marks.push(dict[size, Mark]())
@@ -298,7 +313,7 @@ manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdli
     if len(c.failures) > 0 or len(c.hollow) > 0:
         const told: vector[Located] = told_failures(tables, &c)
         read_generics(tables, &mut c)
-        return Checked(warnings=[], copies=[], modules=[], errors=told)
+        return Checked(warnings=[], copies=[], modules=[], errors=told, notes=no_notes())
     check check_instances(tables, &mut c)
     # Each warning once, though generic bodies are checked again.
     mut said: vector[Located] = []
@@ -319,7 +334,50 @@ manual fn check_program(tables: &mut Tables, items: &vector[vector[Item]], stdli
             warnings.push(w.copy())
     if tables.recording:
         read_generics(tables, &mut c)
-    return Checked(warnings=warnings, copies=copies, modules=c.out.take())
+    return Checked(warnings=warnings, copies=copies, modules=c.out.take(), notes=notes_of(tables, &mut c))
+
+# What was noted beside each node; for a generic body, with the types of its first use.
+manual fn notes_of(tables: &Tables, c: &mut Checker) -> Notes:
+    if not tables.keeps_notes:
+        return no_notes()
+    mut notes: Notes = Notes(types=c.types.take(), marks=c.marks.take(), rewrites=c.rewrites.take(), instances=c.generic_notes.instances.take())
+    for file in range(len(c.generic_notes.types)):
+        add_missing(&mut notes.types[file], &c.generic_notes.types[file])
+        add_missing(&mut notes.marks[file], &c.generic_notes.marks[file])
+        add_missing(&mut notes.rewrites[file].exprs, &c.generic_notes.rewrites[file].exprs)
+        add_missing(&mut notes.rewrites[file].stmts, &c.generic_notes.rewrites[file].stmts)
+    return notes
+
+manual fn add_missing[T](table: &mut dict[size, T], more: &dict[size, T]):
+    for at in more:
+        if at not in table:
+            table[at] = more[at].copy()
+
+# Keeps what the check of a generic body noted since `start` in the journal, before it is undone.
+manual fn keep_generic(tables: &Tables, c: &mut Checker, decl: &FnDecl, start: size):
+    if not tables.keeps_notes or c.stdlib[c.file]:
+        return
+    c.generic_notes.instances.add(f"{c.file}:{decl.span.line}:{decl.span.col}")
+    while len(c.generic_notes.types) < len(c.types):
+        c.generic_notes.types.push(dict[size, Type]())
+        c.generic_notes.marks.push(dict[size, Mark]())
+        c.generic_notes.rewrites.push(no_rewrites())
+    for i in range(start, len(c.journal)):
+        match &c.journal[i]:
+            case Undo.Type(file, at, _):
+                keep_first(&mut c.generic_notes.types[file], at, c.types[file].get(&at))
+            case Undo.Mark(file, at, _):
+                keep_first(&mut c.generic_notes.marks[file], at, c.marks[file].get(&at))
+            case Undo.Rewrite(file, at, _):
+                keep_first(&mut c.generic_notes.rewrites[file].exprs, at, c.rewrites[file].exprs.get(&at))
+            case Undo.StmtRewrite(file, at, _):
+                keep_first(&mut c.generic_notes.rewrites[file].stmts, at, c.rewrites[file].stmts.get(&at))
+            case _:
+                pass
+
+manual fn keep_first[T](table: &mut dict[size, T], at: size, owned value: Optional[T]):
+    if value is not None and at not in table:
+        table[at] = value
 
 # Checks a declaration, and copies it into its module's checked program.
 manual fn check_declaration(tables: &mut Tables, c: &mut Checker, item: &Item) raises Located | Unsupported:
@@ -6477,6 +6535,7 @@ manual fn check_copy(tables: &mut Tables, c: &mut Checker, decl: &FnDecl, sig: s
         _ = c.warnings.pop()
     read_body(tables, c, decl)
     export_fn(tables, c, decl)
+    keep_generic(tables, c, decl, saved.journal)
     restore(tables, c, &saved)
 
 # Whether `ty` meets the trait `trait_id`: a type parameter by its bounds.

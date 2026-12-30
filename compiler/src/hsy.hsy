@@ -2,6 +2,7 @@
 
 from io import print, stderr, IoError
 import lsp
+import python
 import packages
 import dotenv
 import cache
@@ -13,7 +14,7 @@ from paths import join, parent
 from platform import VERSION, Failure, host, status, exe_suffix
 from driver import Input, BuildOptions, CJob, file_input, project_input, binaries, runnable, select, targets, wants_release, build, emit, prepare, tests_of, test_files, temp_path
 
-comptime USAGE: str = "usage:\n  hsy new <name>\n  hsy add <git-url> [--tag <tag> | --branch <branch> | --rev <commit>] [--name <name>]\n  hsy remove <name>\n  hsy update [<name>]\n  hsy list\n  hsy build [<file.hsy>] [--bin <name>] [--release | --debug] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]\n  hsy run [<file.hsy>] [--bin <name>] [--release | --debug] [--warn-copies] [-- <words for the program>...]\n  hsy test [<file.hsy>] [<part of a test name>]\n  hsy cache clean [<days>]\n  hsy lsp\n  hsy --version\n\n  Without a file, hsy builds the project whose hesychia.toml is in this folder or above,\n  for each target of its [settings] targets (the host by default), and each of its\n  [[bin]] binaries (src/main.hsy without any).\n\n  `hsy add`, `remove` and `update` change the project's dependencies, in hesychia.toml\n  and hesychia.lock; `hsy list` shows them. `hsy run` gives the program the variables of\n  the project's .env.\n\n  `hsy run` keeps the programs it builds in a cache, and runs them again while their code\n  is unchanged; `hsy cache clean` removes those unused for <days> days (30 by default, 0\n  for all), which also happens on its own after 30 days.\n\n  --bin          build or run only this [[bin]] of the project\n\n  `hsy lsp` is the language server editors start: errors as you type, hover, go to\n  definition and completion.\n\n  --release      build for speed; `release = true` in [settings] makes it the default of\n                 the project, and --debug builds without optimization all the same\n  --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu\n  --emit-c       write the program's C and build nothing: a folder with a Makefile, target/c/<name>\n                 (<name>_c for a lone file) or the one -o names; one file when -o ends in .c\n  --warn-copies  show each copy that `managed` code inserts"
+comptime USAGE: str = "usage:\n  hsy new <name>\n  hsy add <git-url> [--tag <tag> | --branch <branch> | --rev <commit>] [--name <name>]\n  hsy remove <name>\n  hsy update [<name>]\n  hsy list\n  hsy build [<file.hsy>] [--bin <name>] [--release | --debug] [--target <triple>] [-o <output>] [--emit-c | --emit-py] [--warn-copies]\n  hsy run [<file.hsy>] [--bin <name>] [--release | --debug] [--warn-copies] [-- <words for the program>...]\n  hsy test [<file.hsy>] [<part of a test name>]\n  hsy cache clean [<days>]\n  hsy lsp\n  hsy --version\n\n  Without a file, hsy builds the project whose hesychia.toml is in this folder or above,\n  for each target of its [settings] targets (the host by default), and each of its\n  [[bin]] binaries (src/main.hsy without any).\n\n  `hsy add`, `remove` and `update` change the project's dependencies, in hesychia.toml\n  and hesychia.lock; `hsy list` shows them. `hsy run` gives the program the variables of\n  the project's .env.\n\n  `hsy run` keeps the programs it builds in a cache, and runs them again while their code\n  is unchanged; `hsy cache clean` removes those unused for <days> days (30 by default, 0\n  for all), which also happens on its own after 30 days.\n\n  --bin          build or run only this [[bin]] of the project\n\n  `hsy lsp` is the language server editors start: errors as you type, hover, go to\n  definition and completion.\n\n  --release      build for speed; `release = true` in [settings] makes it the default of\n                 the project, and --debug builds without optimization all the same\n  --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu\n  --emit-c       write the program's C and build nothing: a folder with a Makefile, target/c/<name>\n                 (<name>_c for a lone file) or the one -o names; one file when -o ends in .c\n  --emit-py      write the program as Python and build nothing: a folder with its tests,\n                 target/py/<name> (<name>_py for a lone file) or the one -o names\n  --warn-copies  show each copy that `managed` code inserts"
 
 @symbol("_setmode")
 priv extern fn c_setmode(fd: i32, mode: i32) -> i32
@@ -82,8 +83,14 @@ manual fn run(args: &vector[str]) -> i32 raises Failure:
         if len(parsed.words) > 0:
             raise Failure(message="`--` gives words to the program `hsy run` starts")
         const bins: vector[(str, str)] = check binaries(&input, &parsed.bin)
-        if len(bins) > 1 and parsed.options.output is not None:
+        if len(bins) > 1 and parsed.options.output is not None and not parsed.options.emit_py:
             raise Failure(message="`-o` names one binary, but the project has several: use `--bin`")
+        if parsed.options.emit_py:
+            if parsed.target is not None:
+                raise Failure(message="Python runs on every machine: `--emit-py` takes no `--target`")
+            status("Emitting Py", &input.label)
+            status("Wrote", &(check python.emit_python(&mut input, &parsed.options, &bins)))
+            return 0
         const start: time.Instant = time.now()
         const verb: str = "Emitting C" if parsed.options.emit_c else "Compiling"
         status(&verb, &input.label)
@@ -96,6 +103,8 @@ manual fn run(args: &vector[str]) -> i32 raises Failure:
     if command == "run":
         if parsed.options.emit_c:
             raise Failure(message="`hsy run` runs the program: use `hsy build --emit-c` to write its C")
+        if parsed.options.emit_py:
+            raise Failure(message="`hsy run` runs the program: use `hsy build --emit-py` to write its Python")
         if parsed.options.output is not None:
             raise Failure(message="`hsy run` keeps no binary: use `hsy build -o`")
         if parsed.target is not None:
@@ -154,7 +163,7 @@ manual struct Parsed:
     words: vector[str]
 
 manual fn parse_options(args: &vector[str]) -> Parsed raises Failure:
-    mut parsed: Parsed = Parsed(source=None, target=None, bin=None, options=BuildOptions(release=False, output=None, emit_c=False, warn_copies=False, test=None, quiet=False), debug=False, words=[])
+    mut parsed: Parsed = Parsed(source=None, target=None, bin=None, options=BuildOptions(release=False, output=None, emit_c=False, emit_py=False, warn_copies=False, test=None, quiet=False), debug=False, words=[])
     mut i: size = 0
     while i < len(args):
         const arg: str = args[i].copy()
@@ -169,6 +178,8 @@ manual fn parse_options(args: &vector[str]) -> Parsed raises Failure:
             parsed.debug = True
         elif arg == "--emit-c":
             parsed.options.emit_c = True
+        elif arg == "--emit-py":
+            parsed.options.emit_py = True
         elif arg == "--warn-copies":
             parsed.options.warn_copies = True
         elif arg == "--target" or arg == "-o" or arg == "--bin":
@@ -193,6 +204,8 @@ manual fn parse_options(args: &vector[str]) -> Parsed raises Failure:
             parsed.source = arg
         else:
             raise Failure(message=f"unexpected argument `{arg}`\n{USAGE}")
+    if parsed.options.emit_c and parsed.options.emit_py:
+        raise Failure(message="`--emit-c` and `--emit-py` write two different things: give one")
     if parsed.debug and parsed.options.release:
         raise Failure(message="`--debug` and `--release` name two profiles: give one")
     return parsed
@@ -235,7 +248,7 @@ manual fn test(args: &vector[str]) -> i32 raises Failure:
         for index in range(len(chosen)):
             const name: str = chosen[index].copy()
             run_count += 1
-            const options: BuildOptions = BuildOptions(release=False, output=binary.copy(), emit_c=False, warn_copies=False, test=name.copy(), quiet=index > 0)
+            const options: BuildOptions = BuildOptions(release=False, output=binary.copy(), emit_c=False, emit_py=False, warn_copies=False, test=name.copy(), quiet=index > 0)
             try:
                 _ = check build(&input, &options, &host(), True)
             except Failure as f:

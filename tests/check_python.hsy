@@ -1,0 +1,116 @@
+# The Python of `hsy build --emit-py`: that of every program in `tests/run` must print the same as
+# its binary, but those `tests/python.txt` names, and must pass flake8 when it is installed; that
+# of a project must follow its modules, its tests and its `AGENTS.md`.
+# Python 3.11 or later is needed to run it: without one, and on Windows, the suite only writes it.
+
+import fs
+from io import print
+from check_util import Check, Ran, run_in, hsy, installed, windows, read, write, remove, lines, programs, workspace, unix
+
+# The programs `tests/python.txt` names after `word`.
+manual fn named(c: &Check, word: &str) -> set[str]:
+    mut found: set[str] = set[str]()
+    for line in lines(&read(&c.path("tests/python.txt"))):
+        if line.starts_with(&(word + " ")):
+            const rest: str = line.byte_slice(byte_len(word) + 1, byte_len(line))
+            found.add(rest.split(":")[0].copy())
+    return found
+
+manual fn expected(path: &str) -> str:
+    mut out: str = ""
+    for line in lines(&read(path)):
+        for prefix in ["# expect: ", "# expect-debug: "]:
+            if line.starts_with(&prefix):
+                out += line.byte_slice(byte_len(prefix), byte_len(line)) + "\n"
+    return out
+
+manual fn clean(c: &mut Check, folder: &str):
+    const here: str = c.root.copy()
+    const ran: Ran = run_in(c, &here, &["flake8", "--isolated", folder.copy()])
+    c.expect(ran.ok(), &f"flake8 on {folder}:\n{ran.out}")
+
+manual fn programs_print_the_same(c: &mut Check, runs: bool, linted: bool):
+    const tmp: str = workspace(c, "python")
+    const refused: set[str] = named(c, "refused")
+    const differs: set[str] = named(c, "differs")
+    const here: str = c.root.copy()
+    for path in programs(&c.path("tests/run")):
+        const stem: str = fs.stem(&path)
+        const folder: str = fs.join(&tmp, &stem)
+        const emitted: Ran = hsy(c, &here, &["build", path.copy(), "--emit-py", "-o", folder.copy()])
+        if stem in refused:
+            c.expect(not emitted.ok() and emitted.err.contains("no Python is written"), &f"{path} should have no Python, as `tests/python.txt` says:\n{emitted.err}")
+            c.expect(not fs.exists(&folder), &f"{path} is refused, and its folder written")
+            continue
+        if not c.expect(emitted.ok(), &f"the Python of {path} is not written; if it cannot be, name it in `tests/python.txt`:\n{emitted.err}"):
+            continue
+        if linted:
+            clean(c, &folder)
+        if not runs or stem in differs:
+            continue
+        # A program named as a module of Python takes another name.
+        const package: str = stem.copy() if fs.exists(&fs.join(&folder, &stem)) else stem + "_app"
+        const ran: Ran = run_in(c, &folder, &["python3", "-m", package])
+        const wanted: str = expected(&path)
+        c.expect(ran.ok() and unix(&ran.out) == wanted, &f"output of the Python of {path}:\n--- expected\n{wanted}--- printed\n{ran.out}{ran.err}")
+
+manual fn project(dir: &str):
+    write(&fs.join(dir, "numbers/hesychia.toml"), "[project]\nname = \"numbers\"\nversion = \"1.0.0\"\n")
+    write(&fs.join(dir, "numbers/src/lib.hsy"), "managed fn double(x: i64) -> i64:\n    return x * 2\n")
+    write(&fs.join(dir, "shop/hesychia.toml"), "[project]\nname = \"shop\"\nversion = \"0.3.0\"\n\n[dependencies]\nnumbers = { path = \"../numbers\" }\n\n[[bin]]\nname = \"shop\"\npath = \"src/main.hsy\"\n\n[[bin]]\nname = \"report\"\npath = \"src/report.hsy\"\n")
+    write(&fs.join(dir, "shop/src/main.hsy"), "from io import print\nimport numbers\nfrom store.item import Item, price\n\nmanaged fn main():\n    item = Item(name=\"pen\", cents=-7)\n    print(f\"{numbers.double(price(item))}\")\n")
+    write(&fs.join(dir, "shop/src/report.hsy"), "from io import print\n\nmanaged fn main():\n    print(\"report\")\n")
+    write(&fs.join(dir, "shop/src/store/item.hsy"), "from testing import equal\n\n# Something to sell.\nmanaged struct Item:\n    name: str\n    cents: i64\n\n# Gives the price in euros. Needed by the till.\nmanaged fn price(item: Item) -> i64:\n    return item.cents // 2\n\n@test\nmanaged fn halves():\n    equal(price(Item(name=\"x\", cents=9)), 4)\n")
+    write(&fs.join(dir, "shop/tests/prices.hsy"), "from store.item import Item, price\nfrom testing import equal\n\n@test\nmanaged fn below_zero():\n    equal(price(Item(name=\"x\", cents=-9)), -4)\n")
+
+manual fn a_project_keeps_its_layout(c: &mut Check, runs: bool, linted: bool):
+    const dir: str = workspace(c, "python-project")
+    project(&dir)
+    const shop: str = fs.join(&dir, "shop")
+    const emitted: Ran = hsy(c, &shop, &["build", "--emit-py"])
+    if not c.expect(emitted.ok(), &f"the Python of the project is not written:\n{emitted.err}"):
+        return
+    const folder: str = fs.join(&shop, "target/py/shop")
+    for file in ["AGENTS.md", "pyproject.toml", "shop/__main__.py", "shop/main.py", "shop/report.py", "shop/store/item.py", "shop/numbers/__init__.py", "tests/test_prices.py", "tests/test_store_item.py"]:
+        c.expect(fs.exists(&fs.join(&folder, &file)), &f"the Python folder has no {file}")
+    const item: str = read(&fs.join(&folder, "shop/store/item.py"))
+    c.expect(item.contains("\"\"\"Gives the price in euros. Needed by the till.\"\"\"") and item.contains("class Item:"), &f"the module of the project:\n{item}")
+    if linted:
+        clean(c, &folder)
+    if not runs:
+        return
+    c.expect(run_in(c, &folder, &["python3", "-m", "shop"]).out == "-6\n", "the program of the Python folder")
+    c.expect(run_in(c, &folder, &["python3", "-m", "shop.report"]).out == "report\n", "the second program of the Python folder")
+    const tested: Ran = run_in(c, &folder, &["python3", "-m", "unittest"])
+    c.expect(tested.ok() and tested.err.contains("Ran 2 tests"), &f"the tests of the Python folder:\n{tested.err}")
+
+# Both folders have the project's `AGENTS.md`, and the section on emitted code. A folder without
+# one was worked on, and is never replaced.
+manual fn agents_are_told_what_to_do(c: &mut Check):
+    const dir: str = workspace(c, "python-agents")
+    write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"app\"\n")
+    write(&fs.join(&dir, "src/main.hsy"), "from io import print\n\nmanaged fn main():\n    print(\"hi\")\n")
+    write(&fs.join(&dir, "AGENTS.md"), "# Rules of this project\n")
+    for row in [("--emit-py", "target/py/app"), ("--emit-c", "target/c/app")]:
+        const option: str = row[0].copy()
+        const folder: str = fs.join(&dir, &row[1])
+        for _ in range(2):
+            const emitted: Ran = hsy(c, &dir, &["build", option.copy()])
+            c.expect(emitted.ok(), &f"{option}:\n{emitted.err}")
+        const agents: str = fs.join(&folder, "AGENTS.md")
+        const text: str = read(&agents)
+        c.expect(text.contains("# Rules of this project") and text.contains("## Emitted code"), &f"the AGENTS.md of {option}:\n{text}")
+        remove(&agents)
+        const again: Ran = hsy(c, &dir, &["build", option.copy()])
+        c.expect(not again.ok() and again.err.contains("AGENTS.md"), &f"{option} replaced a folder that was worked on:\n{again.err}")
+    c.expect(read(&fs.join(&dir, "AGENTS.md")) == "# Rules of this project\n", "the project's own AGENTS.md changed")
+
+manual fn check_python(c: &mut Check):
+    const here: str = c.root.copy()
+    const runs: bool = not windows() and installed(c, "python3") and run_in(c, &here, &["python3", "-c", "import tomllib"]).ok()
+    if not runs:
+        print("python: no Python 3.11 here, the code is written and not run")
+    const linted: bool = installed(c, "flake8")
+    programs_print_the_same(c, runs, linted)
+    a_project_keeps_its_layout(c, runs, linted)
+    agents_are_told_what_to_do(c)

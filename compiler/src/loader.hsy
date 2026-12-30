@@ -75,9 +75,10 @@ manual struct Found:
 # built as the binary `bin`: its modules, its files, and the methods `@derive` adds. With `test`,
 # the program runs that `@test` function of the main file instead of its `main`. With `open`,
 # for the editor, the files open in it are read from there, and `@test` functions are kept; a
-# standard module goes by the path errors show for it, `<stdlib>/name.hsy`.
-manual fn load(project: &Project, main_path: &str, owned text: str, bin: &str, owned test: Optional[str] = None, owned open: Optional[dict[str, str]] = None) -> Program raises LoadError:
-    mut graph: Graph = check graph(project, main_path, text, &test, &open)
+# standard module goes by the path errors show for it, `<stdlib>/name.hsy`. With `keep_tests`, for
+# the Python of a program, every `@test` function is kept.
+manual fn load(project: &Project, main_path: &str, owned text: str, bin: &str, owned test: Optional[str] = None, owned open: Optional[dict[str, str]] = None, keep_tests: bool = False) -> Program raises LoadError:
+    mut graph: Graph = check graph(project, main_path, text, &test, &open, keep_tests)
     mut modules: vector[Module] = graph.modules.take()
     mut own: vector[Own] = []
     mut indexes: vector[size] = []
@@ -132,7 +133,7 @@ manual fn embedded_paths(file: &ParsedFile) -> vector[str]:
 # The modules of the program whose main file, at `main_path` in the first package of
 # `project`, holds `text`, in the order they are found: the main module, the prelude, then what
 # they import.
-manual fn graph(project: &Project, main_path: &str, owned text: str, test: &Optional[str], open: &Optional[dict[str, str]]) -> Graph raises LoadError:
+manual fn graph(project: &Project, main_path: &str, owned text: str, test: &Optional[str], open: &Optional[dict[str, str]], every_test: bool = False) -> Graph raises LoadError:
     mut seen: set[str] = set[str]()
     seen.add("main")
     seen.add(PRELUDE.copy())
@@ -164,7 +165,8 @@ manual fn graph(project: &Project, main_path: &str, owned text: str, test: &Opti
             mut kept: Optional[str] = None
             if root:
                 kept = test.copy()
-            check keep_tests(&mut file, &pending.shown, &kept)
+            if not every_test:
+                check keep_tests(&mut file, &pending.shown, &kept)
             const name: Optional[str] = kept
             if root and name is not None:
                 add_runner(&mut file, &name, &mut sources)

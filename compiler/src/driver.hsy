@@ -6,7 +6,7 @@ import os
 import fs
 from mark import mark_at
 from diag import Diagnostic
-from ast import Item
+from ast import Ast, Item
 from lexer import lex
 from parser import parse
 from token import Token
@@ -53,6 +53,8 @@ manual struct BuildOptions:
     output: Optional[str]
     # Write the C and stop there: a folder, or a single file when `output` ends in `.c`.
     emit_c: bool
+    # Write the Python of the program instead, as a folder.
+    emit_py: bool
     # Show each copy `managed` code inserted.
     warn_copies: bool
     # Build the program that runs this `@test` function of the entry file.
@@ -345,11 +347,24 @@ manual fn compile_to_c(input: &Input, options: &BuildOptions, platform: &Platfor
     except Unsupported as u:
         raise Failure(message=f"the self-hosted compiler does not build this program yet: {u.what}")
 
-# Resolves, checks and generates the loaded program.
-manual fn checked_c(program: &mut Program, input: &Input, options: &BuildOptions, platform: &Platform) -> Generated raises Located | Unsupported:
+# A program resolved and checked: its tables, its items, its syntax as the parser made it (for its
+# Python only), and what the checker gives.
+manual struct Front:
+    named: Named
+    items: vector[vector[Item]]
+    asts: vector[Ast]
+    checked: Checked
+
+# Resolves and checks the loaded program, printing warnings as they come.
+manual fn front(program: &mut Program, input: &Input, options: &BuildOptions, platform: &Platform) -> Front raises Located | Unsupported:
     mut stdlib: vector[bool] = []
     for m in &program.modules:
         stdlib.push(m.stdlib)
+    # The resolver takes the constants out of the items, once it has their values.
+    mut constants: vector[vector[Item]] = []
+    if options.emit_py:
+        for m in &program.modules:
+            constants.push(constants_of(&m.file.items))
     mut named: Named = check names(&mut program.modules)
     named.tables.files = program.files.copy()
     named.tables.debug = not options.release
@@ -366,11 +381,15 @@ manual fn checked_c(program: &mut Program, input: &Input, options: &BuildOptions
         named.tables.module_keys.push(m.key.copy())
     mut items: vector[vector[Item]] = named.items.take()
     named.tables.keeps_repeated = options.emit_c
+    named.tables.keeps_notes = options.emit_py
     check sign_all(&mut named.tables, &mut items)
     for each in &named.tables.repeated:
         print(render_located(program, "error", each), end="", to=stderr)
     check check_main(&named.tables)
-    mut checked: Checked = check check_program(&mut named.tables, &items, &stdlib)
+    mut asts: vector[Ast] = []
+    if options.emit_py:
+        asts = named.tables.asts.copy()
+    const checked: Checked = check check_program(&mut named.tables, &items, &stdlib)
     if not options.quiet:
         const imports: vector[Located] = unused_imports(&program.modules)
         for w in &imports:
@@ -380,6 +399,23 @@ manual fn checked_c(program: &mut Program, input: &Input, options: &BuildOptions
     if options.warn_copies:
         for c in &checked.copies:
             print(render_located(program, "note", c), end="", to=stderr)
+    for m in range(len(constants)):
+        items[m].extend(constants[m].copy())
+    return Front(named=named, items=items, asts=asts, checked=checked)
+
+manual fn constants_of(items: &vector[Item]) -> vector[Item]:
+    mut out: vector[Item] = []
+    for item in items:
+        match item:
+            case Item.Comptime(_):
+                out.push(item.copy())
+            case _:
+                pass
+    return out
+
+# Checks the loaded program, and generates its C.
+manual fn checked_c(program: &mut Program, input: &Input, options: &BuildOptions, platform: &Platform) -> Generated raises Located | Unsupported:
+    mut ready: Front = check front(program, input, options, platform)
     # Files by their path from here, as a panic names them.
     mut here: str = ""
     try:
@@ -390,12 +426,12 @@ manual fn checked_c(program: &mut Program, input: &Input, options: &BuildOptions
     for path in &program.sources:
         file_names.push(from_here(path, &here))
     mut handler: Optional[str] = None
-    const at: Optional[size] = named.tables.panic_handler
+    const at: Optional[size] = ready.named.tables.panic_handler
     if at is not None:
-        handler = named.tables.fns[at].c_name.copy()
+        handler = ready.named.tables.fns[at].c_name.copy()
     const cg_options: Options = Options(debug=not options.release, file_names=file_names, module_files=program.module_files.copy(), test=options.test.copy())
-    const refused: bool = len(named.tables.repeated) > 0
-    const parts: vector[CPart] = generate(checked.modules.take(), named.tables.types.copy(), signatures(&named.tables), handler, cg_options)
+    const refused: bool = len(ready.named.tables.repeated) > 0
+    const parts: vector[CPart] = generate(ready.checked.modules.take(), ready.named.tables.types.copy(), signatures(&ready.named.tables), handler, cg_options)
     if wants_folder(options):
         return Generated(code=joined(&parts), files=c_files(&parts, &places(program, input)), refused=refused)
     return Generated(code=joined(&parts), files=[], refused=refused)
@@ -505,7 +541,7 @@ manual fn emit(input: &Input, options: &BuildOptions, platform: &Platform, only:
     if chosen is not None:
         output = chosen
     if wants_folder(options):
-        check empty_folder(&output)
+        check empty_folder(&output, "Makefile", &MARK, "--emit-c", &["include", "src", "lib", "tools", "build"])
         for file in &job.files:
             check write_file(&join(&output, &file.path), &file.text)
         const how: Recipe = check recipe(input, &job, platform)
@@ -513,6 +549,7 @@ manual fn emit(input: &Input, options: &BuildOptions, platform: &Platform, only:
         for file in &extra:
             check write_file(&join(&output, &file.path), &file.text)
         check write_file(&join(&output, "Makefile"), &makefile(&job.files, &how))
+        check write_file(&join(&output, "AGENTS.md"), &(check agents_text(input)))
     else:
         check write_file(&output, &job.code)
     if job.refused:
@@ -529,24 +566,49 @@ manual fn folder_path(input: &Input, platform: &Platform) -> str:
         dir = join(&dir, &triple(platform))
     return join(&join(&dir, "c"), &input.name)
 
-# Takes out of `path` what an earlier `--emit-c` wrote. A folder that holds anything else is refused.
-manual fn empty_folder(path: &str) raises Failure:
+# Takes out of `path` what an earlier `--emit-c` or `--emit-py` (`option`) wrote: the folders
+# `parts`, when the file `made` starts with `mark`. A folder that holds anything else is refused,
+# and so is one whose `AGENTS.md` is gone: an agent went through that code, and it is no longer
+# what was written.
+manual fn empty_folder(path: &str, made: &str, mark: &str, option: &str, parts: &vector[str]) raises Failure:
     if not fs.exists(path):
         return
     try:
         if not fs.kind(path, fs.Kind.Dir):
-            raise Failure(message=f"`{path}` is a file: `--emit-c` writes a folder, or one file with `-o <name>.c`")
+            raise Failure(message=f"`{path}` is a file: `{option}` writes a folder{", or one file with `-o <name>.c`" if option == "--emit-c" else ""}")
         if len(check fs.list_dir(path)) == 0:
             return
-        const made: str = join(path, "Makefile")
-        if not fs.exists(&made) or not (check read_text(&made)).starts_with(&MARK):
-            raise Failure(message=f"`{path}` holds files that `--emit-c` did not write: name another folder with `-o`")
-        for name in ["include", "src", "lib", "tools", "build"]:
-            const old: str = join(path, &name)
+        const sign: str = join(path, made)
+        if not fs.exists(&sign) or not (check read_text(&sign)).starts_with(mark):
+            raise Failure(message=f"`{path}` holds files that `{option}` did not write: name another folder with `-o`")
+        if not fs.exists(&join(path, "AGENTS.md")):
+            raise Failure(message=f"`{path}` has no `AGENTS.md`: its code was reworked since `{option}` wrote it, and would be lost. Name another folder with `-o`, or remove this one")
+        for name in parts:
+            const old: str = join(path, name)
             if fs.exists(&old):
                 check fs.remove(&old, recursive=True)
     except IoError as e:
         raise Failure(message=f"cannot empty {path}: {e.reason}")
+
+# The rules for AI agents that go with emitted code: the project's own `AGENTS.md`, or the one of
+# `hsy new`, with what to do of emitted code, and where the Hesychia source is.
+manual fn agents_text(input: &Input) -> str raises Failure:
+    mut text: str = embed("../templates/AGENTS.md")
+    const target_dir: Optional[str] = input.target_dir.copy()
+    mut source: str = input.entry.copy()
+    if target_dir is not None:
+        const root: Optional[str] = parent(&target_dir)
+        if root is not None:
+            source = root.copy()
+            const own: str = join(&root, "AGENTS.md")
+            if fs.exists(&own):
+                text = check read_text(&own)
+    if not text.contains("## Emitted code"):
+        const whole: str = embed("../templates/AGENTS.md")
+        const at: Optional[size] = whole.find("## Emitted code")
+        if at is not None:
+            text = f"{text.strip(side=Side.End)}\n\n{whole[at:]}"
+    return f"{text.strip(side=Side.End)}\n\nThis code was emitted from the Hesychia project at `{source}`.\n"
 
 manual fn write_file(path: &str, text: &str) raises Failure:
     try:

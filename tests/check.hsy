@@ -3,7 +3,7 @@
 #   hsy build tests/check.hsy -o target/check && target/check [suite...]
 #
 # or `tests/check.sh [suite...]`, which does both. The suites: `programs`, `testing`,
-# `projects`, `toml`, `lsp` and `bootstrap` by default; `fuzz` and `windows` when named,
+# `projects`, `python`, `toml`, `lsp` and `bootstrap` by default; `fuzz` and `windows` when named,
 # and `record`, which writes `tests/messages.txt` again.
 # `HSY_COMPILER` names the compiler to test, `bootstrap/hsy` by default.
 
@@ -14,12 +14,13 @@ from check_util import Check, program
 from check_programs import check_programs, check_windows, record_messages
 from check_testing import check_testing
 from check_projects import check_projects
+from check_python import check_python
 from check_toml import check_toml
 from check_lsp import check_lsp
 from check_bootstrap import check_bootstrap
 from check_fuzz import check_fuzz
 
-comptime SUITES: str = "programs testing projects toml lsp bootstrap"
+comptime SUITES: str = "programs testing projects python toml lsp bootstrap"
 
 manual fn main():
     mut root: str = "."
@@ -57,6 +58,8 @@ manual fn main():
             check_testing(&mut c)
         elif suite == "projects":
             check_projects(&mut c)
+        elif suite == "python":
+            check_python(&mut c)
         elif suite == "toml":
             check_toml(&mut c)
         elif suite == "lsp":
