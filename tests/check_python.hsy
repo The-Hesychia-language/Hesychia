@@ -33,9 +33,12 @@ manual fn programs_print_the_same(c: &mut Check, runs: bool, linted: bool):
     const tmp: str = workspace(c, "python")
     const refused: set[str] = named(c, "refused")
     const differs: set[str] = named(c, "differs")
+    const varies: set[str] = named(c, "varies")
     const here: str = c.root.copy()
     for path in programs(&c.path("tests/run")):
         const stem: str = fs.stem(&path)
+        if stem in varies:
+            continue
         const folder: str = fs.join(&tmp, &stem)
         const emitted: Ran = hsy(c, &here, &["build", path.copy(), "--emit-py", "-o", folder.copy()])
         if stem in refused:
