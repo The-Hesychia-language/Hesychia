@@ -6,7 +6,9 @@
 # `include/<dependency>`, `lib/<dependency>`: each dependency.
 # `include/<project>`, `src`: the program itself.
 #
-# A header shows what other files use; the rest stays `static` in its source.
+# A header shows what is not `priv`, and what other files use all the same, as the function that
+# releases a value uses its `priv` `drop`. The rest is `static` in its source: what is `priv`,
+# lambdas and nested functions, and what the runtime keeps to itself.
 
 from c_items import CItem, ItemKind, c_items
 from cg import CPart
@@ -34,7 +36,12 @@ manual struct Unit:
 # The headers and sources of the program whose C is `parts`; `places` gives each module's.
 manual fn c_files(parts: &vector[CPart], places: &vector[Place]) -> vector[CFile]:
     mut units: vector[Unit] = units_of(parts, places)
-    show_shared(&mut units)
+    mut public: set[str] = set[str]()
+    for part in parts:
+        const name: Optional[str] = part.public.copy()
+        if name is not None:
+            public.add(name)
+    show_shared(&mut units, &public)
     # The header of a module that declares each name.
     mut declared: dict[str, size] = dict[str, size]()
     for u in range(len(units)):
@@ -84,9 +91,11 @@ priv manual fn units_of(parts: &vector[CPart], places: &vector[Place]) -> vector
             units[u].shown.push(False)
     return units
 
-# Marks what headers show: what several files use, and what that needs in turn.
-priv manual fn show_shared(units: &mut vector[Unit]):
+# Marks what headers show: what is public, what several files use, and what that needs in turn.
+priv manual fn show_shared(units: &mut vector[Unit], public: &set[str]):
     mut needed: set[str] = shared_words(units)
+    for name in public:
+        needed.add(name.copy())
     # The `#if` lines stand in the header too.
     for u in range(len(units)):
         for item in &units[u].items:

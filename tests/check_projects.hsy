@@ -394,7 +394,7 @@ manual fn the_c_folder_follows_the_project(c: &mut Check):
     const app: str = fs.join(&dir, "app")
     write(&fs.join(&app, "hesychia.toml"), "[project]\nname = \"app\"\n\n[dependencies]\nnumbers = { path = \"../numbers\" }\n")
     write(&fs.join(&app, "src/main.hsy"), "from io import print\nimport numbers\nfrom store.item import price\n\nmanaged fn main():\n    print(f\"{numbers.double(price())}\")\n")
-    write(&fs.join(&app, "src/store/item.hsy"), "managed fn price() -> i64:\n    return half() * 2\n\nmanaged fn half() -> i64:\n    return 21\n")
+    write(&fs.join(&app, "src/store/item.hsy"), "managed fn price() -> i64:\n    return half() * third()\n\nmanaged fn half() -> i64:\n    return 21\n\npriv managed fn third() -> i64:\n    return 2\n")
     const emitted: Ran = hsy(c, &app, &["build", "--emit-c"])
     c.expect(emitted.ok(), &f"--emit-c failed:\n{emitted.err}")
     const folder: str = fs.join(&app, "target/c/app")
@@ -402,7 +402,7 @@ manual fn the_c_folder_follows_the_project(c: &mut Check):
         c.expect(fs.exists(&fs.join(&folder, &file)), &f"the C folder has no {file}")
     c.expect(not fs.exists(&fs.join(&app, "target/debug")), "--emit-c built the program")
     const header: str = read(&fs.join(&folder, "include/app/store/item.h"))
-    c.expect(header.contains("_price(void);") and not header.contains("_half"), &f"the header shows what other files use:\n{header}")
+    c.expect(header.contains("__price(void);") and header.contains("__half(void);") and not header.contains("__third"), &f"the header shows what is not `priv`:\n{header}")
     if installed(c, "make"):
         const made: Ran = run_in(c, &folder, &["make", "-s"])
         c.expect(made.ok(), &f"the C folder does not build:\n{made.err}")

@@ -98,6 +98,8 @@ manual struct CPart:
     module: Optional[size]
     name: str
     text: str
+    # What it declares, when that is not `priv`: other files may reach it.
+    public: Optional[str] = None
 
 # Where the C written for `module` ends in `Emitter.out` and in `Emitter.lambdas`; for no module,
 # what starts the program.
@@ -351,7 +353,7 @@ manual fn emit_globals(e: &mut Emitter, used: &set[str]) -> vector[CPart]:
                         const c_name: str = e.types.table.c_name(index, &c_ident(&g.name))
                         e.m = index
                         const ty: str = c_type(&mut e.types, &ety(e, g.value))
-                        statics.push(CPart(module=index, name="", text=f"static {ty} {c_name};\n"))
+                        statics.push(CPart(module=index, name="", text=f"static {ty} {c_name};\n", public=unless(g.private, &c_name)))
                         const value: str = emit_expr(e, g.value)
                         line(e, &f"{c_name} = {value};")
                 case _:
@@ -403,8 +405,13 @@ manual fn emit_declarations(e: &mut Emitter, bodies: &vector[Body], used: &set[s
                 case _:
                     pass
     for body in bodies:
-        out.push(CPart(module=body.module, name="", text=fn_header(e, &body.c_name, &body.decl) + ";\n"))
+        out.push(CPart(module=body.module, name="", text=fn_header(e, &body.c_name, &body.decl) + ";\n", public=unless(body.decl.private, &body.c_name)))
     return out
+
+manual fn unless(private: bool, name: &str) -> Optional[str]:
+    if private:
+        return None
+    return name.copy()
 
 # The names of a function's parameters, `self` first for a method that takes it.
 manual fn param_names(f: &FnDecl, count: size) -> vector[str]:
