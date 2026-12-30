@@ -1,0 +1,67 @@
+# ELF files whose offsets and sizes are as large as numbers go: read as far as they can be, or
+# refused, and never the end of the program.
+from io import print
+import elf
+import defsec
+import offsec.rop as rop
+import binary
+from binary import Order, push_u16, push_u32, push_u64, put_u64
+
+comptime LARGEST: u64 = 18446744073709551615
+
+# A header, two program headers from 64 and four sections from 176: none, texts, symbols, code.
+manual fn small() -> vector[u8] raises binary.BinaryError:
+    const o: Order = Order.Little
+    mut d: vector[u8] = [0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    check push_u16(&mut d, 3, o)
+    check push_u16(&mut d, 62, o)
+    check push_u32(&mut d, 1, o)
+    for v in [u64(4096), 64, 176]:
+        push_u64(&mut d, v, o)
+    check push_u32(&mut d, 0, o)
+    for v in [i64(64), 56, 2, 64, 4, 1]:
+        check push_u16(&mut d, v, o)
+    for kind in [i64(1), 2]:
+        check push_u32(&mut d, kind, o)
+        check push_u32(&mut d, 5, o)
+        for v in [u64(0), 4096, 4096, 480, 480, 1]:
+            push_u64(&mut d, v, o)
+    for kind in [i64(0), 3, 2, 1]:
+        check push_u32(&mut d, 1, o)
+        check push_u32(&mut d, kind, o)
+        for v in [u64(6), 4096, 432, 48]:
+            push_u64(&mut d, v, o)
+        check push_u32(&mut d, 1, o)
+        check push_u32(&mut d, 0, o)
+        push_u64(&mut d, 1, o)
+        push_u64(&mut d, 24, o)
+    for _ in range(48):
+        d.push(195)
+    return d
+
+manual fn look(d: &vector[u8]) -> str:
+    try:
+        const file: elf.Elf = check elf.parse(d)
+        const found: defsec.Packing = defsec.packing(&file, d)
+        const gadget: Optional[u64] = rop.find_gadget(d, &file, &[195])
+        return f"{len(file.symbols)} symbols, {len(found.sections)} sections, gadget {gadget is not None}"
+    except elf.ElfError as _:
+        return "refused"
+
+manual fn main():
+    try:
+        const whole: vector[u8] = check small()
+        print(look(&whole))
+        mut refused: i64 = 0
+        # Each number of 8 bytes of the headers in turn, then two that go together.
+        for at in range(24, len(whole) - 8, 8):
+            for value in [LARGEST, LARGEST - 100, u64(1) << 63]:
+                mut d: vector[u8] = whole.copy()
+                check put_u64(&mut d, at, value, Order.Little)
+                if look(&d) == "refused":
+                    refused += 1
+        print(f"{refused > 0}")
+    except binary.BinaryError as e:
+        print(e.reason)
+# expect: 2 symbols, 4 sections, gadget True
+# expect: True
