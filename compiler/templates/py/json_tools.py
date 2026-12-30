@@ -8,6 +8,7 @@ from enum import Enum
 from typing import Any, TextIO
 
 from std.helpers import kebab_case
+from std.io_tools import read_all
 
 
 @dataclass
@@ -157,7 +158,7 @@ def parse(text: str, kind: Any = Any) -> Any:
 
 def load(f: TextIO, kind: Any = Any) -> Any:
     """Reads the JSON of a file."""
-    return parse(f.read(), kind)
+    return parse(read_all(f), kind)
 
 
 def to_value(x: Any, finite: bool = True) -> Any:

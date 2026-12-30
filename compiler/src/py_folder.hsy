@@ -12,7 +12,7 @@ from loader import is_test
 from tables import Symbol
 from types import Value
 from diag import Span
-from py_names import Look, Out, Facts, Part, Refusal, new_out, no_facts, add_line, import_name, import_module, import_from, note_raised_type
+from py_names import Look, Out, Facts, Part, Refusal, new_out, no_facts, item_name, add_line, import_name, import_module, import_from, note_raised_type
 from py_text import PyLine, Comment, comments_of, wrapped
 from py_items import Shape, function, c_function, comment_top, is_used, struct_class, enum_class, trait_class, constant_item, write_doc
 from py_stmt import comments_before
@@ -295,7 +295,7 @@ priv manual fn write_item(x: &Look, e: &mut Out, each: &Placed):
     e.next_comment = 0
     e.at = Span(line=each.line, col=1)
     const lines: vector[str] = x.modules[e.module].text.split("\n")
-    e.part = Part(file=e.file.copy(), name=name_of(&each.item), is_function=False, first=comment_top(&lines, each.line), last=last_line(&lines, each.line))
+    e.part = Part(file=e.file.copy(), name=item_name(e, &name_of(&each.item)), is_function=False, first=comment_top(&lines, each.line), last=last_line(&lines, each.line))
     match &each.item:
         case Item.Comptime(c):
             # Constants stand together.

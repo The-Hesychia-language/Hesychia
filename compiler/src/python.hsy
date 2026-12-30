@@ -82,7 +82,7 @@ priv manual fn parts_left(left: &vector[Refusal]) -> size:
 
 # `EMIT_TODO.md`: each part left to write, by file, with why and its source.
 priv manual fn todo_text(left: &vector[Refusal], input: &Input) -> str:
-    mut out: str = "# EMIT_TODO\n\nWhat `hsy build --emit-py --force` could not write in Python. Each function below exists with its signature, and raises `NotImplementedError` until it is written. Write each so that it does what its Hesychia source does, then tick it.\n"
+    mut out: str = "# EMIT_TODO\n\nWhat `hsy build --emit-py --force` could not write in Python. Each function below exists with its signature, and raises `NotImplementedError` until it is written. Write each so that it does what its Hesychia source does, then tick it.\n\nA `f32` is a `float` in Python, of 64 bits: round what is computed to 32 bits where the last digits count, with `numpy.float32` or `struct`. A whole number has no limit in Python: keep it within its type where the source wraps around.\n"
     # Paths are written from the project's folder.
     mut root: str = ""
     const target_dir: Optional[str] = input.target_dir.copy()

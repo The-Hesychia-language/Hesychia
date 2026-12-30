@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, TextIO
 
+from std.io_tools import read_all
 from std.json_tools import Misfit, fitted, to_value
 
 DEEPEST = 200
@@ -518,7 +519,7 @@ def parse_all(text: str, kind: Any = Any) -> list[Any]:
 
 def load(f: TextIO, kind: Any = Any) -> Any:
     """Reads the YAML of a file."""
-    return parse(f.read(), kind)
+    return parse(read_all(f), kind)
 
 
 def is_plain(text: str) -> bool:

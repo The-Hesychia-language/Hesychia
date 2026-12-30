@@ -3,7 +3,10 @@
 import codecs
 import copy
 import getpass
+import math
 import pathlib
+import re
+import struct
 import sys
 import time
 from dataclasses import dataclass, fields, is_dataclass
@@ -145,7 +148,7 @@ def is_number(text: str, digits: str) -> bool:
 
 def parse_int(text: str, kind: str = "i64", base: int = 10) -> int:
     """Reads a whole number."""
-    word = text.strip()
+    word = text.strip(" \t\r\n")
     if not 2 <= base <= 36:
         reason = f"the base {base} is not from 2 to 36"
         raise ParseError(text=text, reason=reason)
@@ -169,14 +172,20 @@ def parse_int(text: str, kind: str = "i64", base: int = 10) -> int:
 
 
 def parse_float(text: str) -> float:
-    """Reads a number."""
-    word = text.strip()
-    if "_" in word:
+    """Reads a number, neither infinite nor missing."""
+    word = text.strip(" \t\r\n")
+    digits = r"[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?"
+    if re.fullmatch(digits, word) is None:
         raise ParseError(text=text, reason="not a number")
+    return float(word)
+
+
+def round_f32(x: float) -> float:
+    """The nearest number of 32 bits."""
     try:
-        return float(word)
-    except ValueError:
-        raise ParseError(text=text, reason="not a number") from None
+        return struct.unpack("f", struct.pack("f", x))[0]
+    except OverflowError:
+        return math.copysign(math.inf, x)
 
 
 def each_byte(error: UnicodeError) -> tuple[str, int]:

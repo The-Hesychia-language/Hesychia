@@ -7,6 +7,7 @@ import tomllib
 from dataclasses import dataclass
 from typing import Any, TextIO
 
+from std.io_tools import read_all
 from std.json_tools import Misfit, fitted, to_value
 
 
@@ -50,7 +51,7 @@ def parse(text: str, kind: Any = Any) -> Any:
 
 def load(f: TextIO, kind: Any = Any) -> Any:
     """Reads the TOML of a file."""
-    return parse(f.read(), kind)
+    return parse(read_all(f), kind)
 
 
 def key_text(key: str) -> str:

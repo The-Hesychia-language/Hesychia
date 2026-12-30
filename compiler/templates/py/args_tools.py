@@ -72,8 +72,8 @@ def sort_out(
             continue
         name, equal, value = word.partition("=")
         name = shorts.get(name, name)
-        if name not in options:
-            raise ArgsError(reason=f"unknown option `{name}`")
+        if name not in options or (equal and not word.startswith("--")):
+            raise ArgsError(reason=f"unknown option `{word}`")
         if options[name] is bool:
             if equal:
                 raise ArgsError(reason=f"`{name}` takes no value")

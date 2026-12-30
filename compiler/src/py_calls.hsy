@@ -325,10 +325,19 @@ priv manual fn convert_call(x: &Look, e: &mut Out, id: ExprId, callee: &str, arg
         if byte_len(base) > 0:
             out += f", base={base}"
         return atom(out + ")")
+    if to.kind == Kind.Float and to.name == "f32" and not (source_ty.kind == Kind.Float and source_ty.name == "f32") and not is_written_number(x, e, args[0]):
+        return atom(f"{helper(x, e, "round_f32")}({text_of(x, e, args[0])})")
     # A length is far below what 32 bits hold.
     if to.kind == Kind.Int and bits(&to.name) >= 32 and is_length(x, e, args[0]):
         return expr(x, e, args[0])
     return conversion(x, e, &expr(x, e, args[0]), &source_ty, &to, expr_kind(x, e, args[0]))
+
+priv manual fn is_written_number(x: &Look, e: &Out, id: ExprId) -> bool:
+    match expr_kind(x, e, id):
+        case ExprKind.Int(_) | ExprKind.Float(_):
+            return True
+        case _:
+            return False
 
 priv manual fn is_length(x: &Look, e: &Out, id: ExprId) -> bool:
     match expr_kind(x, e, id):

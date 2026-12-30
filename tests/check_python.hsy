@@ -86,7 +86,7 @@ manual fn what_is_left_is_told(c: &mut Check, runs: bool):
         return
     const folder: str = fs.join(&dir, "target/py/app")
     const todo: str = read(&fs.join(&folder, "EMIT_TODO.md"))
-    c.expect(todo.contains("- [ ] **`ticks`**, from `src/clock.hsy`, line 3") and todo.contains("- [ ] **`clock`**") and todo.contains("return clock() * p[0]") and not todo.contains("plain"), &f"EMIT_TODO.md:\n{todo}")
+    c.expect(todo.contains("- [ ] **`ticks`**, from `src/clock.hsy`, line 3") and todo.contains("- [ ] **`clock_`**") and todo.contains("return clock() * p[0]") and not todo.contains("plain"), &f"EMIT_TODO.md:\n{todo}")
     const code: str = read(&fs.join(&folder, "app/clock.py"))
     c.expect(code.contains("def ticks(scale: int) -> int:\n    \"\"\"Gives the time the program took. Needed by the report.\"\"\"\n    raise NotImplementedError(\"ticks: see EMIT_TODO.md\")\n") and not code.contains("A note"), &f"a function left to write:\n{code}")
     if runs:

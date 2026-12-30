@@ -24,7 +24,7 @@ def io_errors(path: str) -> Generator[None]:
     try:
         yield
     except UnicodeDecodeError:
-        reason = "not a UTF-8 text"
+        reason = "not UTF-8 text"
         raise IoError(path=path, reason=reason) from None
     except OSError as e:
         reason = e.strerror or str(e)
@@ -55,6 +55,12 @@ def read(f: TextIO, end: str = "\n") -> str | None:
                 return out if out else None
             out += c
         return out[:-len(end)]
+
+
+def read_all(f: TextIO) -> str:
+    """All the text that is left."""
+    with io_errors(getattr(f, "name", "")):
+        return f.read()
 
 
 def read_bytes_until(
