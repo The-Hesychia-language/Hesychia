@@ -217,7 +217,8 @@ priv manual fn read_headers(conn: &File, headers: &mut dict[str, str], budget: &
 # Adds what the connection gives to `body`, up to `count` bytes, or all that is left for
 # `None`; past `limit` bytes of body, raises.
 priv manual fn read_body(conn: &File, body: &mut vector[u8], count: Optional[size], limit: size) raises IoError:
-    mut left: size = limit + 1
+    # A byte more than the limit tells that there is more.
+    mut left: size = limit if limit == ~size(0) else limit + 1
     if count is not None:
         if count > limit - len(body) or len(body) > limit:
             raise broken(f"the body is larger than {limit} bytes")
@@ -267,7 +268,7 @@ priv manual fn read_size(conn: &File, budget: &mut size, limit: size) -> size ra
     while i < byte_len(line) and hex_digit(line.byte(i)) is not None:
         const digit: Optional[size] = hex_digit(line.byte(i))
         if digit is not None:
-            if n > limit:
+            if n > limit or n >= 1 << 60:
                 raise broken(f"the body is larger than {limit} bytes")
             n = n * 16 + digit
         digits += 1

@@ -4,6 +4,7 @@ import contextlib
 import http.client
 import http.cookiejar
 import ssl
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -260,7 +261,8 @@ class Session:
                         raise HttpError(url=address, reason=reason) from None
                 answer = e
             with answer:
-                found = bytearray(answer.read(limit + 1))
+                most = None if limit >= sys.maxsize else limit + 1
+                found = bytearray(answer.read(most))
                 held: dict[str, str] = {}
                 for name, value in answer.headers.items():
                     key = name.lower()
