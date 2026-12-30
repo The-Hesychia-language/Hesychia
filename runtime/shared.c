@@ -5,6 +5,7 @@ typedef struct hsy_rc_list { hsy_rc** items; size_t len, cap; } hsy_rc_list;
 /* Per thread, as `shared` values are: nothing that holds one goes to another thread. */
 static _Thread_local hsy_rc_list hsy_roots, hsy_walk, hsy_white, hsy_unreleased;
 static _Thread_local unsigned hsy_releasing;
+static _Thread_local bool hsy_collecting;
 
 static void hsy_rc_add(hsy_rc_list* list, hsy_rc* s) {
     if (list->len == list->cap) {
@@ -19,10 +20,11 @@ HSY_UNUSED static void hsy_rc_no_release(hsy_rc* s) { (void)s; }
 static void hsy_collect_cycles(void);
 
 /* A new block of `size` bytes with one owner, its value still to be written. Cycles are
-   collected here and when a thread ends, never while a value is released: the collector would
-   walk through what is half released. */
+   collected here and when a thread ends, never while a value is released or cycles are collected,
+   as when a `drop` makes `shared` values: the collector would walk through, and free, what is half
+   released. */
 HSY_UNUSED static void* hsy_rc_new(size_t size, void (*children)(hsy_rc*, void (*)(hsy_rc*)), void (*release)(hsy_rc*)) {
-    if (hsy_roots.len >= 4096) hsy_collect_cycles();
+    if (hsy_roots.len >= 4096 && hsy_releasing == 0 && !hsy_collecting) hsy_collect_cycles();
     hsy_rc* s = hsy_alloc(size);
     *s = (hsy_rc){.count = 1, .color = HSY_BLACK, .children = children, .release = release, .size = size};
     return s;
@@ -135,6 +137,7 @@ static void hsy_collect_white(hsy_rc* s) {
 static void hsy_count_child(hsy_rc* t) { t->count++; }
 
 static void hsy_collect_cycles(void) {
+    hsy_collecting = true;
     size_t kept = 0;
     hsy_rc** roots = hsy_roots.items;
     for (size_t i = 0; i < hsy_roots.len; i++) {
@@ -168,6 +171,7 @@ static void hsy_collect_cycles(void) {
         free(hsy_white.items[i]);
     }
     hsy_white.len = 0;
+    hsy_collecting = false;
 }
 
 HSY_UNUSED static void hsy_shared_exit(void) {
