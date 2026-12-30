@@ -6,6 +6,7 @@ from token import Kw, Sym, FormatPart, Tok, Token, keywords, symbols
 from suggest import Closest, closest
 from lexer import lex
 from format_spec import parse_spec
+from nesting import DEEPEST, refuse_tall
 from ast import Ast, ExprId, StmtId, TypeId, ParsedFile, Import, Level, Item, ItemBranch, Receiver, FnDecl, Decorator, ExternFn, Param, StructDecl, ExtendDecl, GenericParam, Capture, TraitDecl, TraitMethod, FieldDecl, EnumDecl, VariantDecl, GlobalDecl, ComptimeConst, ComptimeAssert, TypeKind, StmtKind, Branch, AsmKind, AsmOperand, SelectCase, Handler, Catch, Case, Pattern, ExprKind, UnOp, BinOp, FormatSpec
 
 # The start of the hidden name of a `for a, b in ...` loop's item.
@@ -22,11 +23,13 @@ manual fn parse(owned tokens: vector[Token]) -> ParsedFile raises Diagnostic:
 # follow them, so both can be used together.
 manual fn parse_with(owned tokens: vector[Token], owned ast: Ast) -> ParsedFile raises Diagnostic:
     mut p: Parser = Parser.new(tokens)
+    const first: size = len(ast.exprs)
     p.ast = ast
     mut imports: vector[Import] = []
     mut items: vector[Item] = []
     try:
         check p.parse_file(&mut imports, &mut items)
+        check refuse_tall(&p.ast, first)
     except Diagnostic as e:
         raise unclosed(&p.tokens, e)
     const parsed: Ast = Ast(exprs=p.ast.exprs.take(), stmts=p.ast.stmts.take(), types=p.ast.types.take())
@@ -90,13 +93,15 @@ manual struct Parser:
     pos: size
     # Names given so far to `_`, each a variable of its own.
     discards: size
+    # How many blocks, brackets, operators and types are open around the next token.
+    depth: size
     ast: Ast
     keywords: vector[(str, Kw)]
     symbols: vector[(str, Sym)]
 
     method new(owned tokens: vector[Token]) -> Parser:
         const ast: Ast = Ast(exprs=[], stmts=[], types=[])
-        return Parser(tokens=tokens, pos=0, discards=0, ast=ast, keywords=keywords(), symbols=symbols())
+        return Parser(tokens=tokens, pos=0, discards=0, depth=0, ast=ast, keywords=keywords(), symbols=symbols())
 
     # --- the file and its declarations ---
 
@@ -632,6 +637,12 @@ manual struct Parser:
 
     # Parses a type such as `i32`, `ptr[u8]`, `&mut Point`, `(i32, f64)` or `fs.Stat`.
     method parse_type(&mut self) -> TypeId raises Diagnostic:
+        check self.deeper()
+        const ty: TypeId = check self.parse_one_type()
+        self.depth -= 1
+        return ty
+
+    method parse_one_type(&mut self) -> TypeId raises Diagnostic:
         const span: Span = self.span()
         if self.eat_sym(Sym.Amp):
             const mutable: bool = self.eat_kw(Kw.Mut)
@@ -722,9 +733,11 @@ manual struct Parser:
         if not self.eat_newline():
             return [check self.parse_simple_stmt()]
         check self.expect_indent()
+        check self.deeper()
         mut body: vector[StmtId] = []
         while not self.eat_dedent():
             body.push(check self.parse_stmt())
+        self.depth -= 1
         return body
 
     method parse_stmt(&mut self) -> StmtId raises Diagnostic:
@@ -1052,6 +1065,12 @@ manual struct Parser:
         return StmtKind.Match(subject, cases)
 
     method parse_pattern(&mut self) -> Pattern raises Diagnostic:
+        check self.deeper()
+        const pattern: Pattern = check self.parse_options()
+        self.depth -= 1
+        return pattern
+
+    method parse_options(&mut self) -> Pattern raises Diagnostic:
         const span: Span = self.span()
         const first: Pattern = check self.parse_single_pattern()
         if not self.at_sym(Sym.Pipe):
@@ -1170,6 +1189,12 @@ manual struct Parser:
     # `yes if cond else no` binds looser than everything else, and chains to the right:
     # `a if x else b if y else c` is `a if x else (b if y else c)`.
     method parse_expr(&mut self) -> ExprId raises Diagnostic:
+        check self.deeper()
+        const expr: ExprId = check self.parse_ternary()
+        self.depth -= 1
+        return expr
+
+    method parse_ternary(&mut self) -> ExprId raises Diagnostic:
         const span: Span = self.span()
         const yes: ExprId = check self.parse_logic(Kw.Or)
         if not self.eat_kw(Kw.If):
@@ -1202,7 +1227,9 @@ manual struct Parser:
     method parse_not(&mut self) -> ExprId raises Diagnostic:
         const span: Span = self.span()
         if self.eat_kw(Kw.Not):
+            check self.deeper()
             const operand: ExprId = check self.parse_not()
+            self.depth -= 1
             return self.ast.add_expr(ExprKind.Unary(UnOp.Not, operand), span)
         return check self.parse_comparison()
 
@@ -1303,6 +1330,13 @@ manual struct Parser:
             return None
         return comparison_op(sym)
 
+    # The right side of an operator before a value, or of `**`.
+    method parse_operand(&mut self) -> ExprId raises Diagnostic:
+        check self.deeper()
+        const operand: ExprId = check self.parse_unary()
+        self.depth -= 1
+        return operand
+
     method parse_unary(&mut self) -> ExprId raises Diagnostic:
         const span: Span = self.span()
         mut op: UnOp = UnOp.Neg
@@ -1313,12 +1347,12 @@ manual struct Parser:
         elif self.at_sym(Sym.Amp):
             return check self.parse_addr_of()
         elif self.eat_kw(Kw.Check):
-            const call: ExprId = check self.parse_unary()
+            const call: ExprId = check self.parse_operand()
             return self.ast.add_expr(ExprKind.Check(call), span)
         else:
             return check self.parse_power()
         self.skip()
-        const operand: ExprId = check self.parse_unary()
+        const operand: ExprId = check self.parse_operand()
         return self.ast.add_expr(ExprKind.Unary(op, operand), span)
 
     # `&x` or `&mut x`.
@@ -1326,7 +1360,7 @@ manual struct Parser:
         const span: Span = self.span()
         self.skip()
         const mutable: bool = self.eat_kw(Kw.Mut)
-        const inner: ExprId = check self.parse_unary()
+        const inner: ExprId = check self.parse_operand()
         return self.ast.add_expr(ExprKind.AddrOf(mutable, inner), span)
 
     # `**` is right-associative and binds tighter than a unary minus on its left.
@@ -1336,7 +1370,7 @@ manual struct Parser:
             return base
         const span: Span = self.span()
         self.skip()
-        const exponent: ExprId = check self.parse_unary()
+        const exponent: ExprId = check self.parse_operand()
         return self.ast.add_expr(ExprKind.Binary(BinOp.Pow, base, exponent), span)
 
     # `[i]`, or a slice `[a:b]` whose ends may be left out, after `[`.
@@ -1432,7 +1466,7 @@ manual struct Parser:
     method parse_call_type_args(&mut self) -> vector[TypeId]:
         if not self.at_sym(Sym.LBracket):
             return []
-        const start: size = self.pos
+        const (start, depth): (size, size) = (self.pos, self.depth)
         try:
             const args: vector[TypeId] = check self.parse_type_args()
             if self.at_sym(Sym.LParen):
@@ -1440,6 +1474,7 @@ manual struct Parser:
         except Diagnostic as _refused:
             pass
         self.pos = start
+        self.depth = depth
         return []
 
     # `(x)` or a tuple `(a, b)`.
@@ -1617,6 +1652,12 @@ manual struct Parser:
         return expr
 
     # --- token helpers ---
+
+    # One more block, bracket, operator or type around what comes next.
+    method deeper(&mut self) raises Diagnostic:
+        self.depth += 1
+        if self.depth > DEEPEST:
+            raise Diagnostic(span=self.span(), message=f"this is nested more than {DEEPEST} levels deep", hint="give a part of it a name of its own, a variable or a function")
 
     method span(&self) -> Span:
         return self.tokens[self.pos].span

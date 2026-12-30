@@ -309,6 +309,8 @@ A value can be moved inside a loop when the loop is left right after, by `return
 
 A local variable may take a prelude name (`sum = 0`). `for a, b in pairs:` takes each item apart, in a comprehension too (`[n for w, n in d.items()]`); `for w in ["a", "b"]:` goes over a list written in place; `for k in d:` goes over the keys of a `dict` and `for x in s:` over a `set`, in the order they were added and without copying them (`manual` writes `&d`), and neither changes them; a loop over a temporary, `for w in s.split():`, owns it. A struct whose fields are all private is built empty with `S()`, which is how `dict` and `set` start.
 
+Blocks, brackets, operators before a value and types nest up to 200 levels deep, and an expression chains up to 400 operations, as `a + b + c` chains two: past that, the compiler says where to cut it.
+
 ### Modules and imports
 
 Only the parts of the standard library a program uses end up in its binary. A file is a module and a folder is a package, relative to the folder of the main file: `import shop.cart` reads `shop/cart.hsy` and makes its items available as `cart.name`, its types too, wherever a type is written (`cart.Item`, `fs.Stat`, `raises io.IoError`). As in Python, `from a import b` takes the module `a.b` when the module `a` has no item `b`, or when there is no module `a`, only a folder of modules (`from offsec import cyclic`). Imports may be circular. A `comptime` constant may be made from those of an imported module (`shapes.BASE`, or `BASE` with `from shapes import BASE`), but not from one of a module that imports its own in return: the constant goes in a third module.

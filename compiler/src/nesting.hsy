@@ -1,0 +1,60 @@
+# How deep the code of a file may nest: the compiler goes through it by recursion, and stops with
+# a message rather than run out of stack.
+
+from diag import Diagnostic
+from ast import Ast, ExprId, ExprKind
+
+# The most blocks, brackets, operators and types around one another.
+comptime DEEPEST: size = 200
+# The most operations that wait for one another in an expression: `a + b + c` is two, `a + b`
+# coming first.
+comptime TALLEST: size = 400
+
+# Refuses an expression of `ast`, from the one numbered `first`, that is too long a chain. An
+# expression comes after its parts in `ast`, so that one pass measures them all.
+manual fn refuse_tall(ast: &Ast, first: size) raises Diagnostic:
+    mut heights: vector[size] = []
+    for i in range(first, len(ast.exprs)):
+        mut height: size = 0
+        for part in parts(&ast.exprs[i].kind):
+            if part.at >= first and part.at < i:
+                height = max(&height, heights[part.at - first] + 1)
+        if height > TALLEST:
+            raise Diagnostic(span=ast.exprs[i].span, message=f"this expression chains more than {TALLEST} operations", hint="compute it in several steps, or in a loop")
+        heights.push(height)
+
+# The expressions directly inside one, as the parser makes them.
+manual fn parts(kind: &ExprKind) -> vector[ExprId]:
+    match kind:
+        case ExprKind.Unary(_, inner) | ExprKind.Field(inner, _) | ExprKind.Named(_, inner) | ExprKind.AddrOf(_, inner) | ExprKind.Check(inner) | ExprKind.Formatted(inner, _) | ExprKind.Lambda(_, _, _, inner):
+            return [inner]
+        case ExprKind.Binary(_, left, right) | ExprKind.Index(left, right):
+            return [left, right]
+        case ExprKind.Ternary(cond, yes, no):
+            return [cond, yes, no]
+        case ExprKind.Call(_, _, items) | ExprKind.Tuple(items) | ExprKind.List(items) | ExprKind.Format(items):
+            return items.copy()
+        case ExprKind.Method(receiver, _, _, args):
+            mut all: vector[ExprId] = args.copy()
+            all.push(receiver)
+            return all
+        case ExprKind.Slice(base, start, end):
+            return present(&[base], start, end)
+        case ExprKind.Comprehension(value, _, _, iter, filter):
+            return present(&[value, iter], filter, None)
+        case ExprKind.Collection(keys, values):
+            mut all: vector[ExprId] = keys.copy()
+            if values is not None:
+                all.extend(values.copy())
+            return all
+        case _:
+            return []
+
+# `always`, then those of the two others that are there.
+manual fn present(always: &vector[ExprId], first: Optional[ExprId], second: Optional[ExprId]) -> vector[ExprId]:
+    mut all: vector[ExprId] = always.copy()
+    if first is not None:
+        all.push(first)
+    if second is not None:
+        all.push(second)
+    return all
