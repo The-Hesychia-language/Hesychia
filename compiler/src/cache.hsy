@@ -73,7 +73,7 @@ manual fn binary(job: &CJob, platform: &Platform, exe: &str) -> Optional[str] ra
     # Built under a name of its own, then renamed: a run of the same program at the same time
     # never starts a half-written binary.
     const building: str = join(&dir, &f"program-{process_id()}{exe}")
-    check compile_job(job, platform, &join(&dir, &f"program-{process_id()}.c"), &building, True)
+    check compile_job(job, platform, &join(&dir, &f"program-{process_id()}.c"), &building)
     try:
         check fs.rename(&building, &program)
         check fs.write_bytes(&join(&dir, &KEY), &key.bytes())

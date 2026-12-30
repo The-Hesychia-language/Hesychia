@@ -400,6 +400,37 @@ manual fn substitute(ty: &Type, bindings: &vector[(str, Type)]) -> Type:
 manual struct TypeTable:
     structs: vector[StructDef]
     enums: vector[EnumDef]
+    # What the C names of each module start with (see `add_prefix`).
+    prefixes: vector[str] = []
+
+    # The C name of what `module` calls `name`: `store_item__total` for `total` of `store.item`.
+    method c_name(&self, module: size, name: &str) -> str:
+        return f"{self.prefixes[module]}__{name}"
+
+    method method_c_name(&self, module: size, owner: &str, name: &str) -> str:
+        return f"{self.prefixes[module]}__{owner}_{name}"
+
+    # Names the next module, `store.item`, in C: `store_item`. It never holds `__` and never ends
+    # in `_`, so the first `__` of a C name ends the module's part, and two modules never give one
+    # name.
+    method add_prefix(&mut self, module: &str):
+        mut prefix: str = ""
+        for c in module:
+            const kept: bool = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9')
+            if kept:
+                prefix += f"{c}"
+            elif byte_len(prefix) > 0 and not prefix.ends_with("_"):
+                prefix += "_"
+        if prefix.ends_with("_"):
+            prefix = prefix.byte_slice(0, byte_len(prefix) - 1)
+        if byte_len(prefix) == 0:
+            prefix = "module"
+        mut free: str = prefix.copy()
+        mut count: size = 1
+        while self.prefixes.contains(&free):
+            count += 1
+            free = f"{prefix}_{count}"
+        self.prefixes.push(free)
 
     # Whether a value of `ty` is copied rather than moved.
     method is_copy(&self, ty: &Type) -> bool:

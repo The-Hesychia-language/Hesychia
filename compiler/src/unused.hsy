@@ -1,0 +1,146 @@
+# The imports a file never uses, found in its tokens: a warning for each.
+
+from diag import Diagnostic, Span
+from lexer import lex
+from loader import Module
+from tables import Located, error
+from token import FormatPart, Kw, Sym, Tok, Token
+
+# A name an import brings to its file, where it is written, and the module it comes from.
+manual struct Imported:
+    name: str
+    at: Span
+    # The module as the file names it, dotted.
+    module: str
+    # Taken with `from`: the file's own package may find it through this file.
+    named: bool
+
+# The warnings of every module of the program's packages. The standard library is left out.
+manual fn unused_imports(modules: &vector[Module]) -> vector[Located]:
+    mut out: vector[Located] = []
+    for i in range(len(modules)):
+        if modules[i].stdlib:
+            continue
+        # A text that does not lex was refused before.
+        try:
+            const tokens: vector[Token] = check lex(&modules[i].text)
+            check warn_unused(modules, i, &tokens, &mut out)
+        except Diagnostic as _:
+            pass
+    return out
+
+priv manual fn warn_unused(modules: &vector[Module], module: size, tokens: &vector[Token], out: &mut vector[Located]) raises Diagnostic:
+    mut imported: vector[Imported] = []
+    mut used: set[str] = set[str]()
+    check read_names(tokens, &mut imported, &mut used)
+    # Only a program's main file is imported by no other, which could take its names.
+    const last: bool = defines_main(tokens)
+    for each in &imported:
+        if each.name.starts_with("_") or used.contains(&each.name):
+            continue
+        if each.named and not last and same_package(modules, module, &each.module):
+            continue
+        if handles_panics(modules, &each.module):
+            continue
+        out.push(error(module, each.at, f"unused import `{each.name}`", "remove it"))
+
+# The names the imports of a file bring, and those the rest of it writes, but for what follows
+# a `.`: a field, a method or an item of a module.
+priv manual fn read_names(tokens: &vector[Token], imported: &mut vector[Imported], used: &mut set[str]) raises Diagnostic:
+    mut i: size = 0
+    while i < len(tokens):
+        if is_kw(tokens, i, Kw.Import) or is_kw(tokens, i, Kw.From):
+            i = read_import(tokens, i, imported)
+            continue
+        match &tokens[i].tok:
+            case Tok.Ident(name):
+                if i == 0 or not is_sym(tokens, i - 1, Sym.Dot):
+                    used.add(name.copy())
+            case Tok.Format(parts):
+                for part in parts:
+                    match part:
+                        case FormatPart.Expr(source, _, _):
+                            const inside: vector[Token] = check lex(source)
+                            check read_names(&inside, imported, used)
+                        case _:
+                            pass
+            case _:
+                pass
+        i += 1
+
+# Reads the import at `start`, and gives where it ends.
+priv manual fn read_import(tokens: &vector[Token], start: size, out: &mut vector[Imported]) -> size:
+    mut named: bool = is_kw(tokens, start, Kw.From)
+    mut module: vector[str] = []
+    mut brought: vector[Imported] = []
+    mut in_path: bool = True
+    mut i: size = start + 1
+    while i < len(tokens):
+        match &tokens[i].tok:
+            case Tok.Newline | Tok.Eof:
+                break
+            case Tok.Kw(kw):
+                if kw == Kw.Import:
+                    in_path = False
+            case Tok.Ident(name):
+                const aliased: bool = is_kw(tokens, i - 1, Kw.As)
+                if aliased and len(brought) > 0:
+                    _ = brought.pop()
+                if in_path and not aliased:
+                    module.push(name.copy())
+                    if not named:
+                        # `import a.b` brings `b`.
+                        brought = []
+                if not in_path or not named:
+                    brought.push(Imported(name=name.copy(), at=tokens[i].span, module="", named=named))
+            case _:
+                pass
+        i += 1
+    for each in &brought:
+        out.push(Imported(name=each.name.copy(), at=each.at, module=".".join(&module), named=named))
+    return i
+
+priv manual fn is_kw(tokens: &vector[Token], at: size, wanted: Kw) -> bool:
+    match &tokens[at].tok:
+        case Tok.Kw(kw):
+            return kw == wanted
+        case _:
+            return False
+
+priv manual fn is_sym(tokens: &vector[Token], at: size, wanted: Sym) -> bool:
+    match &tokens[at].tok:
+        case Tok.Sym(sym):
+            return sym == wanted
+        case _:
+            return False
+
+priv manual fn is_name(tokens: &vector[Token], at: size, wanted: &str) -> bool:
+    match &tokens[at].tok:
+        case Tok.Ident(name):
+            return name == wanted
+        case _:
+            return False
+
+priv manual fn defines_main(tokens: &vector[Token]) -> bool:
+    for i in range(1, len(tokens)):
+        if is_kw(tokens, i - 1, Kw.Fn) and is_name(tokens, i, "main"):
+            return True
+    return False
+
+# Whether `name`, as `module` imports it, is a module of the same package.
+priv manual fn same_package(modules: &vector[Module], module: size, name: &str) -> bool:
+    for each in &modules[module].file.imports:
+        const full: str = ".".join(&each.module)
+        if full != name and not full.ends_with(&("." + name)):
+            continue
+        for m in modules:
+            if m.name == full:
+                return m.package == modules[module].package
+    return False
+
+# A `@panic_handler` works in any module of the program: importing its module is using it.
+priv manual fn handles_panics(modules: &vector[Module], name: &str) -> bool:
+    for m in modules:
+        if m.name == name or m.name.ends_with(&("." + name)):
+            return m.text.contains("@panic_handler")
+    return False

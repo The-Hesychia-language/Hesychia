@@ -15,12 +15,6 @@ manual fn home(decl: &FnDecl, module: size) -> size:
         return module
     return given
 
-manual fn fn_c_name(module: size, name: &str) -> str:
-    return f"hsy_m{module}_{name}"
-
-manual fn method_c_name(module: size, owner: &str, name: &str) -> str:
-    return f"hsy_m{module}_{owner}_{name}"
-
 # Resolves the written type `id` of `file`, as `module` sees it, making the structs and enums
 # it needs from their templates.
 manual fn resolve_mut(tables: &mut Tables, module: size, file: size, id: TypeId, extra: &vector[(str, Type)]) -> Type raises Located:
@@ -109,7 +103,7 @@ manual fn instantiate_now(tables: &mut Tables, template: size, owned args: vecto
                 methods.push(default)
     const c_owner: str = f"{decl.name}__{id}"
     for m in &methods:
-        const c_name: str = method_c_name(module, &c_owner, &m.name)
+        const c_name: str = tables.types.method_c_name(module, &c_owner, &m.name)
         const sig: FnSig = check method_signature(tables, module, m, &extra, &owner, c_name)
         tables.fns.push(sig)
         const index: size = len(tables.fns) - 1
@@ -206,7 +200,7 @@ manual fn impl_traits(tables: &mut Tables, id: size, owner: &Type, owned traits:
                 const index: size = tables.methods[f"{id}.{m.name}"]
                 if concrete:
                     called(tables, index)
-                tables.types.structs[id].operators[m.name.copy()] = method_c_name(module, c_owner, &m.name)
+                tables.types.structs[id].operators[m.name.copy()] = tables.types.method_c_name(module, c_owner, &m.name)
     tables.impls[id] = traits
 
 # A call to `sig`: if it is a method made from a template, its body is now needed.
@@ -460,7 +454,7 @@ manual fn check_type(tables: &mut Tables, module: size, type_name: &str, decl_me
                 raise error(file, span, f"`{type_name}.{m.name}` does not match the trait `{def.name}`", f"expected `{shown_method(m, &owner)}`")
         if def.module is None:
             for m in &def.methods:
-                const c_name: str = method_c_name(module, type_name, &m.name)
+                const c_name: str = tables.types.method_c_name(module, type_name, &m.name)
                 if is_enum:
                     tables.types.enums[id].operators[m.name.copy()] = c_name
                 else:
@@ -587,7 +581,7 @@ manual fn sign_item(tables: &mut Tables, signer: &mut Signer, externs: &mut dict
                 signer.type_params.push((g[0].copy(), typed(Kind.Param, [], &g[0])))
             mut sig: FnSig = placeholder()
             try:
-                sig = check signature(tables, signer, f, fn_c_name(module, &f.name), None)
+                sig = check signature(tables, signer, f, tables.types.c_name(module, &f.name), None)
             except Located as e:
                 signer.type_params = []
                 raise e
@@ -760,7 +754,7 @@ manual fn sign_methods(tables: &mut Tables, signer: &mut Signer, methods: &vecto
             index = tables.enum_methods[f"{id}.{m.name}"]
         else:
             index = tables.methods[f"{id}.{m.name}"]
-        const c_name: str = method_c_name(module, name, &m.name)
+        const c_name: str = tables.types.method_c_name(module, name, &m.name)
         const generic: (vector[(str, vector[size])], vector[(str, Type)]) = check generic_params(tables, module, m)
         signer.type_params = []
         for g in &generic[0]:

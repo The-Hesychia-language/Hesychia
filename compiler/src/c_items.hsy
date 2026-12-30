@@ -1,0 +1,447 @@
+# The C of a program read back as declarations: enough of C to tell a function from a type or a
+# variable, and to know the names each defines and uses.
+
+@derive(Equal)
+manual enum ItemKind:
+    # `#if`, `#else`, `#endif`...
+    Condition
+    # `#include` and other lines that define nothing.
+    Directive
+    # `#define NAME`, or `#undef NAME`, which goes where the macro does.
+    Macro
+    # A `typedef`, a `struct`, an `enum`.
+    Type
+    # The declaration of a function whose body is elsewhere.
+    Prototype
+    Function
+    # `static inline`: its body goes where it is declared.
+    Inline
+    Variable
+
+manual struct CItem:
+    kind: ItemKind
+    # The comments above it.
+    lead: str
+    text: str
+    # What it defines or declares.
+    names: vector[str]
+    # The names it uses, and those a declaration of it uses: not those of its body or its value.
+    words: vector[str]
+    surface: vector[str]
+
+    # A function's text before its body, or a variable's without its value, as others see it.
+    method declaration(&self) -> str:
+        match self.kind:
+            case ItemKind.Function:
+                return signature(&self.text).strip() + ";"
+            case ItemKind.Variable:
+                return "extern " + without_values(&self.shared())
+            case _:
+                return self.shared()
+
+    # Its text without `static`, for other files to reach it.
+    method shared(&self) -> str:
+        if self.kind == ItemKind.Macro or self.kind == ItemKind.Type or self.kind == ItemKind.Directive:
+            return self.text.copy()
+        return without_word(&without_word(&self.text, "HSY_UNUSED "), "static ")
+
+# The declarations of `text`, in order.
+manual fn c_items(text: &str) -> vector[CItem]:
+    const b: vector[u8] = text.bytes()
+    mut out: vector[CItem] = []
+    mut i: size = 0
+    while True:
+        const start: size = after_space(&b, i)
+        const code: size = after_comments(&b, start)
+        if code >= len(b):
+            break
+        const directive: bool = b[code] == 35
+        const end: size = line_end(&b, code) if directive else item_end(&b, code)
+        const lead: str = text.byte_slice(start, code)
+        const own: str = text.byte_slice(code, end)
+        out.push(directive_item(lead, own) if directive else code_item(lead, own))
+        i = end
+    return out
+
+priv manual fn directive_item(owned lead: str, owned text: str) -> CItem:
+    const words: vector[str] = words_of(&text)
+    mut kind: ItemKind = ItemKind.Directive
+    mut names: vector[str] = []
+    if len(words) > 0:
+        if words[0].starts_with("if") or words[0].starts_with("el") or words[0] == "endif":
+            kind = ItemKind.Condition
+        elif len(words) > 1 and (words[0] == "define" or words[0] == "undef"):
+            kind = ItemKind.Macro
+            names.push(words[1].copy())
+    return CItem(kind=kind, lead=lead, text=text, names=names, words=words.copy(), surface=words)
+
+priv manual fn code_item(owned lead: str, owned text: str) -> CItem:
+    const words: vector[str] = words_of(&text)
+    const b: vector[u8] = text.bytes()
+    const open: Optional[size] = first_brace(&b)
+    mut kind: ItemKind = ItemKind.Variable
+    mut names: vector[str] = []
+    mut surface: vector[str] = []
+    const named: str = called(&b, &text)
+    if is_type(&words, open is not None, byte_len(named) > 0):
+        kind = ItemKind.Type
+        names = declared(&b, &text)
+        surface = words.copy()
+    elif byte_len(named) > 0 and not has_value(&b):
+        names = [named]
+        kind = ItemKind.Prototype
+        if open is not None:
+            kind = ItemKind.Function
+            if has_word(&words, "inline"):
+                kind = ItemKind.Inline
+        surface = words.copy()
+        if kind == ItemKind.Function:
+            surface = words_of(&signature(&text))
+    else:
+        names = declared(&b, &text)
+        surface = words_of(&without_values(&text))
+    return CItem(kind=kind, lead=lead, text=text, names=names, words=words, surface=surface)
+
+# `struct X f(void) {...}` starts as a type does, but is a function.
+priv manual fn is_type(words: &vector[str], has_body: bool, is_call: bool) -> bool:
+    if len(words) == 0:
+        return False
+    if words[0] == "typedef":
+        return True
+    const tag: bool = words[0] == "struct" or words[0] == "union" or words[0] == "enum"
+    return tag and not is_call and (has_body or len(words) == 2)
+
+manual fn has_word(words: &vector[str], wanted: &str) -> bool:
+    for w in words:
+        if w == wanted:
+            return True
+    return False
+
+# --- reading the text ---
+
+priv manual fn is_word_byte(c: u8) -> bool:
+    return (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57) or c == 95
+
+priv manual fn is_space(c: u8) -> bool:
+    return c == 32 or c == 10 or c == 9 or c == 13
+
+# `at`, or the end of the text when it is past it.
+priv manual fn within(b: &vector[u8], at: size) -> size:
+    return at if at < len(b) else len(b)
+
+priv manual fn after_space(b: &vector[u8], from_at: size) -> size:
+    mut i: size = from_at
+    while i < len(b) and is_space(b[i]):
+        i += 1
+    return i
+
+priv manual fn after_comments(b: &vector[u8], from_at: size) -> size:
+    mut i: size = after_space(b, from_at)
+    while starts_comment(b, i):
+        i = after_space(b, after_skipped(b, i))
+    return i
+
+priv manual fn starts_comment(b: &vector[u8], i: size) -> bool:
+    return i + 1 < len(b) and b[i] == 47 and (b[i + 1] == 42 or b[i + 1] == 47)
+
+# Whether what stands at `i` is no code: a comment, a text or a character.
+priv manual fn is_skipped(b: &vector[u8], i: size) -> bool:
+    return b[i] == 34 or b[i] == 39 or starts_comment(b, i)
+
+# After the comment, the text or the character at `i`.
+priv manual fn after_skipped(b: &vector[u8], at: size) -> size:
+    mut i: size = at
+    if b[at] == 47 and b[at + 1] == 47:
+        while i < len(b) and b[i] != 10:
+            i += 1
+        return i
+    if b[at] == 47:
+        i += 2
+        while i + 1 < len(b) and not (b[i] == 42 and b[i + 1] == 47):
+            i += 1
+        return within(b, i + 2)
+    i += 1
+    while i < len(b) and b[i] != b[at]:
+        if b[i] == 92:
+            i += 1
+        i += 1
+    return within(b, i + 1)
+
+# After the line at `i`, and those it goes on to with a `\`; a comment may go on too.
+priv manual fn line_end(b: &vector[u8], at: size) -> size:
+    mut i: size = at
+    while i < len(b) and b[i] != 10:
+        if starts_comment(b, i) and b[i + 1] == 42:
+            i = after_skipped(b, i)
+        elif b[i] == 92:
+            i += 2
+        else:
+            i += 1
+    return within(b, i + 1)
+
+# After the declaration at `at`: its `;`, or the `}` of a function's body. The branches of an `#if`
+# inside it each start as deep as the first.
+priv manual fn item_end(b: &vector[u8], at: size) -> size:
+    mut i: size = at
+    mut depth: size = 0
+    mut in_body: bool = False
+    mut branches: vector[size] = []
+    # The last code before where we are.
+    mut last: u8 = 0
+    mut line_start: bool = False
+    while i < len(b):
+        const c: u8 = b[i]
+        if c == 10:
+            line_start = True
+            i += 1
+            continue
+        if is_space(c):
+            i += 1
+            continue
+        if c == 35 and line_start:
+            const next: size = line_end(b, i)
+            const word: size = after_space(b, i + 1)
+            if b[word] == 105 and b[word + 1] == 102:
+                branches.push(depth)
+            elif b[word] == 101 and len(branches) > 0:
+                if b[word + 1] == 108:
+                    depth = branches[len(branches) - 1]
+                else:
+                    _ = branches.pop()
+            i = next
+            continue
+        line_start = False
+        if is_skipped(b, i):
+            i = after_skipped(b, i)
+            last = 34
+            continue
+        if c == 40 or c == 91 or c == 123:
+            if c == 123 and depth == 0:
+                in_body = last == 41
+            depth += 1
+        elif c == 41 or c == 93 or c == 125:
+            if depth > 0:
+                depth -= 1
+            if c == 125 and depth == 0 and in_body:
+                return i + 1
+        elif c == 59 and depth == 0:
+            return i + 1
+        last = c
+        i += 1
+    return len(b)
+
+# The names written in `text`, each once.
+manual fn words_of(text: &str) -> vector[str]:
+    const b: vector[u8] = text.bytes()
+    mut seen: set[str] = set[str]()
+    mut out: vector[str] = []
+    mut i: size = 0
+    while i < len(b):
+        if is_skipped(&b, i):
+            i = after_skipped(&b, i)
+        elif is_word_byte(b[i]):
+            const start: size = i
+            while i < len(b) and is_word_byte(b[i]):
+                i += 1
+            if b[start] >= 58:
+                const word: str = text.byte_slice(start, i)
+                if word not in seen:
+                    seen.add(word.copy())
+                    out.push(word)
+        else:
+            i += 1
+    return out
+
+# --- names ---
+
+# Where the first `{` outside parentheses is.
+priv manual fn first_brace(b: &vector[u8]) -> Optional[size]:
+    mut i: size = 0
+    mut depth: size = 0
+    while i < len(b):
+        if is_skipped(b, i):
+            i = after_skipped(b, i)
+            continue
+        if b[i] == 123 and depth == 0:
+            return i
+        if b[i] == 40:
+            depth += 1
+        elif b[i] == 41 and depth > 0:
+            depth -= 1
+        i += 1
+    return None
+
+# Whether a `=` gives a value, outside any parentheses or braces.
+priv manual fn has_value(b: &vector[u8]) -> bool:
+    mut i: size = 0
+    mut depth: size = 0
+    while i < len(b):
+        if is_skipped(b, i):
+            i = after_skipped(b, i)
+            continue
+        if b[i] == 123 and depth == 0:
+            return False
+        if b[i] == 61 and depth == 0:
+            return True
+        if b[i] == 40 or b[i] == 91:
+            depth += 1
+        elif (b[i] == 41 or b[i] == 93) and depth > 0:
+            depth -= 1
+        i += 1
+    return False
+
+# The function `text` declares: the name before its first `(`, an attribute's left aside; "" when
+# there is none, as in `int (*f)(void);`.
+priv manual fn called(b: &vector[u8], text: &str) -> str:
+    mut i: size = 0
+    mut word: str = ""
+    while i < len(b):
+        if is_skipped(b, i):
+            i = after_skipped(b, i)
+        elif is_word_byte(b[i]):
+            const start: size = i
+            while i < len(b) and is_word_byte(b[i]):
+                i += 1
+            word = text.byte_slice(start, i)
+        elif b[i] == 40:
+            if not word.starts_with("__attribute"):
+                return "" if after_star(b, i) else word
+            i = after_group(b, i)
+            word = ""
+        elif b[i] == 123 or b[i] == 61 or b[i] == 59 or b[i] == 91:
+            return ""
+        else:
+            i += 1
+    return ""
+
+priv manual fn after_star(b: &vector[u8], open: size) -> bool:
+    const next: size = after_space(b, open + 1)
+    return next < len(b) and b[next] == 42
+
+# After the group the `(`, `[` or `{` at `at` opens.
+priv manual fn after_group(b: &vector[u8], at: size) -> size:
+    mut i: size = at
+    mut depth: size = 0
+    while i < len(b):
+        if is_skipped(b, i):
+            i = after_skipped(b, i)
+            continue
+        const c: u8 = b[i]
+        if c == 40 or c == 91 or c == 123:
+            depth += 1
+        elif c == 41 or c == 93 or c == 125:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return len(b)
+
+# The names a type or a variable declaration gives: `typedef struct tag { ... } a, *b;`, `int c[2]
+# = ...;`, `void (*f)(int);`, and the constants of an `enum`.
+priv manual fn declared(b: &vector[u8], text: &str) -> vector[str]:
+    mut out: vector[str] = []
+    mut i: size = 0
+    mut word: str = ""
+    mut before: str = ""
+    while i < len(b):
+        const c: u8 = b[i]
+        if is_skipped(b, i):
+            i = after_skipped(b, i)
+        elif is_word_byte(c):
+            const start: size = i
+            while i < len(b) and is_word_byte(b[i]):
+                i += 1
+            before = word.copy()
+            word = text.byte_slice(start, i)
+            if word.starts_with("__attribute"):
+                if byte_len(before) > 0:
+                    out.push(before.copy())
+                i = after_group(b, after_space(b, i))
+                word = ""
+        elif c == 123:
+            const end: size = after_group(b, i)
+            if byte_len(word) > 0 and word != "struct" and word != "union" and word != "enum":
+                out.push(word.copy())
+            if word == "enum" or before == "enum":
+                add_constants(&text.byte_slice(i + 1, end - 1), &mut out)
+            word = ""
+            i = end
+        elif c == 40:
+            const end: size = after_group(b, i)
+            if after_star(b, i):
+                out.extend(words_of(&text.byte_slice(i, end)))
+            word = ""
+            i = end
+        elif c == 61:
+            if byte_len(word) > 0:
+                out.push(word.copy())
+            word = ""
+            i = value_end(b, i)
+        elif c == 44 or c == 59 or c == 91:
+            if byte_len(word) > 0:
+                out.push(word.copy())
+            word = ""
+            i = after_group(b, i) if c == 91 else i + 1
+        else:
+            i += 1
+    return out
+
+# `A, B = 2, C`: the names before each `,` or `=`.
+priv manual fn add_constants(text: &str, out: &mut vector[str]):
+    for part in text.split(","):
+        const words: vector[str] = words_of(&part)
+        if len(words) > 0:
+            out.push(words[0].copy())
+
+# From a `=`, where the value it gives ends: at a `,` or a `;`.
+priv manual fn value_end(b: &vector[u8], at: size) -> size:
+    mut i: size = at
+    while i < len(b):
+        const c: u8 = b[i]
+        if is_skipped(b, i):
+            i = after_skipped(b, i)
+        elif c == 40 or c == 91 or c == 123:
+            i = after_group(b, i)
+        elif c == 44 or c == 59:
+            return i
+        else:
+            i += 1
+    return i
+
+# --- declarations for other files ---
+
+# A function's text before its body, without `static`.
+priv manual fn signature(text: &str) -> str:
+    const open: Optional[size] = first_brace(&text.bytes())
+    const end: size = byte_len(text) if open is None else open
+    return without_word(&without_word(&text.byte_slice(0, end), "HSY_UNUSED "), "static ")
+
+# `text` without the first `word`, when it stands before any `(`, `{` or `=` but an attribute's.
+priv manual fn without_word(text: &str, word: &str) -> str:
+    const at: Optional[size] = text.find(word)
+    if at is None:
+        return text.copy()
+    # Counted in characters by `find`: what stands before is plain ASCII, or not what is looked for.
+    const head: str = text.byte_slice(0, at)
+    if head.contains("{") or head.contains("="):
+        return text.copy()
+    return head + text.byte_slice(at + byte_len(word), byte_len(text))
+
+# A variable's declaration without its values.
+priv manual fn without_values(text: &str) -> str:
+    const b: vector[u8] = text.bytes()
+    mut out: str = ""
+    mut from_at: size = 0
+    mut i: size = 0
+    while i < len(b):
+        if is_skipped(&b, i):
+            i = after_skipped(&b, i)
+        elif b[i] == 40 or b[i] == 91 or b[i] == 123:
+            i = after_group(&b, i)
+        elif b[i] == 61:
+            out += text.byte_slice(from_at, i).strip(side=Side.End)
+            i = value_end(&b, i)
+            from_at = i
+        else:
+            i += 1
+    return out + text.byte_slice(from_at, byte_len(text))

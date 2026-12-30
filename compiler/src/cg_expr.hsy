@@ -2,7 +2,7 @@
 
 from ast import ExprId, StmtId, ExprKind, UnOp, BinOp, CastKind, Level, Capture, Param, binop_text
 from types import Type, Kind, typed, simple, int_type, bits, signed
-from cg import Emitter, Signature, line, temp, ex, ety, global_c_name
+from cg import Emitter, Signature, line, temp, ex, ety
 from cg_types import drop_of, c_type, drop_fn, copy_fn, eq_fn, closure, own_method, variant_name, is_pointer, is_aggregate, c_ident, int_c_name, unsigned_of, int_contains, fn_ret
 from cg_helpers import call, scalar_value, debug_float, ADD, SUB, MUL, DIV, MOD, NEG, POW, SHL, SHL_WRAP, SHR, INT_TO_INT, FLOAT_TO_INT, INT_TO_CHAR, checked_index
 from cg_parts import emit_format, emit_bytes, emit_check, emit_move, emit_builtin, emit_copy, emit_str_binary, read_operand, emit_closure, emit_lambda, emit_vector_literal, emit_vector_index, emit_raising
@@ -215,7 +215,7 @@ manual fn emit_expr(e: &mut Emitter, id: ExprId) -> str:
                 return f"({emit_expr(e, base)}[{emit_expr(e, index)}])"
             return emit_index(e, base, index)
         case ExprKind.GlobalRef(module, name):
-            return global_c_name(module, &c_ident(&name))
+            return e.types.table.c_name(module, &c_ident(&name))
         case ExprKind.AddrOf(_, inner):
             const inner_ty: Type = ety(e, inner)
             # A plain function lent as `&fn(...)`: called through the thunk, which reads it back.

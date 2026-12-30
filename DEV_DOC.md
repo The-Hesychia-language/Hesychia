@@ -72,7 +72,7 @@ A loop of plain arithmetic over `range` checks its indexes `v[j]` and `v[base + 
 
 Where wrapping is wanted, as in hashes and random generators, `a.wrapping_add(b)`, `wrapping_sub` and `wrapping_mul` compute modulo the type's range.
 
-Unused variables produce a warning; only the functions reachable from `main` end up in the binary.
+Unused variables and unused imports produce a warning (a name starting with `_` avoids it); only the functions reachable from `main` end up in the binary.
 
 On Linux, `hsy` asks for what hardens a binary: position-independent code, read-only relocations, a stack protector, and in release checked C library calls (`defsec.checksec` shows them).
 
@@ -731,7 +731,7 @@ hsy build examples/milestone.hsy --release -o milestone
 | `hsy build <file.hsy> --release` | Optimized for speed (`-O2`), unused code removed, symbols stripped, no file names or lines in the binary |
 | `hsy build ... --debug` | A debug build in a project whose `[settings] release = true` makes release builds the default, for programs too slow without optimization, such as those that run a language model. `hsy test` always makes debug builds |
 | `hsy build ... -o <path>` | Output path (default: the file name without extension) |
-| `hsy build ... --emit-c` | Keeps the generated C file next to the binary; built by hand, it takes `-fopenmp-simd` as `hsy` gives it. An enum that names a case or a field twice is an error, and builds no program, but its C is still written, with a warning above the enum |
+| `hsy build ... --emit-c` | Writes the C of the program and stops there: no C compiler runs, no binary is made. It is a folder that follows the project, `target/c/<name>` (`<name>_c` for a lone file), or the one `-o` names; with `-o <name>.c`, a single file (see [The C of a program](#the-c-of-a-program)) |
 | `hsy run <file.hsy> [--release \| --debug]` | Builds and runs the program; the words after `--` go to the program, `hsy run -- verify`. The binary is kept in a cache and run again while the generated C and the C compiler's command are unchanged, so only the translation to C is done again (see [Cache](#cache)) |
 | `hsy test [<file.hsy>] [<name>]` | Runs the `@test` functions of the file, or of a project's `src/` and `tests/`, those whose name holds `<name>` |
 | `hsy cache clean [<days>]` | Removes the programs of the cache unused for `<days>` days, 30 by default; `0` empties it |
@@ -748,6 +748,32 @@ hsy build examples/milestone.hsy --release -o milestone
 | `hsy lsp` | The language server editors start, on standard input and output: errors as you type, hover, go to definition, completion, the parameters of a call |
 
 The C compiler is `cc` for the host, and the usual cross compiler for another target: `<arch>-w64-mingw32-gcc` for Windows, `<arch>-linux-<env>-gcc` for Linux. `CC_<triple>` (with `_` for `-`, as in `CC_x86_64_windows_gnu`) names another one; so does `CC` when the command builds for a single target. MSVC cannot build the generated C, and macOS needs `CC_<triple>`.
+
+### The C of a program
+
+`hsy build --emit-c` writes the C as a project of its own, which `make` builds without `hsy`:
+
+```text
+target/c/shop/
+├── Makefile               the flags and libraries hsy would use
+├── include/
+│   ├── hsy/               the runtime, the types, the checked arithmetic; hsy.h takes them all
+│   ├── std/               the standard library
+│   ├── <dependency>/
+│   └── shop/              store/item.h
+├── src/                   the project: main.c, store/item.c
+└── lib/                   hsy/, std/ and <dependency>/: what stands behind the other headers
+```
+
+- Only what the program reaches is written: a module imported and not used has no file.
+- A header shows every function that is not `priv`. A `priv` one is `static` in its source, unless generated code of another file calls it, as releasing a value calls its `priv` `drop`. So are lambdas and nested functions, which have no name outside their function, and what the runtime (`lib/hsy/`) keeps to itself.
+- Types are together in `include/hsy/types.h`: a `Pair[Item]` needs both the module of `Pair` and that of `Item`.
+- `--release` and `--debug` apply, and the Makefile follows. In release it asks for `-flto`, as functions are no longer all in one file; `make LTO=` does without, and so does macOS, whose linker does not find every function with it.
+- The folder is replaced each time. One that holds files `--emit-c` did not write is refused.
+- Files that `attach` writes into a binary (see `[[bin]]` below) are not copied: the Makefile names each where it is, and adds them to the program with `tools/attach.c`, a small C program built for this machine with `HOSTCC`. They must still be there when `make` runs; `make` adds them again when one changes.
+- An enum that names a case or a field twice is an error, but its C is still written, with a warning above the enum.
+
+With `-o <name>.c`, the C is one file, the one `hsy build` compiles; built by hand, it takes `-fopenmp-simd -fno-strict-aliasing`.
 
 ## Projects and dependencies
 
@@ -906,9 +932,9 @@ tests/check.sh programs lsp    # some of them
 
 | Suite | What it checks |
 | --- | --- |
-| `programs` | Every program in `tests/run` is built in debug and release, its output compared with its `# expect:` lines (`# expect-debug:` / `# expect-release:` for one mode); its generated C must compile with `-Wall -Wextra -Werror`, and, when `valgrind` is installed, the debug build must also end well under it, within 5 minutes, free all its memory and touch only valid memory (`# no-valgrind:` says why a program cannot run there). Programs in `tests/fail` must be rejected with their `# error:` text; `tests/mistakes` holds common mistakes, and the full message of each program of both, with its hint and position, must be the one in `tests/messages.txt`; programs in `tests/panic` must stop at runtime (built in release, or in debug with `# build: debug`), with their `# stderr:` text. Helper modules live in `lib/` subfolders. The `app_*` programs are small whole programs: a word count through files and CSV, a search tree, accounts with errors and JSON, a pipeline of threads |
+| `programs` | Every program in `tests/run` is built in debug and release, its output compared with its `# expect:` lines (`# expect-debug:` / `# expect-release:` for one mode); its generated C must compile with `-Wall -Wextra -Werror`, its C folder must build with its Makefile and print the same, and, when `valgrind` is installed, the debug build must also end well under it, within 5 minutes, free all its memory and touch only valid memory (`# no-valgrind:` says why a program cannot run there). Programs in `tests/fail` must be rejected with their `# error:` text; `tests/mistakes` holds common mistakes, and the full message of each program of both, with its hint and position, must be the one in `tests/messages.txt`; programs in `tests/panic` must stop at runtime (built in release, or in debug with `# build: debug`), with their `# stderr:` text. Helper modules live in `lib/` subfolders. The `app_*` programs are small whole programs: a word count through files and CSV, a search tree, accounts with errors and JSON, a pipeline of threads |
 | `testing` | `hsy test` on `tests/testing/checks.hsy`: what each test prints, a filter by name, and the tests left out of `hsy run` |
-| `projects` | `hsy new`, path and Git dependencies and the lock, `hsy add`, `remove`, `update` and `list`, `.env` read by `hsy run`, settings (targets, C libraries, `heap_threshold`), `[[bin]]` and its attached files, and a quine of a project, in `target/tmp/projects` |
+| `projects` | `hsy new`, path and Git dependencies and the lock, `hsy add`, `remove`, `update` and `list`, `.env` read by `hsy run`, settings (targets, C libraries, `heap_threshold`), the C folder of `--emit-c`, unused imports, `[[bin]]` and its attached files, and a quine of a project, in `target/tmp/projects` |
 | `toml` | The module `toml` on about 800 texts, valid, invalid and damaged: `tests/toml/reader.hsy` must print the values `tests/toml/cases.json` expects, or refuse the text |
 | `lsp` | `hsy lsp`, driven as an editor drives it: hover, go to definition, signature help, inlay hints, quick fixes, rename, errors published, all at once and without echoes, completion while a line is typed or in a file with errors, and the standard library's own files |
 | `bootstrap` | The C in `bootstrap/` is what the compiler writes for its own sources, for every target: run `bootstrap/update.sh` after a change to `compiler/` |

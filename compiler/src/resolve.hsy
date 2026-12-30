@@ -34,6 +34,7 @@ manual fn names_with(modules: &mut vector[Module], recording: bool, sources: &ve
     mut all_items: vector[vector[Item]] = []
     for index in range(len(modules)):
         tables.module_paths.push(modules[index].name.copy())
+        tables.types.add_prefix(&modules[index].name)
         tables.exports.push(stdlib_exports(&modules[index].name))
         tables.passed_on.push(names_passed_on(modules, index, &indices))
         tables.imported.push(names_imported(&modules[index].file.imports, &indices))

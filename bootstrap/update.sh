@@ -8,13 +8,12 @@ cd "$(dirname "$0")/.."
 [ -x bootstrap/hsy ] || [ -x bootstrap/hsy.exe ] || bootstrap/build.sh
 compiler=bootstrap/hsy
 [ -x bootstrap/hsy.exe ] && compiler=bootstrap/hsy.exe
+# A compiler older than the C, as after a pull, may not know this script's commands.
+[ -z "$(find bootstrap -name '*.c' -newer "$compiler")" ] || bootstrap/build.sh
 for round in 1 2 3; do
     changed=no
     for triple in $(cat bootstrap/targets.txt); do
-        # The C alone is wanted: `true` stands in for each target's C compiler.
-        variable="CC_$(echo "$triple" | tr '-' '_')"
-        env "$variable=true" "$compiler" build compiler/src/hsy.hsy --release --target "$triple" --emit-c -o "bootstrap/next-$triple"
-        rm -f "bootstrap/next-$triple" "bootstrap/next-$triple.exe"
+        "$compiler" build compiler/src/hsy.hsy --release --target "$triple" --emit-c -o "bootstrap/next-$triple.c"
         if cmp -s "bootstrap/next-$triple.c" "bootstrap/$triple.c"; then
             rm "bootstrap/next-$triple.c"
         else

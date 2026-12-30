@@ -11,9 +11,9 @@ import time
 from project import Platform, ProjectError, MANIFEST, parse_platform, find_root
 from paths import join, parent
 from platform import VERSION, Failure, host, status, exe_suffix
-from driver import Input, BuildOptions, CJob, file_input, project_input, binaries, runnable, select, targets, wants_release, build, prepare, tests_of, test_files, temp_path
+from driver import Input, BuildOptions, CJob, file_input, project_input, binaries, runnable, select, targets, wants_release, build, emit, prepare, tests_of, test_files, temp_path
 
-comptime USAGE: str = "usage:\n  hsy new <name>\n  hsy add <git-url> [--tag <tag> | --branch <branch> | --rev <commit>] [--name <name>]\n  hsy remove <name>\n  hsy update [<name>]\n  hsy list\n  hsy build [<file.hsy>] [--bin <name>] [--release | --debug] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]\n  hsy run [<file.hsy>] [--bin <name>] [--release | --debug] [--warn-copies] [-- <words for the program>...]\n  hsy test [<file.hsy>] [<part of a test name>]\n  hsy cache clean [<days>]\n  hsy lsp\n  hsy --version\n\n  Without a file, hsy builds the project whose hesychia.toml is in this folder or above,\n  for each target of its [settings] targets (the host by default), and each of its\n  [[bin]] binaries (src/main.hsy without any).\n\n  `hsy add`, `remove` and `update` change the project's dependencies, in hesychia.toml\n  and hesychia.lock; `hsy list` shows them. `hsy run` gives the program the variables of\n  the project's .env.\n\n  `hsy run` keeps the programs it builds in a cache, and runs them again while their code\n  is unchanged; `hsy cache clean` removes those unused for <days> days (30 by default, 0\n  for all), which also happens on its own after 30 days.\n\n  --bin          build or run only this [[bin]] of the project\n\n  `hsy lsp` is the language server editors start: errors as you type, hover, go to\n  definition and completion.\n\n  --release      build for speed; `release = true` in [settings] makes it the default of\n                 the project, and --debug builds without optimization all the same\n  --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu\n  --warn-copies  show each copy that `managed` code inserts"
+comptime USAGE: str = "usage:\n  hsy new <name>\n  hsy add <git-url> [--tag <tag> | --branch <branch> | --rev <commit>] [--name <name>]\n  hsy remove <name>\n  hsy update [<name>]\n  hsy list\n  hsy build [<file.hsy>] [--bin <name>] [--release | --debug] [--target <triple>] [-o <output>] [--emit-c] [--warn-copies]\n  hsy run [<file.hsy>] [--bin <name>] [--release | --debug] [--warn-copies] [-- <words for the program>...]\n  hsy test [<file.hsy>] [<part of a test name>]\n  hsy cache clean [<days>]\n  hsy lsp\n  hsy --version\n\n  Without a file, hsy builds the project whose hesychia.toml is in this folder or above,\n  for each target of its [settings] targets (the host by default), and each of its\n  [[bin]] binaries (src/main.hsy without any).\n\n  `hsy add`, `remove` and `update` change the project's dependencies, in hesychia.toml\n  and hesychia.lock; `hsy list` shows them. `hsy run` gives the program the variables of\n  the project's .env.\n\n  `hsy run` keeps the programs it builds in a cache, and runs them again while their code\n  is unchanged; `hsy cache clean` removes those unused for <days> days (30 by default, 0\n  for all), which also happens on its own after 30 days.\n\n  --bin          build or run only this [[bin]] of the project\n\n  `hsy lsp` is the language server editors start: errors as you type, hover, go to\n  definition and completion.\n\n  --release      build for speed; `release = true` in [settings] makes it the default of\n                 the project, and --debug builds without optimization all the same\n  --target       build for another machine, such as x86_64-windows-gnu or aarch64-linux-gnu\n  --emit-c       write the program's C and build nothing: a folder with a Makefile, target/c/<name>\n                 (<name>_c for a lone file) or the one -o names; one file when -o ends in .c\n  --warn-copies  show each copy that `managed` code inserts"
 
 @symbol("_setmode")
 priv extern fn c_setmode(fd: i32, mode: i32) -> i32
@@ -85,13 +85,19 @@ manual fn run(args: &vector[str]) -> i32 raises Failure:
         if len(bins) > 1 and parsed.options.output is not None:
             raise Failure(message="`-o` names one binary, but the project has several: use `--bin`")
         const start: time.Instant = time.now()
-        status("Compiling", &input.label)
+        const verb: str = "Emitting C" if parsed.options.emit_c else "Compiling"
+        status(&verb, &input.label)
         for chosen in &bins:
             select(&mut input, chosen)
             check build_targets(&input, &parsed.target, &parsed.options)
-        finished(&start, parsed.options.release)
+        if not parsed.options.emit_c:
+            finished(&start, parsed.options.release)
         return 0
     if command == "run":
+        if parsed.options.emit_c:
+            raise Failure(message="`hsy run` runs the program: use `hsy build --emit-c` to write its C")
+        if parsed.options.output is not None:
+            raise Failure(message="`hsy run` keeps no binary: use `hsy build -o`")
         if parsed.target is not None:
             raise Failure(message="`hsy run` runs on this machine: use `hsy build --target`")
         const chosen: (str, str) = check runnable(&input, &parsed.bin)
@@ -123,7 +129,11 @@ manual fn build_targets(input: &Input, target: &Optional[Platform], options: &Bu
     if len(chosen) > 1 and options.output is not None:
         raise Failure(message="`-o` names one binary, but the project has several targets: use `--target`")
     for platform in &chosen:
-        _ = check build(input, options, platform, len(chosen) == 1)
+        const only: bool = len(chosen) == 1
+        if options.emit_c:
+            status("Wrote", &(check emit(input, options, platform, only)))
+        else:
+            _ = check build(input, options, platform, only)
 
 # The last line of a build: its profile and how long it took.
 manual fn finished(start: &time.Instant, release: bool):
@@ -314,9 +324,7 @@ manual fn env_folder(source: &Optional[str]) -> str raises Failure:
 manual fn build_and_run(input: &Input, options: &BuildOptions, name: &str, words: &vector[str]) -> i32 raises Failure:
     const start: time.Instant = time.now()
     status("Compiling", &input.label)
-    mut checked: BuildOptions = options.copy()
-    checked.emit_c = False
-    const job: CJob = check prepare(input, &checked, &host(), True)
+    const job: CJob = check prepare(input, options, &host(), True)
     # A binary with attached files is built each time: the cache knows only its C.
     mut kept: Optional[str] = None
     if len(input.attach) == 0:

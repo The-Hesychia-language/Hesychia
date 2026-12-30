@@ -2,7 +2,8 @@
 #
 # - `tests/run`: must compile and print their `# expect:` lines, in debug and release
 #   (`# expect-debug:` and `# expect-release:` lines apply to one mode only). Their C must
-#   also pass a strict compile, and with valgrind installed, their debug build must end
+#   also pass a strict compile, in one file, and as a folder, built with its Makefile, whose
+#   program must print the same; and with valgrind installed, their debug build must end
 #   well under it, free all its memory and touch only valid memory; `# no-valgrind:` says why
 #   a program cannot run there.
 # - `tests/fail`: must be rejected with a message holding each `# error:` text.
@@ -11,7 +12,6 @@
 # - `tests/panic`: must compile, then stop at runtime, with their `# stderr:` texts.
 
 import fs
-from io import print
 from check_util import Check, Ran, run_in, hsy, installed, read, write, lines, programs, workspace, program, unix
 
 # The text after `# <key>: ` on each line that has it, for any of `keys`, in order.
@@ -26,7 +26,7 @@ manual fn directives(path: &str, keys: &vector[str]) -> vector[str]:
     return found
 
 manual fn build(c: &mut Check, path: &str, binary: &str, release: bool) -> Ran:
-    mut args: vector[str] = ["build", path.copy(), "-o", binary.copy(), "--emit-c"]
+    mut args: vector[str] = ["build", path.copy(), "-o", binary.copy()]
     if release:
         args.push("--release")
     const here: str = c.root.copy()
@@ -39,6 +39,7 @@ manual fn joined(texts: &vector[str]) -> str:
     return out
 
 manual fn run(c: &mut Check, tmp: &str, valgrind: bool):
+    const folders: bool = installed(c, "make")
     for path in programs(&c.path("tests/run")):
         const stem: str = fs.stem(&path)
         for release in [False, True]:
@@ -50,18 +51,25 @@ manual fn run(c: &mut Check, tmp: &str, valgrind: bool):
             const built: Ran = build(c, &path, &binary, release)
             if not c.expect(built.ok(), &f"{path} ({mode}) does not build:\n{built.err}"):
                 continue
-            clean_c(c, &(binary + ".c"))
+            clean_c(c, &path, &(binary + ".c"), release)
             const here: str = c.root.copy()
             const ran: Ran = run_in(c, &here, &[program(&binary)])
             if not c.expect(ran.ok(), &f"{path} ({mode}) exited with {ran.code}:\n{ran.err}"):
                 continue
             const printed: str = unix(&ran.out)
             c.expect(printed == expected, &f"output of {path} ({mode}):\n--- expected\n{expected}--- printed\n{printed}")
+            if release and folders:
+                same_from_a_folder(c, &path, &(binary + "_c"), &expected)
             if valgrind and not release and len(directives(&path, &["no-valgrind"])) == 0:
                 no_leaks(c, &binary)
 
 # The generated C must also pass a strict compile; unused variables are allowed.
-manual fn clean_c(c: &mut Check, c_file: &str):
+manual fn clean_c(c: &mut Check, path: &str, c_file: &str, release: bool):
+    const root: str = c.root.copy()
+    const profile: str = "--release" if release else "--debug"
+    const emitted: Ran = hsy(c, &root, &["build", path.copy(), "--emit-c", "-o", c_file.copy(), profile])
+    if not c.expect(emitted.ok(), &f"the C of {path} is not written:\n{emitted.err}"):
+        return
     const object: str = c_file.byte_slice(0, byte_len(c_file) - 2) + ".o"
     mut words: vector[str] = ["cc", "-std=c11", "-fopenmp-simd", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable", "-c", "-o", object.copy()]
     if read(c_file).contains("__asm__ volatile"):
@@ -70,6 +78,18 @@ manual fn clean_c(c: &mut Check, c_file: &str):
     const here: str = c.root.copy()
     const ran: Ran = run_in(c, &here, &words)
     c.expect(ran.ok(), &f"the C of {c_file} has warnings:\n{ran.err}")
+
+# The C written as a folder, built with its Makefile, makes a program that prints the same.
+manual fn same_from_a_folder(c: &mut Check, path: &str, folder: &str, expected: &str):
+    const here: str = c.root.copy()
+    const emitted: Ran = hsy(c, &here, &["build", path.copy(), "--emit-c", "--release", "-o", folder.copy()])
+    if not c.expect(emitted.ok(), &f"the C folder of {path} is not written:\n{emitted.err}"):
+        return
+    const made: Ran = run_in(c, &here, &["make", "-s", "-C", folder.copy(), "NAME=made"])
+    if not c.expect(made.ok(), &f"the C folder of {path} does not build:\n{made.err}"):
+        return
+    const ran: Ran = run_in(c, &here, &[program(&fs.join(folder, "made"))])
+    c.expect(ran.ok() and unix(&ran.out) == expected, &f"output of {path}, built from its C folder:\n{ran.out}{ran.err}")
 
 # How long a program may take under valgrind, in seconds.
 comptime VALGRIND_TIME: i64 = 300

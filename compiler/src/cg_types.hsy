@@ -289,15 +289,15 @@ manual fn aggregate_name(r: &mut TypeRegistry, ty: &Type) -> str:
         case Kind.Struct:
             const module: size = r.table.structs[ty.id].module
             if ty.name.find("[") is not None:
-                name = f"hsy_m{module}_{ty.name.split("[")[0]}__{ty.id}"
+                name = r.table.c_name(module, &f"{ty.name.split("[")[0]}__{ty.id}")
             else:
-                name = f"hsy_m{module}_{ty.name}"
+                name = r.table.c_name(module, &ty.name)
         case Kind.Enum:
             const module: size = r.table.enums[ty.id].module
             if ty.name.find("[") is not None:
-                name = f"hsy_m{module}_{ty.name.split("[")[0]}__e{ty.id}"
+                name = r.table.c_name(module, &f"{ty.name.split("[")[0]}__e{ty.id}")
             else:
-                name = f"hsy_m{module}_{ty.name}"
+                name = r.table.c_name(module, &ty.name)
         case Kind.Tuple:
             name = f"hsy_tuple_{count}"
         case Kind.Optional:
@@ -483,7 +483,8 @@ manual fn variant_fields(r: &TypeRegistry, id: size, index: size) -> vector[(str
 manual fn variant_name(r: &TypeRegistry, id: size, index: size) -> str:
     return r.table.enums[id].variants[index].name.copy()
 
-manual fn render(r: &TypeRegistry) -> str:
+# The types, then each part of the runtime the program uses, by name.
+manual fn render(r: &TypeRegistry) -> vector[(str, str)]:
     mut threads: str = ""
     if r.uses_scope:
         threads = runtime_scope_header()
@@ -500,58 +501,59 @@ manual fn render(r: &TypeRegistry) -> str:
         header += runtime_shared_header()
     else:
         header += "#define HSY_THREAD_END() ((void)0)\n#define HSY_HELD(from, size) ((void)0)\n#define HSY_REPLACED(from, size) ((void)0)\n"
-    mut out: str = f"{header}{r.forwards}\n{r.definitions}{r.blocks}"
+    mut types: str = f"{header}{r.forwards}\n{r.definitions}{r.blocks}"
     const handler: Optional[str] = r.panic_handler.copy()
     if handler is not None:
-        out += f"#define HSY_PANIC_HANDLER {handler}\nHSY_UNUSED static void {handler}(hsy_str* message);\n\n"
+        types += f"#define HSY_PANIC_HANDLER {handler}\nHSY_UNUSED static void {handler}(hsy_str* message);\n\n"
+    mut out: vector[(str, str)] = [("types", types)]
     if r.uses_alloc:
-        out += runtime_alloc()
+        out.push(("alloc", runtime_alloc()))
     if r.uses_deep:
-        out += runtime_deep()
+        out.push(("deep", runtime_deep()))
     if r.uses_shared:
-        out += runtime_shared()
+        out.push(("shared", runtime_shared()))
     if r.uses_channels:
-        out += runtime_channel()
+        out.push(("channel", runtime_channel()))
     if r.uses_handles:
-        out += runtime_thread()
+        out.push(("thread", runtime_thread()))
     if r.uses_scope:
-        out += runtime_scope()
+        out.push(("scope", runtime_scope()))
     if r.uses_parallel:
-        out += runtime_parallel()
+        out.push(("parallel", runtime_parallel()))
     if r.uses_select:
-        out += runtime_select()
+        out.push(("select", runtime_select()))
     if r.uses_str:
-        out += runtime_str()
+        out.push(("str", runtime_str()))
     if r.uses_case:
-        out += runtime_case()
+        out.push(("case", runtime_case()))
     if r.uses_arena:
-        out += runtime_arena()
+        out.push(("arena", runtime_arena()))
     if r.uses_map:
-        out += runtime_map()
+        out.push(("map", runtime_map()))
     if r.uses_process:
-        out += runtime_process()
+        out.push(("process", runtime_process()))
     if r.uses_term:
-        out += runtime_term()
+        out.push(("term", runtime_term()))
     if r.uses_gpu:
-        out += runtime_gpu()
+        out.push(("gpu", runtime_gpu()))
     if r.uses_dots:
-        out += runtime_dots()
+        out.push(("dots", runtime_dots()))
     if r.uses_pairs:
-        out += runtime_pairs()
+        out.push(("pairs", runtime_pairs()))
     if r.uses_crypto:
-        out += runtime_crypto()
+        out.push(("crypto", runtime_crypto()))
     if r.uses_archive:
-        out += runtime_archive()
+        out.push(("archive", runtime_archive()))
     if r.uses_access:
-        out += runtime_access()
+        out.push(("access", runtime_access()))
     if r.uses_sandbox:
-        out += runtime_sandbox()
+        out.push(("sandbox", runtime_sandbox()))
     if r.uses_net:
-        out += runtime_net()
+        out.push(("net", runtime_net()))
         if r.uses_tls:
-            out += runtime_tls()
+            out.push(("tls", runtime_tls()))
     elif r.uses_str:
-        out += runtime_conn_stub()
+        out.push(("conn_stub", runtime_conn_stub()))
     return out
 
 # Drop, copy, equality and vector functions; they may call user functions, so they come after
