@@ -1,0 +1,27 @@
+# Dotted keys and headers nest tables as braces do, up to the same depth.
+from io import print
+import toml
+
+managed fn dotted(n: i64) -> str:
+    return ".".join(["a" for _ in range(n)])
+
+managed fn read(text: str):
+    try:
+        value = toml.parse(text)
+        print(f"{len(toml.to_text(value)) > 0}")
+    except toml.TomlError as e:
+        print(e.reason)
+
+managed fn main():
+    read(dotted(200) + " = 1")
+    read(dotted(20000) + " = 1")
+    read("[" + dotted(200) + "]\nb = 1")
+    read("[" + dotted(20000) + "]")
+    read("[" + dotted(200) + "]\n" + dotted(200) + " = 1")
+    read("x = { " + dotted(200) + " = { " + dotted(200) + " = 1 } }")
+# expect: True
+# expect: values nested too deeply
+# expect: True
+# expect: values nested too deeply
+# expect: values nested too deeply
+# expect: values nested too deeply

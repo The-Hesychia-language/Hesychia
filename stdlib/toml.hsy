@@ -374,8 +374,12 @@ priv manual fn read_escape(s: &mut Scanner, out: &mut vector[u8]) raises TomlErr
     else:
         raise error(s, at, "an unknown escape")
 
+# How deep values nest at most, through arrays, tables, headers and dotted keys: reading, copying and
+# writing them go down as far.
+priv comptime DEEPEST: size = 256
+
 priv manual fn read_value(s: &mut Scanner, depth: size) -> Value raises TomlError:
-    if depth > 256:
+    if depth > DEEPEST:
         raise error(s, s.mark(), "values nested too deeply")
     if s.next_is("\"\"\""):
         return Value.Text(check read_multiline_basic(s))
@@ -438,13 +442,17 @@ priv manual fn read_pair(s: &mut Scanner, tree: &mut Tree, base: &str, depth: si
     skip_blank(s)
     if at_line_end(s):
         raise error(s, s.mark(), "expected a value")
-    const value: Value = check read_value(s, depth)
+    # `a.b.c = 1` nests as many tables as `{ a = { b = { c = 1 } } }`.
+    const below: size = depth + len(keys) - 1
+    if below > DEEPEST:
+        raise error(s, at, "values nested too deeply")
+    const value: Value = check read_value(s, below)
     const refused: Optional[str] = tree.assign(base, &keys, value)
     if refused is not None:
         raise error(s, at, &refused)
 
-# `[a.b]` or `[[a.b]]`: the table the next pairs go into.
-priv manual fn read_header(s: &mut Scanner, tree: &mut Tree) -> str raises TomlError:
+# `[a.b]` or `[[a.b]]`: the table the next pairs go into, and how deep it is.
+priv manual fn read_header(s: &mut Scanner, tree: &mut Tree) -> (str, size) raises TomlError:
     const at: size = s.mark()
     const array: bool = s.eat("[[")
     if not array:
@@ -454,16 +462,18 @@ priv manual fn read_header(s: &mut Scanner, tree: &mut Tree) -> str raises TomlE
         raise error(s, s.mark(), "expected `]]`")
     if not array and not s.eat("]"):
         raise error(s, s.mark(), "expected `]`")
+    if len(keys) > DEEPEST:
+        raise error(s, at, "values nested too deeply")
     const (path, refused): (str, Optional[str]) = tree.open(&keys, array)
     if refused is not None:
         raise error(s, at, &refused)
-    return path
+    return (path, len(keys))
 
 # The whole text: pairs, then tables under their headers.
 priv manual fn read_document(text: &str) -> Value raises TomlError:
     mut s: Scanner = scan.over(text)
     mut tree: Tree = new_tree()
-    mut current: str = ""
+    mut current: (str, size) = ("", 0)
     while True:
         skip_blank(&mut s)
         if s.at_end():
@@ -473,7 +483,7 @@ priv manual fn read_document(text: &str) -> Value raises TomlError:
         elif s.next_is("["):
             current = check read_header(&mut s, &mut tree)
         elif not s.next_is("\n") and not s.next_is("\r\n"):
-            check read_pair(&mut s, &mut tree, &current, 0)
+            check read_pair(&mut s, &mut tree, &current[0], current[1])
         check end_line(&mut s)
 
 # --- numbers and dates -------------------------------------------------------------------
