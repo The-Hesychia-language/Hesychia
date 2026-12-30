@@ -154,7 +154,7 @@ manual fn large_locals_go_to_the_heap(c: &mut Check):
     const dir: str = workspace(c, "projects/heap")
     write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"heap\"\n\n[settings]\nheap_threshold = 16\n")
     write(&fs.join(&dir, "src/main.hsy"), "from io import print\n\nmanaged struct Big:\n    a: i64\n    b: i64\n    c: i64\n\nmanaged fn total(big: Big) -> i64:\n    return big.a + big.b + big.c\n\nmanaged fn main():\n    big = Big(a=1, b=2, c=3)\n    big.b = 20\n    print(f\"{total(big)} {big}\")\n    big = Big(a=0, b=0, c=7)\n    print(f\"{big.c}\")\n")
-    const built: Ran = hsy(c, &dir, &["build", "--emit-c", "-o", "target/heap"])
+    const built: Ran = hsy(c, &dir, &["build", "--emit-c", "-o", "target/heap.c"])
     if not c.expect(built.ok(), &f"the heap project does not build:\n{built.err}"):
         return
     c.expect(read(&fs.join(&dir, "target/heap.c")).contains("hsy_alloc(sizeof("), "the variable is not on the heap")
@@ -368,21 +368,70 @@ manual fn check_projects(c: &mut Check):
     attached_files(c)
     a_library_is_tested(c)
     a_refused_enum_keeps_its_c(c)
+    the_c_folder_follows_the_project(c)
+    unused_imports_are_told(c)
     a_package_offers_names_of_its_modules(c)
     constants_are_made_from_imported_ones(c)
 
 # An enum that names a case twice is refused; `--emit-c` still writes the C, with a warning above
-# the enum, and builds no program.
+# the enum.
 manual fn a_refused_enum_keeps_its_c(c: &mut Check):
     const dir: str = workspace(c, "projects/refused_enum")
     const said: str = "error: case `Circle` is defined twice in `Shape`"
     write(&fs.join(&dir, "main.hsy"), "from io import print\n\nmanual enum Shape:\n    Circle(radius: f64)\n    Square\n    Circle(width: i32)\n\nmanual fn main():\n    const s: Shape = Shape.Circle(1.0)\n    print(f\"{s}\")\n")
     const refused: Ran = hsy(c, &dir, &["build", "main.hsy", "-o", "out"])
     c.expect(not refused.ok() and refused.err.contains(&said) and not fs.exists(&fs.join(&dir, "out.c")), &f"a case defined twice gave:\n{refused.err}")
-    const kept: Ran = hsy(c, &dir, &["build", "main.hsy", "-o", "out", "--emit-c"])
-    c.expect(not kept.ok() and kept.err.contains(&said) and not fs.exists(&program(&fs.join(&dir, "out"))), &f"a case defined twice, with --emit-c, gave:\n{kept.err}")
+    const kept: Ran = hsy(c, &dir, &["build", "main.hsy", "-o", "out.c", "--emit-c"])
+    c.expect(not kept.ok() and kept.err.contains(&said), &f"a case defined twice, with --emit-c, gave:\n{kept.err}")
     const code: str = unix(&read(&fs.join(&dir, "out.c")))
-    c.expect(code.contains("both named `Circle`: only the first can be reached.\n   Give each its own name in the Hesychia source. */\nstruct hsy_m0_Shape {"), "the C has no warning above the enum")
+    c.expect(code.contains("both named `Circle`: only the first can be reached.\n   Give each its own name in the Hesychia source. */\nstruct main__Shape {"), "the C has no warning above the enum")
+
+# `--emit-c` writes a folder with the project's modules in `src/`, its dependency in `lib/`, and
+# builds nothing; it replaces its own folder, and no other. `hsy run` takes neither it nor `-o`.
+manual fn the_c_folder_follows_the_project(c: &mut Check):
+    const dir: str = workspace(c, "projects/c_folder")
+    library(&fs.join(&dir, "numbers"), "numbers", "managed fn double(x: i64) -> i64:\n    return x * 2\n")
+    const app: str = fs.join(&dir, "app")
+    write(&fs.join(&app, "hesychia.toml"), "[project]\nname = \"app\"\n\n[dependencies]\nnumbers = { path = \"../numbers\" }\n")
+    write(&fs.join(&app, "src/main.hsy"), "from io import print\nimport numbers\nfrom store.item import price\n\nmanaged fn main():\n    print(f\"{numbers.double(price())}\")\n")
+    write(&fs.join(&app, "src/store/item.hsy"), "managed fn price() -> i64:\n    return half() * 2\n\nmanaged fn half() -> i64:\n    return 21\n")
+    const emitted: Ran = hsy(c, &app, &["build", "--emit-c"])
+    c.expect(emitted.ok(), &f"--emit-c failed:\n{emitted.err}")
+    const folder: str = fs.join(&app, "target/c/app")
+    for file in ["Makefile", "src/main.c", "src/store/item.c", "include/app/store/item.h", "lib/numbers/lib.c", "include/numbers/lib.h", "lib/std/io.c", "include/hsy/hsy.h", "lib/hsy/base.c"]:
+        c.expect(fs.exists(&fs.join(&folder, &file)), &f"the C folder has no {file}")
+    c.expect(not fs.exists(&fs.join(&app, "target/debug")), "--emit-c built the program")
+    const header: str = read(&fs.join(&folder, "include/app/store/item.h"))
+    c.expect(header.contains("_price(void);") and not header.contains("_half"), &f"the header shows what other files use:\n{header}")
+    if installed(c, "make"):
+        const made: Ran = run_in(c, &folder, &["make", "-s"])
+        c.expect(made.ok(), &f"the C folder does not build:\n{made.err}")
+        c.expect(printed(c, &run_in(c, &folder, &[program("./app")])) == "84\n", "the program built from the C folder")
+    # A module gone leaves nothing behind.
+    write(&fs.join(&app, "src/main.hsy"), "from io import print\nimport numbers\n\nmanaged fn main():\n    print(f\"{numbers.double(1)}\")\n")
+    c.expect(hsy(c, &app, &["build", "--emit-c"]).ok() and not fs.exists(&fs.join(&folder, "src/store")), "an old file stays in the C folder")
+    write(&fs.join(&app, "mine/src/kept.c"), "int kept;\n")
+    const refused: Ran = hsy(c, &app, &["build", "--emit-c", "-o", "mine"])
+    c.expect(not refused.ok() and refused.err.contains("did not write") and fs.exists(&fs.join(&app, "mine/src/kept.c")), &f"--emit-c in another folder:\n{refused.err}")
+    for options in ["--emit-c", "-o x"]:
+        const ran: Ran = hsy(c, &app, &(f"run {options}".split(" ")))
+        c.expect(not ran.ok() and ran.err.contains("use `hsy build"), &f"hsy run {options}:\n{ran.err}")
+
+# An import never used is a warning, once each; not the module of a `@panic_handler`, nor what a
+# library takes from its own modules for others to find.
+manual fn unused_imports_are_told(c: &mut Check):
+    const dir: str = workspace(c, "projects/unused_imports")
+    write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"app\"\n")
+    write(&fs.join(&dir, "src/main.hsy"), "from io import print, stderr as err\nimport fs\nimport math as _m\nfrom offsec import cyclic\nimport stop\nfrom shapes import side, other\nimport shapes\n\nmanaged fn main():\n    print(f\"{f\"{side()}\"}\")\n")
+    write(&fs.join(&dir, "src/shapes.hsy"), "from parts import side, other\nimport json\n")
+    write(&fs.join(&dir, "src/parts.hsy"), "managed fn side() -> i64:\n    return 1\n\nmanaged fn other() -> i64:\n    return 2\n")
+    write(&fs.join(&dir, "src/stop.hsy"), "@panic_handler\nmanual fn stop(_message: &str):\n    pass\n")
+    const built: Ran = hsy(c, &dir, &["build"])
+    mut told: vector[str] = []
+    for line in unix(&built.err).split("\n"):
+        if line.starts_with("warning: "):
+            told.push(line)
+    c.expect(built.ok() and " ".join(&told) == "warning: unused import `err` warning: unused import `fs` warning: unused import `cyclic` warning: unused import `other` warning: unused import `shapes` warning: unused import `json`", &f"unused imports:\n{built.err}")
 
 # `hsy test` runs the tests of a package without a program, those of `src/` and of `tests/`.
 manual fn a_library_is_tested(c: &mut Check):

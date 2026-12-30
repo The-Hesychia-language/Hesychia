@@ -18,7 +18,7 @@ from tables import closest_variant, Where, RefTarget, note_ref, ref_item, here_a
 from diag import Diagnostic
 from lowered import Lowered, LoweredItem
 from lower import Rewrites, no_rewrites, empty_lowered, copy_fn, copy_global, copy_extern
-from signer import resolve_mut, home, make, check_binding_mode, called, instantiate, instantiate_enum, satisfies, fn_c_name, generic_params
+from signer import resolve_mut, home, make, check_binding_mode, called, instantiate, instantiate_enum, satisfies, generic_params
 
 # Where the checker stops: what it meets that is not ported yet.
 manual struct Unsupported:
@@ -533,7 +533,7 @@ manual fn check_methods(tables: &mut Tables, c: &mut Checker, methods: &vector[F
     c.self_type = None
 
 manual fn check_method_body(tables: &mut Tables, c: &mut Checker, m: &FnDecl, name: &str) raises Located | Unsupported:
-    const c_name: str = f"hsy_m{c.module}_{name}_{m.name}"
+    const c_name: str = tables.types.method_c_name(c.module, name, &m.name)
     mut index: Optional[size] = None
     for i in range(len(tables.fns)):
         if tables.fns[i].c_name == c_name:
@@ -3989,7 +3989,7 @@ manual fn check_call(tables: &mut Tables, c: &mut Checker, id: ExprId, owned exp
     match symbol:
         case Symbol.Fn(index):
             note_fn(tables, span, &callee, index)
-            check check_sys_call(c, &callee, &tables.fns[index].c_name, span)
+            check check_sys_call(tables, c, &callee, &tables.fns[index].c_name, span)
             if len(tables.fns[index].generics) > 0:
                 return check check_generic_call(tables, c, id, &callee, index, &type_args, &args, span, None)
             return check check_fn_call(tables, c, id, &callee, index, &args, span, None)
@@ -4354,10 +4354,10 @@ manual fn check_conversion(tables: &mut Tables, c: &mut Checker, call: ExprId, o
     return target
 
 # `sys_read` and the other system calls of the standard library are `manual` code.
-manual fn check_sys_call(c: &Checker, callee: &str, c_name: &str, span: Span) raises Located:
+manual fn check_sys_call(tables: &Tables, c: &Checker, callee: &str, c_name: &str, span: Span) raises Located:
     if c.is_managed and callee.starts_with("sys_") and c_name.find("_sys_") is not None:
         for m in range(len(c.stdlib)):
-            if c.stdlib[m] and c_name.starts_with(f"hsy_m{m}_"):
+            if c.stdlib[m] and c_name == tables.types.c_name(m, callee):
                 raise error(c.file, span, f"`{callee}` is for `manual` code", "move the call into a `manual` function")
 
 # Checks the arguments of a call to the function `index`. `pre` is the receiver of a method,
@@ -4367,7 +4367,7 @@ manual fn check_fn_call(tables: &mut Tables, c: &mut Checker, call: ExprId, call
     note_fn(tables, span, callee, index)
     note_param_names(tables, c, index, args)
     const sig: FnSig = tables.fns[index].copy()
-    check check_sys_call(c, callee, &sig.c_name, span)
+    check check_sys_call(tables, c, callee, &sig.c_name, span)
     if len(sig.generics) > 0:
         return check check_generic_call(tables, c, call, callee, index, &[], args, span, pre)
     called(tables, index)
@@ -5128,7 +5128,7 @@ manual fn check_module_call(tables: &mut Tables, c: &mut Checker, call: ExprId, 
             # Without type arguments, it is read as a plain call first.
             if not generic:
                 note_fn(tables, span, name, index)
-            check check_sys_call(c, name, &tables.fns[index].c_name, span)
+            check check_sys_call(tables, c, name, &tables.fns[index].c_name, span)
             if generic or len(tables.fns[index].generics) > 0:
                 return check check_generic_call(tables, c, call, name, index, type_args, args, span, None)
             return check check_fn_call(tables, c, call, name, index, args, span, None)
@@ -6883,7 +6883,7 @@ manual fn instance(tables: &mut Tables, c: &mut Checker, index: size, bindings: 
     errors = each_error(&errors)
     mut c_name: str = ""
     if concrete:
-        c_name = fn_c_name(module, &name)
+        c_name = tables.types.c_name(module, &name)
     tables.fns.push(FnSig(params=params, ret=ret, errors=errors, generics=[], values=[], variadic=False, c_name=c_name, receiver=generic.receiver))
     const sig: size = len(tables.fns) - 1
     c.instances.push((index, types, sig))
@@ -7437,7 +7437,7 @@ manual fn check_lambda(tables: &mut Tables, c: &mut Checker, id: ExprId, borrowe
         raise u
     leave(c, &outer, depth, True)
     c.lambdas += 1
-    rewrite(c, id, ExprKind.LambdaOf(lowered, params.copy(), written_ret, body, f"hsy_m{c.module}_lambda_{c.lambdas}"))
+    rewrite(c, id, ExprKind.LambdaOf(lowered, params.copy(), written_ret, body, tables.types.c_name(c.module, &f"lambda_{c.lambdas}")))
     types.push(raising(&ret, &raised))
     const function: Type = typed(Kind.Fn, types)
     if borrowed:
@@ -7544,7 +7544,7 @@ manual fn check_nested_with(tables: &mut Tables, c: &mut Checker, name: &str, ca
     mut inside: vector[(size, str, bool)] = []
     const lowered: vector[Capture] = lowered_captures(c, captures)
     c.lambdas += 1
-    const c_name: str = f"hsy_m{c.module}_{name}_nested_{c.lambdas}"
+    const c_name: str = tables.types.c_name(c.module, &f"{name}_nested_{c.lambdas}")
     const depth: size = len(c.scopes)
     const outer: Outer = enter(c, ret.copy(), name.copy(), True)
     c.errors = raised.copy()

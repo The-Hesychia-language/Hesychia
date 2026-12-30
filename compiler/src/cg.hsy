@@ -89,10 +89,26 @@ manual struct Emitter:
     # The variables of the function being written that own the `shared` values read through before
     # any variable holds them, `find(5).name`: declared first in it, released when it ends.
     keepers: str
+    # Where the C of each module ends, in the order it is written.
+    cuts: vector[Cut]
 
-manual fn generate(owned modules: vector[Lowered], owned table: TypeTable, owned signatures: dict[str, Signature], owned panic_handler: Optional[str], owned options: Options) -> str:
+# A piece of the program's C: the module it was written for, or the part of the runtime `name`.
+# The pieces, one after the other, are the program in one file.
+manual struct CPart:
+    module: Optional[size]
+    name: str
+    text: str
+
+# Where the C written for `module` ends in `Emitter.out` and in `Emitter.lambdas`; for no module,
+# what starts the program.
+manual struct Cut:
+    module: Optional[size]
+    out: size
+    lambdas: size
+
+manual fn generate(owned modules: vector[Lowered], owned table: TypeTable, owned signatures: dict[str, Signature], owned panic_handler: Optional[str], owned options: Options) -> vector[CPart]:
     const guarded: bool = has_shared(&modules)
-    mut e: Emitter = Emitter(out="", indent=0, temps=0, helpers=no_helpers(), types=new_registry(table, panic_handler), tracks_where=False, scopes=[], borrowed_match=[], pinned_match=[], guarded=guarded, signatures=signatures, fn_ret=simple(Kind.Void), fn_raises=[], fn_level=Level.Manual, tries=[], lambdas="", options=options, modules=modules, m=0, file=0, unchecked=[], unchecked_at=[], steady=[], facts=[], keepers="")
+    mut e: Emitter = Emitter(out="", indent=0, temps=0, helpers=no_helpers(), types=new_registry(table, panic_handler), tracks_where=False, scopes=[], borrowed_match=[], pinned_match=[], guarded=guarded, signatures=signatures, fn_ret=simple(Kind.Void), fn_raises=[], fn_level=Level.Manual, tries=[], lambdas="", options=options, modules=modules, m=0, file=0, unchecked=[], unchecked_at=[], steady=[], facts=[], keepers="", cuts=[])
     return emit_program(&mut e)
 
 # --- reading the checked program ---
@@ -127,14 +143,9 @@ manual fn set_node(e: &mut Emitter, id: ExprId, owned kind: ExprKind):
 manual fn add_stmt_node(e: &mut Emitter, owned kind: StmtKind, span: Span) -> StmtId:
     return e.modules[e.m].ast.add_stmt(kind, span)
 
-manual fn fn_c_name(module: size, name: &str) -> str:
-    return f"hsy_m{module}_{name}"
-
-manual fn method_c_name(module: size, owner: &str, name: &str) -> str:
-    return f"hsy_m{module}_{owner}_{name}"
-
-manual fn global_c_name(module: size, name: &str) -> str:
-    return f"hsy_g{module}_{name}"
+# A module constant among the names of what a program reaches, where a function goes by its C name.
+manual fn global_key(module: size, name: &str) -> str:
+    return f"{module} {name}"
 
 # --- writing ---
 
@@ -166,20 +177,20 @@ manual struct Body:
 # Keeps the arguments for `os.args()`, and makes the module constants.
 comptime ARGS: str = "hsy_argc = argc;\n    hsy_argv = argv;\n    hsy_hash_start();\n    hsy_init_globals();\n    "
 
-manual fn emit_program(e: &mut Emitter) -> str:
+manual fn emit_program(e: &mut Emitter) -> vector[CPart]:
     # Operators the generated code calls by itself; `c[k]`, `x in c` and the like are calls in
     # the program already. Each such method waits for its struct to be used.
     mut waiting: dict[str, str] = dict[str, str]()
     const table: TypeTable = e.types.table.copy()
     for id in range(len(table.structs)):
         const s_name: str = table.structs[id].name.copy()
-        const owner: str = owner_of(table.structs[id].module, &s_name, id)
+        const owner: str = owner_of(&table, table.structs[id].module, &s_name, id)
         for key in table.structs[id].operators.keys():
             if implicit(&key):
                 waiting[table.structs[id].operators[key].copy()] = owner.copy()
     for id in range(len(table.enums)):
         const e_name: str = table.enums[id].name.copy()
-        const owner: str = owner_of(table.enums[id].module, &e_name, id)
+        const owner: str = owner_of(&table, table.enums[id].module, &e_name, id)
         for key in table.enums[id].operators.keys():
             if implicit(&key):
                 waiting[table.enums[id].operators[key].copy()] = owner.copy()
@@ -191,11 +202,11 @@ manual fn emit_program(e: &mut Emitter) -> str:
         roots.push(handler.copy())
     const graph: dict[str, vector[str]] = call_graph(e)
     # Everything any of them may need: the externs and module constants to declare.
-    const used: set[str] = reachable(&graph, &roots)
+    const used: set[str] = reachable(e, &graph, &roots)
     mut from_roots: vector[str] = []
     if handler is not None:
         from_roots.push(handler.copy())
-    const from_main: set[str] = reachable(&graph, &from_roots)
+    const from_main: set[str] = reachable(e, &graph, &from_roots)
     mut deferred: vector[Body] = []
     mut bodies: vector[Body] = []
     const listed1: vector[Body] = functions(e, &used)
@@ -206,8 +217,10 @@ manual fn emit_program(e: &mut Emitter) -> str:
             bodies.push(body.copy())
     for body in &bodies:
         emit_fn(e, body)
-    const globals: str = emit_globals(e, &used)
+        cut(e, body.module)
+    const globals: vector[CPart] = emit_globals(e, &used)
     const entry: str = c_main(e)
+    cut(e, None)
     mut written: set[str] = set[str]()
     for body in &bodies:
         written.add(body.c_name.copy())
@@ -224,6 +237,7 @@ manual fn emit_program(e: &mut Emitter) -> str:
             break
         for body in &ready:
             emit_fn(e, body)
+            cut(e, body.module)
             written.add(body.c_name.copy())
         mut names: vector[str] = []
         for body in &ready:
@@ -236,6 +250,7 @@ manual fn emit_program(e: &mut Emitter) -> str:
                 more.push(body.copy())
         for body in &more:
             emit_fn(e, body)
+            cut(e, body.module)
             written.add(body.c_name.copy())
         for body in &ready:
             bodies.push(body.copy())
@@ -250,15 +265,40 @@ manual fn emit_program(e: &mut Emitter) -> str:
         for item in &e.modules[index].items:
             match item:
                 case LoweredItem.Global(g):
-                    const global: str = global_c_name(index, &g.name)
+                    const global: str = global_key(index, &g.name)
                     if global in used:
                         kept.push(global)
                 case _:
                     pass
     const needed: set[str] = reachable_from(&graph, kept)
-    const declarations: str = emit_declarations(e, &bodies, &needed)
-    const panic_code: str = panic_definition(e)
-    return embed("../../runtime/prelude.c") + render(&e.types) + render_helpers(&e.helpers) + declarations + globals + "\n" + render_functions(&e.types) + e.lambdas + e.out + entry + panic_code
+    const declarations: vector[CPart] = emit_declarations(e, &bodies, &needed)
+    mut parts: vector[CPart] = [runtime_part("base", embed("../../runtime/prelude.c"))]
+    const rendered: vector[(str, str)] = render(&e.types)
+    for each in &rendered:
+        parts.push(runtime_part(&each[0], each[1].copy()))
+    parts.push(runtime_part("checks", render_helpers(&e.helpers)))
+    parts.extend(declarations)
+    parts.extend(globals)
+    parts.push(runtime_part("values", "\n" + render_functions(&e.types)))
+    mut done: size = 0
+    for each in &e.cuts:
+        parts.push(CPart(module=each.module, name="start", text=e.lambdas.byte_slice(done, each.lambdas)))
+        done = each.lambdas
+    done = 0
+    for each in &e.cuts:
+        parts.push(CPart(module=each.module, name="start", text=e.out.byte_slice(done, each.out)))
+        done = each.out
+    # C's `main` stands with the program's own.
+    parts.push(CPart(module=0, name="", text=entry))
+    parts.push(runtime_part("start", panic_definition(e)))
+    return parts
+
+manual fn runtime_part(name: &str, owned text: str) -> CPart:
+    return CPart(module=None, name=name.copy(), text=text)
+
+# What was written since the last cut is for `module`.
+manual fn cut(e: &mut Emitter, module: Optional[size]):
+    e.cuts.push(Cut(module=module, out=byte_len(e.out), lambdas=byte_len(e.lambdas)))
 
 manual fn implicit(operator: &str) -> bool:
     for each in "add sub mul div mod equal compare show drop".split(" "):
@@ -268,12 +308,12 @@ manual fn implicit(operator: &str) -> bool:
 
 # As the type registry names a struct: `Pair[i32]` by its template and id. An enum made from a
 # template is named so too.
-manual fn owner_of(module: size, name: &str, id: size) -> str:
+manual fn owner_of(table: &TypeTable, module: size, name: &str, id: size) -> str:
     const at: Optional[size] = name.find("[")
     if at is None:
-        return f"hsy_m{module}_{name}"
+        return table.c_name(module, name)
     const base: str = name.byte_slice(0, at)
-    return f"hsy_m{module}_{base}__{id}"
+    return table.c_name(module, &f"{base}__{id}")
 
 # Every used function and method with a body, by C name, in source order.
 manual fn functions(e: &Emitter, used: &set[str]) -> vector[Body]:
@@ -282,12 +322,12 @@ manual fn functions(e: &Emitter, used: &set[str]) -> vector[Body]:
         for item in &e.modules[index].items:
             match item:
                 case LoweredItem.Fn(f):
-                    const c_name: str = fn_c_name(index, &f.name)
+                    const c_name: str = e.types.table.c_name(index, &f.name)
                     if c_name in used:
                         out.push(Body(module=index, c_name=c_name, decl=f.copy()))
                 case LoweredItem.Methods(owner, decls):
                     for m in decls:
-                        const c_name: str = method_c_name(index, &owner, &m.name)
+                        const c_name: str = e.types.table.method_c_name(index, &owner, &m.name)
                         if c_name in used:
                             out.push(Body(module=index, c_name=c_name, decl=m.copy()))
                 case _:
@@ -296,8 +336,8 @@ manual fn functions(e: &Emitter, used: &set[str]) -> vector[Body]:
 
 # The used module constants, and the function that makes them before `main`, in the order
 # modules were loaded backwards: a module's imports come first.
-manual fn emit_globals(e: &mut Emitter, used: &set[str]) -> str:
-    mut statics: str = ""
+manual fn emit_globals(e: &mut Emitter, used: &set[str]) -> vector[CPart]:
+    mut statics: vector[CPart] = []
     line(e, "static void hsy_init_globals(void) {")
     e.indent += 1
     mut index: size = len(e.modules)
@@ -307,10 +347,11 @@ manual fn emit_globals(e: &mut Emitter, used: &set[str]) -> str:
         for item in &items:
             match item:
                 case LoweredItem.Global(g):
-                    if global_c_name(index, &g.name) in used:
-                        const c_name: str = global_c_name(index, &c_ident(&g.name))
+                    if global_key(index, &g.name) in used:
+                        const c_name: str = e.types.table.c_name(index, &c_ident(&g.name))
                         e.m = index
-                        statics += f"static {c_type(&mut e.types, &ety(e, g.value))} {c_name};\n"
+                        const ty: str = c_type(&mut e.types, &ety(e, g.value))
+                        statics.push(CPart(module=index, name="", text=f"static {ty} {c_name};\n"))
                         const value: str = emit_expr(e, g.value)
                         line(e, &f"{c_name} = {value};")
                 case _:
@@ -320,8 +361,8 @@ manual fn emit_globals(e: &mut Emitter, used: &set[str]) -> str:
     return statics
 
 # Prototypes for the used functions, and one declaration per distinct used extern.
-manual fn emit_declarations(e: &mut Emitter, bodies: &vector[Body], used: &set[str]) -> str:
-    mut out: str = ""
+manual fn emit_declarations(e: &mut Emitter, bodies: &vector[Body], used: &set[str]) -> vector[CPart]:
+    mut out: vector[CPart] = []
     mut externs: set[str] = set[str]()
     for index in range(len(e.modules)):
         const items: vector[LoweredItem] = e.modules[index].items.copy()
@@ -358,11 +399,11 @@ manual fn emit_declarations(e: &mut Emitter, bodies: &vector[Body], used: &set[s
                             e.types.uses_access = True
                         if x.symbol.starts_with("hsy_sandbox_"):
                             e.types.uses_sandbox = True
-                        out += extern_declaration(e, &x)
+                        out.push(CPart(module=index, name="", text=extern_declaration(e, &x)))
                 case _:
                     pass
     for body in bodies:
-        out += fn_header(e, &body.c_name, &body.decl) + ";\n"
+        out.push(CPart(module=body.module, name="", text=fn_header(e, &body.c_name, &body.decl) + ";\n"))
     return out
 
 # The names of a function's parameters, `self` first for a method that takes it.
@@ -399,7 +440,7 @@ manual fn emit_fn(e: &mut Emitter, body: &Body):
     mut in_test: bool = False
     const test: Optional[str] = e.options.test.copy()
     if test is not None:
-        in_test = c_name == fn_c_name(0, &test)
+        in_test = c_name == e.types.table.c_name(0, &test)
     e.file = source_file(e, body)
     # The standard library is not where a program goes wrong: its lines are not followed.
     mut own_code: bool = True
@@ -498,7 +539,7 @@ manual fn c_main(e: &mut Emitter) -> str:
                     returns_value = True
             case _:
                 pass
-    const main: str = fn_c_name(0, "main")
+    const main: str = e.types.table.c_name(0, "main")
     const sig: Signature = e.signatures[main].copy()
     # Cycles of `shared` values still alive are collected before the program ends.
     mut exit: str = ""
@@ -535,24 +576,24 @@ manual fn call_graph(e: &Emitter) -> dict[str, vector[str]]:
                 case LoweredItem.Fn(f):
                     mut out: vector[str] = []
                     calls_in_stmts(&e.modules[index].ast, &f.body, &mut out)
-                    graph[fn_c_name(index, &f.name)] = out
+                    graph[e.types.table.c_name(index, &f.name)] = out
                 case LoweredItem.Methods(owner, decls):
                     for m in decls:
                         mut out: vector[str] = []
                         calls_in_stmts(&e.modules[index].ast, &m.body, &mut out)
-                        graph[method_c_name(index, &owner, &m.name)] = out
+                        graph[e.types.table.method_c_name(index, &owner, &m.name)] = out
                 case LoweredItem.Global(g):
                     mut out: vector[str] = []
                     calls_in(&e.modules[index].ast, g.value, &mut out)
-                    graph[global_c_name(index, &g.name)] = out
+                    graph[global_key(index, &g.name)] = out
                 case _:
                     pass
     return graph
 
 # What is reachable from `roots` and `main`.
-manual fn reachable(graph: &dict[str, vector[str]], roots: &vector[str]) -> set[str]:
+manual fn reachable(e: &Emitter, graph: &dict[str, vector[str]], roots: &vector[str]) -> set[str]:
     mut all: vector[str] = roots.copy()
-    all.push(fn_c_name(0, "main"))
+    all.push(e.types.table.c_name(0, "main"))
     return reachable_from(graph, all)
 
 # What is reachable from `roots` alone, `roots` included.
@@ -634,7 +675,7 @@ manual fn calls_in_stmts(ast: &Ast, stmts: &vector[StmtId], out: &mut vector[str
 manual fn calls_in(ast: &Ast, id: ExprId, out: &mut vector[str]):
     match &ast.exprs[id.at].kind:
         case ExprKind.GlobalRef(module, name):
-            out.push(global_c_name(module, name))
+            out.push(global_key(module, name))
         case ExprKind.CallTo(_, _, args, target):
             const kept: Optional[str] = target.copy()
             if kept is not None:

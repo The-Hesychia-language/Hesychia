@@ -23,7 +23,7 @@ managed fn main():
 
 ## What it offers
 
-- **Small native binaries**: the compiler, `hsy`, emits C, and only the code a program uses ends up in its binary.
+- **Small native binaries**: the compiler, `hsy`, emits C, and only the code a program uses ends up in its binary. `hsy build --emit-c` gives that C as a folder laid out like your project, with a Makefile.
 - **Memory released automatically**, by ownership, at both levels.
 - **Checks that stay in release**: integer overflow and out-of-bounds indexing stop the program with a clear message.
 - **Cross-platform**: Linux, macOS and Windows, with cross-compiling through `--target`.
