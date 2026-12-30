@@ -1,0 +1,26 @@
+from io import print
+
+# `//` and `/` on a type of the program are the same method, and a derived `Show` writes a text
+# as it is.
+@derive(Equal)
+manual struct Meters(Div):
+    n: i64
+
+    method div(&self, other: &Meters) -> Meters:
+        return Meters(n=self.n // other.n)
+
+@derive(Show)
+manual struct Note:
+    title: str
+    async: i64
+
+@derive(Show)
+manual enum Mark:
+    Empty
+    Text(word: str)
+
+manual fn main():
+# expect: 3 3
+    print(f"{(Meters(n=7) // Meters(n=2)).n} {(Meters(n=7) / Meters(n=2)).n}")
+# expect: Note(title=it's, async=2) Mark.Text(word=a) Mark.Empty
+    print(f"{Note(title="it's", async=2)} {Mark.Text("a")} {Mark.Empty}")

@@ -3,13 +3,14 @@
 import codecs
 import copy
 import getpass
+import keyword
 import math
 import pathlib
 import re
 import struct
 import sys
 import time
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import Field, dataclass, fields, is_dataclass
 from enum import Enum
 from typing import Any, NoReturn, TextIO
 
@@ -70,6 +71,15 @@ def embedded_bytes(name: str) -> bytearray:
 def embedded_text(name: str) -> str:
     """The text of a file that comes with the program."""
     return embedded_bytes(name).decode()
+
+
+def key_of(f: Field[Any]) -> str:
+    """The name of a field in a file: `class` for `class_`, which Python asks
+    for.
+    """
+    word = f.name.removesuffix("_")
+    known = word if keyword.iskeyword(word) else f.name
+    return f.metadata.get("key", known)
 
 
 def panic(message: str) -> NoReturn:
@@ -153,12 +163,13 @@ def parse_int(text: str, kind: str = "i64", base: int = 10) -> int:
         reason = f"the base {base} is not from 2 to 36"
         raise ParseError(text=text, reason=reason)
     prefix = {2: "0b", 8: "0o", 16: "0x"}.get(base)
-    body = word.lstrip("+-").lower()
+    signed = word[:1] in ("-", "+")
+    body = word[signed:].lower()
     if prefix is not None and body.startswith(prefix):
         word = word[:len(word) - len(body)] + body[2:]
     if not is_number(word, "0123456789abcdefghijklmnopqrstuvwxyz"[:base]):
         where = "" if base == 10 else f" in base {base}"
-        empty = word.lstrip("+-") == ""
+        empty = word[signed:] == ""
         reason = "no digits" if empty else f"not a whole number{where}"
         raise ParseError(text=text, reason=reason)
     result = int(word, base)

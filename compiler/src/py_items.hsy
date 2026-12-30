@@ -5,11 +5,11 @@ from diag import Span
 from ast import Item, FnDecl, ExternFn, StructDecl, EnumDecl, TraitDecl, FieldDecl, VariantDecl, ComptimeConst, GlobalDecl, Param, ExprId, StmtId, TypeId, ExprKind, StmtKind, BinOp, Receiver, Level, Decorator
 from tables import Symbol, FnSig, Export
 from types import Type, Kind, Value, FieldDef, named_type
-from py_names import Look, Out, Part, warn, lent_key, is_replaced, symbol_type, symbol_named, find_local, listed, expr_kind, type_of, refuse, field_name, item_name, declare, open_scope, close_scope, add_line, add_raw, import_name, helper, std_type, is_bytes, type_key, is_frozen, written_hint, item_ref, set_name, held, is_member_enum
+from py_names import Look, Out, Part, warn, lent_key, is_replaced, symbol_type, symbol_named, find_local, listed, expr_kind, type_of, refuse, field_name, item_name, declare, open_scope, close_scope, add_line, add_raw, import_module, import_name, helper, std_type, is_bytes, type_key, is_frozen, written_hint, item_ref, set_name, held, is_member_enum
 from py_expr import known, text_of, note_shown
 from py_calls import trait_method, takes_names, empty
 from py_stmt import comments_before, comment_after, in_scope, make_cell
-from py_text import PyLine, WIDTH, filled, py_quoted
+from py_text import PyLine, PyToken, TokenKind, WIDTH, filled, py_quoted, py_tokens
 
 # --- docstrings ---
 
@@ -477,13 +477,50 @@ manual fn struct_class(x: &Look, e: &mut Out, s: &StructDecl):
     const has_fields: bool = len(e.lines) > start
     if raised and not implements(&s.traits, "Show"):
         write_error_text(e)
+    # A field Python renames, `class_`, is still shown by its own name.
+    const derived_show: bool = is_derived(&s.methods, "show")
+    mut written_show: bool = derived_show and has_text(x, e, &s.fields)
+    for f in &s.fields:
+        written_show = written_show or (field_name(&f.name) != f.name and (derived_show or not implements(&s.traits, "Show")))
+    if written_show:
+        if len(e.lines) > start:
+            add_line(e, "")
+        mut parts: vector[str] = []
+        for f in &s.fields:
+            parts.push(shown_field(x, e, f, derived_show))
+        add_line(e, "def __repr__(self) -> str:")
+        e.indent += 1
+        add_line(e, &f"return f\"{s.name}({", ".join(&parts)})\"")
+        e.indent -= 1
     e.generic = len(s.generics) > 0
     e.traits = s.traits.copy()
-    methods(x, e, &s.methods, &owner, has_fields or raised)
+    methods(x, e, &s.methods, &owner, has_fields or raised or written_show)
     e.generic = False
     if len(e.lines) == start and len(doc) == 0:
         add_line(e, "pass")
+    past_members(e, start)
     e.indent -= 1
+
+# `name={self.name}`: a derived `Show` writes a text as it is, and what `print` shows by itself puts
+# it between quotes.
+priv manual fn shown_field(x: &Look, e: &Out, f: &FieldDecl, derived: bool) -> str:
+    const bare_text: bool = derived and is_text(x, e, f.ty)
+    return f"{f.name}={{self.{field_name(&f.name)}{"" if bare_text else "!r"}}}"
+
+priv manual fn is_text(x: &Look, e: &Out, id: TypeId) -> bool:
+    match &x.asts[e.module].types[id.at].kind:
+        case TypeKind.Named(name, args):
+            if (name == "heap" or name == "shared") and len(args) == 1:
+                return is_text(x, e, args[0])
+            return name == "str" or name == "char"
+        case _:
+            return False
+
+priv manual fn has_text(x: &Look, e: &Out, fields: &vector[FieldDecl]) -> bool:
+    for f in fields:
+        if is_text(x, e, f.ty):
+            return True
+    return False
 
 priv manual fn struct_line(decorators: &vector[Decorator], span: Span) -> u32:
     if len(decorators) > 0 and decorators[0].span.line < span.line:
@@ -551,9 +588,14 @@ priv manual fn class_field(x: &Look, e: &mut Out, f: &FieldDecl, def: &Optional[
 
 # What `args` reads of a field: the comment above it, and its short option.
 priv manual fn field_metadata(f: &FieldDecl, described: bool) -> str:
-    if not described:
-        return ""
     mut parts: vector[str] = []
+    # Python writes `class_` for a field `class`: one that is `class_` already says so.
+    if f.name.ends_with("_"):
+        const word: str = f.name.byte_slice(0, byte_len(f.name) - 1)
+        if field_name(&word) != word:
+            parts.push("\"key\": " + py_quoted(&f.name))
+    if not described:
+        return ", ".join(&parts)
     if byte_len(f.doc) > 0:
         parts.push("\"help\": " + py_quoted(&f.doc.replace("\n", " ")))
     for each in &f.decorators:
@@ -572,6 +614,43 @@ manual fn methods(x: &Look, e: &mut Out, list: &vector[FnDecl], owner: &Optional
             add_line(e, "")
         spaced = True
         function(x, e, m, Shape.Method, owner.copy())
+
+# What the fields and signatures of a class name outside it.
+comptime OUTER: str = " str int float bool list dict set tuple bytes bytearray field "
+
+# Whether the class body has a member called `name`, by the lines that write it: a field without a
+# default gives the class nothing.
+priv manual fn binds(line: &PyLine, name: &str) -> bool:
+    if line.text.starts_with(&f"def {name}("):
+        return True
+    return line.text.starts_with(&f"{name}: ") and line.text.contains(" = ")
+
+# A member of a class hides the type of its name from the lines of the class: `more: list[int]`
+# is then read as the member `list`, and is written `more: builtins.list[int]`. `start` is where
+# the class body does.
+priv manual fn past_members(e: &mut Out, start: size):
+    mut hidden: str = " "
+    for name in OUTER.split(" "):
+        for i in range(start, len(e.lines)):
+            if byte_len(name) > 0 and e.lines[i].indent == e.indent and not e.lines[i].raw and binds(&e.lines[i], &name) and not listed(&hidden, &name):
+                hidden += name + " "
+    if hidden == " ":
+        return
+    for i in range(start, len(e.lines)):
+        if e.lines[i].indent != e.indent or e.lines[i].raw:
+            continue
+        const tokens: vector[PyToken] = py_tokens(&e.lines[i].text)
+        mut out: str = ""
+        for t in range(len(tokens)):
+            const word: str = tokens[t].text.copy()
+            const next: str = tokens[t + 1].text.copy() if t + 1 < len(tokens) else ""
+            const is_member: bool = out == "" or out.ends_with(".") or out == "def " or next == "="
+            if tokens[t].kind == TokenKind.Word and listed(&hidden, &word) and not is_member:
+                const home: str = "dataclasses" if word == "field" else "builtins"
+                out += import_module(e, &home)
+                out += "."
+            out += word
+        e.lines[i].text = out
 
 # --- enums ---
 
@@ -610,6 +689,7 @@ manual fn enum_class(x: &Look, e: &mut Out, d: &EnumDecl):
     e.generic = False
     if len(e.lines) == start:
         write_doc(e, &[f" One of the cases of {d.name}."])
+    past_members(e, start)
     e.indent -= 1
     for v in &d.variants:
         comments_before_class(e, v)
@@ -685,15 +765,16 @@ priv manual fn variant_class(x: &Look, e: &mut Out, d: &EnumDecl, v: &VariantDec
         class_field(x, e, &v.fields[i], &def, False, described)
     if hash and not equal:
         add_line(e, &f"__hash__ = {parent}.__hash__")
-    const shown_somewhere: bool = raised or key in e.facts.shown
-    if shown_somewhere and not implements(&d.traits, "Show"):
+    const derived: bool = is_derived(&d.methods, "show")
+    const shown_somewhere: bool = raised or derived or key in e.facts.shown
+    if shown_somewhere and (derived or not implements(&d.traits, "Show")):
         if len(e.lines) > start:
             add_line(e, "")
         add_line(e, "def __repr__(self) -> str:")
         e.indent += 1
         mut parts: vector[str] = []
         for f in &v.fields:
-            parts.push(f"{f.name}={{self.{field_name(&f.name)}!r}}")
+            parts.push(shown_field(x, e, f, derived))
         if len(parts) == 0:
             add_line(e, &f"return \"{d.name}.{v.name}\"")
         else:
@@ -712,6 +793,7 @@ manual fn trait_class(x: &Look, e: &mut Out, t: &TraitDecl):
     e.owner = item_name(e, &t.name)
     add_line(e, &f"class {item_name(e, &t.name)}:")
     e.indent += 1
+    const start: size = len(e.lines)
     write_doc(e, &doc)
     mut spaced: bool = len(doc) > 0
     for m in &t.methods:
@@ -725,6 +807,7 @@ manual fn trait_class(x: &Look, e: &mut Out, t: &TraitDecl):
         abstract_method(x, e, &m.decl, &above)
     if len(t.methods) == 0 and len(doc) == 0:
         add_line(e, "pass")
+    past_members(e, start)
     e.indent -= 1
 
 # A method each implementation writes.

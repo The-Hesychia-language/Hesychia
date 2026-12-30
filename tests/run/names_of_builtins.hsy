@@ -1,0 +1,67 @@
+import json
+import archive
+import fs
+from io import print
+from archive import ArchiveError
+from io import IoError
+
+# Members and functions with the names of types, which `--emit-py` keeps apart from Python's own.
+managed struct Box:
+    str: str = "a"
+    name: str = "b"
+    int: i64 = 3
+    count: i64 = 4
+    list: vector[i64] = []
+    more: vector[i64] = []
+
+    method dict(self) -> dict[str, i64]:
+        return {"a": self.count}
+
+    method other(self) -> dict[str, i64]:
+        return self.dict()
+
+    method len(self) -> i64:
+        return i64(len(self.more) + len(self.list))
+
+managed struct Row:
+    field: str = "f"
+    items: vector[str] = []
+
+manual enum Shape:
+    Dot
+    Line(length: i64)
+
+    method list(&self) -> vector[str]:
+        return ["a"]
+
+    method twice(&self) -> i64:
+        return i64(len(self.list()) * 2)
+
+managed fn list(n: i64) -> vector[i64]:
+    return [n]
+
+managed fn after(n: i64) -> vector[i64]:
+    return list(n)
+
+# The word `list` is a function of `archive` too.
+managed fn packed() -> str:
+    temp = fs.temp_dir()
+    folder = temp.path()
+    path = fs.join(folder, "note.txt")
+    fs.write_bytes(path, "hello".bytes())
+    n = archive.create(fs.join(folder, "note.zip"), path)
+    first = archive.list(fs.join(folder, "note.zip"))[0]
+    return f"{n} {first.path} {first.kind}"
+
+managed fn main():
+# expect: {"str":"a","name":"b","int":3,"count":4,"list":[],"more":[1,2]}
+    print(json.to_text(Box(more=[1, 2])))
+# expect: w 7 [1] [2, 3] q 3
+    c = json.parse[Box]("{\"str\": \"q\", \"name\": \"w\", \"count\": 7, \"list\": [1], \"more\": [2, 3]}")
+    print(f"{c.name} {c.count} {c.list} {c.more} {c.str} {c.int}")
+# expect: 7 7 3 [3]
+    print(f"{c.dict()["a"]} {c.other()["a"]} {c.len()} {after(3)}")
+# expect: 1 2
+    print(f"{len(Row(items=["z"]).items)} {Shape.Line(3).twice()}")
+# expect: 1 note.txt Kind.File
+    print(packed())

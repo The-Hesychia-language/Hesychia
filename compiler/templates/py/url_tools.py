@@ -3,9 +3,15 @@
 import re
 from dataclasses import dataclass, replace
 from typing import Any
-from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, unquote
 
 PATH_SIGNS = "/!$&'()*+,;=:@"
+# Scheme, user with host and port, path, query, fragment.
+PARTS = re.compile(
+    r"(?:([A-Za-z][A-Za-z0-9+.-]*):)?(?://([^/?#]*))?"
+    r"([^?#]*)(?:\?([^#]*))?(?:#(.*))?",
+    re.DOTALL,
+)
 
 
 @dataclass
@@ -101,31 +107,40 @@ def decode_form(text: str) -> dict[str, list[str]]:
 
 def parse(text: str) -> Url:
     """The parts of the URL written in a text."""
-    try:
-        parts = urlsplit(text)
-        port = parts.port
-    except ValueError:
+    found = PARTS.match(text)
+    assert found is not None
+    scheme, place, raw, query, fragment = found.groups("")
+    scheme = scheme.lower()
+    user, _, place = place.rpartition("@")
+    if place.startswith("["):
+        # An IPv6 address: its `:` are not the port's.
+        host, _, port = place[1:].partition("]")
+        port = port.removeprefix(":") if port.startswith(":") else ""
+    else:
+        host, _, port = place.partition(":")
+        host = decode(host)
+    if port and (re.fullmatch("[0-9]+", port) is None or int(port) > 65535):
         reason = "the port is not a number up to 65535"
-        raise UrlError(text=text, reason=reason) from None
+        raise UrlError(text=text, reason=reason)
     schemes: dict[str, Scheme] = {
         "": SchemeRelative(),
         "http": SchemeHttp(),
         "https": SchemeHttps(),
     }
-    path = decode(parts.path)
-    kept = quote(path, safe=PATH_SIGNS) == parts.path
+    path = decode(raw)
+    kept = quote(path, safe=PATH_SIGNS) == raw
     well_written = r"(?:[\w.~/!$&'()*+,;=:@-]|%[0-9A-Fa-f]{2})*"
-    if re.fullmatch(well_written, parts.path, re.ASCII) is None:
+    if re.fullmatch(well_written, raw, re.ASCII) is None:
         kept = True
     return Url(
-        scheme=schemes.get(parts.scheme, SchemeOther(parts.scheme)),
-        user=decode(parts.netloc.rpartition("@")[0]),
-        host=decode(parts.hostname or ""),
-        port=port,
+        scheme=schemes.get(scheme, SchemeOther(scheme)),
+        user=decode(user),
+        host=host.lower(),
+        port=int(port) if port else None,
         path=path,
-        query=decode_form(parts.query),
-        fragment=decode(parts.fragment),
-        raw_path="" if kept else parts.path,
+        query=decode_form(query),
+        fragment=decode(fragment),
+        raw_path="" if kept else raw,
     )
 
 
@@ -141,9 +156,7 @@ def to_text(u: Url) -> str:
         out += f"[{u.host}]" if ":" in u.host else encode(u.host)
         if u.port is not None:
             out += f":{u.port}"
-    raw = u.raw_path
-    if not raw or decode(raw) != u.path:
-        raw = quote(u.path, safe=PATH_SIGNS)
+    raw = path_text(u)
     if not u.host and raw.startswith("//"):
         out += "//"
     out += raw
@@ -154,6 +167,59 @@ def to_text(u: Url) -> str:
     return out
 
 
+def path_text(u: Url) -> str:
+    """The path of a URL, with what needs it encoded."""
+    if u.raw_path and decode(u.raw_path) == u.path:
+        return u.raw_path
+    return quote(u.path, safe=PATH_SIGNS)
+
+
+def with_path(u: Url, raw: str) -> Url:
+    """The same URL, with the path written so."""
+    made = parse("http://x/" + raw.removeprefix("/"))
+    slash = "/" if raw.startswith("/") else ""
+    path = slash + made.path.removeprefix("/")
+    raw_path = made.raw_path.removeprefix("/")
+    kept = slash + raw_path if made.raw_path else ""
+    return replace(u, path=path, raw_path=kept)
+
+
+def without_dots(path: str) -> str:
+    """A path without its `.` and `..` parts."""
+    kept: list[str] = []
+    parts = path.split("/")
+    for part in parts:
+        if part == "..":
+            if len(kept) > 1 or (kept and kept[0]):
+                kept.pop()
+        elif part != ".":
+            kept.append(part)
+    if parts[-1] in (".", ".."):
+        kept.append("")
+    joined = "/".join(kept)
+    if path.startswith("/") and not joined.startswith("/"):
+        return "/" + joined
+    return joined
+
+
 def join(base: Url, link: str) -> Url:
     """The URL a link of a page leads to."""
-    return parse(urljoin(to_text(replace(base, fragment="")), link))
+    to = parse(link)
+    raw = path_text(to)
+    if to.scheme.name():
+        return with_path(to, without_dots(raw))
+    to.scheme = base.scheme
+    if to.host:
+        return with_path(to, without_dots(raw))
+    to.user, to.host, to.port = base.user, base.host, base.port
+    if not raw:
+        query = to.query or base.query
+        return replace(
+            to, path=base.path, raw_path=base.raw_path, query=query
+        )
+    if not raw.startswith("/"):
+        folder = path_text(base).rpartition("/")
+        raw = folder[0] + folder[1] + raw
+        if not folder[1] and base.host:
+            raw = "/" + raw
+    return with_path(to, without_dots(raw))

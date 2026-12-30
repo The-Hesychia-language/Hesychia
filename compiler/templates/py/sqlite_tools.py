@@ -8,7 +8,7 @@ from dataclasses import MISSING, dataclass, fields, is_dataclass
 from enum import Enum
 from typing import Any
 
-from std.helpers import kebab_case
+from std.helpers import kebab_case, key_of
 
 MARKS = re.compile(
     r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|--[^\n]*|/\*.*?\*/|(\?|[:@$]\w+)",
@@ -100,7 +100,7 @@ def given(sql: str, values: Any) -> Any:
     if not marks:
         reason = "this statement has no `:name` to give the fields"
         raise refused(f"{reason} of a struct to")
-    held = {f.name.removesuffix("_"): f.name for f in fields(values)}
+    held = {key_of(f): f.name for f in fields(values)}
     out = {}
     for mark in marks:
         if mark == "?":
@@ -228,7 +228,7 @@ class Database:
         hints = typing.get_type_hints(kind)
         places = {}
         for f in fields(kind):
-            name = f.name.removesuffix("_")
+            name = key_of(f)
             place = column_of(names, name)
             if place is not None:
                 places[f.name] = place
@@ -260,16 +260,15 @@ class Database:
         """Makes a table with a column for each field of a dataclass."""
         hints = typing.get_type_hints(kind)
         columns = []
-        names = [f.name for f in fields(kind)]
-        for name in names:
-            column = quoted(name.removesuffix("_"))
-            column += " " + column_type(hints[name])
-            if optional_of(hints[name]) is None:
+        for f in fields(kind):
+            column = quoted(key_of(f))
+            column += " " + column_type(hints[f.name])
+            if optional_of(hints[f.name]) is None:
                 column += " NOT NULL"
-            if name.removesuffix("_") == key:
+            if key_of(f) == key:
                 column += " PRIMARY KEY"
             columns.append(column)
-        if key and key not in [name.removesuffix("_") for name in names]:
+        if key and key not in [key_of(f) for f in fields(kind)]:
             raise refused(f"no field `{key}` to be the key")
         missing = "IF NOT EXISTS " if if_missing else ""
         listed = ", ".join(columns)
@@ -302,7 +301,7 @@ class Database:
             except SqliteError as e:
                 reason = f"`{name}`: {e.reason}"
                 raise SqliteError(e.code, reason) from None
-        listed = ", ".join(quoted(each.removesuffix("_")) for each in names)
+        listed = ", ".join(quoted(key_of(f)) for f in fields(row))
         marks = ", ".join("?" for _ in names)
         self.execute(
             f"INSERT INTO {quoted(table)} ({listed}) VALUES ({marks})", held

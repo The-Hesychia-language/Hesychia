@@ -394,6 +394,13 @@ priv manual fn binary(x: &Look, e: &mut Out, op: BinOp, left: ExprId, right: Exp
 # `a op b` for operands of type `ty`; `positive` when neither can be below zero.
 manual fn operation(x: &Look, e: &mut Out, op: BinOp, a: &Code, b: &Code, ty: &Type, positive: bool) -> Code:
     match op:
+        case BinOp.FloorDiv:
+            # `div` of a struct answers both `/` and `//`; Python has a method for each.
+            if ty.kind == Kind.Struct or ty.kind == Kind.Enum:
+                return Code(text=f"{at_least(a, 11)} / {at_least(b, 12)}", binds=11)
+        case _:
+            pass
+    match op:
         case BinOp.Div | BinOp.FloorDiv | BinOp.Mod:
             if ty.kind == Kind.Int:
                 const remainder: bool = binop_text(op) == "%"
@@ -655,6 +662,7 @@ manual fn iterated(x: &Look, e: &mut Out, id: ExprId) -> str:
         case _:
             pass
     note_set(x, e, &ty)
+    note_keys(x, e, id)
     match first_rewrite(x, e, id):
         case ExprKind.AddrOf(_, inner):
             # The loop changes what it goes over: it was given a copy.
@@ -669,6 +677,22 @@ manual fn iterated(x: &Look, e: &mut Out, id: ExprId) -> str:
         case _:
             pass
     return text_of(x, e, id)
+
+# The checker makes `for x in s` go over `s.table.names`, which is in Python the set itself.
+priv manual fn note_keys(x: &Look, e: &mut Out, id: ExprId):
+    mut keys: ExprId = id
+    match first_rewrite(x, e, id):
+        case ExprKind.AddrOf(_, inner):
+            keys = inner
+        case _:
+            return
+    for _ in range(2):
+        match expr_kind(x, e, keys):
+            case ExprKind.Field(base, _):
+                keys = base
+                note_set(x, e, &held(&type_of(x, e, base)))
+            case _:
+                return
 
 manual fn note_set(x: &Look, e: &mut Out, ty: &Type):
     if std_type(x, ty) == "set":

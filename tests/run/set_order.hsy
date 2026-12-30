@@ -1,0 +1,22 @@
+from io import print
+
+# A loop over a set goes in the order the items were added, in the Python of the program too.
+managed struct Shop:
+    wanted: set[str]
+
+managed fn missing(stock: dict[str, i64], wanted: set[str]) -> vector[str]:
+    out = vector[str]()
+    for name in wanted:
+        if name not in stock:
+            out.push(name)
+    return out
+
+managed fn main():
+    s = {"sugar", "milk", "tea", "rice", "salt", "oil", "eggs", "flour"}
+# expect: ['sugar', 'milk', 'rice', 'salt', 'oil', 'eggs', 'flour']
+    print(f"{missing({"tea": 1}, s)}")
+# expect: sugar milk tea rice salt oil eggs flour
+    line = ""
+    for name in Shop(wanted=s).wanted.values():
+        line += name + " "
+    print(line.strip())

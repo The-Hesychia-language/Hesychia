@@ -21,6 +21,15 @@ class Match:
     def __init__(self, found: re.Match[str]) -> None:
         self.found = found
 
+    def __repr__(self) -> str:
+        found = self.found
+        texts = [each or "" for each in (found[0], *found.groups())]
+        names = [""] * len(texts)
+        for name, i in found.re.groupindex.items():
+            names[i] = name
+        place = f"first={found.start()}, last={found.end()}"
+        return f"Match(texts={texts}, names={names}, {place})"
+
     def group(self, n: int = 0) -> str:
         return self.found.group(n) or ""
 

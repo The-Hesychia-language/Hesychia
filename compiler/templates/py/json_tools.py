@@ -7,7 +7,7 @@ from dataclasses import MISSING, dataclass, fields, is_dataclass
 from enum import Enum
 from typing import Any, TextIO
 
-from std.helpers import kebab_case
+from std.helpers import kebab_case, key_of
 from std.io_tools import read_all
 
 
@@ -113,10 +113,9 @@ def built(value: Any, kind: Any) -> Any:
     hints = typing.get_type_hints(kind)
     given = {}
     for f in fields(kind):
-        key = f.name.removesuffix("_")
-        if f.name in value or key in value:
-            held = value.get(f.name, value.get(key))
-            given[f.name] = inside(f".{key}", held, hints[f.name])
+        key = key_of(f)
+        if key in value:
+            given[f.name] = inside(f".{key}", value[key], hints[f.name])
         elif type(None) in typing.get_args(hints[f.name]):
             if f.default is MISSING:
                 given[f.name] = None
@@ -171,7 +170,7 @@ def to_value(x: Any, finite: bool = True) -> Any:
         return kebab_case(x.name)
     if is_dataclass(x):
         return {
-            f.name.removesuffix("_"): to_value(getattr(x, f.name), finite)
+            key_of(f): to_value(getattr(x, f.name), finite)
             for f in fields(x)
         }
     if isinstance(x, dict):

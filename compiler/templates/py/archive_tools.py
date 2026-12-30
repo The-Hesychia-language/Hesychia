@@ -1,5 +1,6 @@
 """Files and folders kept in one file, and bytes made smaller."""
 
+import builtins
 import calendar
 import gzip
 import io
@@ -93,7 +94,7 @@ def format_of(path: str) -> str:
     raise ArchiveError(path=path, reason=reason)
 
 
-def items_of(path: str, limit: int) -> list[Item]:
+def items_of(path: str, limit: int) -> builtins.list[Item]:
     """Everything an archive holds, in its order."""
     shape = format_of(path)
     data = read_bytes(path)
@@ -110,7 +111,7 @@ def items_of(path: str, limit: int) -> list[Item]:
         raise ArchiveError(path=path, reason=reason) from None
 
 
-def tar_items(held: tarfile.TarFile) -> list[Item]:
+def tar_items(held: tarfile.TarFile) -> builtins.list[Item]:
     """The entries of a tar."""
     out = []
     for each in held:
@@ -131,7 +132,7 @@ def tar_items(held: tarfile.TarFile) -> list[Item]:
     return out
 
 
-def zip_items(held: zipfile.ZipFile, limit: int) -> list[Item]:
+def zip_items(held: zipfile.ZipFile, limit: int) -> builtins.list[Item]:
     """The entries of a zip."""
     if sum(each.file_size for each in held.infolist()) > limit:
         first = held.infolist()[0].filename
@@ -158,7 +159,7 @@ def over(limit: int) -> str:
     return f"{reason}: `limit=` raises it"
 
 
-def list(path: str, limit: int = LIMIT) -> list[Entry]:
+def list(path: str, limit: int = LIMIT) -> builtins.list[Entry]:
     """What an archive holds, without writing anything."""
     return [each.entry for each in items_of(path, limit)]
 
@@ -177,8 +178,8 @@ def stays(entry: Entry) -> bool:
 
 
 def planned(
-    items: list[Item], into: str, overwrite: bool, limit: int
-) -> list[str]:
+    items: builtins.list[Item], into: str, overwrite: bool, limit: int
+) -> builtins.list[str]:
     """Where each entry goes, once all are found to be sound."""
     places = []
     total = 0
@@ -260,7 +261,9 @@ def create(path: str, source: str) -> int:
     return pack(path, source, path)
 
 
-def gathered(path: str, name: str, without: str) -> list[tuple[str, str]]:
+def gathered(
+    path: str, name: str, without: str
+) -> builtins.list[tuple[str, str]]:
     """A path and all it holds, by name, with the name of each."""
     if os.path.lexists(without) and os.path.lexists(path):
         if os.path.samestat(os.lstat(path), os.lstat(without)):

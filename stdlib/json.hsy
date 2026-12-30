@@ -44,7 +44,10 @@ priv manual fn code_unit(s: &mut Scanner) -> u32 raises JsonError:
     for _ in range(4):
         if s.next_is("\"") or s.at_end():
             raise error(s, at, "a `\\u` escape needs four hex digits")
-        digits += s.next()
+        const digit: str = s.next()
+        if not "0123456789abcdefABCDEF".contains(&digit):
+            raise error(s, at, "a `\\u` escape needs four hex digits")
+        digits += digit
     try:
         return check u32(digits, base=16)
     except ParseError as _e:
