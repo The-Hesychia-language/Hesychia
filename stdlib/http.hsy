@@ -540,7 +540,7 @@ manual struct Session:
     headers: dict[str, str] = {}
     # The open connection, at most one, kept in a vector so it can be taken out of the session.
     priv conns: vector[File]
-    # "https://example.com:443": where it goes.
+    # "https://example.com:443": where it goes, then " unverified" when any certificate was taken.
     priv conn_to: str
     priv cookies: vector[Cookie]
     # `http.get` and the other functions use a session for one request: it keeps no connection.
@@ -793,7 +793,9 @@ priv manual fn has_header(headers: &vector[(str, str)], name: &str) -> bool:
 # to the same place, sent again on a new one if the server had closed it; the connection is
 # kept for the next request when the answer allows it.
 priv manual fn exchange(s: &mut Session, ask: &Ask, verb: &str, u: &Url, body: &vector[u8], headers: &vector[(str, str)]) -> Response raises IoError:
-    const to: str = place_of(u)
+    # One opened without checking the server's certificate serves only the requests that ask for that.
+    const checked: bool = ask.verify or u.scheme != Scheme.Https
+    const to: str = place_of(u) if checked else place_of(u) + " unverified"
     const address: str = url.to_text(u)
     # A piece of a file is asked for as it is: a piece of a compressed one cannot be read. A
     # streamed answer too, which is read as it comes.
