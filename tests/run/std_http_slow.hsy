@@ -1,0 +1,51 @@
+# A server that takes too long to answer gets the request once, on a connection kept open too:
+# it may have done what a POST asked.
+from io import print
+import io
+import net
+import http
+import time
+from thread import spawn
+from io import File, IoError
+from net import Listener
+
+# Answers the requests of one connection, but `/slow`; gives those it received, and whether another
+# connection came.
+manual fn serve(owned listener: Listener) -> str:
+    mut seen: str = ""
+    try:
+        const conn: File = check net.accept(&listener)
+        while True:
+            const line: Optional[str] = check io.read(&conn)
+            if line is None:
+                break
+            if line.contains(" /"):
+                seen += line.split(" ")[0] + line.split(" ")[1] + " "
+            const slow: bool = seen.contains("/slow")
+            if line == "" and not slow:
+                print("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", end="", to=conn)
+    except IoError as e:
+        seen += f"({e.reason}) "
+    try:
+        const again: File = check net.accept(&listener)
+        return seen + "and again"
+    except IoError as _:
+        return seen + "once"
+
+managed fn ask(s: http.Session, path: str, seconds: f64):
+    try:
+        r = s.post("http://127.0.0.1:27461" + path, "pay\n".bytes(), timeout=seconds)
+        print(str.from_any_bytes(r.body))
+    except http.HttpError as e:
+        print(e.reason)
+
+managed fn main():
+    listener = net.listen("127.0.0.1", 27461, timeout=3.0)
+    t = spawn(serve, listener)
+    s = http.Session()
+    ask(s, "/quick", 1.0)
+    ask(s, "/slow", 1.0)
+    print(t.join())
+# expect: ok
+# expect: timed out waiting for an answer
+# expect: POST/quick POST/slow once
