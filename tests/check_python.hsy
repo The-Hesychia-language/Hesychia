@@ -84,13 +84,13 @@ manual fn a_project_keeps_its_layout(c: &mut Check, runs: bool, linted: bool):
     const tested: Ran = run_in(c, &folder, &["python3", "-m", "unittest"])
     c.expect(tested.ok() and tested.err.contains("Ran 2 tests"), &f"the tests of the Python folder:\n{tested.err}")
 
-# Both folders have the project's `AGENTS.md`, and the section on emitted code. A folder without
-# one was worked on, and is never replaced.
+# Both folders have the project's `AGENTS.md`, as it is. A folder without one was worked on, and is
+# never replaced.
 manual fn agents_are_told_what_to_do(c: &mut Check):
     const dir: str = workspace(c, "python-agents")
     write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"app\"\n")
     write(&fs.join(&dir, "src/main.hsy"), "from io import print\n\nmanaged fn main():\n    print(\"hi\")\n")
-    write(&fs.join(&dir, "AGENTS.md"), "# Rules of this project\n")
+    write(&fs.join(&dir, "AGENTS.md"), "# Rules of this project\n\n## Emitted code\n\nMine.")
     for row in [("--emit-py", "target/py/app"), ("--emit-c", "target/c/app")]:
         const option: str = row[0].copy()
         const folder: str = fs.join(&dir, &row[1])
@@ -99,11 +99,14 @@ manual fn agents_are_told_what_to_do(c: &mut Check):
             c.expect(emitted.ok(), &f"{option}:\n{emitted.err}")
         const agents: str = fs.join(&folder, "AGENTS.md")
         const text: str = read(&agents)
-        c.expect(text.contains("# Rules of this project") and text.contains("## Emitted code"), &f"the AGENTS.md of {option}:\n{text}")
+        c.expect(text == "# Rules of this project\n\n## Emitted code\n\nMine.", &f"{option} changed AGENTS.md:\n{text}")
         remove(&agents)
         const again: Ran = hsy(c, &dir, &["build", option.copy()])
         c.expect(not again.ok() and again.err.contains("AGENTS.md"), &f"{option} replaced a folder that was worked on:\n{again.err}")
-    c.expect(read(&fs.join(&dir, "AGENTS.md")) == "# Rules of this project\n", "the project's own AGENTS.md changed")
+    # A project without one gets that of `hsy new`, section included.
+    remove(&fs.join(&dir, "AGENTS.md"))
+    c.expect(hsy(c, &dir, &["build", "--emit-py", "-o", "other"]).ok(), "--emit-py without an AGENTS.md")
+    c.expect(read(&fs.join(&dir, "other/AGENTS.md")) == read(&c.path("compiler/templates/AGENTS.md")), "the AGENTS.md of a project without one")
 
 manual fn check_python(c: &mut Check):
     const here: str = c.root.copy()

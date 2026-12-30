@@ -42,7 +42,7 @@ When an agent is asked to test the code, the agent must ask the user multiples q
 
 ## Emitted code
 
-`hsy build --emit-c` and `hsy build --emit-py` write a Hesychia project in C or in Python, with a copy of this file. When the codebase is in C or in Python, the agent must, in this order:
+`hsy build --emit-c` and `hsy build --emit-py` write a Hesychia project in C or in Python, in `target/c/` or `target/py/` of that project, with a copy of this file. This section is only for a codebase in C or in Python: there, the agent must, in this order:
 
 1. Run the emitted code and the Hesychia project (`hsy run`, `hsy test`) on the same inputs, and keep what the Hesychia project prints: it is the reference for the next steps. In Python, run the tests too, with `python -m unittest`.
 2. Simplify the codebase by using the modules that fit it best, such as `requests` instead of `urllib.request`, or `pandas` instead of loops over rows. The files of `std/` in Python, and of `lib/` in C, only stand for what the language lacks: replace what a known module does better, and remove what is no longer used. Name the modules added in `pyproject.toml` for Python, in the `Makefile` for C.

@@ -590,25 +590,17 @@ manual fn empty_folder(path: &str, made: &str, mark: &str, option: &str, parts: 
     except IoError as e:
         raise Failure(message=f"cannot empty {path}: {e.reason}")
 
-# The rules for AI agents that go with emitted code: the project's own `AGENTS.md`, or the one of
-# `hsy new`, with what to do of emitted code, and where the Hesychia source is.
+# The rules for AI agents that go with emitted code: the project's own `AGENTS.md` as it is, or,
+# for a project or a lone file without one, that of `hsy new`.
 manual fn agents_text(input: &Input) -> str raises Failure:
-    mut text: str = embed("../templates/AGENTS.md")
     const target_dir: Optional[str] = input.target_dir.copy()
-    mut source: str = input.entry.copy()
     if target_dir is not None:
         const root: Optional[str] = parent(&target_dir)
         if root is not None:
-            source = root.copy()
             const own: str = join(&root, "AGENTS.md")
             if fs.exists(&own):
-                text = check read_text(&own)
-    if not text.contains("## Emitted code"):
-        const whole: str = embed("../templates/AGENTS.md")
-        const at: Optional[size] = whole.find("## Emitted code")
-        if at is not None:
-            text = f"{text.strip(side=Side.End)}\n\n{whole[at:]}"
-    return f"{text.strip(side=Side.End)}\n\nThis code was emitted from the Hesychia project at `{source}`.\n"
+                return check read_text(&own)
+    return embed("../templates/AGENTS.md")
 
 manual fn write_file(path: &str, text: &str) raises Failure:
     try:
