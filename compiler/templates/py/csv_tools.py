@@ -10,7 +10,7 @@ from dataclasses import MISSING, dataclass, is_dataclass
 from enum import Enum
 from typing import Any, TextIO
 
-from std.helpers import ParseError, kebab_case, parse_float, parse_int
+from std.helpers import ParseError, kebab_case, key_of, parse_float, parse_int
 from std.io_tools import read_all
 
 
@@ -31,13 +31,34 @@ def fields_of(text: str, sep: str) -> list[list[str]]:
     if len(sep.encode()) != 1 or sep in '"\r\n':
         reason = "the separator is one character, not a quote or a line break"
         raise CsvError(line=0, column="", reason=reason)
-    reader = csv.reader(
-        io.StringIO(text, newline=""), delimiter=sep, strict=True
-    )
-    try:
-        return [row for row in reader if row]
-    except csv.Error as e:
-        raise CsvError(reader.line_num, "", str(e)) from None
+    plain = f"[^{re.escape(sep)}\"\r\n]*+"
+    quoted = f'"((?:[^"]|"")*+)("?)({plain})'
+    rows = []
+    at = 0
+    while at < len(text):
+        if text[at] in "\r\n":
+            at += 1
+            continue
+        row = []
+        while True:
+            found = re.compile(f"{quoted}|({plain})").match(text, at)
+            if found is None or found[2] == "":
+                line = text.count("\n") + 1
+                raise CsvError(line, "", "a quoted field is not closed")
+            cell = found[4]
+            if cell is None:
+                cell = found[1].replace('""', '"') + found[3]
+            row.append(cell)
+            at = found.end()
+            if text[at:at + 1] == '"':
+                line = text.count("\n", 0, at) + 1
+                reason = "a quote inside a field that is not quoted"
+                raise CsvError(line, "", reason)
+            if text[at:at + 1] != sep:
+                break
+            at += 1
+        rows.append(row)
+    return rows
 
 
 def check_width(rows: list[list[str]]) -> None:
@@ -83,7 +104,7 @@ def structs(rows: list[list[str]], kind: Any) -> list[Any]:
     for r, row in enumerate(rows[1:]):
         given = {}
         for f in dataclasses.fields(kind):
-            key = f.name.removesuffix("_")
+            key = key_of(f)
             if key in rows[0]:
                 cell = row[rows[0].index(key)]
                 try:
@@ -138,7 +159,7 @@ def to_text(rows: Any, sep: str = ",") -> str:
             lines.append([row[name] for name in names])
     elif rows and is_dataclass(rows[0]):
         names = [f.name for f in dataclasses.fields(rows[0])]
-        lines.append([name.removesuffix("_") for name in names])
+        lines.append([key_of(f) for f in dataclasses.fields(rows[0])])
         for row in rows:
             lines.append([cell_text(getattr(row, name)) for name in names])
     else:
@@ -155,11 +176,9 @@ def dump(rows: Any, to: TextIO | None = None, sep: str = ",") -> None:
 
 def guess_sep(text: str) -> str:
     """The separator the first line holds the most of."""
-    for line in text.splitlines():
-        if line:
-            bare = re.sub('"[^"]*"', "", line)
-            return max(",;\t|", key=bare.count)
-    return ","
+    bare = re.sub('"[^"]*("|$)', '"', text).strip("\r\n")
+    line = re.split("[\r\n]", bare)[0]
+    return max(",;\t|", key=line.count)
 
 
 def decode(bytes: bytearray) -> str:

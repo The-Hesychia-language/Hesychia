@@ -17,6 +17,9 @@ PLAIN_KEY = (
     r"(?:[^\s:#]|:(?=\S)|(?<=\S)#|[ \t](?!#))+?"
 )
 KEY = re.compile(rf"({QUOTED_KEY}|{PLAIN_KEY})[ \t]*:(?=\s|$)")
+NUMBER = re.compile(
+    r"[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?"
+)
 ESCAPES = {
     "0": "\0", "a": "\a", "b": "\b", "t": "\t", "n": "\n", "v": "\v",
     "f": "\f", "r": "\r", "e": "\x1b", " ": " ", '"': '"', "/": "/",
@@ -43,12 +46,11 @@ def scalar(text: str) -> Any:
     if text in ("true", "True", "TRUE", "false", "False", "FALSE"):
         return text.lower() == "true"
     if re.fullmatch(r"[-+]?(0|[1-9][0-9]*)", text):
-        return int(text)
+        return -0.0 if text == "-0" else int(text)
     if re.fullmatch(r"0x[0-9a-fA-F]+|0o[0-7]+", text):
         return int(text, 0)
-    if re.fullmatch(r"[-+]?(0|[1-9][0-9]*)?\.?[0-9]*([eE][-+]?\d+)?", text):
-        if re.search("[0-9]", text) and not re.match("[-+]?0[0-9]", text):
-            return float(text)
+    if NUMBER.fullmatch(text) and not re.fullmatch("[-+]?[0-9]+", text):
+        return float(text)
     if re.fullmatch(r"[-+]?\.(inf|Inf|INF)|\.(nan|NaN|NAN)", text):
         return float(text.replace(".", "").lower())
     return text
@@ -95,7 +97,7 @@ class Reader:
         """Passes the spaces and the comment that end a line."""
         start = self.at
         spaces = self.skip(r"[ \t]*")
-        if self.ahead("#") and (spaces or self.column() == 0):
+        if self.ahead(r"(?<!\S)#"):
             self.skip(r"[^\n]*")
         if self.at == len(self.text) or self.text[self.at] == "\n":
             return True
@@ -126,7 +128,7 @@ class Reader:
                     raise self.error("only the directive `%YAML` is read")
                 self.skip(r"[^\n]*")
                 more = self.next_content()
-            if self.skip(r"---(?=\s|$)"):
+            if self.column() == 0 and self.skip(r"---(?=\s|$)"):
                 more = self.next_content()
             if more:
                 out.append(self.value(-1))
@@ -170,7 +172,9 @@ class Reader:
         while found := self.ahead(r"[&!][^\s,\[\]{}]*"):
             if found[0].startswith("&"):
                 name = found[0][1:]
-            elif found[0] == "!!str":
+                if not name:
+                    raise self.error("a name is missing after `&`")
+            elif found[0] in ("!!str", "!"):
                 is_text = True
             else:
                 reason = f"the tag `{found[0]}` is not read"
@@ -205,7 +209,7 @@ class Reader:
         elif self.ahead(r"[\[{]"):
             made = self.flow()
         elif self.ahead("[\"']"):
-            made = self.quoted()
+            made = self.quoted(above)
         elif self.ahead("[|>]"):
             return self.block_text(above)
         else:
@@ -291,13 +295,13 @@ class Reader:
 
     def plain(self, above: int, is_text: bool) -> Any:
         """A text without quotes, that may go on under itself."""
-        if found := self.ahead(r"[\]},%@`]"):
+        if found := self.ahead(r"[\]},%@`*&!|>]"):
             reason = f"a text that starts with `{found[0]}` needs quotes"
             raise self.error(reason)
         start = self.at
         out = self.plain_line()
         many = False
-        while self.line_is_over() and self.at < len(self.text):
+        while self.skip(r"[ \t]*(?=\n)") or self.ahead("\n"):
             back = self.at
             blank = 0
             while self.ahead(r"\n[ \t]*(?=\n)"):
@@ -327,7 +331,7 @@ class Reader:
             raise self.error(f"{reason}: quote it", start)
         return value
 
-    def quoted(self) -> str:
+    def quoted(self, above: int = -1) -> str:
         """A text between quotes, its lines joined."""
         start = self.at
         mark = self.text[self.at]
@@ -348,6 +352,9 @@ class Reader:
             elif c == "\n":
                 blank = len(self.skip(r"\s+").split("\n")) - 2
                 out = out.rstrip(" \t") + ("\n" * blank or " ")
+                if self.at < len(self.text) and self.column() <= above:
+                    reason = "this line of a quoted text is not indented"
+                    raise self.error(f"{reason} enough")
             else:
                 out += c
                 self.at += 1
@@ -383,27 +390,36 @@ class Reader:
             reason = "a text after `|` or `>` starts on the next line"
             raise self.error(reason, start + 1)
         digits = re.sub("[^1-9]", "", head)
-        low = max(above, 0) + int(digits) if digits else 0
+        low = max(above, 0) + int(digits) if digits else None
         lines: list[str] = []
         while self.at < len(self.text):
             line = self.ahead(r"\n([^\n]*)")
             if line is None:
                 break
             text = line[1]
+            if above < 0 and re.match(r"(---|\.\.\.)(\s|$)", text):
+                break
             deep = len(text) - len(text.lstrip(" "))
             if text.strip(" "):
-                low = low or deep
+                low = deep if low is None else low
                 if deep < low or deep <= above:
                     break
-            lines.append(text[low:] if low else "")
+            lines.append("" if low is None else text[low:])
             self.at = line.end()
+        ending = "\n"
+        if lines and self.at == len(self.text):
+            # The text ends here: its last line has no line break of its own.
+            if lines[-1].strip(" "):
+                ending = ""
+            else:
+                lines.pop()
         text = "\n".join(lines)
         if head[0] == ">":
             text = folded(lines)
         body = text.rstrip("\n")
         if "-" in head or (not body and "+" not in head):
             return body
-        return text + "\n" if "+" in head else body + "\n"
+        return (text if "+" in head else body) + ending
 
     def flow(self) -> Any:
         """A list or a mapping between brackets."""
@@ -453,13 +469,18 @@ class Reader:
         """One value between brackets."""
         start = self.at
         name, is_text = self.marks()
-        if found := self.ahead(r"\*([^\s,\[\]{}]+)"):
+        if (name or is_text) and self.ahead(r"[,\]}]"):
+            made = "" if is_text else None
+        elif found := self.ahead(r"\*([^\s,\[\]{}]+)"):
             self.at = found.end()
             made = self.alias(found[1], start)
         elif self.ahead(r"[\[{]"):
             made = self.flow()
         elif self.ahead("[\"']"):
             made = self.quoted()
+        elif found := self.ahead(r"[&*!|>%@`#]|[-?](?=[\s,\[\]{}])"):
+            reason = f"a text that starts with `{found[0]}` needs quotes"
+            raise self.error(reason)
         else:
             made = self.skip(
                 r"(?:[^\s:#,\[\]{}]|:(?=[^\s,\[\]{}])|(?<=\S)#"
@@ -476,18 +497,20 @@ class Reader:
 def folded(lines: list[str]) -> str:
     """Lines joined by spaces, but where they are set apart."""
     out = ""
-    for i, line in enumerate(lines):
-        if i == 0:
-            out = line
+    breaks = 0
+    last = ""
+    for line in lines:
+        if line == "":
+            breaks += 1
             continue
-        apart = line[:1] in (" ", "\t") or lines[i - 1][:1] in (" ", "\t")
-        if line == "" or apart:
-            out += "\n" + line
-        elif lines[i - 1] == "":
-            out += line if out.strip("\n") else "\n" + line
+        if last and " " != last[0] != "\t" and " " != line[0] != "\t":
+            out += "\n" * breaks or " "
         else:
-            out += " " + line
-    return out
+            out += "\n" * (breaks + bool(last))
+        out += line
+        last = line
+        breaks = 0
+    return out + "\n" * breaks
 
 
 def fitting(value: Any, kind: Any, before: str = "") -> Any:

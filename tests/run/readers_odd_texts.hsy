@@ -1,0 +1,83 @@
+import json
+import yaml
+import csv
+import url
+import args
+import time
+from time import TimeError
+from io import print
+
+# What each reader makes of texts at the edge of what it takes.
+managed struct Options:
+    path: str
+    count: i64 = 1
+    rest: vector[str]
+
+managed struct Fields:
+    lambda_: str
+    async: i64
+
+managed fn table(text: str) -> str:
+    try:
+        return f"{csv.parse[vector](text)}"
+    except csv.CsvError as e:
+        return f"{e.line} {e.reason}"
+
+managed fn led(base: str, link: str) -> str:
+    try:
+        return url.to_text(url.join(url.parse(base), link))
+    except url.UrlError as e:
+        return e.reason
+
+managed fn listed(text: str) -> str:
+    try:
+        return json.to_text(yaml.parse(text))
+    except yaml.YamlError as _e:
+        return "refused"
+
+managed fn told(words: vector[str]) -> str:
+    try:
+        o = args.parse[Options](words)
+        return f"{o.path} {o.count} {o.rest}"
+    except args.ArgsError as e:
+        return e.reason
+
+managed fn dated(text: str) -> str:
+    try:
+        return f"{time.parse(text)}"
+    except TimeError as _e:
+        return "no date"
+
+managed fn main():
+# expect: [['ab', 'c']]
+    print(table("\"a\"b,c\n"))
+# expect: 2 a quote inside a field that is not quoted
+    print(table("a\nb\",c\n"))
+# expect: 1 a quoted field is not closed
+    print(table("a,\"b"))
+# expect: tt:/x?y=1
+    print(led("tt:/a/b", "../x?y=1"))
+# expect: http://h/a//c
+    print(led("http://h/a//b", "c"))
+# expect: http://h/d
+    print(led("http://h/a/b", "/../d"))
+# expect: {"a":-0.0,"b":"e3","c":"0o 7","d":12.5}
+    print(listed("a: -0\nb: e3\nc: 0o 7\nd: 012.5\n"))
+# expect: {"a":"x\n\n\n","b":" y"}
+    print(listed("a: |+\n  x\n\n\nb: |2\n   y"))
+# expect: refused
+    print(listed("[1, * 2]"))
+# expect: a 2 ['b', 'c']
+    print(told(["a", "--count", "2", "b", "c"]))
+# expect: a 1 []
+    print(told(["a"]))
+# expect: 1709173800.0 1709173800.5 no date
+    print(f"{dated("2024-02-29 2:30")} {dated("2024-02-29 02:30:00,5")} {dated("2024-02-29 02:30+01:90")}")
+# expect: {"lambda_":"x","async":2}
+    print(json.to_text(json.parse[Fields]("{\"lambda_\": \"x\", \"async\": 2}")))
+    # A line break is no hex digit.
+    try:
+        print(json.parse[str]("\"\\u\n00e\""))
+    except json.JsonError as _e:
+# expect: no text
+        print("no text")

@@ -118,8 +118,8 @@ def day_pattern(format: str) -> str:
 
 
 CLOCK = (
-    r"(?:[Tt ](?P<H>\d\d):(?P<M>\d\d)(?::(?P<S>\d\d(?:\.\d+)?))?"
-    r" ?(?P<zone>Z|z|[+-]\d\d(?::?\d\d)?)?)?"
+    r"(?:[Tt ](?P<H>\d\d?):(?P<M>\d\d)(?::(?P<S>\d\d(?:[.,]\d+)?))?"
+    r" ?(?P<zone>Z|z|[+-](?:[01]\d|2[0-3])(?::?[0-5]\d)?)?)?"
 )
 
 
@@ -129,7 +129,7 @@ def parse(text: str, format: str = "") -> float:
     if format:
         day = day_pattern(format)
     try:
-        found = re.fullmatch(day + CLOCK, text.strip())
+        found = re.fullmatch(day + CLOCK, text.strip(), re.ASCII)
     except re.error:
         reason = f"`{format}` is not a format of dates"
         raise TimeError(reason=reason) from None
@@ -140,7 +140,7 @@ def parse(text: str, format: str = "") -> float:
     year = int(found["y"])
     if len(found["y"]) == 2:
         year += 1900 if year >= 69 else 2000
-    seconds = float(found["S"] or 0)
+    seconds = float((found["S"] or "0").replace(",", "."))
     # The end of a day may be written 24:00.
     late = found["H"] == "24" and found["M"] == "00" and seconds == 0
     try:

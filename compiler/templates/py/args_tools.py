@@ -10,7 +10,7 @@ from dataclasses import MISSING, dataclass, fields, is_dataclass
 from enum import Enum
 from typing import Any
 
-from std.helpers import ParseError, kebab_case, parse_float, parse_int
+from std.helpers import ParseError, kebab_case, key_of, parse_float, parse_int
 
 
 @dataclass
@@ -88,7 +88,7 @@ def sort_out(
 
 def option_of(f: Any) -> str:
     """The option of a field: --dry-run for dry_run."""
-    return "--" + f.name.replace("_", "-")
+    return "--" + key_of(f).replace("_", "-")
 
 
 def commands_of(kind: Any) -> dict[str, Any]:
@@ -100,6 +100,11 @@ def commands_of(kind: Any) -> dict[str, Any]:
         kebab_case(each.__name__.removeprefix(start)): each
         for each in kind.__subclasses__()
     }
+
+
+def is_list(kind: Any) -> bool:
+    """Whether a field takes every word left."""
+    return typing.get_origin(kind) is list
 
 
 def parse(words: list[str], kind: Any) -> Any:
@@ -117,6 +122,8 @@ def parse(words: list[str], kind: Any) -> Any:
     shorts = {}
     for f in fields(kind):
         hint = hints[f.name]
+        if is_list(hint):
+            continue
         if hint is bool or has_default(f) or optional(hint):
             options[option_of(f)] = hint
         if "short" in f.metadata:
@@ -133,16 +140,16 @@ def parse(words: list[str], kind: Any) -> Any:
         elif option in options:
             if not has_default(f):
                 made[f.name] = None
-        elif typing.get_origin(hint) is list:
+        elif is_list(hint):
             item = typing.get_args(hint)[0]
             made[f.name] = [
-                converted(each, item, f"<{f.name}>") for each in others
+                converted(each, item, f"<{key_of(f)}>") for each in others
             ]
             others = []
         elif others:
-            made[f.name] = converted(others.pop(0), hint, f"<{f.name}>")
+            made[f.name] = converted(others.pop(0), hint, f"<{key_of(f)}>")
         else:
-            raise ArgsError(reason=f"<{f.name}> is missing")
+            raise ArgsError(reason=f"<{key_of(f)}> is missing")
     if others:
         raise ArgsError(reason=f"unexpected `{others[0]}`")
     return kind(**made)
@@ -199,9 +206,9 @@ def help(program: str, command: str = "", kind: Any = None) -> str:
             option = f"-{f.metadata['short']}, {option}"
         if hint is bool:
             lines.append((option, text))
-        elif typing.get_origin(hint) is list:
-            usage += f" [{f.name}...]"
-            lines.append((f"<{f.name}>...", text))
+        elif is_list(hint):
+            usage += f" [{key_of(f)}...]"
+            lines.append((f"<{key_of(f)}>...", text))
         elif has_default(f) or optional(hint):
             if has_default(f):
                 value = f.default
@@ -210,8 +217,8 @@ def help(program: str, command: str = "", kind: Any = None) -> str:
                 text = f"{text} (default: {value})".strip()
             lines.append((f"{option} {value_name(hint)}", text))
         else:
-            usage += f" <{f.name}>"
-            lines.append((f"<{f.name}>", text))
+            usage += f" <{key_of(f)}>"
+            lines.append((f"<{key_of(f)}>", text))
     lines.append(("--help", "Show this help"))
     return laid_out(about(kind), f"{usage} [options]", lines)
 

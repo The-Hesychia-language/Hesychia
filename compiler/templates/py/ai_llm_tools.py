@@ -9,7 +9,7 @@ from dataclasses import MISSING, dataclass, fields, is_dataclass
 from enum import Enum, auto
 from typing import Any, TextIO
 
-from std.helpers import Secret, kebab_case
+from std.helpers import Secret, kebab_case, key_of
 from std.json_tools import JsonError, from_value
 from std.json_tools import parse as parse_json
 from std.json_tools import to_text
@@ -39,6 +39,9 @@ class Role(Enum):
     Assistant = auto()
     Call = auto()
     Tool = auto()
+
+    def __repr__(self) -> str:
+        return str(self)
 
 
 @dataclass
@@ -222,7 +225,7 @@ def object_schema(kind: Any) -> dict[str, Any]:
     properties = {}
     required = []
     for f in fields(kind):
-        name = f.name.removesuffix("_")
+        name = key_of(f)
         properties[name] = schema_of(hints[f.name])
         if f.metadata.get("help"):
             properties[name]["description"] = f.metadata["help"]
@@ -317,7 +320,7 @@ def read_call(name: str, tool: Any, function: Any) -> Any:
     hints = typing.get_type_hints(tool)
     held = {}
     for f in fields(tool):
-        key = f.name.removesuffix("_")
+        key = key_of(f)
         if key in given:
             try:
                 held[f.name] = from_value(given[key], hints[f.name])
@@ -339,7 +342,7 @@ def called(reply: Reply) -> Message:
         return Message(role=Role.Assistant, text=reply.text)
     tool = getattr(reply, "tool")
     args = {
-        f.name.removesuffix("_"): getattr(tool, f.name) for f in fields(tool)
+        key_of(f): getattr(tool, f.name) for f in fields(tool)
     }
     name = tool_name(type(tool), type(tool).__mro__[1])
     inside = ", ".join(

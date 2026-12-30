@@ -27,6 +27,9 @@ class Kind(Enum):
     Dir = 2
     Link = 3
 
+    def __repr__(self) -> str:
+        return str(self)
+
 
 class Mode(Enum):
     """How open opens a file; Create refuses a path already taken."""
