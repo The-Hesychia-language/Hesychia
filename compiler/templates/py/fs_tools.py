@@ -2,6 +2,7 @@
 
 import glob
 import os
+import re
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -14,6 +15,9 @@ from std.json_tools import JsonError, parse, to_text
 from std.toml_tools import TomlError
 from std.toml_tools import parse as parse_toml
 from std.toml_tools import to_text as toml_text
+from std.yaml_tools import YamlError
+from std.yaml_tools import parse as parse_yaml
+from std.yaml_tools import to_text as yaml_text
 
 
 class Kind(Enum):
@@ -199,8 +203,8 @@ def write_bytes(
     """Writes a whole file: atomic, it is never seen half written."""
     if not overwrite and os.path.lexists(path):
         raise IoError(path=path, reason="already exists")
-    target = os.path.realpath(path)
     with io_errors(path):
+        target = os.path.realpath(path)
         at = target
         if atomic:
             folder, base = os.path.split(target)
@@ -287,6 +291,60 @@ def write_text(path: str, text: str) -> None:
     write_bytes(path, bytearray(text.encode()))
 
 
+def join_within(folder: str, path: str) -> str:
+    """Joins a path from outside to a folder, which it may not leave."""
+    reason = ""
+    if path.startswith(("/", "\\")):
+        reason = "an absolute path"
+    elif re.match("[A-Za-z]:", path):
+        reason = "a path on a drive"
+    elif "\0" in path:
+        reason = "a NUL byte"
+    kept: list[str] = []
+    for part in re.split(r"[/\\]", path):
+        if reason or part in ("", "."):
+            continue
+        if part == "..":
+            if kept:
+                kept.pop()
+            else:
+                reason = "`..` above the folder"
+        elif part.strip(". ") == "":
+            reason = "a name of dots and spaces"
+        else:
+            kept.append(part)
+    if reason:
+        reason += ": it would not stay within the folder"
+        raise IoError(path=path, reason=reason)
+    return os.path.join(folder, *kept)
+
+
+def sanitize_name(
+    text: str, fallback: str = "file", ascii: bool = False
+) -> str:
+    """A text from outside as a plain file name, never a path."""
+    bad = "[\\x00-\\x1f\\x7f-\\x9f/\\\\:<>\"|?*\u061c\u200e\u200f"
+    bad += "\u202a-\u202e\u2066-\u2069]"
+    name = re.sub(bad, "_", text)
+    if ascii:
+        name = re.sub("[^\\x00-\\x7f]", "_", name)
+    name = name.rstrip(". ")
+    name = re.sub("^[. -]+", lambda found: "_" * len(found[0]), name)
+    if not name:
+        return fallback
+    device = r"(CON|PRN|AUX|NUL|(COM|LPT)[0-9¹²³]|CONIN\$|CONOUT\$)"
+    if re.fullmatch(device, name.split(".")[0].rstrip(" "), re.IGNORECASE):
+        name = "_" + name
+    if len(name.encode()) > 255:
+        start, dot, end = name.rpartition(".")
+        if not start or len(end.encode()) > 32:
+            start, dot, end = name, "", ""
+        room = 255 - len((dot + end).encode())
+        start = start.encode()[:room].decode(errors="ignore")
+        name = start + dot + end
+    return name
+
+
 def load(path: str, kind: Any) -> Any:
     """What a file holds, read by its extension."""
     text = read_text(path)
@@ -297,10 +355,12 @@ def load(path: str, kind: Any) -> Any:
             return read_as(text, kind)
         if extension(path, "toml"):
             return parse_toml(text, kind)
-    except (JsonError, CsvError, TomlError) as e:
+        if extension(path, "yaml") or extension(path, "yml"):
+            return parse_yaml(text, kind)
+    except (JsonError, CsvError, TomlError, YamlError) as e:
         where = f"line {e.line}: " if e.line else ""
         raise IoError(path=path, reason=where + e.reason) from None
-    reason = "the name says no format: `.json`, `.csv` or `.toml`"
+    reason = "the name says no format: `.json`, `.csv`, `.toml` or `.yaml`"
     raise IoError(path=path, reason=reason)
 
 
@@ -312,7 +372,9 @@ def save(path: str, value: Any) -> None:
         text = write_as(value)
     elif extension(path, "toml"):
         text = toml_text(value)
+    elif extension(path, "yaml") or extension(path, "yml"):
+        text = yaml_text(value)
     else:
-        reason = "the name says no format: `.json`, `.csv` or `.toml`"
+        reason = "the name says no format: `.json`, `.csv`, `.toml` or `.yaml`"
         raise IoError(path=path, reason=reason)
     write_bytes(path, bytearray(text.encode()))

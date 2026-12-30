@@ -7,9 +7,13 @@ from ast import ExprId, ExprKind, TypeId, TypeKind
 from tables import Symbol, Export, FnSig, ParamSig
 from types import Type, Kind, bits, signed, shown
 from py_names import Look, Out, expr_kind, expr_span, type_of, bare, held, rewrite_of, refuse, field_name, item_name, find_local, has_local, use_local, import_module, import_name, helper, std_name, item_ref, std_type, is_bytes, type_ref, set_name, is_frozen, copied, listed, written_hint, hint, type_key, symbol_type, symbol_named, is_cell
+from checker import Mark
+from py_names import mark_of
 from py_names import type_args as held_types
-from py_expr import Code, atom, at_least, expr, of_kind, text_of, atom_of, value, values, conversion, format, module_named, mask, variant, note_set, lent, OR, ATOM
-from py_support import provides
+from py_expr import Code, atom, at_least, expr, of_kind, text_of, atom_of, value, values, conversion, format, module_named, mask, variant, note_set, name_in, lent, OR, ATOM
+from paths import join, parent
+from py_text import py_quoted
+from py_support import provides, provides_method
 
 # --- arguments ---
 
@@ -183,6 +187,16 @@ priv manual fn runtime_call(x: &Look, e: &mut Out, op: &str, args: &vector[ExprI
 
 # The arguments of `spawn`: a function, then those it takes.
 priv manual fn started(x: &Look, e: &mut Out, args: &vector[ExprId]) -> vector[str]:
+    const out: vector[str] = thread_values(x, e, args)
+    # A file given away is closed by the thread: it must not stay in its variable.
+    for each in args:
+        const mark: Optional[Mark] = mark_of(x, e, each)
+        const at: Optional[(size, size)] = find_local(e, &name_in(x, e, each))
+        if at is not None and mark is not None and mark == Mark.Moved and std_type(x, &type_of(x, e, each)) == "io.File":
+            e.gone.push(e.scopes[at[0]][at[1]].py.copy())
+    return out
+
+priv manual fn thread_values(x: &Look, e: &mut Out, args: &vector[ExprId]) -> vector[str]:
     mut params: vector[ParamSig] = []
     if len(args) > 0:
         const ty: Type = bare(&type_of(x, e, args[0]))
@@ -224,6 +238,8 @@ priv manual fn language_call(x: &Look, e: &mut Out, id: ExprId, callee: &str, ar
         return atom(f"{helper(x, e, "panic")}({text_of(x, e, args[0])})")
     if callee == "allocate" or callee == "deallocate" or callee == "shared":
         return atom(value(x, e, args[0]))
+    if (callee == "embed" or callee == "embed_bytes") and len(args) == 1:
+        return embedded(x, e, callee, args[0])
     if callee == "vector":
         return atom("bytearray()" if is_bytes(&held(&type_of(x, e, id))) else "[]")
     if callee == "empty":
@@ -239,6 +255,39 @@ priv manual fn language_call(x: &Look, e: &mut Out, id: ExprId, callee: &str, ar
         return convert_call(x, e, id, callee, args)
     refuse(x, e, expr_span(x, e, id), &f"`{callee}` has no Python form", "write this part by hand after the export, or keep it out of the exported code")
     return atom("None")
+
+# `embed("help.txt")`: the file is copied in the package, and read from there.
+priv manual fn embedded(x: &Look, e: &mut Out, callee: &str, arg: ExprId) -> Code:
+    mut path: str = ""
+    match expr_kind(x, e, arg):
+        case ExprKind.Str(text):
+            path = text.copy()
+        case _:
+            pass
+    mut folder: str = ""
+    const file: Optional[str] = x.tables.module_files[e.module].copy()
+    if file is not None:
+        const up: Optional[str] = parent(&file)
+        folder = "" if up is None else up
+    const source: str = join(&folder, &path)
+    const parts: vector[str] = path.replace("\\", "/").split("/")
+    mut name: str = parts[len(parts) - 1].copy()
+    mut n: size = 1
+    # Two files of one name, in two folders.
+    while taken_by_another(e, &f"{x.root}/data/{name}", &source):
+        n += 1
+        name = f"{n}_{parts[len(parts) - 1]}"
+    const place: (str, str) = (f"{x.root}/data/{name}", source.copy())
+    if place not in e.data:
+        e.data.push(place)
+    const reader: str = "embedded_text" if callee == "embed" else "embedded_bytes"
+    return atom(f"{helper(x, e, &reader)}({py_quoted(&name)})")
+
+priv manual fn taken_by_another(e: &Out, place: &str, source: &str) -> bool:
+    for each in &e.data:
+        if each[0] == place and each[1] != source:
+            return True
+    return False
 
 manual fn empty(x: &Look, e: &mut Out, ty: &Type) -> str:
     const known: str = std_type(x, ty)
@@ -316,6 +365,17 @@ manual fn method_call(x: &Look, e: &mut Out, id: ExprId, receiver: ExprId, name:
     const owner: Optional[str] = type_named(x, e, receiver)
     if owner is not None:
         return static_call(x, e, id, &owner, name, args)
+    const on: str = std_type(x, &held(&type_of(x, e, receiver)))
+    if on == "sqlite.Database" and (name == "query" or name == "create"):
+        # Python does not know what the rows are read as, or the table made of.
+        mut kind: str = ""
+        if len(types) > 0:
+            kind = written_hint(x, e, types[0])
+        else:
+            kind = hint(x, e, &held(&type_of(x, e, id)).args[0])
+        mut texts: vector[str] = arguments(x, e, args, &[], True)
+        texts.push(f"kind={kind}")
+        return atom(f"{atom_of(x, e, receiver)}.{name}({", ".join(&texts)})")
     return value_method(x, e, id, receiver, name, args)
 
 # The type a name leads to, as `Point` in `Point.origin()`.
@@ -420,6 +480,9 @@ manual fn value_method(x: &Look, e: &mut Out, id: ExprId, receiver: ExprId, name
         const special: Optional[str] = special_name(x, &ty, name)
         if special is not None:
             return special_call(x, e, &own, &special, args)
+        if known.contains(".") and not provides_method(&known, name):
+            refuse(x, e, expr_span(x, e, id), &f"the method `{name}` of `{known}` has no Python version yet")
+            return atom("None")
         return called(x, e, id, &f"{own}.{field_name(name)}", args, 1)
     if ty.kind == Kind.Param or ty.kind == Kind.Thread or ty.kind == Kind.Sender or ty.kind == Kind.Receiver or ty.kind == Kind.Atomic or ty.kind == Kind.Scope or ty.kind == Kind.Mutex:
         if name == "spawn":
@@ -669,8 +732,8 @@ priv manual fn is_parameter(x: &Look, e: &Out, id: TypeId) -> bool:
 # The type a function that builds a value reads it as: written, or the one expected.
 priv manual fn type_argument(x: &Look, e: &mut Out, id: ExprId, module: &str, name: &str, types: &vector[TypeId]) -> Optional[str]:
     const full: str = f" {module}.{name} "
-    const by_rows: bool = " csv.parse csv.load ".contains(&full)
-    if not by_rows and not " json.parse json.load json.from_value toml.parse toml.load args.parse args.from_command_line args.help fs.load http.call prelude.ask csv.read_as ".contains(&full):
+    const by_rows: bool = " csv.parse csv.load yaml.parse_all ".contains(&full)
+    if not by_rows and not " json.parse json.load json.from_value toml.parse toml.load yaml.parse yaml.load ai.llm.chat ai.llm.chat_tools ai.llm.json_schema ai.extract args.parse args.from_command_line args.help fs.load http.call prelude.ask csv.read_as ".contains(&full):
         return None
     mut kind: str = ""
     if len(types) > 0:
@@ -679,12 +742,40 @@ priv manual fn type_argument(x: &Look, e: &mut Out, id: ExprId, module: &str, na
         mut ty: Type = held(&type_of(x, e, id))
         if by_rows:
             ty = ty.args[0].copy()
+        elif name == "chat_tools":
+            # The `T` of the `Reply[T]` it gives.
+            ty = held_types(x, &ty)[0].copy()
         kind = hint(x, e, &ty)
     if module == "args":
         note_described(x, e, &held(&type_of(x, e, id)), types)
-    if kind == "Any" or (kind == "str" and (full == " prelude.ask " or full == " fs.load ")):
+    elif module.starts_with("ai"):
+        # A model is shown the comments of what it is to write.
+        mut ty: Type = held(&type_of(x, e, id))
+        if name == "chat_tools":
+            ty = held_types(x, &ty)[0].copy()
+        describe_all(x, e, &ty, 0)
+    if kind == "Any" or (kind == "str" and " prelude.ask fs.load ai.llm.chat ".contains(&full)):
         return None
     return kind
+
+# The same as `note_described`, for the types a type holds too.
+priv manual fn describe_all(x: &Look, e: &mut Out, ty: &Type, depth: size):
+    if depth > 8:
+        return
+    for each in &ty.args:
+        describe_all(x, e, each, depth + 1)
+    if ty.kind == Kind.Struct and not std_type(x, ty).contains("."):
+        for each in held_types(x, ty):
+            describe_all(x, e, &each, depth + 1)
+        if byte_len(std_type(x, ty)) == 0:
+            e.facts.described.add(type_key(x, ty))
+            for f in &x.tables.types.structs[ty.id].fields:
+                describe_all(x, e, &f.ty, depth + 1)
+    if ty.kind == Kind.Enum and byte_len(std_type(x, ty)) == 0:
+        e.facts.described.add(type_key(x, ty))
+        for v in &x.tables.types.enums[ty.id].variants:
+            for f in &v.fields:
+                describe_all(x, e, &f.ty, depth + 1)
 
 # A struct `args` reads keeps the comments above its fields, for `--help`.
 priv manual fn note_described(x: &Look, e: &mut Out, ty: &Type, types: &vector[TypeId]):

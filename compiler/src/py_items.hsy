@@ -2,10 +2,10 @@
 # structs as dataclasses, the comment above each as its docstring.
 
 from diag import Span
-from ast import Item, FnDecl, StructDecl, EnumDecl, TraitDecl, FieldDecl, VariantDecl, ComptimeConst, GlobalDecl, Param, ExprId, StmtId, TypeId, ExprKind, StmtKind, BinOp, Receiver, Level, Decorator
+from ast import Item, FnDecl, ExternFn, StructDecl, EnumDecl, TraitDecl, FieldDecl, VariantDecl, ComptimeConst, GlobalDecl, Param, ExprId, StmtId, TypeId, ExprKind, StmtKind, BinOp, Receiver, Level, Decorator
 from tables import Symbol, FnSig, Export
 from types import Type, Kind, Value, FieldDef, named_type
-from py_names import Look, Out, warn, lent_key, is_replaced, symbol_type, symbol_named, find_local, listed, expr_kind, type_of, refuse, field_name, item_name, declare, open_scope, close_scope, add_line, add_raw, import_name, helper, std_type, is_bytes, type_key, is_frozen, written_hint, item_ref, set_name, held, is_member_enum
+from py_names import Look, Out, Part, warn, lent_key, is_replaced, symbol_type, symbol_named, find_local, listed, expr_kind, type_of, refuse, field_name, item_name, declare, open_scope, close_scope, add_line, add_raw, import_name, helper, std_type, is_bytes, type_key, is_frozen, written_hint, item_ref, set_name, held, is_member_enum
 from py_expr import known, text_of, note_shown
 from py_calls import trait_method, takes_names, empty
 from py_stmt import comments_before, comment_after, in_scope, make_cell
@@ -96,6 +96,7 @@ manual fn function(x: &Look, e: &mut Out, f: &FnDecl, shape: Shape, owned owner:
     e.generic = e.generic or len(f.generics) > 0
     const sig: Optional[FnSig] = signature_of(x, e, &f.name, owner.copy())
     e.function = f.name.copy()
+    const above: Part = e.part.copy()
     mut name: str = item_name(e, &f.name)
     match shape:
         case Shape.Method:
@@ -104,8 +105,71 @@ manual fn function(x: &Look, e: &mut Out, f: &FnDecl, shape: Shape, owned owner:
             name = f.name.copy() if f.name.starts_with("test") else "test_" + f.name
         case _:
             pass
+    e.part = function_part(x, e, f, &(f"{e.owner}.{name}" if owner is not None else name.copy()))
     write_function(x, e, f, &name, &sig, shape, &doc)
+    e.part = above
     e.generic = was_generic
+
+# A function and where it stands: down to the last line set further right than its `fn`.
+priv manual fn function_part(x: &Look, e: &Out, f: &FnDecl, name: &str) -> Part:
+    const lines: vector[str] = x.modules[e.module].text.split("\n")
+    const top: u32 = first_line(f)
+    mut last: size = size(f.span.line) - 1
+    const edge: size = indent_of(&lines[last])
+    # Its parameters may go down over several lines, closed at the edge.
+    if len(f.body) > 0 and f.body[0].at < len(x.asts[e.module].stmts):
+        last = size(x.asts[e.module].stmts[f.body[0].at].span.line) - 1
+    for i in range(last + 1, len(lines)):
+        if byte_len(lines[i].strip()) == 0:
+            continue
+        if indent_of(&lines[i]) <= edge:
+            break
+        last = i
+    return Part(file=e.file.copy(), name=name.copy(), is_function=True, first=comment_top(&lines, top), last=u32(last + 1))
+
+priv manual fn indent_of(line: &str) -> size:
+    mut n: size = 0
+    while n < byte_len(line) and line.byte(n) == 32:
+        n += 1
+    return n
+
+# The first of the comment lines that touch `line`.
+manual fn comment_top(lines: &vector[str], line: u32) -> u32:
+    mut top: u32 = line
+    while top > 1 and lines[size(top) - 2].strip().starts_with("#"):
+        top -= 1
+    return top
+
+# The body of a function left to write: it says so when it is called.
+priv manual fn left_to_write(e: &mut Out):
+    e.indent += 1
+    add_line(e, &f"raise NotImplementedError(\"{e.part.name}: see EMIT_TODO.md\")")
+    e.indent -= 1
+    while e.next_comment < len(e.comments) and e.comments[e.next_comment].line <= e.part.last:
+        e.next_comment += 1
+
+# A C function, for Python to write another way.
+manual fn c_function(x: &Look, e: &mut Out, f: &ExternFn):
+    const doc: vector[str] = doc_above(e, f.span.line)
+    refuse(x, e, f.span, &f"`{f.name}` is a C function: it has no Python form", "keep the code that calls C out of the exported code")
+    open_scope(e)
+    mut params: vector[str] = []
+    mut guards: vector[str] = []
+    const none: Optional[FnSig] = None
+    for p in &f.params:
+        params.push(parameter(x, e, p, &none, &mut guards))
+    if f.variadic:
+        params.push("*values: " + import_name(e, "typing", "Any"))
+    close_scope(e)
+    mut ret: str = "None"
+    const written: Optional[TypeId] = f.ret
+    if written is not None:
+        ret = written_hint(x, e, written)
+    add_line(e, &f"def {item_name(e, &f.name)}({", ".join(&params)}) -> {ret}:")
+    e.indent += 1
+    write_doc(e, &doc)
+    e.indent -= 1
+    left_to_write(e)
 
 # Whether a generic body is used with some type: one that never is was not read, nor is written.
 manual fn is_used(x: &Look, e: &Out, f: &FnDecl, of_generic: bool) -> bool:
@@ -154,7 +218,8 @@ priv manual fn method_name(e: &Out, name: &str) -> str:
     return field_name(name)
 
 manual fn write_function(x: &Look, e: &mut Out, f: &FnDecl, name: &str, sig: &Optional[FnSig], shape: Shape, doc: &vector[str]):
-    if e.generic and turns_on_types(x, e, &f.body):
+    const is_left: bool = e.level == 0 and e.part.is_function and e.part.key() in e.facts.left
+    if not is_left and e.generic and turns_on_types(x, e, &f.body):
         refuse(x, e, f.span, &f"`{f.name}` is written anew for each type it is used with, by `comptime`: it has no Python form", "write it for the types the program uses, or keep it out of the exported code")
         return
     const was_managed: bool = e.is_managed
@@ -193,6 +258,8 @@ manual fn write_function(x: &Look, e: &mut Out, f: &FnDecl, name: &str, sig: &Op
     e.indent += 1
     write_doc(e, doc)
     const start: size = len(e.lines)
+    if is_left:
+        guards.clear()
     for guard in &guards:
         const parts: vector[str] = guard.split("=")
         if parts[1].ends_with(")") and parts[1].starts_with("Ref("):
@@ -203,7 +270,9 @@ manual fn write_function(x: &Look, e: &mut Out, f: &FnDecl, name: &str, sig: &Op
         add_line(e, &f"{parts[0]} = {parts[1]}")
         e.indent -= 1
     e.indent -= 1
-    if len(f.body) > 0 and len(doc) > 0 and len(guards) == 0 and only_passes(x, e, f):
+    if is_left:
+        left_to_write(e)
+    elif len(f.body) > 0 and len(doc) > 0 and len(guards) == 0 and only_passes(x, e, f):
         # The docstring is a body already.
         comments_before(e, x.asts[e.module].stmts[f.body[0].at].span.line + 1)
     else:
@@ -219,7 +288,7 @@ manual fn write_function(x: &Look, e: &mut Out, f: &FnDecl, name: &str, sig: &Op
     e.is_managed = was_managed
 
 # A line was put at `at`: those noted after it moved down.
-priv manual fn shift_sets(e: &mut Out, at: size):
+manual fn shift_sets(e: &mut Out, at: size):
     for s in range(len(e.scopes)):
         for i in range(len(e.scopes[s])):
             for k in range(len(e.scopes[s][i].set_at)):
@@ -682,7 +751,7 @@ manual fn constant_item(x: &Look, e: &mut Out, c: &ComptimeConst):
     comments_before(e, c.span.line)
     const at: size = len(e.lines)
     mut text: str = ""
-    if is_simple_sum(x, e, c.value):
+    if is_simple_sum(x, e, c.value) or is_embedded(x, e, c.value):
         text = text_of(x, e, c.value)
     else:
         match x.tables.symbol(e.module, &c.name):
@@ -692,6 +761,13 @@ manual fn constant_item(x: &Look, e: &mut Out, c: &ComptimeConst):
                 text = text_of(x, e, c.value)
     add_line(e, &f"{item_name(e, &c.name)} = {text}")
     comment_after(e, c.span.line, at)
+
+priv manual fn is_embedded(x: &Look, e: &Out, id: ExprId) -> bool:
+    match expr_kind(x, e, id):
+        case ExprKind.Call(callee, _, _):
+            return callee == "embed" or callee == "embed_bytes"
+        case _:
+            return False
 
 # `60 * 60 * 24`, kept as written: whole numbers, other constants, and no division.
 priv manual fn is_simple_sum(x: &Look, e: &Out, id: ExprId) -> bool:

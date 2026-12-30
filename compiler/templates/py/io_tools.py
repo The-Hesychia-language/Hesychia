@@ -28,19 +28,26 @@ def io_errors(path: str) -> Generator[None]:
         raise IoError(path=path, reason=reason) from None
     except OSError as e:
         reason = e.strerror or str(e)
+        if isinstance(e, TimeoutError):
+            reason = "timed out"
         raise IoError(path=path, reason=reason) from None
+    except ValueError as e:
+        # A zero byte in a name, or a file closed already.
+        raise IoError(path=path, reason=str(e)) from None
 
 
 def read(f: TextIO, end: str = "\n") -> str | None:
     """The text up to end, without it; None when nothing is left."""
     with io_errors(getattr(f, "name", "")):
         if end == "":
-            return f.read()
+            return f.read() or None
         if end == "\n":
             line = f.readline()
             if line == "":
                 return None
-            return line[:-1] if line.endswith("\n") else line
+            if line.endswith("\n"):
+                return line[:-1].removesuffix("\r")
+            return line
         out = ""
         while not out.endswith(end):
             c = f.read(1)
@@ -101,4 +108,4 @@ def sys_write(f: TextIO, data: bytearray) -> int:
 def sys_read(f: TextIO, count: int) -> bytearray:
     """At most count bytes, none at the end."""
     with io_errors(f.name):
-        return bytearray(f.buffer.read(count))
+        return bytearray(f.buffer.read1(count))

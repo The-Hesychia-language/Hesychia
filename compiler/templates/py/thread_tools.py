@@ -2,6 +2,7 @@
 
 import queue
 import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -91,6 +92,10 @@ class Receiver:
     def __init__(self, line: Line) -> None:
         self.line = line
 
+    def is_ready(self) -> bool:
+        """Whether receive would not wait."""
+        return not self.line.messages.empty()
+
     def receive(self) -> Any:
         """The next message, None once every sender is gone."""
         message = self.line.messages.get()
@@ -104,6 +109,22 @@ def channel() -> tuple[Sender, Receiver]:
     """The two ends of a new channel."""
     line = Line()
     return Sender(line), Receiver(line)
+
+
+def select(
+    receivers: list[Receiver], timeout: float | None = None
+) -> tuple[int, Any]:
+    """The first receiver with a message, and the message; past the timeout,
+    their count and None.
+    """
+    end = None if timeout is None else time.monotonic() + timeout
+    while True:
+        for i, each in enumerate(receivers):
+            if each.is_ready():
+                return i, each.receive()
+        if end is not None and time.monotonic() >= end:
+            return len(receivers), None
+        time.sleep(0.0005)
 
 
 class Atomic:

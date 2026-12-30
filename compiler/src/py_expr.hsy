@@ -410,6 +410,8 @@ manual fn operation(x: &Look, e: &mut Out, op: BinOp, a: &Code, b: &Code, ty: &T
         case _:
             pass
     const level: i32 = binds_as(op)
+    if level == COMPARE and is_equality(op) and b.text == "None":
+        return Code(text=f"{at_least(a, 6)} {"is" if binop_text(op) == "==" else "is not"} None", binds=COMPARE)
     if level == COMPARE:
         return Code(text=f"{at_least(a, 6)} {binop_text(op)} {at_least(b, 6)}", binds=COMPARE)
     if level == 13:
@@ -617,6 +619,7 @@ manual fn variant(x: &Look, e: &mut Out, ty: &Type, index: size, args: &vector[s
     const known_as: str = std_type(x, &enum_ty)
     if known_as.contains(".") and not provides_case(&known_as, &name):
         refuse(x, e, e.at, &f"`{known_as}.{name}` has no Python version yet")
+        return atom("None")
     if is_member_enum(x, e, &enum_ty):
         return atom(type_ref(x, e, &enum_ty) + "." + field_name(&name))
     return atom(f"{type_ref(x, e, &enum_ty)}{name}({", ".join(args)})")

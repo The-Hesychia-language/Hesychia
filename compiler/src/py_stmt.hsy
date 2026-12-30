@@ -6,10 +6,11 @@ from checker import Mark
 from tables import Symbol
 from types import Type, Kind, typed, item_of
 from text import char_text
-from py_names import Look, Out, Local, lent_key, expr_kind, expr_span, stmt_of, type_of, bare, held, mark_of, refuse, field_name, find_local, has_local, use_local, declare, open_scope, close_scope, add_line, add_raw, import_name, helper, std_type, is_bytes, is_frozen, type_key, type_ref, written_hint, hint, symbol_named, symbol_type, is_member_enum, is_plain_value, item_hint, note_raised_type, base_name
+from py_names import Look, Out, Local, lent_key, expr_kind, expr_span, stmt_of, type_of, bare, held, mark_of, refuse, field_name, find_local, has_local, use_local, declare, open_scope, close_scope, add_line, add_raw, import_name, helper, std_name, std_type, is_bytes, is_frozen, type_key, type_ref, written_hint, hint, symbol_named, symbol_type, is_member_enum, is_plain_value, item_hint, note_raised_type, base_name
 from py_expr import Code, atom, at_least, expr, plain, text_of, value, operation, never_negative, iterated, name_in, shown_value, OR, ATOM
-from py_text import WIDTH, filled
+from py_text import PyLine, WIDTH, filled
 import py_items
+from py_items import shift_sets
 
 # --- comments ---
 
@@ -47,8 +48,7 @@ manual fn block(x: &Look, e: &mut Out, body: &vector[StmtId]):
 manual fn in_scope(x: &Look, e: &mut Out, body: &vector[StmtId]):
     e.indent += 1
     const start: size = len(e.lines)
-    for each in body:
-        stmt(x, e, each)
+    statements(x, e, body, 0)
     mut empty: bool = True
     for i in range(start, len(e.lines)):
         if not e.lines[i].raw:
@@ -56,6 +56,51 @@ manual fn in_scope(x: &Look, e: &mut Out, body: &vector[StmtId]):
     if empty:
         add_line(e, "pass")
     e.indent -= 1
+
+# The statements of a block from the one at `first`.
+priv manual fn statements(x: &Look, e: &mut Out, body: &vector[StmtId], first: size):
+    for i in range(first, len(body)):
+        const node: Stmt = stmt_of(x, e, body[i])
+        match &node.kind:
+            case StmtKind.Var(_, names, _, _, given):
+                if transaction(x, e, body, i, &names[0], given):
+                    return
+            case StmtKind.Assign(target, _, given):
+                const name: str = name_in(x, e, target)
+                if byte_len(name) > 0 and not has_local(e, &name) and transaction(x, e, body, i, &name, given):
+                    return
+            case _:
+                pass
+        stmt(x, e, body[i])
+
+# `t = db.transaction()`: the rest of the block goes in a `with`, which undoes the changes when an
+# error leaves it. Python would only let go of `t` once the error is forgotten.
+priv manual fn transaction(x: &Look, e: &mut Out, body: &vector[StmtId], i: size, name: &str, given: ExprId) -> bool:
+    if std_type(x, &held(&type_of(x, e, given))) != "sqlite.Transaction":
+        return False
+    comments_before(e, stmt_of(x, e, body[i]).span.line)
+    const source: str = text_of(x, e, given)
+    const named: str = "" if name.starts_with("_") else f" as {declare(x, e, name)}"
+    add_line(e, &f"with {source}{named}:")
+    comment_after(e, stmt_of(x, e, body[i]).span.line, len(e.lines) - 1)
+    e.indent += 1
+    if i + 1 == len(body):
+        add_line(e, "pass")
+    statements(x, e, body, i + 1)
+    e.indent -= 1
+    return True
+
+# The body of a loop. A connection made in a turn is let go when the next one starts, which closes
+# it: Python would keep it until another takes its name, and who waits for its end would wait.
+priv manual fn turn(x: &Look, e: &mut Out, body: &vector[StmtId]):
+    const outer: vector[str] = e.closing.take()
+    const start: size = len(e.lines)
+    in_scope(x, e, body)
+    for i in range(len(e.closing)):
+        const name: str = e.closing[i].copy()
+        e.lines.insert(start, PyLine(indent=e.indent + 1, text=f"{name} = None  # closes the last one"))
+        shift_sets(e, start)
+    e.closing = outer
 
 manual fn stmt(x: &Look, e: &mut Out, id: StmtId):
     const node: Stmt = stmt_of(x, e, id)
@@ -82,7 +127,9 @@ priv manual fn kind_of_stmt(x: &Look, e: &mut Out, id: StmtId, node: &Stmt):
             conditions(x, e, branches, otherwise)
         case StmtKind.While(cond, body):
             add_line(e, &f"while {text_of(x, e, cond)}:")
-            block(x, e, body)
+            open_scope(e)
+            turn(x, e, body)
+            close_scope(e)
         case StmtKind.For(var, iter, body) | StmtKind.ParallelFor(var, iter, body):
             loop(x, e, var, iter, body)
         case StmtKind.Return(given):
@@ -113,10 +160,122 @@ priv manual fn kind_of_stmt(x: &Look, e: &mut Out, id: StmtId, node: &Stmt):
         case StmtKind.Block(body):
             for each in body:
                 stmt(x, e, each)
-        case StmtKind.Select(_, _):
-            refuse(x, e, node.span, "`select` has no Python form", "receive from one channel at a time in the exported code")
+        case StmtKind.Select(cases, otherwise):
+            selection(x, e, cases, otherwise)
         case _:
             refuse(x, e, node.span, "this statement has no Python form")
+
+# `select`: the first receiver with a message, by its position, and the message.
+priv manual fn selection(x: &Look, e: &mut Out, cases: &vector[SelectCase], otherwise: &Optional[vector[StmtId]]):
+    mut receivers: vector[str] = []
+    mut wait: str = ""
+    for each in cases:
+        match expr_kind(x, e, each.wait):
+            case ExprKind.Method(receiver, name, _, _):
+                if name == "receive":
+                    receivers.push(text_of(x, e, receiver))
+                    continue
+            case _:
+                pass
+        # `time.sleep(2)`: how long to wait for them.
+        wait = seconds(x, e, each.wait)
+    const rest: Optional[vector[StmtId]] = otherwise.copy()
+    if rest is not None:
+        wait = "0"
+    open_scope(e)
+    const ready: str = declare(x, e, "ready")
+    const message: str = declare(x, e, "message")
+    const timeout: str = "" if byte_len(wait) == 0 else f", timeout={wait}"
+    add_line(e, &f"{ready}, {message} = {std_name(x, e, "thread", "select")}([{", ".join(&receivers)}]{timeout})")
+    mut place: size = 0
+    mut late: Optional[vector[StmtId]] = rest
+    for each in cases:
+        mut waits: bool = False
+        match expr_kind(x, e, each.wait):
+            case ExprKind.Method(_, name, _, _):
+                waits = name != "receive"
+            case _:
+                waits = True
+        if waits:
+            late = each.body.copy()
+            continue
+        add_line(e, &f"{"if" if place == 0 else "elif"} {ready} == {place}:")
+        place += 1
+        open_scope(e)
+        const name: Optional[str] = each.name.copy()
+        if name is not None:
+            e.indent += 1
+            add_line(e, &f"{declare(x, e, &name)} = {message}")
+            e.indent -= 1
+        in_scope(x, e, &each.body)
+        close_scope(e)
+    if late is not None:
+        if place > 0:
+            add_line(e, "else:")
+            block(x, e, &late)
+        else:
+            for each in &late:
+                stmt(x, e, each)
+    close_scope(e)
+
+# The seconds of `time.sleep(10, unit=Unit.Ms)`: `10 / 1000`.
+priv manual fn seconds(x: &Look, e: &mut Out, wait: ExprId) -> str:
+    mut count: str = "0"
+    mut unit: str = "S"
+    match expr_kind(x, e, wait):
+        case ExprKind.Method(_, _, _, args) | ExprKind.Call(_, _, args):
+            for each in &args:
+                match expr_kind(x, e, each):
+                    case ExprKind.Named(_, inner):
+                        const parts: vector[str] = text_of(x, e, inner).split(".")
+                        unit = parts[len(parts) - 1].copy()
+                    case _:
+                        const code: Code = expr(x, e, each)
+                        count = at_least(&code, 12)
+        case _:
+            pass
+    for each in ["H * 3600", "M * 60", "Ms / 1_000", "Us / 1_000_000", "Ns / 1_000_000_000"]:
+        const at: Optional[size] = each.find(" ")
+        if at is not None and each.slice(0, at) == unit:
+            return count + each.slice(at, len(each))
+    return count
+
+# `t[1] = value`: a tuple made again with another part.
+priv manual fn tuple_part(x: &Look, e: &mut Out, target: ExprId, base: ExprId, index: ExprId, op: Optional[BinOp], given: ExprId):
+    mut at: i128 = 0
+    match expr_kind(x, e, index):
+        case ExprKind.Int(n):
+            at = n
+        case _:
+            pass
+    match expr_kind(x, e, base):
+        case ExprKind.Name(_):
+            pass
+        case ExprKind.Field(owner, _):
+            note_change(x, e, owner)
+        case ExprKind.Index(list, _):
+            if held(&type_of(x, e, list)).kind == Kind.Tuple:
+                refuse(x, e, expr_span(x, e, target), "a part of a part of a tuple is changed, which Python does not do", "give the variable a whole new tuple, or use a struct")
+        case _:
+            pass
+    const place: str = plain(x, e, base).text
+    mut text: str = value(x, e, given)
+    if op is not None:
+        const ty: Type = held(&type_of(x, e, target))
+        const operand: Code = expr(x, e, given)
+        text = operation(x, e, op, &atom(f"{place}[{at}]"), &operand, &ty, never_negative(x, e, target) and never_negative(x, e, given)).text
+    const count: i128 = i128(len(held(&type_of(x, e, base)).args))
+    mut parts: vector[str] = []
+    for i in range(i128(0), count):
+        parts.push(text.copy() if i == at else f"{place}[{i}]")
+    add_line(e, &f"{place} = ({", ".join(&parts)}{"," if count == 1 else ""})")
+    match expr_kind(x, e, base):
+        case ExprKind.Name(name):
+            const found: Optional[(size, size)] = find_local(e, &name)
+            if found is not None and byte_len(e.scopes[found[0]][found[1]].back) > 0:
+                add_line(e, &f"{e.scopes[found[0]][found[1]].back} = {place}")
+        case _:
+            pass
 
 # What a `comptime if` keeps, or the turns of a `comptime for`.
 priv manual fn kept_branch(x: &Look, e: &mut Out, id: StmtId):
@@ -171,6 +330,11 @@ priv manual fn variable(x: &Look, e: &mut Out, names: &vector[str], ty: Optional
         return
     if found is not None:
         e.scopes[found[0]][found[1]].positive = positive and fixed
+        mut kept: Type = held(&type_of(x, e, given))
+        if kept.kind == Kind.Optional:
+            kept = held(&kept.args[0])
+        if std_type(x, &kept) == "io.File" and py not in e.closing:
+            e.closing.push(py.copy())
     note_set(e, &names[0], len(e.lines))
     add_line(e, &f"{py}{written} = {text}")
 
@@ -205,9 +369,10 @@ priv manual fn assign(x: &Look, e: &mut Out, target: ExprId, op: Optional[BinOp]
             return
         case ExprKind.Field(base, _):
             note_change(x, e, base)
-        case ExprKind.Index(base, _):
+        case ExprKind.Index(base, index):
             if held(&type_of(x, e, base)).kind == Kind.Tuple:
-                refuse(x, e, expr_span(x, e, target), "Python does not change a part of a tuple", "give the variable a whole new tuple, or use a struct")
+                tuple_part(x, e, target, base, index, op, given)
+                return
         case _:
             pass
     const text: str = value(x, e, given)
@@ -356,7 +521,7 @@ priv manual fn loop(x: &Look, e: &mut Out, var: &str, iter: ExprId, body: &vecto
         for i in range(1, len(body)):
             rest.push(body[i])
         add_line(e, &f"for {", ".join(&parts)} in {source}:")
-        in_scope(x, e, &rest)
+        turn(x, e, &rest)
         close_scope(e)
         return
     const py: str = declare(x, e, var)
@@ -369,7 +534,7 @@ priv manual fn loop(x: &Look, e: &mut Out, var: &str, iter: ExprId, body: &vecto
         add_line(e, &f"{py} = {helper(x, e, "ItemRef")}({source}, {index})")
         e.indent -= 1
         make_cell(e, at)
-        in_scope(x, e, body)
+        turn(x, e, body)
         close_scope(e)
         return
     if at is not None:
@@ -382,7 +547,7 @@ priv manual fn loop(x: &Look, e: &mut Out, var: &str, iter: ExprId, body: &vecto
         add_line(e, &f"for {index}, {py} in enumerate({source}):")
     else:
         add_line(e, &f"for {py} in {source}:")
-    in_scope(x, e, body)
+    turn(x, e, body)
     close_scope(e)
 
 # The start of `range(1, n)`, when it is written.

@@ -12,9 +12,9 @@ from loader import is_test
 from tables import Symbol
 from types import Value
 from diag import Span
-from py_names import Look, Out, Facts, Refusal, new_out, no_facts, refuse, add_line, import_name, import_module, import_from, note_raised_type
+from py_names import Look, Out, Facts, Part, Refusal, new_out, no_facts, add_line, import_name, import_module, import_from, note_raised_type
 from py_text import PyLine, Comment, comments_of, wrapped
-from py_items import Shape, function, is_used, struct_class, enum_class, trait_class, constant_item, write_doc
+from py_items import Shape, function, c_function, comment_top, is_used, struct_class, enum_class, trait_class, constant_item, write_doc
 from py_stmt import comments_before
 from py_support import SupportFile, support_files, block_text, words_of
 
@@ -25,30 +25,55 @@ manual struct PyFile:
 manual struct PyFolder:
     files: vector[PyFile]
     refusals: vector[Refusal]
+    # The files `embed` takes in: where each goes in the folder, and where it is.
+    data: vector[(str, str)]
+    # What `--force` leaves to write: a refusal for each reason.
+    left: vector[Refusal]
     warnings: vector[Refusal]
 
 # The files of the programs `looks`, one for each binary and each file of tests, in the package
-# `root`; `mains` names the module of each binary.
-manual fn python_folder(looks: &vector[Look], root: &str, mains: &vector[str]) -> PyFolder:
+# `root`; `mains` names the module of each binary. With `force`, a function that has no Python is
+# written with its signature alone, and is among those left to write.
+manual fn python_folder(looks: &vector[Look], root: &str, mains: &vector[str], force: bool) -> PyFolder:
     mut facts: Facts = raised_types(looks)
     mut out: Out = new_out(facts.copy())
     mut files: vector[PyFile] = []
     mut known: size = 0
+    mut left: vector[Refusal] = []
     # Until a pass learns nothing: each only adds to what is known.
     while True:
         out = new_out(facts.copy())
         files = modules_of(looks, &mut out)
         facts = out.facts.copy()
         const now: size = len(facts.mutated) + len(facts.shown) + len(facts.raised) + len(facts.described) + len(facts.lent) + len(facts.imported) + (1 if facts.ordered_sets else 0)
-        if now == known:
+        if now != known:
+            known = now
+            continue
+        # What is refused is only sure once every fact is known.
+        if not force or not leave(&mut facts, &mut left, &out.refusals):
             break
-        known = now
+    if force:
+        out.refusals.clear()
     for each in support_files(root, &out.needs):
         files.push(PyFile(path=f"{root}/{each.path}", text=each.text.copy()))
     add_packages(&mut files, root)
     if len(mains) > 0:
         files.push(PyFile(path=f"{root}/__main__.py", text=f"\"\"\"Runs the program: `python -m {root}`.\"\"\"\n\nfrom {root}.{mains[0]} import main\n\nif __name__ == \"__main__\":\n    main()\n"))
-    return PyFolder(files=files, refusals=out.refusals.copy(), warnings=out.warnings.copy())
+    return PyFolder(files=files, data=out.data.copy(), refusals=out.refusals.copy(), left=left, warnings=out.warnings.copy())
+
+# Leaves the parts refused to be written. Whether one was not known yet.
+priv manual fn leave(facts: &mut Facts, left: &mut vector[Refusal], refusals: &vector[Refusal]) -> bool:
+    mut more: bool = False
+    for r in refusals:
+        mut told: bool = False
+        for each in left:
+            told = told or (each.part.key() == r.part.key() and each.diagnostic.message == r.diagnostic.message)
+        if not told:
+            left.push(r.copy())
+        if r.part.key() not in facts.left:
+            facts.left.add(r.part.key())
+            more = True
+    return more
 
 # The types `raises` names, known before anything is written.
 priv manual fn raised_types(looks: &vector[Look]) -> Facts:
@@ -179,6 +204,7 @@ priv manual fn start_file(e: &mut Out, m: size):
 priv manual fn module_file(x: &Look, e: &mut Out, m: size, files: &mut vector[PyFile]):
     start_file(e, m)
     e.apart = False
+    e.file = module_path(x, m)
     const (items, head): (vector[Placed], vector[str]) = placed_items(x, m)
     # Python reads a file from top to bottom: what a line uses stands above it.
     mut has_main: bool = False
@@ -202,9 +228,10 @@ priv manual fn module_file(x: &Look, e: &mut Out, m: size, files: &mut vector[Py
     if has_tests(&items):
         start_file(e, m)
         e.apart = True
-        test_class(x, e, &items, &dotted)
         const name: str = dotted.byte_slice(byte_len(x.root) + 1, byte_len(dotted)).replace(".", "_")
-        files.push(PyFile(path=f"tests/test_{name}.py", text=file_text(x, e, &[f" Tests of `{dotted}`."])))
+        e.file = f"tests/test_{name}.py"
+        test_class(x, e, &items, &dotted)
+        files.push(PyFile(path=e.file.copy(), text=file_text(x, e, &[f" Tests of `{dotted}`."])))
         e.apart = False
 
 # `shop/store/item.py`; the `lib.hsy` of a dependency is its package itself.
@@ -267,6 +294,8 @@ priv manual fn write_item(x: &Look, e: &mut Out, each: &Placed):
     e.comments = each.comments.copy()
     e.next_comment = 0
     e.at = Span(line=each.line, col=1)
+    const lines: vector[str] = x.modules[e.module].text.split("\n")
+    e.part = Part(file=e.file.copy(), name=name_of(&each.item), is_function=False, first=comment_top(&lines, each.line), last=last_line(&lines, each.line))
     match &each.item:
         case Item.Comptime(c):
             # Constants stand together.
@@ -290,13 +319,43 @@ priv manual fn write_item(x: &Look, e: &mut Out, each: &Placed):
             blank_lines(e)
             function(x, e, f, Shape.Function)
         case Item.Extern(f):
-            refuse(x, e, f.span, &f"`{f.name}` is a C function: it has no Python form", "keep the code that calls C out of the exported code")
+            blank_lines(e)
+            e.part.is_function = True
+            c_function(x, e, f)
         case _:
             pass
     # Comments after the last line of a body.
     e.indent += 1
     comments_before(e, 4294967295)
     e.indent -= 1
+
+priv manual fn name_of(item: &Item) -> str:
+    match item:
+        case Item.Fn(f) | Item.ComptimeFn(f):
+            return f.name.copy()
+        case Item.Struct(s):
+            return s.name.copy()
+        case Item.Enum(d):
+            return d.name.copy()
+        case Item.Trait(t):
+            return t.name.copy()
+        case Item.Comptime(c):
+            return c.name.copy()
+        case Item.Extern(f):
+            return f.name.copy()
+        case _:
+            return ""
+
+# The last line of the item that starts at `line`: those after it are set to the right.
+priv manual fn last_line(lines: &vector[str], line: u32) -> u32:
+    mut last: size = size(line) - 1
+    for i in range(size(line), len(lines)):
+        if byte_len(lines[i]) == 0:
+            continue
+        if not lines[i].starts_with(" ") and not lines[i].starts_with(")") and not lines[last].starts_with("@"):
+            break
+        last = i
+    return u32(last + 1)
 
 priv manual fn is_constant_line(e: &Out) -> bool:
     mut i: size = len(e.lines)

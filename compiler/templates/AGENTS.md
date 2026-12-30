@@ -45,9 +45,10 @@ When an agent is asked to test the code, the agent must ask the user multiples q
 `hsy build --emit-c` and `hsy build --emit-py` write a Hesychia project in C or in Python, in `target/c/` or `target/py/` of that project, with a copy of this file. This section is only for a codebase in C or in Python: there, the agent must, in this order:
 
 1. Run the emitted code and the Hesychia project (`hsy run`, `hsy test`) on the same inputs, and keep what the Hesychia project prints: it is the reference for the next steps. In Python, run the tests too, with `python -m unittest`.
-2. Simplify the codebase by using the modules that fit it best, such as `requests` instead of `urllib.request`, or `pandas` instead of loops over rows. The files of `std/` in Python, and of `lib/` in C, only stand for what the language lacks: replace what a known module does better, and remove what is no longer used. Name the modules added in `pyproject.toml` for Python, in the `Makefile` for C.
-3. Test the output of the C or Python project against the Hesychia project again, on the same inputs. Python code must also pass `flake8`.
-4. Fix what differs, and test again, until both give the same results. Fix the emitted code, never the Hesychia project.
-5. Delete this AGENTS.md from the emitted code once everything has ended properly. If something still differs, keep it, and tell the user what is left.
+2. Look for `EMIT_TODO.md`, which `--force` writes when parts of the project have no form in this language. Each part it lists is in the code, with its signature, and raises an error until it is written. Write each one so that it does what its Hesychia source does, with the module that fits best (`ctypes` for a C function, `numpy` for SIMD, `cryptography` for ciphers), test it against the Hesychia project, and tick it. Delete `EMIT_TODO.md` once every part is ticked.
+3. Simplify the codebase by using the modules that fit it best, such as `requests` instead of `urllib.request`, or `pandas` instead of loops over rows. The files of `std/` in Python, and of `lib/` in C, only stand for what the language lacks: replace what a known module does better, and remove what is no longer used. Name the modules added in `pyproject.toml` for Python, in the `Makefile` for C.
+4. Test the output of the C or Python project against the Hesychia project again, on the same inputs. Python code must also pass `flake8`.
+5. Fix what differs, and test again, until both give the same results. Fix the emitted code, never the Hesychia project.
+6. Delete this AGENTS.md from the emitted code once everything has ended properly. If something still differs, keep it, and tell the user what is left.
 
 The rules above about depth, `manual` and `managed` are for code written in Hesychia, and do not apply to emitted code.

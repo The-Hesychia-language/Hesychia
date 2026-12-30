@@ -160,21 +160,23 @@ def load(f: TextIO, kind: Any = Any) -> Any:
     return parse(f.read(), kind)
 
 
-def to_value(x: Any) -> Any:
-    """Dataclasses and enums as the plain values JSON has."""
+def to_value(x: Any, finite: bool = True) -> Any:
+    """Dataclasses and enums as the plain values JSON has, which knows no
+    infinity.
+    """
     if isinstance(x, float) and x - x != 0:
-        return None
+        return None if finite else x
     if isinstance(x, Enum):
         return kebab_case(x.name)
     if is_dataclass(x):
         return {
-            f.name.removesuffix("_"): to_value(getattr(x, f.name))
+            f.name.removesuffix("_"): to_value(getattr(x, f.name), finite)
             for f in fields(x)
         }
     if isinstance(x, dict):
-        return {name: to_value(each) for name, each in x.items()}
+        return {name: to_value(each, finite) for name, each in x.items()}
     if isinstance(x, (list, tuple, bytearray)):
-        return [to_value(each) for each in x]
+        return [to_value(each, finite) for each in x]
     return x
 
 

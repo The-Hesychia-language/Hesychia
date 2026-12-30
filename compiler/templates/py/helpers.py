@@ -3,6 +3,7 @@
 import codecs
 import copy
 import getpass
+import pathlib
 import sys
 import time
 from dataclasses import dataclass, fields, is_dataclass
@@ -55,6 +56,17 @@ class Side(Enum):
     Both = 1
     Start = 2
     End = 3
+
+
+def embedded_bytes(name: str) -> bytearray:
+    """A file that comes with the program, in its folder data."""
+    path = pathlib.Path(__file__).parent.parent / "data" / name
+    return bytearray(path.read_bytes())
+
+
+def embedded_text(name: str) -> str:
+    """The text of a file that comes with the program."""
+    return embedded_bytes(name).decode()
 
 
 def panic(message: str) -> NoReturn:
