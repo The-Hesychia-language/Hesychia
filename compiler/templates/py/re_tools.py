@@ -71,6 +71,8 @@ def matches(pattern: str, text: str) -> list[Match]:
 
 def replace(pattern: str, text: str, new: str) -> str:
     """The text with every match replaced."""
+    # Only `\\1` and `\\g<name>` mean something after a backslash.
+    new = re.sub(r"\\(?![0-9g\\])", r"\\\\", new)
     try:
         return compiled(pattern).sub(new, text)
     except (re.error, IndexError) as e:

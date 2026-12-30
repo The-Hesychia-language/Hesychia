@@ -11,6 +11,7 @@ from enum import Enum
 from typing import Any, TextIO
 
 from std.helpers import ParseError, kebab_case, parse_float, parse_int
+from std.io_tools import read_all
 
 
 @dataclass
@@ -110,7 +111,7 @@ def parse(text: str, sep: str = ",", kind: Any = list) -> Any:
 
 def load(f: TextIO, sep: str = ",", kind: Any = list) -> Any:
     """The rows of a file."""
-    return parse(f.read(), sep, kind)
+    return parse(read_all(f), sep, kind)
 
 
 def cell_text(value: Any) -> str:

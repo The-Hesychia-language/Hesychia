@@ -4,6 +4,7 @@ import os
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -61,6 +62,9 @@ def finish(
         reason = e.strerror or str(e)
         if isinstance(e, FileNotFoundError):
             reason = "no such program"
+        raise IoError(path=command[0], reason=reason) from None
+    except ValueError:
+        reason = "an argument of a program holds no zero byte"
         raise IoError(path=command[0], reason=reason) from None
 
 
@@ -164,7 +168,8 @@ def ask_to_stop(number: int, frame: object) -> None:
 
 def stopping() -> bool:
     """Whether the program was asked to stop, by SIGTERM or Ctrl-C."""
-    if not STOPPING["watched"]:
+    alone = threading.current_thread() is threading.main_thread()
+    if alone and not STOPPING["watched"]:
         STOPPING["watched"] = True
         signal.signal(signal.SIGINT, ask_to_stop)
         signal.signal(signal.SIGTERM, ask_to_stop)

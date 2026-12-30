@@ -733,6 +733,7 @@ hsy build examples/milestone.hsy --release -o milestone
 | `hsy build ... -o <path>` | Output path (default: the file name without extension) |
 | `hsy build ... --emit-c` | Writes the C of the program and stops there: no C compiler runs, no binary is made. It is a folder that follows the project, `target/c/<name>` (`<name>_c` for a lone file), or the one `-o` names; with `-o <name>.c`, a single file (see [The C of a program](#the-c-of-a-program)) |
 | `hsy build ... --emit-py` | Writes the program in Python and stops there: a package in `target/py/<name>` (`<name>_py` for a lone file), or in the folder `-o` names (see [The Python of a program](#the-python-of-a-program)) |
+| `hsy build ... --emit-py --force` | The same, even when parts of the program have no Python: they are left to write, and listed in `EMIT_TODO.md`. `--emit-c` takes it too, and never needs it: every program has its C |
 | `hsy run <file.hsy> [--release \| --debug]` | Builds and runs the program; the words after `--` go to the program, `hsy run -- verify`. The binary is kept in a cache and run again while the generated C and the C compiler's command are unchanged, so only the translation to C is done again (see [Cache](#cache)) |
 | `hsy test [<file.hsy>] [<name>]` | Runs the `@test` functions of the file, or of a project's `src/` and `tests/`, those whose name holds `<name>` |
 | `hsy cache clean [<days>]` | Removes the programs of the cache unused for `<days>` days, 30 by default; `0` empties it |
@@ -785,11 +786,13 @@ With `-o <name>.c`, the C is one file, the one `hsy build` compiles; built by ha
 ```text
 target/py/shop/
 ├── AGENTS.md              what an AI agent does with this code
+├── EMIT_TODO.md           with `--force`: what is left to write
 ├── pyproject.toml         the name, the version, a command for each `[[bin]]`
 ├── shop/
 │   ├── __main__.py        `python -m shop`
 │   ├── main.py            the project: store/item.py for `src/store/item.hsy`
 │   ├── numbers/           a dependency
+│   ├── data/              the files `embed` takes in
 │   └── std/               what the program uses of the standard library, in Python
 └── tests/                 the `@test` functions: `python -m unittest`
 ```
@@ -798,16 +801,20 @@ target/py/shop/
 - Names and comments are kept, types first, then functions. The comment above a function or a type becomes its docstring.
 - Where the two languages differ, the code is adapted to give what Hesychia gives: `-7 // 2` is `-3`, a value given to a second name is copied when one of them changes, an index that may be below zero goes through `from_start`, which refuses it, `{x}` shows what `print` shows.
 - `managed` and `manual` code are both written. A number or a text lent with `&mut` is held in a `Ref`, whose `value` the function changes.
+- `t = db.transaction()` puts the rest of its block in a `with`, which undoes the changes when an error leaves it. A connection made in a loop is let go at the start of the next turn.
 - A generic function that nothing calls is left out.
 - `AGENTS.md`, and the folders that are refused, are as for `--emit-c`.
 
-Some code has no Python form: pointers, C functions, assembly, `SIMD`, `embed`, `source`, `select`, a part of a tuple changed in place, and the modules `ai`, `archive`, `defsec`, `elf`, `html`, `mem`, `net`, `offsec`, `pe`, `sql`, `sqlite`, `term`, `u256` and `yaml`, with the server of `http`. Each place is shown as an error, and nothing is written.
+Some code has no Python form: pointers, C functions, assembly, `SIMD`, `source`, functions written anew for each type by `comptime`, language models run on this machine (`ai.llm.load`), and the modules `defsec`, `elf`, `html`, `mem`, `offsec`, `pe`, `sql`, `term` and `u256`, with parts of others (`net.certificate`, the ciphers and signatures of `crypto`, `http.page`). Each place is shown as an error, and nothing is written.
+
+With `--force`, all is written. A function that holds such a place keeps its name, its signature and its docstring, and raises `NotImplementedError`: it never gives a wrong result in silence. `EMIT_TODO.md` lists each, by file, with why, where, and its Hesychia source, for a person or an agent to write and tick. A type or a constant is written with `Any` or `None` where Python has nothing.
 
 These differences stay:
 
 - An integer has no width: what overflows and stops the program in Hesychia goes on with a larger number, and `args`, `csv`, `json` and `toml` accept a number too large for its field.
 - Dividing a float by zero raises `ZeroDivisionError`. `f32` is computed in 64 bits, with a warning.
 - `drop` runs when nothing holds the value any more, not at the end of its block, with a warning.
+- `os.exit` waits for the threads that still run.
 - Some error messages of `json`, `toml`, `re`, `time` and others are worded as Python words them.
 
 ## Projects and dependencies
@@ -970,7 +977,7 @@ tests/check.sh programs lsp    # some of them
 | `programs` | Every program in `tests/run` is built in debug and release, its output compared with its `# expect:` lines (`# expect-debug:` / `# expect-release:` for one mode); its generated C must compile with `-Wall -Wextra -Werror`, its C folder must build with its Makefile and print the same, and, when `valgrind` is installed, the debug build must also end well under it, within 5 minutes, free all its memory and touch only valid memory (`# no-valgrind:` says why a program cannot run there). Programs in `tests/fail` must be rejected with their `# error:` text; `tests/mistakes` holds common mistakes, and the full message of each program of both, with its hint and position, must be the one in `tests/messages.txt`; programs in `tests/panic` must stop at runtime (built in release, or in debug with `# build: debug`), with their `# stderr:` text. Helper modules live in `lib/` subfolders. The `app_*` programs are small whole programs: a word count through files and CSV, a search tree, accounts with errors and JSON, a pipeline of threads |
 | `testing` | `hsy test` on `tests/testing/checks.hsy`: what each test prints, a filter by name, and the tests left out of `hsy run` |
 | `projects` | `hsy new`, path and Git dependencies and the lock, `hsy add`, `remove`, `update` and `list`, `.env` read by `hsy run`, settings (targets, C libraries, `heap_threshold`), the C folder of `--emit-c`, unused imports, `[[bin]]` and its attached files, and a quine of a project, in `target/tmp/projects` |
-| `python` | The Python of `--emit-py`: every program in `tests/run` must print the same from it as its binary, but those `tests/python.txt` names, with why; it must pass `flake8` when installed; a project keeps its modules, its tests and its `AGENTS.md`. Without Python 3.11, and on Windows, the code is written and not run |
+| `python` | The Python of `--emit-py`: every program in `tests/run` must print the same from it as its binary, but those `tests/python.txt` names, with why; it must pass `flake8` when installed; a project keeps its modules, its tests and its `AGENTS.md`; with `--force`, those refused must be written, read by Python, and have an `EMIT_TODO.md`. Without Python 3.11, and on Windows, the code is written and not run |
 | `toml` | The module `toml` on about 800 texts, valid, invalid and damaged: `tests/toml/reader.hsy` must print the values `tests/toml/cases.json` expects, or refuse the text |
 | `lsp` | `hsy lsp`, driven as an editor drives it: hover, go to definition, signature help, inlay hints, quick fixes, rename, errors published, all at once and without echoes, completion while a line is typed or in a file with errors, and the standard library's own files |
 | `bootstrap` | The C in `bootstrap/` is what the compiler writes for its own sources, for every target: run `bootstrap/update.sh` after a change to `compiler/` |

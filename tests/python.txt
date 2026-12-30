@@ -9,11 +9,11 @@
 
 differs argument_not_utf8: it runs its own binary again
 differs discarded_name: `drop` runs when nothing holds the value
+differs json_i64: the width of an integer field is not checked
 differs prelude_ask: it runs its own binary again
 differs prelude_show: a table of no rows has no header
 differs shared_drop_in_cycle: `drop` runs when nothing holds the value
 differs std_args: the width of an integer field is not checked
-differs std_args_short: a message is worded otherwise
 differs std_args_wide: the width of an integer field is not checked
 differs std_base64: a message is worded otherwise
 differs std_csv: a quote inside a field that is not quoted is kept
@@ -21,32 +21,36 @@ differs std_csv_structs: the width of an integer field is not checked
 differs std_csv_tidy: a message is worded otherwise
 differs std_fs_copy_find_temp: a temporary folder goes when nothing holds it
 differs std_fs_links: permissions past 0o7777 are not refused
-differs std_fs_load: `fs.save` writes no YAML
+differs std_fs_load: a message is worded otherwise
 differs std_fs_make_dir: a message is worded otherwise
+differs std_http: it shows the headers of Python's own client
+differs std_http_call: `json.Value.Null` is Python's `None`
+differs std_http_cut: an answer cut between two chunks is given as it is
+differs std_http_gzip: its server compresses for a client that did not ask
+differs std_http_serv: `os.exit` waits for the threads
 differs std_json: a message is worded otherwise
 differs std_json_structs: a message is worded otherwise, and the width of an integer field is not checked
 differs std_os_closed_streams: it runs its own binary again
 differs std_os_start: writing to a program that ended raises
 differs std_os_timeout: a program stops when nothing holds it
 differs std_re: a message is worded otherwise
+differs std_sqlite: dividing a float by zero raises
 differs std_time_parse: a message is worded otherwise
 differs str_hash: it runs its own binary again
 differs toml_structs: a message is worded otherwise
 
+varies asm: its assembly is for x86-64
+varies std_tube: it does nothing on Windows
+
 refused ai_ask
 refused ai_choose
 refused ai_embed
-refused ai_embed_remote
 refused ai_extract
 refused ai_kernels
 refused ai_llm
 refused ai_llm_sizes
-refused ai_remote
 refused ai_schema
 refused ai_tools
-refused app_pipeline
-varies asm: its assembly is for x86-64
-refused c_macro_names
 refused callback
 refused casts
 refused comptime
@@ -65,7 +69,6 @@ refused generic_param_default
 refused hash_map
 refused import_submodules
 refused import_type_as
-refused json_i64
 refused layout
 refused long_chains
 refused loops
@@ -73,8 +76,6 @@ refused match_mut
 refused method_type_args
 refused milestone
 refused modules
-refused net_many_files
-refused net_shared_reading
 refused operator_traits
 refused optional
 refused or_bindings
@@ -83,18 +84,14 @@ refused part_of_temporary
 refused pointer_of_another_type
 refused pointers
 refused prelude_diff
-refused prelude_text_bytes
 refused raising_values_owned
 refused reflect_fields
 refused reflect_is_case
-refused select
 refused simd
 refused simd_lanes
 refused simd_pairs
 refused size_of_struct
 refused sort_all_types
-refused std_archive
-refused std_archive_backup
 refused std_binary
 refused std_crypto
 refused std_crypto_encrypt
@@ -107,17 +104,9 @@ refused std_edge_values
 refused std_elf
 refused std_elf_got
 refused std_fs_map
-refused std_fs_sanitize_join
 refused std_html
-refused std_http
-refused std_http_call
-refused std_http_cookie_path
-refused std_http_cut
-refused std_http_gzip
 refused std_http_headers
 refused std_http_page
-refused std_http_serv
-refused std_http_serve
 refused std_http_session
 refused std_http_stream
 refused std_integrity
@@ -126,8 +115,6 @@ refused std_integrity_threads
 refused std_io
 refused std_mem_arena
 refused std_mem_arena_align
-refused std_net
-refused std_net_tls
 refused std_net_tls_client_gone
 refused std_net_tls_server
 refused std_net_tls_threads
@@ -141,13 +128,8 @@ refused std_sandbox_run
 refused std_sandbox_threads
 refused std_signature
 refused std_sql
-refused std_sqlite
 refused std_term
-varies std_tube: it does nothing on Windows
 refused std_u256
-refused std_yaml
-refused std_zero_bytes
 refused structs
-refused tuple_index
 refused value_params
 refused variadic_functions_and_null

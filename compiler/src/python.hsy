@@ -3,7 +3,7 @@
 # written once.
 
 import fs
-from io import print, stderr
+from io import print, stderr, IoError
 from ast import Item
 from checker import Unsupported
 from loader import Program, LoadError, load, shown as module_shown
@@ -13,7 +13,7 @@ from paths import join, parent
 from tables import Tables, Located, Symbol
 from diag import Diagnostic
 from driver import Input, BuildOptions, Front, front, read_text, source_named, render, render_located, select, tests_of, test_files, module_file, empty_folder, write_file, agents_text
-from py_names import Look, PyModule
+from py_names import Look, PyModule, Refusal
 from py_folder import PyFolder, PyFile, python_folder
 
 # What starts the `pyproject.toml` of a folder `--emit-py` wrote.
@@ -43,7 +43,7 @@ manual fn emit_python(input: &mut Input, options: &BuildOptions, bins: &vector[(
                 input.entry = path.copy()
                 looks.push(check look_at(input, &quiet, &root, tests[0].copy()))
                 quiet.quiet = True
-    const made: PyFolder = python_folder(&looks, &root, &mains)
+    const made: PyFolder = python_folder(&looks, &root, &mains, options.force)
     if len(made.refusals) > 0:
         raise Failure(message=refusal_text(&made))
     for w in &made.warnings:
@@ -52,12 +52,67 @@ manual fn emit_python(input: &mut Input, options: &BuildOptions, bins: &vector[(
     const chosen: Optional[str] = options.output.copy()
     if chosen is not None:
         output = chosen
-    check empty_folder(&output, "pyproject.toml", &PY_MARK, "--emit-py", &[root.copy(), "tests"])
+    check empty_folder(&output, "pyproject.toml", &PY_MARK, "--emit-py", &[root.copy(), "tests", "EMIT_TODO.md"])
     for file in &made.files:
         check write_file(&join(&output, &file.path), &file.text)
+    for each in &made.data:
+        check copy_file(&each[1], &join(&output, &each[0]))
     check write_file(&join(&output, "pyproject.toml"), &pyproject(input, &root, &mains))
     check write_file(&join(&output, "AGENTS.md"), &(check agents_text(input)))
+    if len(made.left) > 0:
+        check write_file(&join(&output, "EMIT_TODO.md"), &todo_text(&made.left, input))
+        const count: size = parts_left(&made.left)
+        print(f"warning: {count} {"part is" if count == 1 else "parts are"} left to write in Python: see EMIT_TODO.md\n", to=stderr)
     return output
+
+priv manual fn copy_file(source: &str, to: &str) raises Failure:
+    try:
+        const folder: Optional[str] = parent(to)
+        if folder is not None:
+            check fs.make_dir(&folder, parents=True)
+        check fs.write_bytes(to, &check fs.read_bytes(source))
+    except IoError as e:
+        raise Failure(message=f"cannot copy {source}: {e.reason}")
+
+priv manual fn parts_left(left: &vector[Refusal]) -> size:
+    mut keys: set[str] = set[str]()
+    for r in left:
+        keys.add(r.part.key())
+    return len(keys)
+
+# `EMIT_TODO.md`: each part left to write, by file, with why and its source.
+priv manual fn todo_text(left: &vector[Refusal], input: &Input) -> str:
+    mut out: str = "# EMIT_TODO\n\nWhat `hsy build --emit-py --force` could not write in Python. Each function below exists with its signature, and raises `NotImplementedError` until it is written. Write each so that it does what its Hesychia source does, then tick it.\n\nA `f32` is a `float` in Python, of 64 bits: round what is computed to 32 bits where the last digits count, with `numpy.float32` or `struct`. A whole number has no limit in Python: keep it within its type where the source wraps around.\n"
+    # Paths are written from the project's folder.
+    mut root: str = ""
+    const target_dir: Optional[str] = input.target_dir.copy()
+    if target_dir is not None:
+        const above: Optional[str] = parent(&target_dir)
+        if above is not None:
+            root = above + "/"
+    mut done: set[str] = set[str]()
+    mut files: vector[str] = []
+    for r in left:
+        if r.part.file not in files:
+            files.push(r.part.file.copy())
+    for file in &files:
+        out += f"\n## `{file}`\n"
+        for r in left:
+            if r.part.file != file or r.part.key() in done:
+                continue
+            done.add(r.part.key())
+            out += f"\n- [ ] **`{r.part.name}`**, from `{r.path.byte_slice(byte_len(root), byte_len(r.path)) if r.path.starts_with(&root) else r.path.copy()}`, line {r.part.first}\n\n"
+            if not r.part.is_function:
+                out += "  It is written, but with `Any` or `None` in place of what has no Python.\n\n"
+            for each in left:
+                if each.part.key() == r.part.key():
+                    out += f"  - Line {each.diagnostic.span.line}: {each.diagnostic.message}\n"
+            out += "\n  ```hesychia\n"
+            const lines: vector[str] = r.text.split("\n")
+            for i in range(size(r.part.first) - 1, size(r.part.last)):
+                out += f"  {lines[i]}\n" if byte_len(lines[i]) > 0 else "\n"
+            out += "  ```\n"
+    return out
 
 # Whether the file at `path` is a module of a program looked at.
 priv manual fn is_written(looks: &vector[Look], path: &str) -> bool:
@@ -171,7 +226,7 @@ priv manual fn refusal_text(made: &PyFolder) -> str:
         const d: Diagnostic = made.refusals[i].diagnostic.copy()
         out += render("error", &made.refusals[i].path, &made.refusals[i].text, &d) + "\n"
     const count: size = len(made.refusals)
-    return out + f"no Python is written: {count} {"part" if count == 1 else "parts"} of the program {"has" if count == 1 else "have"} none"
+    return out + f"no Python is written: {count} {"part" if count == 1 else "parts"} of the program {"has" if count == 1 else "have"} none. `--force` writes the rest, and leaves {"it" if count == 1 else "them"} to do in EMIT_TODO.md"
 
 priv manual fn pyproject(input: &Input, root: &str, mains: &vector[str]) -> str:
     mut version: str = "0.1.0"

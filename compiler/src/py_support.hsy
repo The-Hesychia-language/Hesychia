@@ -3,13 +3,28 @@
 
 from py_text import is_word_byte
 
-comptime NAMES: str = "helpers args binary crypto csv fs http io json log math os re scan stats testing thread time url"
+comptime NAMES: str = "helpers args binary crypto csv fs http io json log math os re scan stats testing thread time url net sqlite archive ai ai_llm ai_embed yaml"
 
 manual struct SupportFile:
     path: str
     text: str
 
-priv manual fn template(module: &str) -> str:
+priv manual fn template(name: &str) -> str:
+    const module: str = name.replace(".", "_")
+    if module == "net":
+        return embed("../templates/py/net_tools.py")
+    if module == "sqlite":
+        return embed("../templates/py/sqlite_tools.py")
+    if module == "archive":
+        return embed("../templates/py/archive_tools.py")
+    if module == "ai":
+        return embed("../templates/py/ai_tools.py")
+    if module == "ai_llm":
+        return embed("../templates/py/ai_llm_tools.py")
+    if module == "ai_embed":
+        return embed("../templates/py/ai_embed_tools.py")
+    if module == "yaml":
+        return embed("../templates/py/yaml_tools.py")
     if module == "helpers":
         return embed("../templates/py/helpers.py")
     if module == "args":
@@ -60,8 +75,15 @@ manual fn provides(module: &str, name: &str) -> bool:
 # Whether the Python version of a standard enum, `crypto.Algo`, has the case `name`.
 manual fn provides_case(owner: &str, name: &str) -> bool:
     const parts: vector[str] = owner.split(".")
-    const text: str = template(&parts[0])
+    const text: str = template(&".".join(&parts[:len(parts) - 1]))
     return text.contains(&f"\n    {name} = ") or text.contains(&f"\nclass {parts[len(parts) - 1]}{name}(")
+
+# Whether the Python version of a standard struct, `fs.TempDir`, has the method `name`.
+manual fn provides_method(owner: &str, name: &str) -> bool:
+    const parts: vector[str] = owner.split(".")
+    const text: str = template(&".".join(&parts[:len(parts) - 1]))
+    const at: Optional[size] = text.find(&f"\nclass {parts[len(parts) - 1]}")
+    return at is not None and text.slice(at, len(text)).contains(&f"\n    def {name}(")
 
 # A definition of a template, with the comments and decorators above it.
 priv manual struct Part:

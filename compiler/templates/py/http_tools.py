@@ -1,15 +1,23 @@
 """Requests to web servers."""
 
+import contextlib
+import http.client
 import http.cookiejar
 import ssl
 import urllib.error
+import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
 from std.helpers import Secret, text_from_any_bytes
+from std.io_tools import IoError, io_errors
 from std.json_tools import JsonError, parse, to_text
+from std.log_tools import error as log_error
+from std.net_tools import Waiting, accept_speaking, listen
+from std.os_tools import stopping
 
 FORM = "application/x-www-form-urlencoded"
 
@@ -227,7 +235,7 @@ class Session:
         names = {"User-Agent": "hesychia-http", "Accept": "*/*"}
         names.update(self.headers)
         names.update(headers or {})
-        if body is not None:
+        if body is not None or verb in ("POST", "PUT", "PATCH"):
             names["Content-Type"] = content_type
         context = ssl.create_default_context()
         if not verify:
@@ -246,6 +254,10 @@ class Session:
             try:
                 answer = opener.open(request, timeout=timeout)
             except urllib.error.HTTPError as e:
+                if redirects and e.code in (301, 302, 303, 307, 308):
+                    if e.headers.get("location"):
+                        reason = f"more than {redirects} redirects"
+                        raise HttpError(url=address, reason=reason) from None
                 answer = e
             with answer:
                 found = bytearray(answer.read(limit + 1))
@@ -257,10 +269,17 @@ class Session:
                     )
         except urllib.error.URLError as e:
             raise HttpError(url=address, reason=str(e.reason)) from None
-        except (OSError, ValueError) as e:
-            raise HttpError(url=address, reason=str(e)) from None
+        except http.client.BadStatusLine as e:
+            reason = f"not an HTTP answer: {e.line.strip()}"
+            raise HttpError(url=address, reason=reason) from None
+        except (http.client.HTTPException, OSError, ValueError) as e:
+            reason = str(e) or "the connection closed before its answer"
+            raise HttpError(url=address, reason=reason) from None
+        if len(found) <= limit and getattr(answer, "length", 0):
+            reason = "the connection closed before the end of the body"
+            raise HttpError(url=address, reason=reason)
         if len(found) > limit:
-            reason = f"the body is over {limit} bytes"
+            reason = f"the body is larger than {limit} bytes"
             raise HttpError(url=address, reason=reason)
         status = status_of(answer.status or 0)
         return Response(status, held, answer.url or address, found)
@@ -417,3 +436,205 @@ def call(
     except JsonError as e:
         reason = f"the answer is not the one expected: {e.reason}"
         raise HttpError(answer.final_url, reason, answer.status) from None
+
+
+@dataclass
+class Request:
+    """What a client asks, header names in lowercase."""
+
+    verb: str
+    path: str
+    query: dict[str, list[str]]
+    headers: dict[str, str]
+    body: bytearray
+
+
+def broken(reason: str) -> IoError:
+    """A request that breaks the rules of HTTP."""
+    return IoError(path="", reason=reason)
+
+
+def receive(conn: Any, limit: int = 52428800) -> Request | None:
+    """The request that comes on a connection, None if there is none."""
+    try:
+        return read_request(conn, limit)
+    except IoError as e:
+        large = e.reason.startswith("the body is larger")
+        respond(
+            conn, bytearray(e.reason.encode()), "text/plain; charset=utf-8",
+            StatusOther(413) if large else StatusBadRequest(),
+        )
+        # Closed on bytes not read, the client would not see its answer.
+        with contextlib.suppress(OSError):
+            for _ in range(16):
+                if not conn.buffer.read1(65536):
+                    break
+        raise
+
+
+def read_request(conn: Any, limit: int) -> Request | None:
+    """The same, refused by an IoError."""
+    with io_errors(conn.name):
+        first = b""
+        with contextlib.suppress(TimeoutError):
+            first = conn.buffer.readline(65537)
+        if not first:
+            return None
+        line = first.decode("utf-8", "replace").rstrip("\r\n")
+        parts = line.split(" ")
+        if len(parts) != 3 or not parts[2].startswith("HTTP/1."):
+            raise broken(f"not an HTTP/1 request: {line}")
+        if not parts[1].startswith("/"):
+            raise broken(f"not an HTTP/1 request: {line}")
+        try:
+            message = http.client.parse_headers(conn.buffer)
+        except http.client.HTTPException as e:
+            raise broken(f"these headers are not read: {e}") from None
+        headers: dict[str, str] = {}
+        for name, value in message.items():
+            key = name.lower()
+            held = [headers[key]] if key in headers else []
+            headers[key] = ", ".join([*held, value])
+        address = urllib.parse.urlsplit("http://localhost" + parts[1])
+        body = read_body(conn, headers, limit)
+    query = urllib.parse.parse_qs(address.query, keep_blank_values=True)
+    path = urllib.parse.unquote(address.path)
+    return Request(parts[0], path, query, headers, body)
+
+
+def read_body(conn: Any, headers: dict[str, str], limit: int) -> bytearray:
+    """The bytes after the headers, by their length or in chunks."""
+    coding = headers.get("transfer-encoding")
+    length = headers.get("content-length", "0")
+    if coding is not None and "content-length" in headers:
+        raise broken("both `Content-Length` and `Transfer-Encoding`")
+    if coding is not None and coding.lower() != "chunked":
+        raise broken(f"`{coding}` is not read, only `chunked`")
+    if not (length.isascii() and length.isdigit()):
+        raise broken(f"`{length}` is not a length")
+    too_large = f"the body is larger than {limit} bytes"
+    if int(length) > limit:
+        raise broken(too_large)
+    if headers.get("expect", "").lower() == "100-continue":
+        conn.buffer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+        conn.buffer.flush()
+    out = bytearray()
+    if coding is None:
+        out += conn.buffer.read(int(length))
+        if len(out) < int(length):
+            raise broken("the body is cut")
+        return out
+    while True:
+        size = conn.buffer.readline(1024).split(b";")[0].strip()
+        try:
+            count = int(size, 16)
+        except ValueError:
+            raise broken("the body is cut") from None
+        if count < 0 or len(out) + count > limit:
+            raise broken(too_large)
+        out += conn.buffer.read(count)
+        conn.buffer.readline(1024)
+        if count == 0:
+            return out
+
+
+def respond(
+    conn: Any,
+    body: bytearray,
+    content_type: str = "text/html; charset=utf-8",
+    status: Status | None = None,
+    headers: dict[str, str] | None = None,
+) -> None:
+    """Answers the request that came on a connection."""
+    n = code(status or StatusOk())
+    words = "Content Too Large" if n == 413 else (
+        http.client.responses.get(n, "Other")
+    )
+    lines = [f"HTTP/1.1 {n} {words}", "Connection: close"]
+    if n not in (204, 304):
+        lines += [
+            f"Content-Type: {content_type}", f"Content-Length: {len(body)}"
+        ]
+    written = ("content-type", "content-length", "connection")
+    for name, value in (headers or {}).items():
+        if name.lower() in (*written, "transfer-encoding"):
+            reason = "cannot be given: `respond` writes it itself"
+            raise broken(f"the header `{name}` {reason}")
+        if "\r" in name + value or "\n" in name + value:
+            reason = "holds a character that would break the answer"
+            raise broken(f"the header `{name}`, or its value, {reason}")
+        lines.append(f"{name}: {value}")
+    head = "\r\n".join(lines) + "\r\n\r\n"
+    with io_errors(conn.name):
+        conn.buffer.write(head.encode())
+        if n not in (204, 304):
+            conn.buffer.write(body)
+        conn.buffer.flush()
+
+
+def is_local(request: Request) -> bool:
+    """Whether a request comes from this machine, not another site's page."""
+    host = request.headers.get("host", "").lower()
+    name = host.rpartition(":")[0] if not host.endswith("]") else host
+    known = {"localhost", "127.0.0.1", "[::1]"}
+    origin = request.headers.get("origin")
+    ours = origin is None or origin.lower() == "http://" + host
+    return ours and (host in known or name in known)
+
+
+def serv(
+    answer: Callable[[Request], Any],
+    port: int,
+    host: str = "127.0.0.1",
+    timeout: float = 5.0,
+    limit: int = 52428800,
+) -> None:
+    """Answers the requests that come to a port, one at a time, with what a
+    function gives for each.
+    """
+    listener = listen(host, port, timeout)
+    local = host in ("127.0.0.1", "localhost", "::1")
+    waiting = Waiting()
+    while not stopping():
+        conn = None
+        # A client that breaks the rules ends its own request only.
+        with contextlib.suppress(IoError):
+            conn = accept_speaking(listener, waiting, 0.5)
+            request = None if conn is None else receive(conn, limit)
+            if request is None:
+                continue
+            if local and not is_local(request):
+                said = bytearray(b"this server answers its own machine only")
+                plain = "text/plain; charset=utf-8"
+                respond(conn, said, plain, StatusForbidden())
+                continue
+            respond(conn, *answered(answer, request))
+
+
+def answered(answer: Callable[[Request], Any], request: Request) -> Any:
+    """What a function gives for a request, as respond takes it."""
+    plain = "text/plain; charset=utf-8"
+    try:
+        value = answer(request)
+    except Exception as e:
+        where = f"{request.verb} {request.path}"
+        log_error(f"no answer to {where}", {"raised": str(e)})
+        said = bytearray(b"Internal Server Error")
+        return said, plain, StatusServerError()
+    if value is None:
+        return bytearray(b"not found"), plain, StatusNotFound()
+    if isinstance(value, str):
+        return (bytearray(value.encode()),)
+    if isinstance(value, Response):
+        left_out = ("content-length", "connection", "transfer-encoding")
+        others = {
+            name: each for name, each in value.headers.items()
+            if name.lower() not in (*left_out, "content-type")
+        }
+        kinds = [
+            each for name, each in value.headers.items()
+            if name.lower() == "content-type"
+        ]
+        kind = kinds[0] if kinds else "text/html; charset=utf-8"
+        return value.body, kind, value.status, others
+    return bytearray(to_text(value).encode()), "application/json"

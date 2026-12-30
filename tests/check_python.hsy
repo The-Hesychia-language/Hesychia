@@ -44,6 +44,7 @@ manual fn programs_print_the_same(c: &mut Check, runs: bool, linted: bool):
         if stem in refused:
             c.expect(not emitted.ok() and emitted.err.contains("no Python is written"), &f"{path} should have no Python, as `tests/python.txt` says:\n{emitted.err}")
             c.expect(not fs.exists(&folder), &f"{path} is refused, and its folder written")
+            force(c, &path, &folder, runs, linted)
             continue
         if not c.expect(emitted.ok(), &f"the Python of {path} is not written; if it cannot be, name it in `tests/python.txt`:\n{emitted.err}"):
             continue
@@ -56,6 +57,46 @@ manual fn programs_print_the_same(c: &mut Check, runs: bool, linted: bool):
         const ran: Ran = run_in(c, &folder, &["python3", "-m", package])
         const wanted: str = expected(&path)
         c.expect(ran.ok() and unix(&ran.out) == wanted, &f"output of the Python of {path}:\n--- expected\n{wanted}--- printed\n{ran.out}{ran.err}")
+
+# With `--force`, a refused program is written all the same, and says what is left to do.
+manual fn force(c: &mut Check, path: &str, folder: &str, runs: bool, linted: bool):
+    const here: str = c.root.copy()
+    const emitted: Ran = hsy(c, &here, &["build", path.copy(), "--emit-py", "--force", "-o", folder.copy()])
+    if not c.expect(emitted.ok(), &f"the Python of {path} is not written with --force:\n{emitted.err}"):
+        return
+    c.expect(fs.exists(&fs.join(folder, "EMIT_TODO.md")), &f"{path} has no EMIT_TODO.md")
+    if linted:
+        clean(c, folder)
+    if runs:
+        const stem: str = fs.stem(path)
+        const package: str = stem.copy() if fs.exists(&fs.join(folder, &stem)) else stem + "_app"
+        const ran: Ran = run_in(c, folder, &["python3", "-c", f"import importlib, pkgutil, {package}\nfor m in pkgutil.walk_packages({package}.__path__, '{package}.'):\n    if '__main__' not in m.name:\n        importlib.import_module(m.name)"])
+        c.expect(ran.ok(), &f"the Python of {path}, written with --force, is not read:\n{ran.err}")
+
+# Only the function that calls C is left to write, and the rest runs.
+manual fn what_is_left_is_told(c: &mut Check, runs: bool):
+    const dir: str = workspace(c, "python-force")
+    write(&fs.join(&dir, "hesychia.toml"), "[project]\nname = \"app\"\n")
+    write(&fs.join(&dir, "src/clock.hsy"), "extern fn clock() -> i64\n\n# Gives the time the program took. Needed by the report.\nmanual fn ticks(scale: i64) -> i64:\n    # A note.\n    const p: ptr[i64] = ptr(&scale)\n    return clock() * p[0]\n\nmanual fn plain() -> i64:\n    return 3\n")
+    write(&fs.join(&dir, "src/main.hsy"), "from io import print\nfrom clock import ticks, plain\n\nmanaged fn main():\n    print(f\"{plain()}\")\n    print(f\"{ticks(2)}\")\n")
+    const refused: Ran = hsy(c, &dir, &["build", "--emit-py"])
+    c.expect(not refused.ok() and refused.err.contains("--force"), &f"a refusal does not tell of --force:\n{refused.err}")
+    const emitted: Ran = hsy(c, &dir, &["build", "--emit-py", "--force"])
+    if not c.expect(emitted.ok() and emitted.err.contains("2 parts are left"), &f"--force:\n{emitted.err}"):
+        return
+    const folder: str = fs.join(&dir, "target/py/app")
+    const todo: str = read(&fs.join(&folder, "EMIT_TODO.md"))
+    c.expect(todo.contains("- [ ] **`ticks`**, from `src/clock.hsy`, line 3") and todo.contains("- [ ] **`clock_`**") and todo.contains("return clock() * p[0]") and not todo.contains("plain"), &f"EMIT_TODO.md:\n{todo}")
+    const code: str = read(&fs.join(&folder, "app/clock.py"))
+    c.expect(code.contains("def ticks(scale: int) -> int:\n    \"\"\"Gives the time the program took. Needed by the report.\"\"\"\n    raise NotImplementedError(\"ticks: see EMIT_TODO.md\")\n") and not code.contains("A note"), &f"a function left to write:\n{code}")
+    if runs:
+        const ran: Ran = run_in(c, &folder, &["python3", "-m", "app"])
+        c.expect(ran.out == "3\n" and ran.err.contains("NotImplementedError: ticks"), &f"the program with a part left to write:\n{ran.out}{ran.err}")
+    # Nothing left: the file goes.
+    write(&fs.join(&dir, "src/main.hsy"), "from io import print\n\nmanaged fn main():\n    print(\"hi\")\n")
+    c.expect(hsy(c, &dir, &["build", "--emit-py", "--force"]).ok() and not fs.exists(&fs.join(&folder, "EMIT_TODO.md")), "an old EMIT_TODO.md stays")
+    c.expect(hsy(c, &dir, &["build", "--emit-c", "--force"]).ok(), "--force with --emit-c")
+    c.expect(not hsy(c, &dir, &["build", "--force"]).ok(), "--force alone")
 
 manual fn project(dir: &str):
     write(&fs.join(dir, "numbers/hesychia.toml"), "[project]\nname = \"numbers\"\nversion = \"1.0.0\"\n")
@@ -120,3 +161,4 @@ manual fn check_python(c: &mut Check):
     programs_print_the_same(c, runs, linted)
     a_project_keeps_its_layout(c, runs, linted)
     agents_are_told_what_to_do(c)
+    what_is_left_is_told(c, runs)
