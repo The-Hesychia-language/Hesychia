@@ -2962,8 +2962,9 @@ manual fn note_path(tables: &mut Tables, c: &Checker, path: &vector[str], ty: &T
         module = tables.types.enums[ty.id].module
     else:
         module = tables.types.structs[ty.id].module
-    const name: str = path[len(path) - 1].copy()
-    note_ref(tables, span, &name, ref_item(module, None, &name))
+    # `ty`'s own name: an import may give it another here.
+    const name: str = ty.name.split("[")[0].copy()
+    note_ref(tables, span, &path[len(path) - 1], ref_item(module, None, &name))
     if len(path) > 1:
         match tables.symbol(c.module, &path[0]):
             case Symbol.Module(m):
@@ -5663,36 +5664,36 @@ manual fn check_match(tables: &mut Tables, c: &mut Checker, stmt: StmtId, subjec
     set_stmt_rewrite(c, stmt.at, StmtKind.MatchBy(target, lowered, how))
 
 # A pattern on a caught error: each type named with its position among those caught.
-manual fn lower_error_pattern(c: &Checker, pattern: &Pattern, types: &vector[Type]) -> Pattern:
+manual fn lower_error_pattern(tables: &Tables, c: &Checker, pattern: &Pattern, types: &vector[Type]) -> Pattern:
     match pattern:
         case Pattern.Or(options, span):
             mut out: vector[Pattern] = []
             for option in options:
-                out.push(lower_error_pattern(c, option, types))
+                out.push(lower_error_pattern(tables, c, option, types))
             return Pattern.Or(out, span)
         case Pattern.ErrorType(path, name, span):
-            return Pattern.ErrorAt(path.copy(), name.copy(), error_index(c, &path, types, span), span)
+            return Pattern.ErrorAt(path.copy(), name.copy(), error_index(tables, c, &path, types, span), span)
         # `case IoError:` reads as a name: here it is a type.
         case Pattern.Bind(name, span):
             const path: vector[str] = [name.copy()]
-            return Pattern.ErrorAt(path.copy(), None, error_index(c, &path, types, span), span)
+            return Pattern.ErrorAt(path.copy(), None, error_index(tables, c, &path, types, span), span)
         case Pattern.Variant(path, fields, span):
             if fields is None:
-                return Pattern.ErrorAt(path.copy(), None, error_index(c, &path, types, span), span)
+                return Pattern.ErrorAt(path.copy(), None, error_index(tables, c, &path, types, span), span)
             return pattern.copy()
         case _:
             return pattern.copy()
 
-manual fn error_index(c: &Checker, path: &vector[str], types: &vector[Type], span: Span) -> Optional[size]:
+manual fn error_index(tables: &Tables, c: &Checker, path: &vector[str], types: &vector[Type], span: Span) -> Optional[size]:
     try:
-        return check caught_type(c, path, types, span)
+        return check caught_type(tables, c, path, types, span)
     except Located as _:
         return None
 
 # A checked pattern as code generation reads it: each variant with its index.
 manual fn lower_pattern(tables: &mut Tables, c: &Checker, pattern: &Pattern, ty: &Type) -> Pattern:
     if ty.kind == Kind.Errors:
-        return lower_error_pattern(c, pattern, &ty.args)
+        return lower_error_pattern(tables, c, pattern, &ty.args)
     if ty.kind == Kind.Optional:
         match pattern:
             case Pattern.Variant(_, _, _) | Pattern.Literal(_):
@@ -5855,14 +5856,14 @@ manual fn variant_of(tables: &mut Tables, c: &Checker, path: &vector[str], ty: &
         raise error(c.file, span, f"write the variant as `{name}.Variant`")
     const type_name: str = path[len(path) - 2].copy()
     const variant: str = path[len(path) - 1].copy()
-    if type_name != name.split("[")[0]:
+    if not tables.names_type(c.module, &path[0:len(path) - 1], ty):
         raise error(c.file, span, f"expected a variant of `{name}`, found `{type_name}`")
     const variants: size = len(tables.types.enums[ty.id].variants)
     for i in range(variants):
         if tables.types.enums[ty.id].variants[i].name == variant:
             const module: size = tables.types.enums[ty.id].module
             note_path(tables, c, &path[0:len(path) - 1], ty, span)
-            note_ref(tables, span, &variant, ref_item(module, type_name.copy(), &variant))
+            note_ref(tables, span, &variant, ref_item(module, name.split("[")[0].copy(), &variant))
             return i
     raise error(c.file, span, f"`{name}` has no variant `{variant}`", closest_variant(&tables.types.enums[ty.id], &variant))
 
@@ -5954,10 +5955,9 @@ manual fn collect_covered(tables: &Tables, c: &Checker, pattern: &Pattern, subje
                 pass
         const path: Optional[vector[str]] = error_path(pattern)
         if path is not None:
-            const name: str = path[len(path) - 1].copy()
             for i in range(len(subject.args)):
                 const t: Type = subject.args[i].copy()
-                if (t.kind == Kind.Struct or t.kind == Kind.Enum) and t.name.split("[")[0] == name:
+                if tables.names_type(c.module, &path, &t):
                     out.variants.push(i)
                     return
         return
@@ -6223,7 +6223,7 @@ manual fn check_catch(tables: &mut Tables, c: &mut Checker, catch: &Catch, reach
         case Catch.TypeAt(_, _, _) | Catch.VariantAt(_, _) | Catch.AllAt(_, _, _):
             panic("made by the checker")
         case Catch.Type(path, name):
-            const index: size = check caught_type(c, &path, reached, span)
+            const index: size = check caught_type(tables, c, &path, reached, span)
             note_path(tables, c, &path, &reached[index], span)
             cover(c, coverage, index, span)
             c.caught = Catch.TypeAt(path.copy(), name.copy(), index)
@@ -6238,7 +6238,7 @@ manual fn check_catch(tables: &mut Tables, c: &mut Checker, catch: &Catch, reach
             mut type_path: vector[str] = []
             for i in range(len(path) - 1):
                 type_path.push(path[i].copy())
-            const index: size = check caught_type(c, &type_path, reached, span)
+            const index: size = check caught_type(tables, c, &type_path, reached, span)
             const ty: Type = reached[index].copy()
             const bindings: vector[(str, Type, Span)] = check check_pattern(tables, c, &pattern, &ty, True)
             const variant: size = check variant_again(tables, c, &path, &ty, span)
@@ -6277,11 +6277,9 @@ manual fn check_catch(tables: &mut Tables, c: &mut Checker, catch: &Catch, reach
             return [(name.copy(), typed(Kind.Errors, types), span)]
 
 # The position, among the errors that reach this `try`, of the type named by `path`.
-manual fn caught_type(c: &Checker, path: &vector[str], reached: &vector[Type], span: Span) -> size raises Located:
-    const name: str = path[len(path) - 1].copy()
+manual fn caught_type(tables: &Tables, c: &Checker, path: &vector[str], reached: &vector[Type], span: Span) -> size raises Located:
     for i in range(len(reached)):
-        const ty: Type = reached[i].copy()
-        if (ty.kind == Kind.Struct or ty.kind == Kind.Enum) and ty.name.split("[")[0] == name:
+        if tables.names_type(c.module, path, &reached[i]):
             return i
     const written: str = ".".join(path)
     mut can: str = ""
@@ -9251,7 +9249,7 @@ manual fn check_error_pattern(tables: &mut Tables, c: &mut Checker, pattern: &Pa
     const path: Optional[vector[str]] = error_path(pattern)
     if path is None:
         raise error(c.file, span, "a caught error is matched by its type: `case IoError as e:`")
-    const index: size = check caught_type(c, &path, types, span)
+    const index: size = check caught_type(tables, c, &path, types, span)
     note_path(tables, c, &path, &types[index], span)
     mut name: Optional[str] = None
     match pattern:

@@ -1,0 +1,58 @@
+# Two modules may each have an error of the same name, and an import may give a type another name:
+# `except` and `case` go by the type.
+from io import print, IoError as SystemError
+import fs
+import lib.broken_left as left
+import lib.broken_right as right
+from lib.broken_right import Broken as Bad, Color as Paint
+
+managed fn both(n: i64, m: i64):
+    try:
+        left.check_left(n)
+        right.check_right(m)
+    except right.Broken as _:
+        print("from the right")
+    except left.Broken as e:
+        print(f"from the left: {e.left}")
+
+managed fn renamed():
+    try:
+        right.check_right(3)
+    except Bad as e:
+        print(e.right)
+    try:
+        fs.remove("hsy-no-such-file")
+    except SystemError as e:
+        print(e.path)
+
+managed fn matched(n: i64, m: i64):
+    try:
+        left.check_left(n)
+        right.check_right(m)
+    except e:
+        match e:
+            case Bad as b:
+                print(b.right)
+            case left.Broken as b:
+                print(b.left)
+
+managed fn main():
+    both(1, 0)
+    both(0, 2)
+    renamed()
+    matched(4, 0)
+    matched(0, 5)
+    for x in [Paint.Red, Paint.Mix(6)]:
+        match x:
+            case Paint.Red:
+                print("red")
+            case Paint.Mix(n):
+                print(f"mix {n}")
+# expect: from the left: left 1
+# expect: from the right
+# expect: right 3
+# expect: hsy-no-such-file
+# expect: left 4
+# expect: right 5
+# expect: red
+# expect: mix 6

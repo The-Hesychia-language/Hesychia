@@ -689,7 +689,7 @@ priv manual fn error_pattern(x: &Look, e: &mut Out, path: &vector[str], name: &O
     mut class: str = item_hint(x, e, &".".join(path))
     # An error goes by its name alone, imported or not.
     for each in &ty.args:
-        if ty.kind == Kind.Errors and (each.kind == Kind.Struct or each.kind == Kind.Enum) and base_name(&each.name) == path[len(path) - 1]:
+        if ty.kind == Kind.Errors and x.tables.names_type(e.module, path, each):
             class = type_ref(x, e, each)
     const given: Optional[str] = name.copy()
     if given is None or given == "_":
@@ -795,7 +795,7 @@ priv manual fn caught(x: &Look, e: &mut Out, catch: &Catch, errors: &vector[Type
 # The type an `except` names, among those that can reach it: it needs no import.
 priv manual fn caught_type(x: &Look, e: &Out, path: &vector[str], errors: &vector[Type]) -> Optional[Type]:
     for each in errors:
-        if (each.kind == Kind.Struct or each.kind == Kind.Enum) and base_name(&each.name) == path[len(path) - 1]:
+        if x.tables.names_type(e.module, path, each):
             return each.copy()
     return symbol_type(x, &symbol_named(x, e, &".".join(path)))
 
