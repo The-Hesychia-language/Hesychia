@@ -1,0 +1,29 @@
+# A text chosen by a condition, or made on the spot, read as a number: it stays with its owner.
+from io import print
+
+managed struct Row:
+    age: str
+
+managed fn read(words: vector[str], row: Row, name: str):
+    try:
+        print(f"{i64(words[0] if len(words) > 0 else "0")} {u8(row.age if len(words) > 1 else "0")}")
+        print(f"{f64(words[1] if words[1] != "" else "0")} {i64(name if name != "" else "0", base=16)}")
+        print(f"{i64({"a": words[0]}["a"])} {i64([w + "0" for w in words][1])}")
+        print(f"{i64(words[2] if len(words) > 2 else "none")}")
+    except ParseError as e:
+        print(f"`{e.text}` is no number")
+    print(f"{words} {row} {name}")
+
+managed fn main():
+    read("12 34".split(" "), Row(age="5" + "6"), "f" + "f")
+    read("12 34 56".split(" "), Row(age="7" + "8"), "1" + "0")
+# expect: 12 56
+# expect: 34.0 255
+# expect: 12 340
+# expect: `none` is no number
+# expect: ['12', '34'] Row(age='56') ff
+# expect: 12 78
+# expect: 34.0 16
+# expect: 12 340
+# expect: 56
+# expect: ['12', '34', '56'] Row(age='78') 10

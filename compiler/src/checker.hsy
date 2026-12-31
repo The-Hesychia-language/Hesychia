@@ -4435,6 +4435,9 @@ manual fn check_conversion(tables: &mut Tables, c: &mut Checker, call: ExprId, o
     mut hint: Optional[Type] = None
     if is_literal(tables, c, arg) and target.kind != Kind.Char:
         hint = target.copy()
+    const saved: Snapshot = snapshot(tables, c)
+    const moved: dict[size, Span] = c.moved.copy()
+    const warnings: size = len(c.warnings)
     const source: Type = check check_expr(tables, c, arg, hint)
     mut text: bool = source.kind == Kind.Str
     if source.kind == Kind.Ref:
@@ -4447,6 +4450,12 @@ manual fn check_conversion(tables: &mut Tables, c: &mut Checker, call: ExprId, o
         const index: Optional[size] = prelude_fn(tables, &f"parse_{shown(&target)}")
         if index is None:
             raise error(c.file, span, f"cannot read a `{shown(&target)}` from a `str`")
+        # The call checks it again, from the start: an item already copied would not be copied anew.
+        restore(tables, c, &saved)
+        remember_trial(c, arg, &simple(Kind.Void), source.copy())
+        c.moved = moved
+        while len(c.warnings) > warnings:
+            _ = c.warnings.pop()
         mut parse_args: vector[ExprId] = [as_key(tables, c, arg)]
         if written is not None:
             parse_args.push(written)
