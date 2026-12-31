@@ -2286,6 +2286,8 @@ manual fn check_loop_body(tables: &mut Tables, c: &mut Checker, cond: Optional[E
             start.push(each.copy())
     c.narrowed = start.copy()
     const open: size = len(c.turns)
+    # Both open before the condition: a comprehension in it is a loop of its own.
+    c.turns.push((start.copy(), start.copy()))
     c.ends.push((dict[size, Span](), dict[size, Span]()))
     mut entered: dict[size, Span] = c.moved.copy()
     mut endless: bool = False
@@ -2301,10 +2303,8 @@ manual fn check_loop_body(tables: &mut Tables, c: &mut Checker, cond: Optional[E
                     pass
             check check_condition(tables, c, given)
             entered = c.moved.copy()
-            c.turns.push((start.copy(), c.narrowed.copy()))
+            c.turns[open][1] = c.narrowed.copy()
             add_proven(c, &proven, emptied)
-        else:
-            c.turns.push((start.copy(), start.copy()))
         check check_block(tables, c, body)
     except Located as e:
         # A test such as `x is None` fails while `x` is thought to be narrowed; the loop may
