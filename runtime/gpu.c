@@ -152,6 +152,7 @@ typedef struct {
     size_t pipeline_count, pipeline_cap;
     size_t staging; /* a buffer of `HSY_GPU_STAGING` bytes the processor writes, 0 until needed */
     int recording;
+    VkResult begun; /* what beginning the list gave, told by the first dispatch */
 } hsy_gpu;
 
 #define HSY_GPU_STAGING ((uint64_t)64 << 20)
@@ -325,10 +326,12 @@ int32_t hsy_gpu_is_processor(uint8_t* handle) { return ((hsy_gpu*)handle)->type 
 uint64_t hsy_gpu_max_buffer(uint8_t* handle);
 uint64_t hsy_gpu_max_buffer(uint8_t* handle) { return ((hsy_gpu*)handle)->max_range; }
 
-/* A memory type among `bits` with all of `want`, or -1. */
-static int hsy_gpu_memory_type(hsy_gpu* g, uint32_t bits, uint32_t want) {
+/* Memory for `need` in the first type that has all of `want` and room left: its type, or -1. */
+static int hsy_gpu_memory(hsy_gpu* g, const VkMemoryRequirements* need, uint32_t want, VkDeviceMemory* memory) {
     for (uint32_t i = 0; i < g->memory.memoryTypeCount; i++) {
-        if ((bits & (1u << i)) && (g->memory.memoryTypes[i].propertyFlags & want) == want) return (int)i;
+        if (!(need->memoryTypeBits & (1u << i)) || (g->memory.memoryTypes[i].propertyFlags & want) != want) continue;
+        VkMemoryAllocateInfo allocate = {5, NULL, need->size, i};
+        if (g->vkAllocateMemory(g->device, &allocate, NULL, memory) == 0) return (int)i;
     }
     return -1;
 }
@@ -336,7 +339,8 @@ static int hsy_gpu_memory_type(hsy_gpu* g, uint32_t bits, uint32_t want) {
 /* A storage buffer of `bytes`, as a number from 1; 0, with `hsy_gpu_error` set, when the device
    cannot make it. Memory the processor can write is taken when the device has it (one memory, or
    a card that shows its memory), so writes go straight to it; otherwise they go through a
-   staging buffer. `host` asks for memory the processor writes, wherever it is. */
+   staging buffer. Many cards show a window of 256 MB only: once it is full, the rest of the
+   card's memory is taken. `host` asks for memory the processor writes, wherever it is. */
 size_t hsy_gpu_buffer(uint8_t* handle, uint64_t bytes, int32_t host);
 size_t hsy_gpu_buffer(uint8_t* handle, uint64_t bytes, int32_t host) {
     hsy_gpu* g = (hsy_gpu*)handle;
@@ -354,17 +358,21 @@ size_t hsy_gpu_buffer(uint8_t* handle, uint64_t bytes, int32_t host) {
     VkMemoryRequirements need;
     g->vkGetBufferMemoryRequirements(g->device, b.buffer, &need);
     /* DEVICE_LOCAL 1, HOST_VISIBLE 2, HOST_COHERENT 4 */
-    int type = hsy_gpu_memory_type(g, need.memoryTypeBits, 1 | 2 | 4);
-    if (type < 0 && host) type = hsy_gpu_memory_type(g, need.memoryTypeBits, 2 | 4);
-    if (type < 0) type = hsy_gpu_memory_type(g, need.memoryTypeBits, 1);
-    if (type < 0) type = hsy_gpu_memory_type(g, need.memoryTypeBits, 0);
-    VkMemoryAllocateInfo allocate = {5, NULL, need.size, (uint32_t)type};
-    if (type < 0 || (r = g->vkAllocateMemory(g->device, &allocate, NULL, &b.memory)) != 0) {
+    int type = hsy_gpu_memory(g, &need, 1 | 2 | 4, &b.memory);
+    if (type < 0 && host) type = hsy_gpu_memory(g, &need, 2 | 4, &b.memory);
+    if (type < 0) type = hsy_gpu_memory(g, &need, 1, &b.memory);
+    if (type < 0) type = hsy_gpu_memory(g, &need, 0, &b.memory);
+    if (type < 0) {
         g->vkDestroyBuffer(g->device, b.buffer, NULL);
         snprintf(hsy_gpu_failure, sizeof hsy_gpu_failure, "the device has no memory left for %llu bytes", (unsigned long long)bytes);
         return 0;
     }
-    g->vkBindBufferMemory(g->device, b.buffer, b.memory, (uint64_t)0);
+    if ((r = g->vkBindBufferMemory(g->device, b.buffer, b.memory, (uint64_t)0)) != 0) {
+        g->vkDestroyBuffer(g->device, b.buffer, NULL);
+        g->vkFreeMemory(g->device, b.memory, NULL);
+        hsy_gpu_fail("vkBindBufferMemory", r);
+        return 0;
+    }
     if ((g->memory.memoryTypes[type].propertyFlags & (2 | 4)) == (2 | 4)) {
         void* at = NULL;
         if (g->vkMapMemory(g->device, b.memory, (uint64_t)0, (uint64_t)~0ull, 0, &at) == 0) b.mapped = (uint8_t*)at;
@@ -393,18 +401,23 @@ static int hsy_gpu_submit(hsy_gpu* g, VkCommandBuffer commands) {
 static int hsy_gpu_copy(hsy_gpu* g, size_t from, uint64_t from_at, size_t to, uint64_t to_at, uint64_t bytes) {
     VkCommandBufferBeginInfo begin = {42, NULL, 1 /* ONE_TIME_SUBMIT */, NULL};
     g->vkResetCommandBuffer(g->transfer, 0);
-    g->vkBeginCommandBuffer(g->transfer, &begin);
+    VkResult r = g->vkBeginCommandBuffer(g->transfer, &begin);
+    if (r != 0) { hsy_gpu_fail("vkBeginCommandBuffer", r); return -1; }
     VkBufferCopy region = {from_at, to_at, bytes};
     g->vkCmdCopyBuffer(g->transfer, g->buffers[from - 1].buffer, g->buffers[to - 1].buffer, 1, &region);
     VkMemoryBarrier barrier = {46, NULL, 0x1000 /* TRANSFER_WRITE */, 0x20 | 0x40 | 0x2000 /* SHADER_READ, SHADER_WRITE, HOST_READ */};
     g->vkCmdPipelineBarrier(g->transfer, 0x1000 /* TRANSFER */, 0x800 | 0x4000 /* COMPUTE, HOST */, 0, 1, &barrier, 0, NULL, 0, NULL);
-    g->vkEndCommandBuffer(g->transfer);
+    r = g->vkEndCommandBuffer(g->transfer);
+    if (r != 0) { hsy_gpu_fail("vkEndCommandBuffer", r); return -1; }
     return hsy_gpu_submit(g, g->transfer);
 }
 
 static int hsy_gpu_staging(hsy_gpu* g) {
     if (!g->staging) g->staging = hsy_gpu_buffer((uint8_t*)g, HSY_GPU_STAGING, 1);
-    return g->staging && g->buffers[g->staging - 1].mapped ? 0 : -1;
+    if (!g->staging) return -1;
+    if (g->buffers[g->staging - 1].mapped) return 0;
+    snprintf(hsy_gpu_failure, sizeof hsy_gpu_failure, "the device shows no memory to the processor");
+    return -1;
 }
 
 /* Writes `bytes` from `src` into buffer `id` at `offset`; -1 on failure. */
@@ -496,7 +509,7 @@ void hsy_gpu_begin(uint8_t* handle) {
     g->vkResetDescriptorPool(g->device, g->descriptors, 0);
     g->vkResetCommandBuffer(g->commands, 0);
     VkCommandBufferBeginInfo begin = {42, NULL, 1, NULL};
-    g->vkBeginCommandBuffer(g->commands, &begin);
+    g->begun = g->vkBeginCommandBuffer(g->commands, &begin);
     g->recording = 1;
 }
 
@@ -507,6 +520,7 @@ int32_t hsy_gpu_dispatch(uint8_t* handle, size_t pipeline, const size_t* buffers
     hsy_gpu* g = (hsy_gpu*)handle;
     hsy_gpu_pipeline_t* p = &g->pipelines[pipeline - 1];
     if (!g->recording || count != p->bindings) hsy_panic("gpu: a dispatch outside begin/run, or with the wrong buffers");
+    if (g->begun != 0) { hsy_gpu_fail("vkBeginCommandBuffer", g->begun); return -1; }
     VkDescriptorSet set;
     VkDescriptorSetAllocateInfo allocate = {34, NULL, g->descriptors, 1, &p->set_layout};
     VkResult r = g->vkAllocateDescriptorSets(g->device, &allocate, &set);
@@ -533,8 +547,9 @@ int32_t hsy_gpu_run(uint8_t* handle) {
     hsy_gpu* g = (hsy_gpu*)handle;
     VkMemoryBarrier barrier = {46, NULL, 0x40, 0x2000 /* HOST_READ */};
     g->vkCmdPipelineBarrier(g->commands, 0x800, 0x4000, 0, 1, &barrier, 0, NULL, 0, NULL);
-    g->vkEndCommandBuffer(g->commands);
+    VkResult r = g->vkEndCommandBuffer(g->commands);
     g->recording = 0;
+    if (r != 0) { hsy_gpu_fail("vkEndCommandBuffer", r); return -1; }
     return hsy_gpu_submit(g, g->commands);
 }
 
