@@ -1276,7 +1276,7 @@ manual fn is_early(e: &Emitter, id: ExprId) -> bool:
 # A value computed by a call, or owning what it builds.
 manual fn produces(e: &Emitter, id: ExprId, ty: &Type) -> bool:
     match ex(e, id):
-        case ExprKind.CallTo(_, _, _, _) | ExprKind.CallValue(_, _) | ExprKind.Format(_) | ExprKind.Builtin(_, _) | ExprKind.Construct(_) | ExprKind.Tuple(_) | ExprKind.List(_) | ExprKind.Variant(_, _) | ExprKind.CopyOf(_):
+        case ExprKind.CallTo(_, _, _, _) | ExprKind.CallValue(_, _) | ExprKind.Format(_) | ExprKind.Builtin(_, _) | ExprKind.Construct(_) | ExprKind.Tuple(_) | ExprKind.List(_) | ExprKind.Variant(_, _) | ExprKind.CopyOf(_) | ExprKind.ComprehensionOf(_, _, _, _, _, _) | ExprKind.CollectionOf(_, _, _):
             return True
         case ExprKind.Binary(op, _, right):
             # The right side of `and` / `or`, run only when it has to be, is taken out with the

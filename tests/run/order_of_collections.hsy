@@ -1,0 +1,33 @@
+# A list, a `dict` or a comprehension given before a call that can fail is computed before it, and an
+# item read in one lives until the call has ended.
+from io import print
+managed struct Oops:
+    why: str
+managed fn say(s: str) -> str:
+    print(s)
+    return s + "!"
+managed fn boom(s: str) -> str:
+    print(s)
+    if s == "never":
+        raise Oops(why=s)
+    return s
+managed fn show(d: dict[str, str], v: vector[str], s: str):
+    print(f"{d} {v} {s}")
+managed fn main():
+    show({"a": say("first")}, [say(x) for x in ["second", "third"]], boom("fourth"))
+    show({}, [], boom({"q": say("fifth")}["q"]))
+    try:
+        show({"a": "b" + "c"}, [say("sixth")], boom({"q": "ne" + "ver"}["q"]))
+    except Oops as e:
+        print(f"{e}")
+# expect: first
+# expect: second
+# expect: third
+# expect: fourth
+# expect: {'a': 'first!'} ['second!', 'third!'] fourth
+# expect: fifth
+# expect: fifth!
+# expect: {} [] fifth!
+# expect: sixth
+# expect: never
+# expect: Oops(why='never')
