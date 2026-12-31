@@ -17,7 +17,7 @@ manual fn no_rewrites() -> Rewrites:
     return Rewrites(exprs=dict[size, ExprKind](), stmts=dict[size, StmtKind]())
 
 manual fn empty_lowered(name: &str) -> Lowered:
-    return Lowered(name=name.copy(), ast=Ast(exprs=[], stmts=[], types=[]), types=dict[size, Type](), items=[])
+    return Lowered(name=name.copy(), ast=Ast(exprs=[], stmts=[], types=[]), types=dict[size, Type](), items=[], copied=dict[size, ExprId]())
 
 # Where a copy reads from: a file's arenas, its expressions' types and the rewrites made.
 manual fn copy_fn(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, f: &FnDecl) -> FnDecl:
@@ -236,6 +236,16 @@ manual fn copy_built(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut
         return None
     return (kept[0].copy(), copy_stmt(ast, types, rw, d, kept[1]))
 
+# The same, for an expression whose parts `ids`, already copied as `parts`, are also in what fills
+# it: copied again there, each would double the work, and the C, of those inside it.
+manual fn copy_filling(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, built: &Optional[(str, StmtId)], ids: &vector[ExprId], parts: &vector[ExprId]) -> Optional[(str, StmtId)]:
+    for i in range(len(ids)):
+        d.copied[ids[i].at] = parts[i]
+    const out: Optional[(str, StmtId)] = copy_built(ast, types, rw, d, built)
+    for id in ids:
+        d.copied.remove(&id.at)
+    return out
+
 manual fn copy_lambda_params(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, params: &vector[Param]) -> vector[Param]:
     mut out: vector[Param] = []
     for p in params:
@@ -243,6 +253,9 @@ manual fn copy_lambda_params(ast: &Ast, types: &dict[size, Type], rw: &Rewrites,
     return out
 
 manual fn copy_expr(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut Lowered, id: ExprId) -> ExprId:
+    const held: Optional[ExprId] = d.copied.get(&id.at)
+    if held is not None:
+        return held
     const span: Span = ast.exprs[id.at].span
     mut kind: ExprKind = ast.exprs[id.at].kind.copy()
     const rewritten: Optional[ExprKind] = rw.exprs.get(&id.at)
@@ -256,7 +269,8 @@ manual fn copy_expr(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut 
         case ExprKind.Ternary(cond, yes, no):
             kind = ExprKind.Ternary(copy_expr(ast, types, rw, d, cond), copy_expr(ast, types, rw, d, yes), copy_expr(ast, types, rw, d, no))
         case ExprKind.TernaryOf(cond, yes, no, built):
-            kind = ExprKind.TernaryOf(copy_expr(ast, types, rw, d, cond), copy_expr(ast, types, rw, d, yes), copy_expr(ast, types, rw, d, no), copy_built(ast, types, rw, d, built))
+            const parts: vector[ExprId] = copy_exprs(ast, types, rw, d, &[cond, yes, no])
+            kind = ExprKind.TernaryOf(parts[0], parts[1], parts[2], copy_filling(ast, types, rw, d, built, &[cond, yes, no], &parts))
         case ExprKind.Call(callee, type_args, args):
             kind = ExprKind.Call(callee.copy(), copy_types(ast, d, type_args), copy_exprs(ast, types, rw, d, args))
         case ExprKind.Method(receiver, name, type_args, args):
@@ -316,7 +330,9 @@ manual fn copy_expr(ast: &Ast, types: &dict[size, Type], rw: &Rewrites, d: &mut 
         case ExprKind.CheckOf(call, errors):
             kind = ExprKind.CheckOf(copy_expr(ast, types, rw, d, call), errors.copy())
         case ExprKind.ComprehensionOf(value, var, names, iter, filter, built):
-            kind = ExprKind.ComprehensionOf(copy_expr(ast, types, rw, d, value), var.copy(), names.copy(), copy_expr(ast, types, rw, d, iter), copy_optional_expr(ast, types, rw, d, filter), copy_built(ast, types, rw, d, built))
+            const parts: vector[ExprId] = copy_exprs(ast, types, rw, d, &[value, iter])
+            const test: Optional[ExprId] = copy_optional_expr(ast, types, rw, d, filter)
+            kind = ExprKind.ComprehensionOf(parts[0], var.copy(), names.copy(), parts[1], test, copy_filling(ast, types, rw, d, built, &[value, iter], &parts))
         case ExprKind.CollectionOf(keys, values, built):
             kind = ExprKind.CollectionOf(copy_exprs(ast, types, rw, d, keys), copy_optional_list(ast, types, rw, d, values), copy_built(ast, types, rw, d, built))
         case ExprKind.LambdaOf(captures, params, ret, body, c_name):

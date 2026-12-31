@@ -532,8 +532,9 @@ manual fn emit_call(e: &mut Emitter, function: &str, args: &vector[ExprId], ty: 
     const sig: Optional[Signature] = e.signatures.get(function)
     if sig is not None:
         fallible = len(sig.errors) > 0
-    # `__typeof__`: a fallible callee gives its result struct, not `ty`.
-    mut result: str = f"__typeof__({code})"
+    # `__auto_type`: a fallible callee gives its result struct, not `ty`. `__typeof__({code})` would
+    # write the call twice, and twice as much C at each level of `d["a"]["b"]["c"]`.
+    mut result: str = "__auto_type"
     if ty.kind == Kind.Void and not fallible:
         result = "void"
     return around_call(e, &passed, &code, &result)

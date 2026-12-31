@@ -382,7 +382,7 @@ manual fn pass_args(e: &mut Emitter, args: &vector[ExprId], keeps: bool) -> Pass
 manual fn hold_arg(e: &mut Emitter, arg: ExprId, code: &str, setup: &mut str) -> str:
     const name: str = temp(e, "arg")
     const ty: Type = ety(e, arg)
-    mut c: str = f"__typeof__({code})"
+    mut c: str = "__auto_type"
     if ty.kind != Kind.Void:
         c = c_type(&mut e.types, &ty)
     setup += f"{c} {name} = {code}; "
