@@ -389,7 +389,8 @@ priv manual fn is_blank(bytes: &vector[u8]) -> bool:
             return False
     return True
 
-# The bytes of each token of the vocabulary that writes text, nothing for the others.
+# The bytes of each token the model scores that writes text, nothing for the others: many models
+# score more tokens than their tokenizer has, to round their number up.
 priv manual fn text_pieces(model: &Model) -> vector[vector[u8]]:
     const texts: vector[bool] = tokenizer.text_tokens(&model.inner[0].tokenizer)
     mut pieces: vector[vector[u8]] = []
@@ -398,6 +399,8 @@ priv manual fn text_pieces(model: &Model) -> vector[vector[u8]]:
             pieces.push(tokenizer.piece(&model.inner[0].tokenizer, u32(i)))
         else:
             pieces.push(vector[u8]())
+    while len(pieces) < model.inner[0].config.vocab:
+        pieces.push(vector[u8]())
     return pieces
 
 # Where the first stop text found in `out` starts, or None.
