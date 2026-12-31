@@ -7,6 +7,19 @@
 #include <openssl/param_build.h>
 #include <openssl/rand.h>
 
+#if defined(_WIN32) && !defined(HSY_SSL_THREADS)
+#define HSY_SSL_THREADS
+/* OpenSSL keeps memory for each thread that uses it. As a DLL it frees it when the thread ends;
+   linked into the program, it does not hear of the end: Windows calls the functions listed in this
+   section, 3 being `DLL_THREAD_DETACH`. */
+static void __stdcall hsy_ssl_thread(void* module, unsigned long why, void* reserved) {
+    (void)module;
+    (void)reserved;
+    if (why == 3) OPENSSL_thread_stop();
+}
+__attribute__((section(".CRT$XLF"), used)) void (__stdcall* hsy_ssl_threads)(void*, unsigned long, void*) = hsy_ssl_thread;
+#endif
+
 /* The digest of `crypto.Algo`, in the order of its variants. */
 static const EVP_MD* hsy_crypto_md(int32_t algo) {
     switch (algo) {
