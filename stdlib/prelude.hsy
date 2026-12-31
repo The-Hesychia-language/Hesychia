@@ -890,10 +890,16 @@ extend vector[T: Order]:
         else:
             sort_through_positions(self)
 
+@symbol("hsy_str_push_quoted")
+priv extern fn c_push_quoted(out: ptr[str], text: ptr[str])
+
 # A value inside a collection, where text is quoted: `'a'`, as in `['a']`.
 priv manual fn shown[T](x: &T) -> str:
     comptime if T == str or T == char:
-        return f"'{x}'"
+        const text: str = f"{x}"
+        mut out: str = ""
+        c_push_quoted(ptr(&mut out), ptr(&text))
+        return out
     else:
         return f"{x}"
 

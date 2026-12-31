@@ -1159,9 +1159,9 @@ manual fn show_body(r: &mut TypeRegistry, ty: &Type) -> str:
         case Kind.Bool:
             return "    hsy_str_push_bool(out, *v);\n"
         case Kind.Char:
-            return "    hsy_str_append(out, \"'\", 1); hsy_str_push_char(out, *v); hsy_str_append(out, \"'\", 1);\n"
+            return "    hsy_str one = {0}; hsy_str_push_char(&one, *v); hsy_str_push_quoted(out, &one); hsy_str_drop(&one);\n"
         case Kind.Str:
-            return "    hsy_str_append(out, \"'\", 1); hsy_str_push_str(out, v); hsy_str_append(out, \"'\", 1);\n"
+            return "    hsy_str_push_quoted(out, v);\n"
         case Kind.Heap:
             return f"    {show_fn(r, &ty.args[0])}(out, *v);\n"
         case Kind.Shared:

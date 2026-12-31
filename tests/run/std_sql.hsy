@@ -23,10 +23,9 @@ managed fn main():
     print(csv.to_text(tables["t"]), end="")
     for text in ["CREATE TABLE a (b int);\nINSERT INTO a VALUES (1, 2);", "INSERT INTO a VALUES (1)", "CREATE TABLE a (b int); INSERT INTO a (c) VALUES (1)", "CREATE TABLE a (b int); INSERT INTO a SELECT 1", "\n'abc", "/* a", "CREATE TABLE a (b int", "CREATE TABLE a (b int); INSERT INTO a VALUES (1", "INSERT INTO a (b) VALUES (,)", "INSERT INTO a (b) VALUES (1) INSERT INTO a (b) VALUES (2)", "COPY a (b) FROM stdin;\n1\n", "COPY a (b) FROM '/tmp/a.csv';", "COPY a (b) FROM stdin WITH (FORMAT csv);\n", "CREATE TABLE a (b int); CREATE TABLE A (b int)", "INSERT INTO a (b, b) VALUES (1, 2)", "INSERT INTO a (b) VALUES ('it\\'s'), ('x')"]:
         show(text)
-# expect: users [['id', 'name', 'price'], ['1', 'Ann	B', '2.50'], ['2', '', '-'], ['3', 'C:\d; e', '0'], ['4', 'it's
-# expect: ', '-1'], ['5', 'a\', '-2']]
-# expect: Log [['id', 'key', 't'], ['1', 'a', 'it's; "ok"'], ['2', '-', 'two']]
-# expect: my table [['id', 'key', 'index_'], ['1', '', 'x'y']]
+# expect: users [['id', 'name', 'price'], ['1', 'Ann\tB', '2.50'], ['2', '', '-'], ['3', 'C:\\d; e', '0'], ['4', "it's\n", '-1'], ['5', 'a\\', '-2']]
+# expect: Log [['id', 'key', 't'], ['1', 'a', 'it\'s; "ok"'], ['2', '-', 'two']]
+# expect: my table [['id', 'key', 'index_'], ['1', '', "x'y"]]
 # expect: Sales.a [['ID', 'at'], ['1', 'NOW()'], ['2', '2026-12-23'], ['- 3', '1 + (2 * 3)'], ['0x1F', '1e-5']]
 # expect: b [['key', 'x']]
 # expect: a,b
