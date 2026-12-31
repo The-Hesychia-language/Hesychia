@@ -817,7 +817,7 @@ These differences stay:
 - Dividing a float by zero raises `ZeroDivisionError`. `f32` is computed in 64 bits, with a warning.
 - `drop` runs when nothing holds the value any more, not at the end of its block, with a warning.
 - `os.exit` waits for the threads that still run.
-- A text inside a list, a `dict` or a struct is shown with Python's quotes and escapes: `["it's"]`, `'a\nb'`.
+- A text inside a list, a `dict` or a struct is shown with the same quotes and escapes, `["it's"]`, `'a\nb'`, but Python also escapes the characters beyond ASCII that cannot be seen, such as `U+200B`.
 - No `.env` is read: `hsy run` does it, not the program.
 - Some error messages of `json`, `toml`, `re`, `time` and others are worded as Python words them.
 
