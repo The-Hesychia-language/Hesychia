@@ -1,0 +1,11 @@
+# An item read in an array made on the spot is copied, and every item of the array is released.
+from io import print
+
+manual fn main():
+    const s: str = "b" + "c"
+    const at: size = 1
+    const read: str = ["a" + "b", s.copy()][at].copy()
+    print(read)
+    print([[s + "1"], [s + "2"]][at][0].copy())
+# expect: bc
+# expect: bc2

@@ -1,0 +1,24 @@
+# `shared` values in a function that nothing calls, and an `Optional` read through a reference in one
+# that runs.
+from io import print
+
+managed struct Tree:
+    v: i64
+    left: Optional[Tree] = None
+
+managed fn grow(t: Tree, v: i64):
+    if t.left is None:
+        t.left = Tree(v=v)
+    else:
+        grow(t.left, v)
+
+managed fn never():
+    a = shared(Tree(v=1))
+    grow(a, 2)
+
+managed fn main():
+    t = Tree(v=1)
+    grow(t, 2)
+    grow(t, 3)
+    print(f"{t}")
+# expect: Tree(v=1, left=Tree(v=2, left=Tree(v=3, left=None)))

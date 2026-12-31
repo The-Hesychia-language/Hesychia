@@ -120,6 +120,8 @@ managed fn main():
     bob.name = "robert"       # alice.friends[0].name is "robert"
 ```
 
+Cycles are collected when a `shared` value is made, once there are 4096 values that may be in one, or once the thread has asked for 64 MB since the last time, so that a few large cycles do not pile up; both limits grow with the values still in use, and a thread that ends collects its own. `mem.collect()` does it at once. Outside a cycle, a value is released as soon as its last owner goes.
+
 When a cycle is collected, the `drop`s that can reach its values all run first, then the values are released; a `drop` that keeps one of them, by a copy put elsewhere, stops the program with a message.
 
 What a loop, a call or a `match` is using of a `shared` value stays in place while it does: a change that would release it, made through any owner, stops the program with a message. Each thread has `shared` values of its own, and collects their cycles. An f-string writes `...` for a value met again inside itself.
@@ -309,6 +311,8 @@ A value can be moved inside a loop when the loop is left right after, by `return
 
 A local variable may take a prelude name (`sum = 0`). `for a, b in pairs:` takes each item apart, in a comprehension too (`[n for w, n in d.items()]`); `for w in ["a", "b"]:` goes over a list written in place; `for k in d:` goes over the keys of a `dict` and `for x in s:` over a `set`, in the order they were added and without copying them (`manual` writes `&d`), and neither changes them; a loop over a temporary, `for w in s.split():`, owns it. A struct whose fields are all private is built empty with `S()`, which is how `dict` and `set` start.
 
+Blocks, brackets, operators before a value and types nest up to 200 levels deep, and an expression chains up to 400 operations, as `a + b + c` chains two: past that, the compiler says where to cut it.
+
 ### Modules and imports
 
 Only the parts of the standard library a program uses end up in its binary. A file is a module and a folder is a package, relative to the folder of the main file: `import shop.cart` reads `shop/cart.hsy` and makes its items available as `cart.name`, its types too, wherever a type is written (`cart.Item`, `fs.Stat`, `raises io.IoError`). As in Python, `from a import b` takes the module `a.b` when the module `a` has no item `b`, or when there is no module `a`, only a folder of modules (`from offsec import cyclic`). Imports may be circular. A `comptime` constant may be made from those of an imported module (`shapes.BASE`, or `BASE` with `from shapes import BASE`), but not from one of a module that imports its own in return: the constant goes in a third module.
@@ -444,6 +448,8 @@ A program that uses it, or `http`, is linked with zlib (`-lz`): `zlib1g-dev` on 
 
 ### `mem`
 
+`collect()` releases now the cycles of `shared` values that nothing holds any more, those of this thread; they are released without it, so it is for a program that wants to choose when. In a `drop`, it does nothing. In Python it is `gc.collect()`, for the whole program.
+
 Arenas for `manual`: `a = mem.arena(page=65536)` takes memory from the system in pages (`mmap`, `VirtualAlloc` on Windows). `a.put(value)` moves a value in and gives a `mem.Ref[T]` to it; `a.bytes(count, align=16)` gives a `Ref[u8]` of `count` bytes; a request larger than a page gets a page of its own. `a[r]` reads and writes the item (writing needs a `mut` arena), `a[r, i]` item `i`, `r.len()` the number of items, `r.copy()` a second `Ref` to the same place, `ptr(&mut a[r])` its address for C. Each use checks `r`: a `Ref` from another arena, or from before the last `reset`, or an item number past the end stops the program. `a.reset()` releases the values put in, newest first, and gives back every page but the first; the end of the arena does the same and gives back the rest. `used()` and `reserved()` count bytes
 
 ### `os`
@@ -496,7 +502,7 @@ Reads the rows of an SQL export (`pg_dump`, `mysqldump`, SQLite's `.dump`), with
 
 ### `toml`
 
-`parse[Config](text)` reads a TOML 1.0 document as a struct, as `json.parse` does: each field from the key of its name, a table for a struct or a `dict`, an array for a `vector`, an absent key for the field's default, or `None` for an `Optional`, a `managed enum` from the text of its case; keys that name no field are passed over. `parse(text)` alone gives a `toml.Value` (`Text`, `Int`, `Float`, `Bool`, `Date`, `List`, `Table`, keys in their order), `load[T](f)` reads a file. Every form of TOML 1.0: the four kinds of strings, integers in decimal, hex, octal and binary, `inf` and `nan`, dates and times (as RFC 3339 text), arrays, inline tables, `[table]`, `[[array of tables]]` and dotted keys, and a key or table defined twice is refused. `TomlError` holds `line`, `column` and `reason` (`bin[1].path: missing` for a value that does not fit)
+`parse[Config](text)` reads a TOML 1.0 document as a struct, as `json.parse` does: each field from the key of its name, a table for a struct or a `dict`, an array for a `vector`, an absent key for the field's default, or `None` for an `Optional`, a `managed enum` from the text of its case; keys that name no field are passed over. `parse(text)` alone gives a `toml.Value` (`Text`, `Int`, `Float`, `Bool`, `Date`, `List`, `Table`, keys in their order), `load[T](f)` reads a file. Every form of TOML 1.0: the four kinds of strings, integers in decimal, hex, octal and binary, `inf` and `nan`, dates and times (as RFC 3339 text), arrays, inline tables, `[table]`, `[[array of tables]]` and dotted keys, and a key or table defined twice is refused. Values nest up to 256 levels deep, each part of a dotted key or a header counting as one. `TomlError` holds `line`, `column` and `reason` (`bin[1].path: missing` for a value that does not fit)
 
 `to_text(value)` writes a struct, a `dict` or a `Value.Table` as TOML, and `dump(value, to=f)` into a file: each table under its `[header]`, a list of tables under `[[header]]`s, the tables inside other lists on one line. TOML has no `null`: a field that is `None` is left out, and a list that holds one raises `TomlError`, as do an integer over 64 bits and a value that is not a table. A field may be a `json.Value`, read and written as such.
 
@@ -532,7 +538,7 @@ Read: block and flow collections, texts without quotes, in single or double quot
 
 `listen_tls(host, port, certificate)` takes TLS clients as `listen` takes others, and `accept` gives their connections the same way; a client failing the handshake makes that `accept` raise, and the listener stays open. A thread may read a TLS connection while another writes to it, as with a plain one.
 
-`certificate(name)` makes a `Certificate` (`cert` and `key`, PEM bytes, written with `fs.write_bytes`) with a new key: valid for `name` and `names=["127.0.0.1", ...]` (host names or IP addresses), signed by `signer=ca`, or by itself without one; `authority=True` makes a certificate authority, which signs others (give its `cert` to clients, keep its `key`); `days=30`; `key=net.Key.Ecdsa` (P-256), or `Key.Rsa` (3072 bits) for old clients. `load_certificate(cert_path, key_path)` reads PEM files and checks that the key goes with the certificate.
+`certificate(name)` makes a `Certificate` (`cert` and `key`, PEM bytes, written with `fs.write_bytes`) with a new key: valid for `name` and `names=["127.0.0.1", ...]` (host names or IP addresses, each without a comma or a line break), signed by `signer=ca`, or by itself without one; `authority=True` makes a certificate authority, which signs others (give its `cert` to clients, keep its `key`); `days=30`; `key=net.Key.Ecdsa` (P-256), or `Key.Rsa` (3072 bits) for old clients. `load_certificate(cert_path, key_path)` reads PEM files and checks that the key goes with the certificate.
 
 Only a program that uses TLS (`connect_tls`, `listen_tls`, `certificate`, `load_certificate`) is linked with OpenSSL (`-lssl -lcrypto`, and `crypt32` and `bcrypt` on Windows, where it is linked statically as everything else, about 5 MB), whose development files must be installed where it is built (on macOS, Homebrew's `openssl`, with `LIBRARY_PATH` and `CPATH` pointing to it); `SSL_CERT_FILE` names other trusted certificates; `listen(host, port)` for a `Listener` and `accept(listener)` for each client's connection; `udp(host, port)` for a `Socket`, `send(sock, data, host, port)` with the message as bytes (`"ping".bytes()` for a text, a payload as it is) and `receive(sock)`, giving the message's bytes and its sender as `"host:port"` (`str.from_bytes` reads a text).
 
@@ -568,7 +574,7 @@ Options, the safe ones by default: `timeout=10.0` seconds for connecting and eac
 
 A request that gets no answer (no connection, a rejected certificate, a timeout, a body over `limit`, a broken answer, an address that is not `http://` or `https://`) raises `HttpError` with `url` and `reason`.
 
-`Session()` shares a connection and cookies between requests, as a browser does between pages: `session.get(address)`, `post`, `put`, `patch` and `delete` take the options of the functions; `session.headers`, a `dict`, holds headers sent with each request of the session (`session.headers["Authorization"] = f"Bearer {key}"`), those given to one request replacing them name for name, in any case; the connection to the last server stays open for the next request to it (sent again on a new one if the server had closed it), and `session.close()` closes it now.
+`Session()` shares a connection and cookies between requests, as a browser does between pages: `session.get(address)`, `post`, `put`, `patch` and `delete` take the options of the functions; `session.headers`, a `dict`, holds headers sent with each request of the session (`session.headers["Authorization"] = f"Bearer {key}"`), those given to one request replacing them name for name, in any case; the connection to the last server stays open for the next request to it (sent again on a new one if the server had closed it; a server that has not answered within `timeout` raises, the request sent once), and `session.close()` closes it now. A connection opened with `verify=False` serves only the requests that give `verify=False` too.
 
 Cookies a server sets go back to that host only (one whose `Domain` does not contain the host is refused), on the paths under their `Path`, over HTTPS only when `Secure` (which a cookie set over `http://` cannot be), until their `Max-Age` or `Expires` (in any of the date formats servers send), and live as long as the session, written nowhere; `session.set_cookie(host, name, value)` adds one found elsewhere, `session.cookie(host, name)` gives one or `None`. `get` and `post` alone keep the cookies set along their own redirects.
 
@@ -805,7 +811,7 @@ target/py/shop/
 - A generic function that nothing calls is left out.
 - `AGENTS.md`, and the folders that are refused, are as for `--emit-c`.
 
-Some code has no Python form: pointers, C functions, assembly, `SIMD`, `source`, functions written anew for each type by `comptime`, language models run on this machine (`ai.llm.load`), and the modules `defsec`, `elf`, `html`, `mem`, `offsec`, `pe`, `sql`, `term` and `u256`, with parts of others (`net.certificate`, the ciphers and signatures of `crypto`, `http.page`). Each place is shown as an error, and nothing is written.
+Some code has no Python form: pointers, C functions, assembly, `SIMD`, `source`, functions written anew for each type by `comptime`, language models run on this machine (`ai.llm.load`), and the modules `defsec`, `elf`, `html`, `offsec`, `pe`, `sql`, `term` and `u256`, with parts of others (the arenas of `mem`, `net.certificate`, the ciphers and signatures of `crypto`, `http.page`). Each place is shown as an error, and nothing is written.
 
 With `--force`, all is written. A function that holds such a place keeps its name, its signature and its docstring, and raises `NotImplementedError`: it never gives a wrong result in silence. `EMIT_TODO.md` lists each, by file, with why, where, and its Hesychia source, for a person or an agent to write and tick. A type or a constant is written with `Any` or `None` where Python has nothing.
 
@@ -815,7 +821,7 @@ These differences stay:
 - Dividing a float by zero raises `ZeroDivisionError`. `f32` is computed in 64 bits, with a warning.
 - `drop` runs when nothing holds the value any more, not at the end of its block, with a warning.
 - `os.exit` waits for the threads that still run.
-- A text inside a list, a `dict` or a struct is shown with Python's quotes and escapes: `["it's"]`, `'a\nb'`.
+- A text inside a list, a `dict` or a struct is shown with the same quotes and escapes, `["it's"]`, `'a\nb'`, but Python also escapes the characters beyond ASCII that cannot be seen, such as `U+200B`.
 - No `.env` is read: `hsy run` does it, not the program.
 - Some error messages of `json`, `toml`, `re`, `time` and others are worded as Python words them.
 

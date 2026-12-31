@@ -129,6 +129,20 @@ manual fn emit_field(e: &mut Emitter, id: ExprId, base: ExprId, name: &str) -> s
         taken = f"{copy_fn(&mut e.types, &part_ty)}(&{held}.{c_ident(name)})"
     return f"({{ {whole} {held} = {base_code}; {part} {field} = {taken}; {drop}(&{held}); {field}; }})"
 
+# An item of an `array` made on the spot, `[a, b][i]`: copied out, then the array is released.
+manual fn emit_item_of_temporary(e: &mut Emitter, base: ExprId, index: ExprId, ty: &Type) -> str:
+    const base_ty: Type = ety(e, base)
+    const drop: str = drop_of(&mut e.types, &base_ty)
+    const whole: str = c_type(&mut e.types, &base_ty)
+    const c: str = c_type(&mut e.types, ty)
+    const copy: str = copy_fn(&mut e.types, ty)
+    const held: str = temp(e, "whole")
+    const item: str = temp(e, "item")
+    const array: str = emit_expr(e, base)
+    const position: str = emit_expr(e, index)
+    const checked: str = checked_index(&mut e.helpers, &position, &ety(e, index).name, &f"{base_ty.n}")
+    return f"({{ {whole} {held} = {array}; {c} {item} = {copy}(&{held}.items[{checked}]); {drop}(&{held}); {item}; }})"
+
 manual fn emit_expr(e: &mut Emitter, id: ExprId) -> str:
     const ty: Type = ety(e, id)
     match ex(e, id):
@@ -197,6 +211,8 @@ manual fn emit_expr(e: &mut Emitter, id: ExprId) -> str:
             const base_ty: Type = ety(e, base)
             if base_ty.kind == Kind.Ptr and finds_in_temporary(e, base):
                 return emit_found(e, id, base, index)
+            if base_ty.kind == Kind.Array and e.types.table.needs_drop(&base_ty) and not is_place(e, base):
+                return emit_item_of_temporary(e, base, index, &ty)
             # Indexes that run code are computed before the place is looked up.
             mut undo: vector[(ExprId, ExprKind)] = []
             mut setup: str = settle(e, id, &mut undo)
@@ -532,8 +548,9 @@ manual fn emit_call(e: &mut Emitter, function: &str, args: &vector[ExprId], ty: 
     const sig: Optional[Signature] = e.signatures.get(function)
     if sig is not None:
         fallible = len(sig.errors) > 0
-    # `__typeof__`: a fallible callee gives its result struct, not `ty`.
-    mut result: str = f"__typeof__({code})"
+    # `__auto_type`: a fallible callee gives its result struct, not `ty`. `__typeof__({code})` would
+    # write the call twice, and twice as much C at each level of `d["a"]["b"]["c"]`.
+    mut result: str = "__auto_type"
     if ty.kind == Kind.Void and not fallible:
         result = "void"
     return around_call(e, &passed, &code, &result)

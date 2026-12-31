@@ -1,0 +1,41 @@
+# `mem.collect()` releases at once the cycles nothing holds, and only those.
+import mem
+from io import print
+
+manual struct Named(Drop):
+    name: str
+
+    method drop(&mut self):
+        # Nothing: a value is being released.
+        mem.collect()
+        print(f"drop {self.name}")
+
+managed struct Node:
+    named: Named
+    next: vector[shared[Node]]
+
+managed fn node(name: str) -> shared[Node]:
+    n = shared(Node(named=Named(name=name), next=[]))
+    n.next.push(n)
+    return n
+
+managed fn lost():
+    n = node("lost")
+    print(n.named.name)
+
+managed fn main():
+    mem.collect()
+    kept = node("kept")
+    lost()
+    print("before")
+    mem.collect()
+    print("after")
+    mem.collect()
+    print(kept.named.name)
+    kept.next.clear()
+# expect: lost
+# expect: before
+# expect: drop lost
+# expect: after
+# expect: kept
+# expect: drop kept

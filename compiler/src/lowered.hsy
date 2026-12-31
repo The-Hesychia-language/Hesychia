@@ -2,7 +2,7 @@
 # code for, in their own arenas, with the checker's rewrites made and the type of every
 # expression.
 
-from ast import Ast, FnDecl, GlobalDecl, ExternFn
+from ast import Ast, ExprId, FnDecl, GlobalDecl, ExternFn
 from types import Type
 
 manual struct Lowered:
@@ -11,6 +11,8 @@ manual struct Lowered:
     # The type of each expression, by its index in `ast`.
     types: dict[size, Type]
     items: vector[LoweredItem]
+    # While a node is copied that names an expression twice, the copy already made of it.
+    copied: dict[size, ExprId]
 
 manual enum LoweredItem:
     Fn(decl: FnDecl)

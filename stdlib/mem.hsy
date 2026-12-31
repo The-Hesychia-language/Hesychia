@@ -1,6 +1,8 @@
-# mem: memory taken from the system in pages, for `manual` code.
+# mem: memory taken from the system in pages, for `manual` code, and the cycles of `shared` values.
 #
 #     import mem
+#
+#     mem.collect()      # releases now the cycles nothing holds any more
 #
 #     mut a: mem.Arena = mem.arena()                    # pages of 64 KiB, taken as needed
 #     const n: mem.Ref[Node] = a.put(Node(1, "one"))     # the value moved in
@@ -32,6 +34,9 @@ priv extern fn arena_used(arena: ptr[u8]) -> size
 priv extern fn arena_reserved(arena: ptr[u8]) -> size
 @symbol("hsy_arena_generation")
 priv extern fn arena_generation(arena: ptr[u8]) -> u64
+
+@symbol("hsy_shared_collect")
+priv extern fn shared_collect()
 
 # A place in an arena: `count` items of type `T`, valid until the arena's next `reset`.
 # `a[r]` is the first item, `a[r, i]` item `i`. `r.copy()` gives a second `Ref` to the same
@@ -77,3 +82,9 @@ manual struct Arena(Drop):
 # is taken now.
 manual fn arena(page: size = 65536) -> Arena:
     return Arena(handle=arena_new(page))
+
+# Releases now the cycles of `shared` values that nothing holds any more, those of this thread.
+# They are released without it, once there are many or once much memory was asked for: for a
+# program that wants it at a moment of its choice. Called from a `drop`, it does nothing.
+manual fn collect():
+    shared_collect()

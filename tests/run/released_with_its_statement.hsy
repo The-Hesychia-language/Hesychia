@@ -1,0 +1,38 @@
+# A value made for one statement is released with it, whether or not the call it is given to can fail.
+from io import print
+managed struct Oops:
+    why: str
+manual struct D(Drop):
+    name: str
+    method drop(&mut self):
+        print(f"~{self.name}")
+managed fn mk(s: str) -> D:
+    print(f"open {s}")
+    return D(name=s)
+managed fn use(d: D, x: i64) -> i64:
+    if x > 5:
+        raise Oops(why=d.name)
+    return x
+managed fn plain(d: D, x: i64) -> i64:
+    return x
+managed fn main():
+    a = plain(mk("a"), 1)
+    print("after a")
+    b = use(mk("b"), 1)
+    print("after b")
+    use(mk("c"), 1)
+    print("after c")
+    a = use(mk("d"), 2)
+    print(f"after d {a} {b}")
+# expect: open a
+# expect: ~a
+# expect: after a
+# expect: open b
+# expect: ~b
+# expect: after b
+# expect: open c
+# expect: ~c
+# expect: after c
+# expect: open d
+# expect: ~d
+# expect: after d 2 1

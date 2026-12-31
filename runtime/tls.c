@@ -8,6 +8,19 @@
 #include <openssl/bn.h>
 #include <pthread.h>
 
+#if defined(_WIN32) && !defined(HSY_SSL_THREADS)
+#define HSY_SSL_THREADS
+/* OpenSSL keeps memory for each thread that uses it. As a DLL it frees it when the thread ends;
+   linked into the program, it does not hear of the end: Windows calls the functions listed in this
+   section, 3 being `DLL_THREAD_DETACH`. */
+static void __stdcall hsy_ssl_thread(void* module, unsigned long why, void* reserved) {
+    (void)module;
+    (void)reserved;
+    if (why == 3) OPENSSL_thread_stop();
+}
+__attribute__((section(".CRT$XLF"), used)) void (__stdcall* hsy_ssl_threads)(void*, unsigned long, void*) = hsy_ssl_thread;
+#endif
+
 /* OpenSSL's sessions are for one thread at a time, while a connection may be read by a thread and
    written by another, as `offsec.tube` does: `lock` is held for each use of `ssl`, and not while
    a read waits for the other side to write. */

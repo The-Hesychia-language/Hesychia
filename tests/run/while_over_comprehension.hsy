@@ -1,0 +1,41 @@
+# The condition of a `while` may hold a comprehension, a loop inside the one it opens, with calls
+# that can fail or not.
+from io import print
+
+managed struct Oops:
+    why: str
+
+managed fn shorter(s: str) -> str:
+    if s == "":
+        raise Oops(why="nothing left")
+    return s[1:]
+
+managed fn main():
+    ws = ["abc", "de"]
+    n = 0
+    while len([w for w in ws if w != "stop"]) < 5:
+        ws.push(f"{n}")
+        n += 1
+    print(f"{ws}")
+    left = ["abc", "defg"]
+    mut last: Optional[str] = "x" + "y"
+    try:
+        while last is not None and len([shorter(w) for w in left][0]) < 9:
+            left = [shorter(w) for w in left]
+            print(f"{left} {last}")
+            if n > 9:
+                last = None
+    except Oops as e:
+        print(f"{e.why} {left}")
+    while [m for m in [n, 1]][0] > 0:
+        n -= 1
+        for k in [i for i in range(n)]:
+            if k == 1:
+                break
+    print(f"{n}")
+# expect: ['abc', 'de', '0', '1', '2']
+# expect: ['bc', 'efg'] xy
+# expect: ['c', 'fg'] xy
+# expect: ['', 'g'] xy
+# expect: nothing left ['', 'g']
+# expect: 0

@@ -92,6 +92,14 @@ jobs:
           echo "CPATH=$PREFIX/include" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=$PREFIX/lib" >> "$GITHUB_ENV"
 
+      # Mesa's Vulkan driver that runs on the processor: `ai_gpu` compares the shaders with the
+      # processor's kernels.
+      - name: Vulkan (Linux x86_64)
+        if: matrix.name == 'x86_64-linux-gnu'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libvulkan1 mesa-vulkan-drivers
+
       - name: Build from bootstrap C
         shell: bash
         run: |

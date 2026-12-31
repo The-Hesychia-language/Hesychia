@@ -1,0 +1,44 @@
+# The graphics card gives what the processor gives, up to the last digits. Without Vulkan there is
+# nothing to compare: the test passes, saying nothing of the card.
+from ai import llm
+import fs
+import math
+from io import print
+
+managed fn close(a: vector[f32], b: vector[f32]) -> bool:
+    for i in range(len(a)):
+        if not (math.abs(a[i] - b[i]) < 0.02):
+            return False
+    return len(a) == len(b)
+
+managed fn compare(path: str) -> bool:
+    processor = llm.load(path, device=llm.Device.Cpu)
+    card = llm.load(path, device=llm.Device.Gpu)
+    a = llm.state(processor)
+    b = llm.state(card)
+    same = True
+    # A block, one token, a block longer than those the card takes at once.
+    for tokens in [llm.encode(processor, "the cat is"), [277], [u32(3 + i * 5) for i in range(50)]]:
+        _first = llm.step(processor, a, tokens, temperature=0.0)
+        _second = llm.step(card, b, tokens, temperature=0.0)
+        same = same and close(llm.logits(a), llm.logits(b))
+    # What the card remembers, saved and read back.
+    llm.save_state(card, b, path + ".state")
+    b = llm.load_state(card, path + ".state")
+    fs.remove(path + ".state")
+    _first = llm.step(processor, a, [89], temperature=0.0)
+    _second = llm.step(card, b, [89], temperature=0.0)
+    return same and close(llm.logits(a), llm.logits(b))
+
+managed fn main():
+    path = "hsy-ai-gpu.gguf"
+    fs.write_bytes(path, embed_bytes("lib/tiny.gguf"))
+    try:
+        print(f"{compare(path)}")
+    except llm.LlmError as e:
+        if e.reason.starts_with("no graphics card"):
+            print("True")
+        else:
+            print(e.reason)
+    fs.remove(path)
+# expect: True

@@ -12,7 +12,10 @@ differs discarded_name: `drop` runs when nothing holds the value
 differs json_i64: the width of an integer field is not checked
 differs prelude_ask: it runs its own binary again
 differs prelude_show: a table of no rows has no header
+differs released_with_its_loop: `drop` runs when nothing holds the value
 differs shared_drop_in_cycle: `drop` runs when nothing holds the value
+differs shared_large_cycles: when cycles are collected is for the version of Python to say
+differs shared_made_in_drop: `drop` runs when nothing holds the value
 differs std_args: the width of an integer field is not checked
 differs std_args_wide: the width of an integer field is not checked
 differs std_base64: a message is worded otherwise
@@ -26,6 +29,7 @@ differs std_http_call: `json.Value.Null` is Python's `None`
 differs std_http_cut: an answer cut between two chunks is given as it is
 differs std_http_gzip: its server compresses for a client that did not ask
 differs std_http_serv: `os.exit` waits for the threads
+differs std_http_slow: Python's own client opens a connection for each request, and words a message otherwise
 differs std_json: a message is worded otherwise
 differs std_json_structs: a message is worded otherwise, and the width of an integer field is not checked
 differs std_os_closed_streams: it runs its own binary again
@@ -35,6 +39,7 @@ differs std_re: a message is worded otherwise
 differs std_sqlite: dividing a float by zero raises
 differs std_time_parse: a message is worded otherwise
 differs str_hash: it runs its own binary again
+differs toml_deep: Python's own reader nests deeper
 differs toml_structs: a message is worded otherwise
 
 varies asm: its assembly is for x86-64
@@ -44,9 +49,11 @@ refused ai_ask
 refused ai_choose
 refused ai_embed
 refused ai_extract
+refused ai_gpu
 refused ai_kernels
 refused ai_llm
 refused ai_llm_sizes
+refused ai_llm_tokens
 refused ai_schema
 refused ai_tools
 refused callback
@@ -101,11 +108,13 @@ refused std_defsec_watch
 refused std_edge_values
 refused std_elf
 refused std_elf_got
+refused std_elf_misleading
 refused std_fs_map
 refused std_html
 refused std_http_headers
 refused std_http_page
 refused std_http_session
+refused std_http_session_unverified
 refused std_http_stream
 refused std_integrity
 refused std_integrity_special
@@ -113,6 +122,7 @@ refused std_integrity_threads
 refused std_io
 refused std_mem_arena
 refused std_mem_arena_align
+refused std_net_certificate_names
 refused std_net_tls_client_gone
 refused std_net_tls_server
 refused std_net_tls_threads

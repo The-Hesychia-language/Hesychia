@@ -83,14 +83,13 @@ manual fn find_gadget(data: &vector[u8], file: &Elf, pattern: &vector[u8]) -> Op
     for seg in &file.segments:
         if seg.flags & PF_X != 0:
             const start: size = size(seg.offset)
-            mut end: size = size(seg.offset + seg.filesz)
-            if end > len(data):
-                end = len(data)
-            if start < end:
+            if start < len(data):
+                # In a file made to mislead, the segment may go past the end, or its end not fit.
+                const end: size = start + min(&size(seg.filesz), len(data) - start)
                 mut i: size = start
                 while i + len(pattern) <= end:
                     if matches(data, i, pattern):
-                        return seg.vaddr + u64(i - start)
+                        return seg.vaddr.wrapping_add(u64(i - start))
                     i += 1
     return None
 

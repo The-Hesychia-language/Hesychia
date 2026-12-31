@@ -1,8 +1,6 @@
 """Reading and writing files and streams."""
 
 import sys
-from collections.abc import Generator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TextIO
 
@@ -18,22 +16,30 @@ class IoError(Exception):
         return repr(self)
 
 
-@contextmanager
-def io_errors(path: str) -> Generator[None]:
+class io_errors:
     """Gives what the system refuses as an IoError."""
-    try:
-        yield
-    except UnicodeDecodeError:
-        reason = "not UTF-8 text"
-        raise IoError(path=path, reason=reason) from None
-    except OSError as e:
-        reason = e.strerror or str(e)
-        if isinstance(e, TimeoutError):
+
+    # A class, as what `contextmanager` makes keeps an error and all it went
+    # through before Python 3.13: a connection would stay open.
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    def __enter__(self) -> None:
+        pass
+
+    def __exit__(self, kind: object, error: object, trace: object) -> None:
+        if isinstance(error, UnicodeDecodeError):
+            reason = "not UTF-8 text"
+        elif isinstance(error, TimeoutError):
             reason = "timed out"
-        raise IoError(path=path, reason=reason) from None
-    except ValueError as e:
-        # A zero byte in a name, or a file closed already.
-        raise IoError(path=path, reason=str(e)) from None
+        elif isinstance(error, OSError):
+            reason = error.strerror or str(error)
+        elif isinstance(error, ValueError):
+            # A zero byte in a name, or a file closed already.
+            reason = str(error)
+        else:
+            return
+        raise IoError(path=self.path, reason=reason) from None
 
 
 def read(f: TextIO, end: str = "\n") -> str | None:

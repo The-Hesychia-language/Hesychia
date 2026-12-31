@@ -190,7 +190,7 @@ manual fn from_gguf(owned tokens: vector[str], scores: &vector[f64], kinds: &vec
     else:
         check merge_pairs(&mut t, merges)
     t.whole_words = pre == "llama-bpe" or pre == "llama3" or pre == "llama-v3"
-    if bos is not None and bos >= 0:
+    if bos is not None and bos >= 0 and bos < i64(len(t.tokens)):
         t.bos = u32(bos)
     t.add_bos = family == Family.SentencePiece
     if add_bos is not None:
@@ -772,10 +772,11 @@ manual fn piece(t: &Tokenizer, token: u32) -> vector[u8]:
         return out
     if kind == 4:
         return name.bytes()
-    if kind == 6 or (t.family != Family.ByteBpe and name.starts_with("<0x") and byte_len(name) == 6):
+    if (kind == 6 or t.family != Family.ByteBpe) and name.starts_with("<0x") and byte_len(name) == 6:
         mut value: Optional[u8] = None
         try:
-            value = check u8(name.byte_slice(1, 5), base=16)
+            # A damaged name may end inside a character.
+            value = check u8(str.from_any_bytes(&name.bytes()[1:5]), base=16)
         except ParseError as _:
             pass
         if value is not None:

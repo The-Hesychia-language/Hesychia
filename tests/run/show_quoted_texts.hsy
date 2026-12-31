@@ -1,0 +1,11 @@
+# A text inside a list, a struct or a dict is written as Python writes it: what it holds cannot pass for
+# the end of it, or for a line of its own.
+from io import print
+managed struct P:
+    name: str
+managed fn main():
+    v = ["a'b", "c\"d", "x\ny", "t\tq\\", "it's \""]
+    c = ['\'', 'x', '\n']
+    d = {"k'": 1}
+    print(f"{v} {P(name="it's")} {d} {c}")
+# expect: ["a'b", 'c"d', 'x\ny', 't\tq\\', 'it\'s "'] P(name="it's") {"k'": 1} ["'", 'x', '\n']

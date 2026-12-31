@@ -77,6 +77,11 @@ static void hsy_process_quote(hsy_process_buffer* line, const char* arg) {
     hsy_process_push(line, (const uint8_t*)"\"", 1);
 }
 
+/* The ends of the pipes a program is given can be inherited, by any program that starts while they
+   are open: another thread's would then hold them, and this one would wait for the end of both.
+   Held from the making of the pipes until this program has closed those ends. */
+static SRWLOCK hsy_process_making = SRWLOCK_INIT;
+
 typedef struct { HANDLE from; hsy_process_buffer* into; } hsy_process_reader;
 
 static void hsy_process_drain(HANDLE from, hsy_process_buffer* into) {
@@ -145,6 +150,7 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
     start.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     start.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
     start.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    AcquireSRWLockExclusive(&hsy_process_making);
     if (capture) {
         if (!CreatePipe(&out_read, &out_write, &inherit, 0) || !CreatePipe(&err_read, &err_write, &inherit, 0)) hsy_panic("a pipe to the program could not be made");
         SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
@@ -200,6 +206,7 @@ uint8_t* hsy_process_run(char** argv, const char* cwd, int32_t capture, const ui
     free(line.data);
     if (capture) { CloseHandle(out_write); CloseHandle(err_write); }
     if (has_input) CloseHandle(in_read);
+    ReleaseSRWLockExclusive(&hsy_process_making);
     if (!started) {
         if (capture) { CloseHandle(out_read); CloseHandle(err_read); }
         if (has_input) CloseHandle(in_write);
@@ -255,6 +262,7 @@ uint8_t* hsy_process_start(char** argv, const char* cwd, int32_t merge) {
     hsy_process_push(&line, (const uint8_t*)"", 1);
     SECURITY_ATTRIBUTES inherit = { sizeof(SECURITY_ATTRIBUTES), NULL, TRUE };
     HANDLE in_read, in_write, out_read, out_write;
+    AcquireSRWLockExclusive(&hsy_process_making);
     if (!CreatePipe(&in_read, &in_write, &inherit, 0) || !CreatePipe(&out_read, &out_write, &inherit, 0)) hsy_panic("a pipe to the program could not be made");
     SetHandleInformation(in_write, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
@@ -280,6 +288,7 @@ uint8_t* hsy_process_start(char** argv, const char* cwd, int32_t merge) {
     free(line.data);
     CloseHandle(in_read);
     CloseHandle(out_write);
+    ReleaseSRWLockExclusive(&hsy_process_making);
     if (!started) {
         CloseHandle(in_write);
         CloseHandle(out_read);

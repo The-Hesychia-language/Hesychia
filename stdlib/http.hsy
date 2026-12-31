@@ -139,6 +139,11 @@ priv comptime PIECE_LIMIT: size = HEAD_LIMIT - 1
 priv manual fn no_answer() -> str:
     return "the server closed the connection without answering"
 
+# What a wait for the first byte raises at its limit: the other side may still be at work on the
+# request, which is not sent again.
+priv manual fn no_answer_in_time() -> str:
+    return "timed out waiting for an answer"
+
 priv manual fn broken(reason: &str) -> IoError:
     return IoError(path="", reason=f"{reason}")
 
@@ -151,11 +156,11 @@ priv manual fn read_line(conn: &File, budget: &mut size) -> str raises IoError:
         mut got: vector[u8] = []
         if len(line) == 0 and budget == HEAD_LIMIT:
             # A failure before the first byte of an answer means the same as no answer: the
-            # server was gone (Linux says "reset", Windows "aborted"...).
+            # server was gone (Linux says "reset", Windows "aborted"...), unless it is only slow.
             try:
                 got = check io.sys_read(conn, 1)
-            except IoError as _e:
-                raise IoError(path="", reason=no_answer())
+            except IoError as e:
+                raise IoError(path="", reason=no_answer_in_time() if e.reason == "timed out" else no_answer())
         else:
             got = check io.sys_read(conn, 1)
         if len(got) == 0:
@@ -212,7 +217,8 @@ priv manual fn read_headers(conn: &File, headers: &mut dict[str, str], budget: &
 # Adds what the connection gives to `body`, up to `count` bytes, or all that is left for
 # `None`; past `limit` bytes of body, raises.
 priv manual fn read_body(conn: &File, body: &mut vector[u8], count: Optional[size], limit: size) raises IoError:
-    mut left: size = limit + 1
+    # A byte more than the limit tells that there is more.
+    mut left: size = limit if limit == ~size(0) else limit + 1
     if count is not None:
         if count > limit - len(body) or len(body) > limit:
             raise broken(f"the body is larger than {limit} bytes")
@@ -262,7 +268,7 @@ priv manual fn read_size(conn: &File, budget: &mut size, limit: size) -> size ra
     while i < byte_len(line) and hex_digit(line.byte(i)) is not None:
         const digit: Optional[size] = hex_digit(line.byte(i))
         if digit is not None:
-            if n > limit:
+            if n > limit or n >= 1 << 60:
                 raise broken(f"the body is larger than {limit} bytes")
             n = n * 16 + digit
         digits += 1
@@ -540,7 +546,7 @@ manual struct Session:
     headers: dict[str, str] = {}
     # The open connection, at most one, kept in a vector so it can be taken out of the session.
     priv conns: vector[File]
-    # "https://example.com:443": where it goes.
+    # "https://example.com:443": where it goes, then " unverified" when any certificate was taken.
     priv conn_to: str
     priv cookies: vector[Cookie]
     # `http.get` and the other functions use a session for one request: it keeps no connection.
@@ -793,7 +799,9 @@ priv manual fn has_header(headers: &vector[(str, str)], name: &str) -> bool:
 # to the same place, sent again on a new one if the server had closed it; the connection is
 # kept for the next request when the answer allows it.
 priv manual fn exchange(s: &mut Session, ask: &Ask, verb: &str, u: &Url, body: &vector[u8], headers: &vector[(str, str)]) -> Response raises IoError:
-    const to: str = place_of(u)
+    # One opened without checking the server's certificate serves only the requests that ask for that.
+    const checked: bool = ask.verify or u.scheme != Scheme.Https
+    const to: str = place_of(u) if checked else place_of(u) + " unverified"
     const address: str = url.to_text(u)
     # A piece of a file is asked for as it is: a piece of a compressed one cannot be read. A
     # streamed answer too, which is read as it comes.
@@ -806,7 +814,8 @@ priv manual fn exchange(s: &mut Session, ask: &Ask, verb: &str, u: &Url, body: &
     if conn is not None:
         # A kept connection the server has closed fails while the request is written or before
         # the answer's first byte: the request then goes again on a new connection. A failure
-        # later in the answer is raised.
+        # later in the answer is raised, and so is a server that takes too long: it may have done
+        # what it was asked, and a payment must not be made twice.
         mut written: bool = False
         try:
             check send(&conn, s, verb, u, body, &ask.content_type, headers, packed)
@@ -1241,7 +1250,7 @@ manual fn receive(conn: &File, limit: size = 52428800) -> Optional[Request] rais
     try:
         return check read_request(conn, limit)
     except IoError as e:
-        if e.reason == no_answer():
+        if e.reason == no_answer() or e.reason == no_answer_in_time():
             return None
         const large: bool = e.reason.starts_with("the body is larger")
         check respond(conn, &e.reason.bytes(), content_type="text/plain; charset=utf-8", status=Status.Other(413) if large else Status.BadRequest)

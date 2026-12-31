@@ -1,0 +1,11 @@
+# A conditional expression whose test is long: `--emit-py` cuts it over several lines.
+from io import print
+
+managed fn choose(the_first_number: i64, the_second_number: i64, the_third_number: i64) -> str:
+    return "every one of them is above the least" if the_first_number > the_second_number and the_second_number > the_third_number and the_third_number > the_first_number - the_second_number else "at least one of them is not above it"
+
+managed fn main():
+    print(choose(5, 4, 3))
+    print(choose(3, 4, 5))
+# expect: every one of them is above the least
+# expect: at least one of them is not above it

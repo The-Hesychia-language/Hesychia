@@ -377,6 +377,38 @@ manual struct Tables:
             at = next
         return at
 
+    # Whether `path`, as `module` writes it (`IoError`, `io.IoError`, or the name an import gives),
+    # names the struct or enum `ty`. A path that means nothing there is compared by its last name:
+    # an error a function raises is caught without being imported.
+    method names_type(&self, module: size, path: &vector[str], ty: &Type) -> bool:
+        if ty.kind != Kind.Struct and ty.kind != Kind.Enum:
+            return False
+        const last: str = path[len(path) - 1].copy()
+        mut found: Optional[Symbol] = None
+        if len(path) == 1:
+            found = self.symbol(module, &last)
+        else:
+            match self.symbol(module, &path[0]):
+                case Symbol.Module(from_module):
+                    const item: Optional[str] = last.copy()
+                    found = self.imported_symbol(from_module, &item)
+                case _:
+                    pass
+        const is_enum: bool = ty.kind == Kind.Enum
+        match found:
+            case Symbol.Struct(id):
+                return not is_enum and id == ty.id
+            case Symbol.Enum(id):
+                return is_enum and id == ty.id
+            case Symbol.GenericStruct(template):
+                const made: Optional[(size, vector[Type])] = self.origin(False, ty.id)
+                return not is_enum and made is not None and made[0] == template
+            case Symbol.GenericEnum(template):
+                const made: Optional[(size, vector[Type])] = self.origin(True, ty.id)
+                return is_enum and made is not None and made[0] == template
+            case _:
+                return ty.name.split("[")[0] == last
+
     # A name reached through another module, which must not be private.
     method export(&self, module: size, name: &str, span: Span) -> Symbol raises Diagnostic:
         const path: str = self.module_paths[module].copy()

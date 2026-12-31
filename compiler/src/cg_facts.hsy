@@ -122,6 +122,9 @@ manual fn fact_of(e: &Emitter, cond: ExprId, holds: bool) -> Optional[Fact]:
             if not holds:
                 relation = negated(relation)
             const t: str = ety(e, left).name.copy()
+            # `sum_fits` uses none on 128 bits, whose bounds, one more or less, may not fit an `i128`.
+            if bits(&t) > 64:
+                return None
             match relation:
                 case BinOp.Lt:
                     return Fact(name=name, low=None, high=k - 1)
@@ -134,9 +137,9 @@ manual fn fact_of(e: &Emitter, cond: ExprId, holds: bool) -> Optional[Fact]:
                 case BinOp.Eq:
                     return Fact(name=name, low=k, high=k)
                 case BinOp.Ne:
-                    if bits(&t) <= 64 and k == lowest(&t):
+                    if k == lowest(&t):
                         return Fact(name=name, low=k + 1, high=None)
-                    if bits(&t) <= 64 and k == highest(&t):
+                    if k == highest(&t):
                         return Fact(name=name, low=None, high=k - 1)
                     return None
                 case _:

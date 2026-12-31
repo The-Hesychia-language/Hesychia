@@ -1,0 +1,59 @@
+# A `drop` that makes `shared` values, through a `managed` function, while enough of them wait for
+# the cycles to be collected: nothing is collected before the release has ended.
+from io import print
+
+managed struct Leaf:
+    n: i64
+
+manual struct Noisy(Drop):
+    id: i64
+    name: str
+    hook: fn(i64) -> i64
+
+    method drop(&mut self):
+        const work: fn(i64) -> i64 = self.hook
+        const made: i64 = work(5000)
+        print(f"drop {self.id} {self.name} {made}")
+
+managed struct Node:
+    next: vector[shared[Node]]
+    held: Noisy
+
+managed fn make_leaves(n: i64) -> i64:
+    for i in range(n):
+        x = shared(Leaf(n=i))
+        y = x
+        if y.n != i:
+            print("wrong")
+    return n
+
+# Each leaf had two owners and keeps one: all wait to be looked at.
+managed fn wait(kept: vector[shared[Leaf]], n: i64):
+    for i in range(n):
+        leaf = shared(Leaf(n=i))
+        kept.push(leaf)
+
+# Released by its last owner, after it had lost another.
+managed fn by_owner(kept: vector[shared[Leaf]]):
+    a = shared(Noisy(id=1, name="on the " + "heap", hook=make_leaves))
+    v = [a]
+    v.push(a)
+    v.clear()
+    wait(kept, 4094)
+    print(f"release {a.id}")
+
+# Released with the cycle that holds it.
+managed fn by_cycle():
+    node = shared(Node(next=[], held=Noisy(id=2, name="in a " + "cycle", hook=make_leaves)))
+    node.next.push(node)
+
+managed fn main():
+    kept = vector[shared[Leaf]]()
+    by_owner(kept)
+    by_cycle()
+    wait(kept, 5000)
+    print(f"{len(kept)} {kept[4093].n}")
+# expect: release 1
+# expect: drop 1 on the heap 5000
+# expect: drop 2 in a cycle 5000
+# expect: 9094 4093

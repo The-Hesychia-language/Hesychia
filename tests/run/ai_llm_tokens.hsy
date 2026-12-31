@@ -1,0 +1,46 @@
+# Files whose tokenizer and model do not count the same tokens, as many real ones, and damaged ones.
+from ai import llm
+import fs
+from io import print
+
+manual struct Answer:
+    ok: bool
+
+managed fn after(data: vector[u8], text: str) -> size:
+    word = text.bytes()
+    for at in range(len(data) - len(word)):
+        if data[at] == word[0] and data[at:at + len(word)] == word:
+            return at + len(word)
+    return 0
+
+managed fn tell(data: vector[u8]):
+    path = "hsy-ai-tokens.gguf"
+    fs.write_bytes(path, data)
+    try:
+        model = llm.load(path, device=llm.Device.Cpu)
+        answer = llm.generate[Answer](model, "the cat", top_k=0, seed=1)
+        print(f"{answer.ok or not answer.ok} {llm.decode(model, [19, 28]).quoted()}")
+    except llm.LlmError as e:
+        print(e.reason)
+    fs.remove(path)
+
+managed fn main():
+    data = embed_bytes("lib/tiny.gguf")
+    # The last 6 tokens left out, 72 bytes, with their scores, 24: 287 are left (31 + 256), and
+    # the model still scores 293.
+    tokens = after(data, "tokenizer.ggml.tokens")
+    data[tokens + 8] = 31
+    scores = after(data, "tokenizer.ggml.scores")
+    data[scores + 8] = 31
+    end = scores + 16 + 293 * 4
+    start = scores - len("tokenizer.ggml.scores") - 8
+    cut = data[0:start - 72]
+    cut.extend(data[start:end - 24])
+    cut.extend(data[end:])
+    tell(cut)
+    # The name of a byte that ends inside a character: read as a text.
+    data = embed_bytes("lib/tiny.gguf")
+    data[after(data, "<0x1")] = 195
+    tell(data)
+# expect: True "\x10\x19"
+# expect: True "<0x1�>\x19"

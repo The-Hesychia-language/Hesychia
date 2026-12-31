@@ -201,6 +201,32 @@ HSY_UNUSED static void hsy_str_push_char(hsy_str* s, uint32_t c) {
     hsy_str_append(s, b, n);
 }
 
+/* A text inside a list or a struct, as Python writes it: between single quotes, or double ones when it
+   holds single ones only; what would end it or break the line is escaped. */
+void hsy_str_push_quoted(hsy_str* out, const hsy_str* t);
+void hsy_str_push_quoted(hsy_str* out, const hsy_str* t) {
+    static const char digits[] = "0123456789abcdef";
+    bool single = t->len && memchr(t->data, '\'', t->len);
+    char quote = single && !memchr(t->data, '"', t->len) ? '"' : '\'';
+    hsy_str_append(out, &quote, 1);
+    size_t kept = 0;
+    for (size_t i = 0; i < t->len; i++) {
+        unsigned char c = (unsigned char)t->data[i];
+        if (c >= 32 && c != 127 && c != '\\' && c != (unsigned char)quote) continue;
+        if (i > kept) hsy_str_append(out, t->data + kept, i - kept);
+        kept = i + 1;
+        char escape[4] = { '\\', (char)c, 0, 0 };
+        size_t n = 2;
+        if (c == '\n') escape[1] = 'n';
+        else if (c == '\r') escape[1] = 'r';
+        else if (c == '\t') escape[1] = 't';
+        else if (c < 32 || c == 127) { escape[1] = 'x'; escape[2] = digits[c >> 4]; escape[3] = digits[c & 15]; n = 4; }
+        hsy_str_append(out, escape, n);
+    }
+    if (t->len > kept) hsy_str_append(out, t->data + kept, t->len - kept);
+    hsy_str_append(out, &quote, 1);
+}
+
 __attribute__((noreturn)) HSY_UNUSED static void hsy_panic_text(const hsy_str* s) {
 #ifdef HSY_PANIC_HANDLER
     HSY_PANIC_HANDLER((hsy_str*)s);

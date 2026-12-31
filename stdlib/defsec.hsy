@@ -327,6 +327,9 @@ manual fn packing[F](file: &F, data: &vector[u8], threshold: f64 = 7.2) -> Packi
 
 # The entropy of the `count` bytes at `offset`; None when the file does not have them.
 priv manual fn section_entropy(name: &str, data: &vector[u8], offset: u64, count: u64, executable: bool, threshold: f64) -> Optional[SectionEntropy]:
+    # Tested first: in a file made to mislead, the sum may not fit.
+    if offset > u64(len(data)) or count > u64(len(data)) - offset:
+        return None
     try:
         const bytes: vector[u8] = check binary.slice(data, size(offset), size(offset + count))
         const e: f64 = binary.entropy(&bytes)

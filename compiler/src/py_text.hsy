@@ -193,7 +193,10 @@ manual fn wrapped(line: &PyLine) -> vector[str]:
             return [spaces(line.indent) + whole]
         for part in filled(&line.trailing, WIDTH - line.indent * 4 - 2):
             out.push(f"{spaces(line.indent)}# {part}")
-    out.extend(cut(&line.text, line.indent))
+    for part in cut(&line.text, line.indent):
+        # Deep inside brackets, a bracket alone may stand past the edge.
+        const long: bool = len(part) > WIDTH and not part.ends_with("# noqa: E501")
+        out.push(part + "  # noqa: E501" if long else part)
     return out
 
 # `text` cut into lines, from its brackets first.
@@ -331,8 +334,10 @@ manual fn in_parentheses(tokens: &vector[PyToken]) -> Optional[(str, str, str)]:
     mut after: str = ""
     const first: str = tokens[0].text.copy()
     if first == "if" or first == "elif" or first == "while":
-        after = ":"
-        end -= 1
+        # The `if` of `a if b else c`, on a line of its own, ends with no `:`.
+        if tokens[end - 1].text == ":":
+            after = ":"
+            end -= 1
     elif first != "return" and first != "raise" and first != "assert":
         for i in range(1, len(tokens)):
             if tokens[i].depth == 0 and tokens[i].kind == TokenKind.Other and (tokens[i].text == "=") and tokens[i - 1].kind != TokenKind.Other and i + 1 < len(tokens) and tokens[i + 1].kind == TokenKind.Space:

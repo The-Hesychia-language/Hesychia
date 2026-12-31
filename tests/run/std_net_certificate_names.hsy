@@ -1,0 +1,20 @@
+# A name given to `net.certificate` is one name: a comma or a line break would start another.
+from io import print
+import net
+
+managed fn make(name: str, others: vector[str], authority: bool):
+    try:
+        net.certificate(name, names=others, authority=authority)
+        print("made")
+    except IoError as e:
+        print(e.reason)
+
+managed fn main():
+    make("a.example", ["b.example", "127.0.0.1"], False)
+    make("a.example,DNS:bank.example", [], False)
+    make("a.example", ["b.example\nbank.example"], False)
+    make("Acme, Inc.", [], True)
+# expect: made
+# expect: a name of a certificate holds no comma and no line break: give the others in `names`
+# expect: a name of a certificate holds no comma and no line break: give the others in `names`
+# expect: made

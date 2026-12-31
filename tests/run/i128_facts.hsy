@@ -1,0 +1,21 @@
+# Conditions on the largest and the smallest `i128`: the compiler reasons on their neighbours.
+from io import print
+
+manual fn above(n: i128) -> bool:
+    if n > 170141183460469231731687303715884105727:
+        return True
+    return False
+
+manual fn below(n: i128) -> bool:
+    if n >= -170141183460469231731687303715884105727:
+        return False
+    return True
+
+manual fn wide(n: u128) -> bool:
+    if n <= 170141183460469231731687303715884105727:
+        return False
+    return True
+
+manual fn main():
+    print(f"{above(5)} {below(5)} {below(-170141183460469231731687303715884105727 - 1)} {wide(5)}")
+# expect: False False True False

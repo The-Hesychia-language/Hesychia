@@ -500,7 +500,7 @@ manual fn render(r: &TypeRegistry) -> vector[(str, str)]:
     if r.uses_shared:
         header += runtime_shared_header()
     else:
-        header += "#define HSY_THREAD_END() ((void)0)\n#define HSY_HELD(from, size) ((void)0)\n#define HSY_REPLACED(from, size) ((void)0)\n"
+        header += "#define HSY_THREAD_END() ((void)0)\n#define HSY_MADE(size) ((void)0)\n#define HSY_HELD(from, size) ((void)0)\n#define HSY_REPLACED(from, size) ((void)0)\n"
     mut types: str = f"{header}{r.forwards}\n{r.definitions}{r.blocks}"
     const handler: Optional[str] = r.panic_handler.copy()
     if handler is not None:
@@ -1159,9 +1159,9 @@ manual fn show_body(r: &mut TypeRegistry, ty: &Type) -> str:
         case Kind.Bool:
             return "    hsy_str_push_bool(out, *v);\n"
         case Kind.Char:
-            return "    hsy_str_append(out, \"'\", 1); hsy_str_push_char(out, *v); hsy_str_append(out, \"'\", 1);\n"
+            return "    hsy_str one = {0}; hsy_str_push_char(&one, *v); hsy_str_push_quoted(out, &one); hsy_str_drop(&one);\n"
         case Kind.Str:
-            return "    hsy_str_append(out, \"'\", 1); hsy_str_push_str(out, v); hsy_str_append(out, \"'\", 1);\n"
+            return "    hsy_str_push_quoted(out, v);\n"
         case Kind.Heap:
             return f"    {show_fn(r, &ty.args[0])}(out, *v);\n"
         case Kind.Shared:
