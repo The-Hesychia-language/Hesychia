@@ -1852,6 +1852,8 @@ manual fn assign_to_variable(tables: &mut Tables, c: &mut Checker, target: ExprI
             raise error(c.file, span, f"`{name}` is a constant: it cannot be changed")
         if not reads and tables.symbol(c.module, name) is None:
             raise undeclared(tables, c, name, value, span)
+        if tables.symbol(c.module, name) is not None:
+            raise error(c.file, span, f"`{name}` is a function or a type of this file", "give the variable another name")
         raise error(c.file, span, f"unknown variable `{name}`", closest_local(c, name))
     note_name(tables, c, name, span)
     if reads:
