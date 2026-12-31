@@ -52,7 +52,7 @@ static void hsy_rc_release(hsy_rc* s) {
     if (!s->buffered) free(s);
 }
 
-static void hsy_rc_dec(hsy_rc* s) {
+HSY_UNUSED static void hsy_rc_dec(hsy_rc* s) {
     s->count--;
     if (s->garbage) return;
     if (s->count > 0) {
