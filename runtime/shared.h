@@ -16,6 +16,11 @@ HSY_UNUSED static void hsy_rc_ended(hsy_rc* s) { (void)s; }
 static void hsy_shared_exit(void);
 #define HSY_THREAD_END() hsy_shared_exit()
 
+/* The bytes this thread has asked for since it last collected its cycles: a few cycles that hold
+   much are collected as well as many small ones. */
+static _Thread_local size_t hsy_made;
+#define HSY_MADE(size) (hsy_made += (size))
+
 /* A place lent to a call, a loop or a `match`, in a program that has `shared` values: several
    names can lead to the value that holds it, so the borrow checker alone cannot tell that it
    stays. Each is kept in a list on the stack while it is in use; releasing or replacing the

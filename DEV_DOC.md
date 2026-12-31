@@ -120,6 +120,8 @@ managed fn main():
     bob.name = "robert"       # alice.friends[0].name is "robert"
 ```
 
+Cycles are collected when a `shared` value is made, once there are 4096 values that may be in one, or once the thread has asked for 64 MB since the last time, so that a few large cycles do not pile up; both limits grow with the values still in use, and a thread that ends collects its own. `mem.collect()` does it at once. Outside a cycle, a value is released as soon as its last owner goes.
+
 When a cycle is collected, the `drop`s that can reach its values all run first, then the values are released; a `drop` that keeps one of them, by a copy put elsewhere, stops the program with a message.
 
 What a loop, a call or a `match` is using of a `shared` value stays in place while it does: a change that would release it, made through any owner, stops the program with a message. Each thread has `shared` values of its own, and collects their cycles. An f-string writes `...` for a value met again inside itself.
@@ -445,6 +447,8 @@ A program that uses it, or `http`, is linked with zlib (`-lz`): `zlib1g-dev` on 
 `parse(text)` gives the timestamp of a date as files write them: `2026-12-23`, `2026/12/23 09:53`, `2026-12-23T09:53:07.250+02:00` (UTC when it says no offset); `parse(text, format="dd/mm/yyyy")` reads `23/12/2026`, as `format` says it is written (`yyyy` or `yy`, `mm` or `m`, `dd` or `d`), a time after it still read; anything else, or a day that does not exist, raises `TimeError` with a `reason`. `days_to(year, month, day)` counts the days from 1 January 1970
 
 ### `mem`
+
+`collect()` releases now the cycles of `shared` values that nothing holds any more, those of this thread; they are released without it, so it is for a program that wants to choose when. In a `drop`, it does nothing. In Python it is `gc.collect()`, for the whole program.
 
 Arenas for `manual`: `a = mem.arena(page=65536)` takes memory from the system in pages (`mmap`, `VirtualAlloc` on Windows). `a.put(value)` moves a value in and gives a `mem.Ref[T]` to it; `a.bytes(count, align=16)` gives a `Ref[u8]` of `count` bytes; a request larger than a page gets a page of its own. `a[r]` reads and writes the item (writing needs a `mut` arena), `a[r, i]` item `i`, `r.len()` the number of items, `r.copy()` a second `Ref` to the same place, `ptr(&mut a[r])` its address for C. Each use checks `r`: a `Ref` from another arena, or from before the last `reset`, or an item number past the end stops the program. `a.reset()` releases the values put in, newest first, and gives back every page but the first; the end of the arena does the same and gives back the rest. `used()` and `reserved()` count bytes
 
@@ -807,7 +811,7 @@ target/py/shop/
 - A generic function that nothing calls is left out.
 - `AGENTS.md`, and the folders that are refused, are as for `--emit-c`.
 
-Some code has no Python form: pointers, C functions, assembly, `SIMD`, `source`, functions written anew for each type by `comptime`, language models run on this machine (`ai.llm.load`), and the modules `defsec`, `elf`, `html`, `mem`, `offsec`, `pe`, `sql`, `term` and `u256`, with parts of others (`net.certificate`, the ciphers and signatures of `crypto`, `http.page`). Each place is shown as an error, and nothing is written.
+Some code has no Python form: pointers, C functions, assembly, `SIMD`, `source`, functions written anew for each type by `comptime`, language models run on this machine (`ai.llm.load`), and the modules `defsec`, `elf`, `html`, `offsec`, `pe`, `sql`, `term` and `u256`, with parts of others (the arenas of `mem`, `net.certificate`, the ciphers and signatures of `crypto`, `http.page`). Each place is shown as an error, and nothing is written.
 
 With `--force`, all is written. A function that holds such a place keeps its name, its signature and its docstring, and raises `NotImplementedError`: it never gives a wrong result in silence. `EMIT_TODO.md` lists each, by file, with why, where, and its Hesychia source, for a person or an agent to write and tick. A type or a constant is written with `Any` or `None` where Python has nothing.
 

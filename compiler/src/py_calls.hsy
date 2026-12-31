@@ -819,6 +819,8 @@ priv manual fn python_call(x: &Look, e: &mut Out, id: ExprId, module: &str, name
         return atom(import_module(e, "os") + ".getcwd()")
     if full == "fs.exists":
         return atom(f"{import_module(e, "os")}.path.exists({text_of(x, e, args[0])})")
+    if full == "mem.collect":
+        return atom(import_module(e, "gc") + ".collect()")
     if full == "time.sleep" and n == 1:
         return atom(f"{import_module(e, "time")}.sleep({text_of(x, e, args[0])})")
     if full == "time.timestamp" and n == 0:

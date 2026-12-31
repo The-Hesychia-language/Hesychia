@@ -6,6 +6,12 @@ typedef struct hsy_rc_list { hsy_rc** items; size_t len, cap; } hsy_rc_list;
 static _Thread_local hsy_rc_list hsy_roots, hsy_walk, hsy_white, hsy_unreleased;
 static _Thread_local unsigned hsy_releasing;
 static _Thread_local bool hsy_collecting;
+/* Cycles are collected once there are this many candidates, or once this many bytes were asked
+   for. A collection visits the values its candidates reach: both limits grow with those that stay,
+   so that a large graph in use is not visited again for each few values added to it. */
+enum { HSY_ROOTS = 4096, HSY_BYTES = 64 << 20, HSY_BYTES_EACH = 256 };
+static _Thread_local size_t hsy_roots_limit = HSY_ROOTS, hsy_made_limit = HSY_BYTES;
+static _Thread_local size_t hsy_visited;
 
 static void hsy_rc_add(hsy_rc_list* list, hsy_rc* s) {
     if (list->len == list->cap) {
@@ -24,7 +30,9 @@ static void hsy_collect_cycles(void);
    as when a `drop` makes `shared` values: the collector would walk through, and free, what is half
    released. */
 HSY_UNUSED static void* hsy_rc_new(size_t size, void (*children)(hsy_rc*, void (*)(hsy_rc*)), void (*release)(hsy_rc*)) {
-    if (hsy_roots.len >= 4096 && hsy_releasing == 0 && !hsy_collecting) hsy_collect_cycles();
+    if (hsy_roots.len >= hsy_roots_limit || (hsy_made >= hsy_made_limit && hsy_roots.len > 0)) {
+        if (hsy_releasing == 0 && !hsy_collecting) hsy_collect_cycles();
+    }
     hsy_rc* s = hsy_alloc(size);
     *s = (hsy_rc){.count = 1, .color = HSY_BLACK, .children = children, .release = release, .size = size};
     return s;
@@ -77,11 +85,13 @@ static void hsy_gray_child(hsy_rc* t) {
     t->count--;
     if (t->color == HSY_GRAY) return;
     t->color = HSY_GRAY;
+    hsy_visited++;
     hsy_rc_add(&hsy_walk, t);
 }
 static void hsy_mark_gray(hsy_rc* s) {
     if (s->color == HSY_GRAY) return;
     s->color = HSY_GRAY;
+    hsy_visited++;
     hsy_rc_add(&hsy_walk, s);
     while (hsy_walk.len > 0) {
         hsy_rc* t = hsy_walk.items[--hsy_walk.len];
@@ -138,6 +148,7 @@ static void hsy_count_child(hsy_rc* t) { t->count++; }
 
 static void hsy_collect_cycles(void) {
     hsy_collecting = true;
+    hsy_visited = 0;
     size_t kept = 0;
     hsy_rc** roots = hsy_roots.items;
     for (size_t i = 0; i < hsy_roots.len; i++) {
@@ -170,8 +181,19 @@ static void hsy_collect_cycles(void) {
         if (hsy_white.items[i]->count > 0) hsy_panic("a `drop` kept a `shared` value that was being released");
         free(hsy_white.items[i]);
     }
+    size_t stay = hsy_visited - hsy_white.len;
+    hsy_roots_limit = stay > HSY_ROOTS ? stay : HSY_ROOTS;
+    hsy_made_limit = stay > HSY_BYTES / HSY_BYTES_EACH ? stay * HSY_BYTES_EACH : HSY_BYTES;
+    hsy_made = 0;
     hsy_white.len = 0;
     hsy_collecting = false;
+}
+
+/* `mem.collect()`: nothing while a value is released, as in a `drop`. */
+void hsy_shared_collect(void) {
+    if (hsy_releasing > 0 || hsy_collecting) return;
+    /* Again for the values that the ones collected were the last to hold. */
+    do hsy_collect_cycles(); while (hsy_roots.len > 0);
 }
 
 HSY_UNUSED static void hsy_shared_exit(void) {

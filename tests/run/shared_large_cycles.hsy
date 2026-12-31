@@ -1,0 +1,27 @@
+# A few cycles that hold much memory are collected while the program runs, not at its end.
+from io import print
+
+manual struct Count:
+    released: i64
+
+manual struct Load(Drop):
+    data: vector[i64]
+    count: shared[Count]
+
+    method drop(&mut self):
+        self.count.released += 1
+
+managed struct Node:
+    load: Load
+    next: vector[shared[Node]]
+
+managed fn cycle(count: shared[Count]):
+    node = shared(Node(load=Load(data=[i64(i) for i in range(20000)], count=count), next=[]))
+    node.next.push(node)
+
+managed fn main():
+    count = shared(Count(released=0))
+    for _ in range(1000):
+        cycle(count)
+    print(f"{count.released > 500}")
+# expect: True

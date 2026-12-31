@@ -383,6 +383,9 @@ manual fn emit_declarations(e: &mut Emitter, bodies: &vector[Body], used: &set[s
                             e.types.uses_case = True
                         if x.symbol.starts_with("hsy_arena_"):
                             e.types.uses_arena = True
+                        if x.symbol.starts_with("hsy_shared_"):
+                            e.types.uses_shared = True
+                            e.types.uses_alloc = True
                         if x.symbol.starts_with("hsy_map_"):
                             e.types.uses_map = True
                         if x.symbol.starts_with("hsy_process_"):
