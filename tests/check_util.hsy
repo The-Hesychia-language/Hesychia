@@ -55,6 +55,9 @@ manual fn quote(word: &str) -> str:
         text = text.replace("\\", "/")
     return "'" + text.replace("'", "'\\''") + "'"
 
+# How long one program may run, in seconds: past it, it is stopped, and the check that ran it fails.
+comptime RUN_TIME: f64 = 1200.0
+
 # Runs `words` in the folder `dir`, with the variables `env` added and `input` as its standard
 # input, through `sh`, which every system of the tests has (Git's on Windows).
 manual fn run_with(c: &mut Check, dir: &str, words: &vector[str], env: &vector[(str, str)], input: &Optional[str]) -> Ran:
@@ -76,8 +79,10 @@ manual fn run_with(c: &mut Check, dir: &str, words: &vector[str], env: &vector[(
     write(&(base + ".sh"), &line)
     mut code: i32 = 127
     try:
-        code = check os.run(&["sh", base + ".sh"])
+        code = check os.run(&["sh", base + ".sh"], timeout=RUN_TIME)
     except IoError as e:
+        if e.reason == "timed out":
+            return Ran(code=124, out="", err=f"still running after {RUN_TIME} s: {" ".join(words)}")
         return Ran(code=127, out="", err=f"cannot run sh: {e.reason}")
     const ran: Ran = Ran(code=code, out=read(&(base + ".out")), err=read(&(base + ".err")))
     for ext in [".sh", ".in", ".out", ".err"]:
