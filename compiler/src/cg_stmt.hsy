@@ -9,7 +9,7 @@ from cg_types import c_type, drop_fn, variant_fields, variant_name, is_pointer, 
 from cg_helpers import call, RANGE_NEXT
 from cg_expr import emit_expr, emit_binary, has_value, is_place, c_string
 from cg_lend import Reach, reach, is_open, pin_in_block, acts, settle, put_back, has_cases, read_too_late
-from cg_parts import vector_name, open_scope, close_scope, own, has_owned, drop_for_jump, drop_temporary, wrap_return, emit_raise, emit_nested_fn, emit_try, emit_with, emit_locked, emit_parallel_for, emit_select, emit_str_append
+from cg_parts import vector_name, open_scope, close_scope, own, has_owned, drop_for_jump, drop_vars, drop_temporary, wrap_return, emit_raise, emit_nested_fn, emit_try, emit_with, emit_locked, emit_parallel_for, emit_select, emit_str_append
 
 manual fn emit_body(e: &mut Emitter, stmts: &vector[StmtId]):
     emit_block(e, stmts, False)
@@ -46,8 +46,27 @@ manual fn emit_stmt(e: &mut Emitter, id: StmtId):
             e.out += f"#line {at} {file}\n"
         if e.tracks_where:
             line(e, &f"hsy_where_file = {file}; hsy_where_line = {at};")
+    const last: size = len(e.scopes) - 1
+    const before: size = len(e.scopes[last].vars)
     hoist(e, id)
+    const early: size = len(e.scopes[last].vars) - before
     emit_stmt_kind(e, id)
+    if early > 0:
+        release_early(e, id, before, early)
+
+# Releases the `count` early values of a plain statement as soon as it has run, as a value made in
+# a call that cannot fail is: a file opened for one line does not stay open to the end of the block.
+manual fn release_early(e: &mut Emitter, id: StmtId, start: size, count: size):
+    match st(e, id):
+        case StmtKind.Expr(_) | StmtKind.Var(_, _, _, _, _) | StmtKind.Assign(_, _, _):
+            pass
+        case _:
+            return
+    const last: size = len(e.scopes) - 1
+    mut early: vector[(str, Type)] = []
+    for _ in range(count):
+        early.push(e.scopes[last].vars.remove(start))
+    drop_vars(e, &early)
 
 manual fn emit_stmt_kind(e: &mut Emitter, id: StmtId):
     match st(e, id):
