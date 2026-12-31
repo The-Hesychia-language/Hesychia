@@ -1,0 +1,47 @@
+# A value made for the start of a loop, of an `if` or of a `match` is released after it, in a
+# comprehension too, when the call it is given to can fail or follows one that can.
+from io import print
+
+managed struct Oops:
+    why: str
+
+manual struct Named(Drop):
+    name: str
+
+    method drop(&mut self):
+        print(f"~{self.name}")
+
+managed fn make(name: str, n: i64) -> Named:
+    if n > 5:
+        raise Oops(why=name)
+    return Named(name=name)
+
+managed fn letters(d: Named) -> vector[str]:
+    return [d.name + "1", d.name + "2"]
+
+managed fn main():
+    a = [w + "!" for w in letters(make("a", 1))]
+    print(f"{a}")
+    for w in letters(make("b", 1)):
+        print(w)
+        if w == "b1":
+            break
+    print("after b")
+    if len(letters(make("c", 1))) == 2:
+        print("in c")
+    print("after c")
+    try:
+        a = [w for w in letters(make("d", 9))]
+    except Oops as e:
+        print(f"no {e.why}")
+    print(f"{a}")
+# expect: ~a
+# expect: ['a1!', 'a2!']
+# expect: b1
+# expect: ~b
+# expect: after b
+# expect: in c
+# expect: ~c
+# expect: after c
+# expect: no d
+# expect: ['a1!', 'a2!']

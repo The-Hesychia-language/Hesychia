@@ -54,14 +54,15 @@ manual fn emit_stmt(e: &mut Emitter, id: StmtId):
     if early > 0:
         release_early(e, id, before, early)
 
-# Releases the `count` early values of a plain statement as soon as it has run, as a value made in
-# a call that cannot fail is: a file opened for one line does not stay open to the end of the block.
+# Releases the `count` early values of a statement as soon as it has run, as a value made in a call
+# that cannot fail is: a file opened for one line does not stay open to the end of the block. A
+# statement that leaves the block has released them already.
 manual fn release_early(e: &mut Emitter, id: StmtId, start: size, count: size):
     match st(e, id):
-        case StmtKind.Expr(_) | StmtKind.Var(_, _, _, _, _) | StmtKind.Assign(_, _, _):
-            pass
-        case _:
+        case StmtKind.Return(_) | StmtKind.Raise(_):
             return
+        case _:
+            pass
     const last: size = len(e.scopes) - 1
     mut early: vector[(str, Type)] = []
     for _ in range(count):
