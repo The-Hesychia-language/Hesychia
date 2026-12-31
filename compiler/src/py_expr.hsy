@@ -24,6 +24,21 @@ comptime ATOM: i32 = 15
 manual struct Code:
     text: str
     binds: i32
+    # What `not` of it is, when it is better said otherwise: `a not in b`, `a is not None`.
+    negated: str = ""
+
+# `item in place`.
+manual fn among(item: &Code, place: &str) -> Code:
+    const first: str = at_least(item, COMPARE + 1)
+    return Code(text=f"{first} in {place}", binds=COMPARE, negated=f"{first} not in {place}")
+
+# `a is None`, or `a is not None`.
+manual fn absence(a: &Code, holds: bool) -> Code:
+    const first: str = at_least(a, COMPARE + 1)
+    const texts: (str, str) = (f"{first} is None", f"{first} is not None")
+    if holds:
+        return Code(text=texts[0].copy(), binds=COMPARE, negated=texts[1].copy())
+    return Code(text=texts[1].copy(), binds=COMPARE, negated=texts[0].copy())
 
 manual fn atom(owned text: str) -> Code:
     return Code(text=text, binds=ATOM)
@@ -332,6 +347,8 @@ priv manual fn unary(x: &Look, e: &mut Out, id: ExprId, op: UnOp, inner: ExprId)
                 case _:
                     pass
             const code: Code = expr(x, e, inner)
+            if code.negated != "":
+                return Code(text=code.negated.copy(), binds=COMPARE)
             return Code(text="not " + at_least(&code, NOT), binds=NOT)
         case UnOp.Neg:
             const code: Code = expr(x, e, inner)
@@ -418,7 +435,7 @@ manual fn operation(x: &Look, e: &mut Out, op: BinOp, a: &Code, b: &Code, ty: &T
             pass
     const level: i32 = binds_as(op)
     if level == COMPARE and is_equality(op) and b.text == "None":
-        return Code(text=f"{at_least(a, 6)} {"is" if binop_text(op) == "==" else "is not"} None", binds=COMPARE)
+        return absence(a, binop_text(op) == "==")
     if level == COMPARE:
         return Code(text=f"{at_least(a, 6)} {binop_text(op)} {at_least(b, 6)}", binds=COMPARE)
     if level == 13:
@@ -445,10 +462,12 @@ priv manual fn against_constant(x: &Look, e: &mut Out, op: BinOp, left: ExprId, 
             const code: Code = expr(x, e, left)
             if flag == equal:
                 return code
+            if code.negated != "":
+                return Code(text=code.negated.copy(), binds=COMPARE)
             return Code(text="not " + at_least(&code, NOT), binds=NOT)
         case ExprKind.NoneValue:
             const code: Code = expr(x, e, left)
-            return Code(text=f"{at_least(&code, 6)} {"is" if equal else "is not"} None", binds=COMPARE)
+            return absence(&code, equal)
         case ExprKind.Int(0):
             # A remainder is zero in both languages at once.
             match expr_kind(x, e, left):

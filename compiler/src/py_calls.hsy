@@ -10,7 +10,7 @@ from py_names import Look, Out, expr_kind, expr_span, type_of, bare, held, rewri
 from checker import Mark
 from py_names import mark_of
 from py_names import type_args as held_types
-from py_expr import Code, atom, at_least, expr, of_kind, text_of, atom_of, value, values, conversion, format, module_named, mask, variant, note_set, name_in, lent, OR, ATOM
+from py_expr import among, Code, atom, at_least, expr, of_kind, text_of, atom_of, value, values, conversion, format, module_named, mask, variant, note_set, name_in, lent, OR, ATOM
 from paths import join, parent
 from py_text import py_quoted
 from py_support import provides, provides_method
@@ -531,7 +531,7 @@ priv manual fn special_call(x: &Look, e: &mut Out, own: &str, special: &str, arg
     if special == "__eq__":
         return Code(text=f"{own} == {atom_of(x, e, args[0])}", binds=5)
     if special == "__contains__":
-        return Code(text=f"{atom_of(x, e, args[0])} in {own}", binds=5)
+        return among(&atom(atom_of(x, e, args[0])), own)
     return atom(f"{own}.{special}({values(x, e, args)})")
 
 # --- text ---
@@ -545,7 +545,7 @@ priv manual fn text_method(x: &Look, e: &mut Out, id: ExprId, own: &str, name: &
         return atom(f"{own}.endswith({text_of(x, e, args[0])})")
     if name == "contains":
         const part: Code = expr(x, e, args[0])
-        return Code(text=f"{at_least(&part, 6)} in {own}", binds=5)
+        return among(&part, own)
     if name == "slice":
         return atom(f"{own}[{text_of(x, e, args[0])}:{text_of(x, e, args[1])}]")
     if name == "byte":
@@ -623,7 +623,7 @@ priv manual fn vector_method(x: &Look, e: &mut Out, id: ExprId, receiver: ExprId
         return atom(f"{own}.sort()")
     if name == "contains":
         const item: Code = expr(x, e, args[0])
-        return Code(text=f"{at_least(&item, 6)} in {own}", binds=5)
+        return among(&item, own)
     if name == "slice":
         return atom(copied(x, e, &f"{own}[{text_of(x, e, args[0])}:{text_of(x, e, args[1])}]", &ty))
     if name == "find":
@@ -671,7 +671,7 @@ priv manual fn dict_method(x: &Look, e: &mut Out, id: ExprId, own: &str, ty: &Ty
         return atom(f"{own}.clear()")
     if name == "contains":
         const key: Code = expr(x, e, args[0])
-        return Code(text=f"{at_least(&key, 6)} in {own}", binds=5)
+        return among(&key, own)
     if name == "take":
         return take(x, e, id)
     refuse(x, e, expr_span(x, e, id), &f"`dict.{name}` has no Python form")
@@ -686,7 +686,7 @@ priv manual fn set_method(x: &Look, e: &mut Out, id: ExprId, own: &str, ty: &Typ
         return atom(f"{own}.clear()")
     if name == "contains":
         const item: Code = expr(x, e, args[0])
-        return Code(text=f"{at_least(&item, 6)} in {own}", binds=5)
+        return among(&item, own)
     if name == "values":
         note_set(x, e, ty)
         return atom(f"list({own})")
