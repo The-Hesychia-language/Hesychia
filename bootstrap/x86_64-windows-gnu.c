@@ -115616,7 +115616,7 @@ static void hsy_init_globals(void) {
     checker__BUILTIN_METHODS_ = ((hsy_str){(char*)"wrapping_add wrapping_sub wrapping_mul byte to_c take push pop insert remove clear swap", 87, 0});
     lsp_complete__KEYWORDS_ = ((hsy_str){(char*)"managed manual fn method struct enum trait extern priv const mut owned self if elif else while for in break continue return match case pass with as raise raises try except check lambda and or not is None True False import from comptime asm parallel select", 255, 0});
     mark__OPERATORS_ = ((hsy_str){(char*)"<<= >>= //= **= ... -> == != <= >= // ** << >> += -= *= /= %= &= |= ^= && || ++ --", 82, 0});
-    platform__VERSION_ = ((hsy_str){(char*)"0.3.3", 5, 0});
+    platform__VERSION_ = ((hsy_str){(char*)"0.3.4", 5, 0});
     project__MANIFEST_ = ((hsy_str){(char*)"hesychia.toml", 13, 0});
     project__LOCKFILE_ = ((hsy_str){(char*)"hesychia.lock", 13, 0});
     project__ARCHES_ = ((hsy_str){(char*)"x86_64, aarch64, riscv64", 24, 0});
